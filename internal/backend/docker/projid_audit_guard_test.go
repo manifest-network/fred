@@ -43,7 +43,8 @@ var projidAuditPackageAllow = map[string]map[string]bool{
 // FS_IOC_FSSETXATTR request: the audit file must not name them at all.
 var projidAuditForbiddenNames = map[string]bool{
 	"linuxFSIOCFSSetXAttr": true, "SetProjectID": true, "RemoveBeneath": true, "DetachCondemnedAnchor": true,
-	"Destroy": true, "RetryHeldVolumeDelete": true, "RenameVolume": true, "EnsureQuota": true,
+	"DetachTombstoneRoot": true,
+	"Destroy":             true, "RetryHeldVolumeDelete": true, "RenameVolume": true, "EnsureQuota": true,
 }
 
 // projidAuditForbiddenMethods are the mutating methods of *os.File and

@@ -136,8 +136,12 @@ var deleteHoldPins = []deleteHoldPin{
 	{"hold cause literal", typedLiteral("xfsDeleteHoldCause"), []string{"holdable"}},
 	{"cleanup outcome literal", typedLiteral("deleteStageOutcome"), []string{"classifyXFSDeleteStageCleanup"}},
 	{"hold record literal", typedLiteral("xfsDeleteHold"), []string{"newXFSDeleteHold"}},
-	{"residual footprint literal", typedLiteral("residualFootprintMB"), []string{"residualFootprintFromRow"}},
-	{"footprint parsed-row bit set", keyedField("fromParsedRow"), []string{"residualFootprintFromRow"}},
+	// A footprint is sized from a parsed quota row, or from the bound in a
+	// tombstone's name.
+	{"residual footprint literal", typedLiteral("residualFootprintMB"),
+		[]string{"residualFootprintFromRow", "residualFootprintFromTombstone"}},
+	{"footprint parsed-row bit set", keyedField("fromParsedRow"),
+		[]string{"residualFootprintFromRow", "residualFootprintFromTombstone"}},
 	{"footprint parsed-row bit assigned", assignedField("fromParsedRow"), nil},
 	{"quota row literal", typedLiteral("xfsProjectQuotaRow"), []string{"parseXfsReportRow"}},
 	{"quota row parsed bit set", keyedField("parsedFromReport"), []string{"parseXfsReportRow"}},
@@ -149,7 +153,9 @@ var deleteHoldPins = []deleteHoldPin{
 		[]string{"removalHoldPhase", "unsizedHoldPhase", "residualHoldPhase"}},
 	{"residual phase written", writtenIdent("holdPhaseResidual"), []string{"residualHoldPhase"}},
 	{"condemned volume literal", typedLiteral("condemnedXFSVolume"),
-		[]string{"xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume"}},
+		[]string{"xfsVolumeManager.emptyCondemnedXFSDirectory"}},
+	{"tombstone root detach call", selectorNamed("DetachTombstoneRoot"),
+		[]string{"xfsVolumeManager.detachXFSTombstoneRoot"}},
 	{"anchor detach call", selectorNamed("DetachCondemnedAnchor"), []string{"condemnedXFSVolume.detachAnchor"}},
 	{"anchor detach lent", selectorNamed("detachAnchor"), []string{"condemnedXFSVolume.removeOptions"}},
 	{"cut options built", selectorNamed("removeOptions"), []string{"condemnedXFSVolume.removeEntry"}},
@@ -160,6 +166,9 @@ var deleteHoldPins = []deleteHoldPin{
 		"stopHold", "recoveredXFSDeleteHold",
 		"xfsVolumeManager.runXFSDeleteStageCleanup", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume",
 		"xfsVolumeManager.firstDeleteAttempt", "xfsVolumeManager.registeredHoldOutcome",
+		// The tombstone cleanup and the steps it shares with a 0.14 stage.
+		"xfsVolumeManager.runXFSTombstoneCleanup", "xfsVolumeManager.detachXFSTombstoneRoot",
+		"xfsVolumeManager.emptyCondemnedXFSDirectory", "xfsVolumeManager.proveZeroUsageAndClearXFSLimits",
 	}},
 	{"start's delete deferral", selectorNamed("deferVolumeDeletesUntilExecutorRuns"), []string{"Backend.Start"}},
 	{"manager delete deferral", selectorNamed("DeferDeletesUntilExecutorRuns"),
@@ -170,8 +179,10 @@ var deleteHoldPins = []deleteHoldPin{
 	// attested source and its destination attestation to one operation. The
 	// attestation's field name is unique, so pinning it also covers a literal
 	// whose type is elided, and no code may assign the field afterwards.
-	{"directory rename literal", typedLiteral("xfsDirectoryRename"), []string{"commitXFSVolumeRename"}},
-	{"directory rename attestation set", keyedField("attestDestination"), []string{"commitXFSVolumeRename"}},
+	{"directory rename literal", typedLiteral("xfsDirectoryRename"),
+		[]string{"commitXFSVolumeRename", "commitXFSTombstoneRename"}},
+	{"directory rename attestation set", keyedField("attestDestination"),
+		[]string{"commitXFSVolumeRename", "commitXFSTombstoneRename"}},
 	{"directory rename attestation assigned", assignedField("attestDestination"), nil},
 	// A residual hold settles its caller only after an admission publication
 	// counted it (make before break): every phase write goes through the one
@@ -292,6 +303,7 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	view := volumeDeleteHoldView{phase: holdPhaseResidual}
 	_ = condemnedXFSVolume{device: 1}
 	_ = v.attributes.DetachCondemnedAnchor(0, 0)
+	_ = v.attributes.DetachTombstoneRoot(nil)
 	_ = v.detachAnchor(0)
 	_ = v.removeOptions()
 	_, _ = v.removeEntry(nil, fstree.Name{})

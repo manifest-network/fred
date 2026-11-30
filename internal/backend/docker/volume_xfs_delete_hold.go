@@ -91,6 +91,10 @@ const (
 	// holdReasonStageRemovalFailed: the stage is still there after its rmdir;
 	// the limits are already cleared.
 	holdReasonStageRemovalFailed
+	// holdReasonRootDetachFailed: the tombstone's root is still in the
+	// volume's project after its detach, so the project's usage cannot reach
+	// zero yet.
+	holdReasonRootDetachFailed
 )
 
 // String returns the reason's stable log and runbook label.
@@ -124,6 +128,8 @@ func (r volumeDeleteHoldReason) String() string {
 		return "quota_clear_failed"
 	case holdReasonStageRemovalFailed:
 		return "stage_removal_failed"
+	case holdReasonRootDetachFailed:
+		return "root_detach_failed"
 	default:
 		return "unknown"
 	}

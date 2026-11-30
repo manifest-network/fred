@@ -1,0 +1,429 @@
+package docker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+
+	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/fsidentity"
+)
+
+// Deletion by rename.
+//
+// A volume is deleted by renaming its directory to a tombstone name in the
+// same parent and syncing that parent. From then on the volume's name is free
+// and the deletion cannot be undone by a crash. Everything else is cleanup of
+// the tombstone, and may take any number of attempts:
+//
+//  1. take the tombstone's root out of the volume's project, so that the
+//     directory itself no longer charges it;
+//  2. remove the content, with the bounded tree removal;
+//  3. prove the project's usage zero: a file that is still open keeps
+//     charging its project, and the project's limit stays until then;
+//  4. clear the limit;
+//  5. remove the empty tombstone and sync the parent.
+//
+// The project ID stays reserved by the tombstone's name until step 5, so no
+// other volume can be given a project that still has usage or a limit. The
+// name also carries what admission counts for the tombstone until it is gone
+// (xfsDeleteStageName).
+
+// residualFootprintFromTombstone is what admission counts for a tombstone:
+// the bound in its name. It reports false for a 0.14 delete stage, whose name
+// carries none.
+func residualFootprintFromTombstone(stage xfsDeleteStageName) (residualFootprintMB, bool) {
+	if !stage.tombstone {
+		return residualFootprintMB{}, false
+	}
+	return residualFootprintMB{mb: stage.boundMB, fromParsedRow: true}, true
+}
+
+// commitXFSTombstoneRename renames one already-attested managed volume to its
+// tombstone name and proves the result: the tombstone must be that volume's
+// directory, with its project marker unchanged. The parent sync that follows
+// is the commit of the deletion.
+func commitXFSTombstoneRename(
+	root *os.Root,
+	volume managedVolumeName,
+	tombstone xfsDeleteStageName,
+	sourceInfo os.FileInfo,
+	rename func(string, string) error,
+	syncParent func() error,
+) error {
+	if !tombstone.tombstone || tombstone.volumeID != volume {
+		return fmt.Errorf("refuse to rename xfs volume %q to %q: not its tombstone name", volume.value(), tombstone.value())
+	}
+	return commitXFSDirectoryRename(root, xfsDirectoryRename{
+		oldName:    storagePathComponent(volume),
+		newName:    tombstone.entry,
+		sourceInfo: sourceInfo,
+		attestDestination: func() error {
+			tombstoneRoot, err := openAttestedXFSDeleteStageRoot(root, tombstone)
+			if err != nil {
+				return fmt.Errorf("attest xfs tombstone: %w", err)
+			}
+			defer func() { _ = tombstoneRoot.Close() }()
+			markerID, err := readProjectIDFileInVolumeRoot(tombstoneRoot)
+			if err != nil {
+				return fmt.Errorf("attest xfs tombstone marker: %w", err)
+			}
+			if markerID != tombstone.projID {
+				return fmt.Errorf("xfs tombstone marker names project ID %d, want %d", markerID, tombstone.projID)
+			}
+			return nil
+		},
+	}, rename, syncParent)
+}
+
+// rememberPendingTombstone records a tombstone before its rename. From here
+// on the listing that settlement readers use keeps the volume's name
+// (removalVisibleDeleteNamesLocked), whatever the disk shows, until admission
+// has counted the tombstone. It refuses a project ID that another deletion
+// holds.
+func (x *xfsVolumeManager) rememberPendingTombstone(stage xfsDeleteStageName) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if existing, ok := x.durableDeleteStages[stage.projID]; ok && existing != stage {
+		return fmt.Errorf("xfs project ID %d already has durable delete-stage %q, refusing tombstone %q",
+			stage.projID, existing.value(), stage.value())
+	}
+	if recovered, ok := x.recoveredDeleteStages[stage.projID]; ok && recovered.stage != stage {
+		return fmt.Errorf("xfs project ID %d already has recovered delete-stage %q, refusing tombstone %q",
+			stage.projID, recovered.stage.value(), stage.value())
+	}
+	if x.durableDeleteStages == nil {
+		x.durableDeleteStages = make(map[uint32]xfsDeleteStageName)
+	}
+	x.durableDeleteStages[stage.projID] = stage
+	return nil
+}
+
+// forgetUnrenamedTombstone drops the record of a tombstone whose rename
+// positively did not happen. The volume keeps its name and its project.
+func (x *xfsVolumeManager) forgetUnrenamedTombstone(stage xfsDeleteStageName) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if durable, ok := x.durableDeleteStages[stage.projID]; ok && durable == stage {
+		delete(x.durableDeleteStages, stage.projID)
+	}
+}
+
+// moveProjectToTombstoneLocked hands the volume's project to its tombstone:
+// the ID stays taken, now under the tombstone's name, and the volume's name
+// owns no project. A volume created again under that name is then given a
+// project of its own. The caller holds x.mu.
+func (x *xfsVolumeManager) moveProjectToTombstoneLocked(stage xfsDeleteStageName) error {
+	volume := stage.volumeID.value()
+	if x.volumeToID[volume] != stage.projID || x.activeIDs[stage.projID] != volume {
+		return fmt.Errorf("xfs tombstone %q: project-ID authority changed during the rename", stage.value())
+	}
+	delete(x.volumeToID, volume)
+	x.activeIDs[stage.projID] = stage.value()
+	return nil
+}
+
+// removeTombstoneAuthorityLocked releases the project of a tombstone that is
+// durably gone, with its records. Every record is compared with the exact
+// tombstone: a project ID alone is not an identity. The caller holds x.mu.
+func (x *xfsVolumeManager) removeTombstoneAuthorityLocked(stage xfsDeleteStageName) error {
+	if x.activeIDs[stage.projID] != stage.value() {
+		return fmt.Errorf("xfs tombstone %q project-ID authority changed before cleanup commit", stage.value())
+	}
+	delete(x.activeIDs, stage.projID)
+	if durable, ok := x.durableDeleteStages[stage.projID]; ok && durable == stage {
+		delete(x.durableDeleteStages, stage.projID)
+	}
+	if recovered, ok := x.recoveredDeleteStages[stage.projID]; ok && recovered.stage == stage {
+		delete(x.recoveredDeleteStages, stage.projID)
+	}
+	if hold, ok := x.deleteHolds[stage.projID]; ok && hold.stage == stage {
+		delete(x.deleteHolds, stage.projID)
+	}
+	delete(x.verifiedDeleteStages, stage)
+	return nil
+}
+
+// destroyByRename commits the deletion of an attested volume by renaming it
+// to its tombstone, and makes the first cleanup attempt. The caller has
+// registered projID as the volume's project.
+func (x *xfsVolumeManager) destroyByRename(
+	ctx context.Context,
+	root *os.Root,
+	parent *fsidentity.Directory,
+	volumeID managedVolumeName,
+	projID uint32,
+	removeContent xfsRemoveTree,
+) error {
+	// What admission counts for the tombstone: the larger of what the project
+	// uses and what it may still use. The rename closes no descriptor, so a
+	// writer that survives it can still grow up to the limit, which stays.
+	row, err := x.readProjectQuotaRow(ctx, projID, xfsQuotaBlocks)
+	if err != nil {
+		return fmt.Errorf("size xfs volume %q before its deletion: %w", volumeID.value(), err)
+	}
+	footprint, sized := residualFootprintFromRow(row)
+	if !sized {
+		return fmt.Errorf("size xfs volume %q before its deletion: the quota row of project %d carries no limit",
+			volumeID.value(), projID)
+	}
+	stage, err := newXFSTombstoneName(projID, footprint.mb, volumeID)
+	if err != nil {
+		return err
+	}
+	sourceInfo, err := root.Lstat(volumeID.value())
+	if err != nil {
+		return fmt.Errorf("stat xfs volume %q before its deletion: %w", volumeID.value(), err)
+	}
+	if err := x.rememberPendingTombstone(stage); err != nil {
+		return err
+	}
+	if err := commitXFSTombstoneRename(root, volumeID, stage, sourceInfo, parent.RenameNoReplace, parent.Sync); err != nil {
+		if !errors.Is(err, backendidentity.ErrMutationOutcomeAmbiguous) {
+			// The volume is still there under its own name.
+			x.forgetUnrenamedTombstone(stage)
+		}
+		return err
+	}
+	x.mu.Lock()
+	moveErr := x.moveProjectToTombstoneLocked(stage)
+	x.mu.Unlock()
+	if moveErr != nil {
+		return fmt.Errorf("%w: %w", ErrVolumeMutationRecoveryPending, moveErr)
+	}
+	return x.firstDeleteAttempt(ctx, volumeID, stage, removeContent)
+}
+
+// runXFSTombstoneCleanup is one cleanup attempt of a tombstone. As in
+// runXFSDeleteStageCleanup, a failure confined to this one deletion is wrapped
+// with holdable, and anything else returns an unmarked error, which latches.
+func (x *xfsVolumeManager) runXFSTombstoneCleanup(
+	ctx context.Context,
+	stage xfsDeleteStageName,
+	removeContent xfsRemoveTree,
+	removeTombstone xfsRemove,
+	attempt *xfsDeleteAttempt,
+) error {
+	// A tombstone exists only after its rename was synced, and its name sizes
+	// it: both hold from the first attempt, whatever the attempt reaches.
+	footprint, _ := residualFootprintFromTombstone(stage)
+	attempt.absenceDurable, attempt.footprint = true, footprint
+
+	root, parent, err := openXFSRootCapabilities(x.dataPath)
+	if err != nil {
+		return fmt.Errorf("open xfs root for tombstone cleanup: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	defer func() { _ = parent.Close() }()
+
+	x.mu.Lock()
+	authorityOK := x.activeIDs[stage.projID] == stage.value()
+	x.mu.Unlock()
+	if !authorityOK {
+		return fmt.Errorf("refuse to clean xfs tombstone %q: project-ID authority conflicts with the active map", stage.value())
+	}
+	held, wasHeld := x.heldDeletionOf(stage)
+
+	tombstoneRoot, err := openAttestedXFSDeleteStageRoot(root, stage)
+	if errors.Is(err, fs.ErrNotExist) {
+		return x.commitVanishedTombstone(parent, stage, held, wasHeld)
+	}
+	if err != nil {
+		return fmt.Errorf("open xfs tombstone %q for cleanup: %w", stage.value(), err)
+	}
+	tombstoneRootOpen := true
+	defer func() {
+		if tombstoneRootOpen {
+			_ = tombstoneRoot.Close()
+		}
+	}()
+	tombstoneInfo, err := tombstoneRoot.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat opened xfs tombstone %q: %w", stage.value(), err)
+	}
+
+	if err := x.detachXFSTombstoneRoot(stage, tombstoneRoot); err != nil {
+		return err
+	}
+	if err := stopHold(ctx, stage, "after detaching the tombstone's root"); err != nil {
+		return err
+	}
+	if err := x.emptyCondemnedXFSDirectory(ctx, root, stage, stage.entry, tombstoneRoot, tombstoneInfo, removeContent, attempt); err != nil {
+		return err
+	}
+	if err := stopHold(ctx, stage, "before the usage proof"); err != nil {
+		return err
+	}
+	if err := x.proveZeroUsageAndClearXFSLimits(ctx, stage, nil); err != nil {
+		return err
+	}
+
+	entries, err := readXFSRootEntries(tombstoneRoot)
+	if err != nil {
+		return fmt.Errorf("re-list xfs tombstone %q after quota clear: %w", stage.value(), err)
+	}
+	if len(entries) != 0 {
+		return holdable(holdReasonWriterActive, fmt.Errorf("xfs tombstone %q gained content after it was emptied", stage.value()))
+	}
+	tombstoneRootOpen = false
+	if err := tombstoneRoot.Close(); err != nil {
+		return fmt.Errorf("close xfs tombstone %q after quota clear: %w", stage.value(), err)
+	}
+	removeErr := removeTombstone(root, stage.value())
+	_, rereadErr := root.Lstat(stage.value())
+	switch {
+	case rereadErr == nil:
+		// Only a re-read that positively shows the tombstone still there makes
+		// the failure holdable; the limits are already cleared, and the
+		// tombstone keeps its project ID reserved.
+		if removeErr == nil {
+			return holdable(holdReasonStageRemovalFailed, fmt.Errorf(
+				"remove xfs tombstone %q reported success but the directory remains", stage.value()))
+		}
+		return holdable(holdReasonStageRemovalFailed, fmt.Errorf(
+			"remove xfs tombstone %q after quota clear: %w", stage.value(), removeErr))
+	case !errors.Is(rereadErr, fs.ErrNotExist):
+		return errors.Join(
+			fmt.Errorf("remove xfs tombstone %q: %w", stage.value(), removeErr),
+			fmt.Errorf("%w: re-read xfs tombstone after removal: %w",
+				backendidentity.ErrMutationOutcomeAmbiguous, rereadErr),
+		)
+	}
+	if err := parent.Sync(); err != nil {
+		return fmt.Errorf("%w: xfs tombstone %q is absent but the parent sync failed: %w",
+			backendidentity.ErrMutationOutcomeAmbiguous, stage.value(), err)
+	}
+	x.mu.Lock()
+	err = x.removeTombstoneAuthorityLocked(stage)
+	x.mu.Unlock()
+	return err
+}
+
+// detachXFSTombstoneRoot takes the tombstone's root out of the volume's
+// project and proves it. A root that is already out needs nothing. A root that
+// is still in the volume's project after the attempt is a failure of this one
+// deletion: the tombstone stays, stays counted, keeps its limit, and the next
+// attempt tries again. A root in any other project, or one whose attributes
+// cannot be read, is not this deletion's to judge: the error is unmarked.
+func (x *xfsVolumeManager) detachXFSTombstoneRoot(stage xfsDeleteStageName, tombstoneRoot *os.Root) error {
+	detached := func(attr linuxFSXAttr) bool {
+		return attr.ProjectID == 0 && attr.XFlags&linuxFSXFlagProjInherit == 0
+	}
+	// The root is the volume's own, or already project 0 with the flag an
+	// interrupted attempt has not cleared yet.
+	ours := func(attr linuxFSXAttr) bool {
+		return attr.ProjectID == stage.projID || attr.ProjectID == 0
+	}
+	before, err := x.projectAttributes.ReadProjectAttributes(tombstoneRoot)
+	if err != nil {
+		return fmt.Errorf("read project attributes of xfs tombstone %q: %w", stage.value(), err)
+	}
+	if detached(before) {
+		return nil
+	}
+	if !ours(before) {
+		return fmt.Errorf("xfs tombstone %q is in project %d, neither its own project %d nor none",
+			stage.value(), before.ProjectID, stage.projID)
+	}
+	detachErr := x.projectAttributes.DetachTombstoneRoot(tombstoneRoot)
+	after, err := x.projectAttributes.ReadProjectAttributes(tombstoneRoot)
+	if err != nil {
+		return errors.Join(
+			fmt.Errorf("re-read project attributes of xfs tombstone %q: %w", stage.value(), err), detachErr)
+	}
+	switch {
+	case detached(after):
+		if err := syncOSRoot(tombstoneRoot); err != nil {
+			return fmt.Errorf("%w: sync detached xfs tombstone %q: %w",
+				backendidentity.ErrMutationOutcomeAmbiguous, stage.value(), err)
+		}
+		return nil
+	case ours(after):
+		refusal := fmt.Errorf("xfs tombstone %q is still in project %d (xflags=%#x) after its detach",
+			stage.value(), after.ProjectID, after.XFlags)
+		return holdable(holdReasonRootDetachFailed, errors.Join(refusal, detachErr))
+	default:
+		return errors.Join(fmt.Errorf("xfs tombstone %q is in project %d after its detach, neither its own project %d nor none",
+			stage.value(), after.ProjectID, stage.projID), detachErr)
+	}
+}
+
+// commitVanishedTombstone releases the project of a tombstone that is no
+// longer on disk. Fred removes a tombstone only as the last step of its
+// cleanup, after the zero-usage proof and the limit clear, so one may be gone
+// only after an attempt of this process reached that step and left it held as
+// stage_removal_failed. Anything else is a tombstone removed from outside: the
+// error is unmarked, and the project ID stays reserved.
+func (x *xfsVolumeManager) commitVanishedTombstone(
+	parent *fsidentity.Directory,
+	stage xfsDeleteStageName,
+	held xfsDeleteHold,
+	wasHeld bool,
+) error {
+	if !wasHeld || held.reason != holdReasonStageRemovalFailed {
+		return fmt.Errorf("xfs tombstone %q disappeared before its cleanup reached its removal", stage.value())
+	}
+	if err := parent.Sync(); err != nil {
+		return fmt.Errorf("%w: xfs tombstone %q is absent but the parent sync failed: %w",
+			backendidentity.ErrMutationOutcomeAmbiguous, stage.value(), err)
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.removeTombstoneAuthorityLocked(stage)
+}
+
+// proveZeroUsageAndClearXFSLimits proves that nothing is charged to the
+// stage's project any more and then clears its limits. sized, when not nil,
+// receives the footprint read with the proof: a 0.14 delete stage is sized
+// that way, a tombstone by its name.
+func (x *xfsVolumeManager) proveZeroUsageAndClearXFSLimits(
+	ctx context.Context,
+	stage xfsDeleteStageName,
+	sized *residualFootprintMB,
+) error {
+	// Zero means no linked or open-unlinked project inode remains. The
+	// higher-level teardown gate also requires containers to be stopped; this
+	// is the XFS defense in depth.
+	usage, usageErr := x.waitForZeroProjectQuotaUsage(ctx, stage.projID)
+	if usage.complete && sized != nil {
+		if footprint, ok := residualFootprintFromRow(usage.blockRow); ok {
+			*sized = footprint
+		}
+	}
+	switch {
+	case usage.complete && (usage.blocks != 0 || usage.inodes != 0):
+		// A positive observation of nonzero usage is a refusal even when the
+		// attempt's budget then ended the wait: it backs off, unlike an
+		// interrupted read.
+		refusal := fmt.Errorf(
+			"refuse to clear xfs project quota for delete-stage %q: project %d still uses %d blocks and %d inodes",
+			stage.value(), stage.projID, usage.blocks, usage.inodes,
+		)
+		if usageErr != nil {
+			refusal = errors.Join(refusal, fmt.Errorf("wait for pending xfs inode cleanup: %w", usageErr))
+		}
+		return holdable(holdReasonUsageNonzero, refusal)
+	case usageErr != nil:
+		return holdable(usageFailureReason(ctx, usageErr),
+			fmt.Errorf("prove zero usage for xfs delete-stage %q: %w", stage.value(), usageErr))
+	}
+	if err := stopHold(ctx, stage, "before the quota clear"); err != nil {
+		return err
+	}
+	// The clear is one quotactl. Run it detached from cancellation, under its
+	// own short bound, so an ending budget never kills it half-way.
+	clearCtx, cancelClear := context.WithTimeout(context.WithoutCancel(ctx), xfsQuotaClearTimeout)
+	clearCmd := xfsLimitClearCmd(stage.projID)
+	out, clearErr := exec.CommandContext(clearCtx, "xfs_quota", xfsQuotaArgs(clearCmd, x.mountPoint)...).CombinedOutput()
+	cancelClear()
+	if clearErr != nil {
+		volumeQuotaClearFailedTotal.Inc()
+		return holdable(holdReasonQuotaClearFailed, fmt.Errorf(
+			"clear xfs project quota for delete-stage %q (id=%d): %w: %s",
+			stage.value(), stage.projID, clearErr, out))
+	}
+	return nil
+}

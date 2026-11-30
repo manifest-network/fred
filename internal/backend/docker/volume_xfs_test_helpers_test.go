@@ -24,10 +24,22 @@ func (xfsProjectAttributeReaderFunc) DetachCondemnedAnchor(int, uint64) error {
 	return errors.New("unexpected cut-anchor detach")
 }
 
+func (xfsProjectAttributeReaderFunc) DetachTombstoneRoot(*os.Root) error {
+	return errors.New("unexpected tombstone-root detach")
+}
+
 type xfsProjectAttributeFuncs struct {
-	read   func(*os.Root) (linuxFSXAttr, error)
-	set    func(*os.Root, uint32) error
-	detach func(anchorFD int, volumeRootDevice uint64) error
+	read       func(*os.Root) (linuxFSXAttr, error)
+	set        func(*os.Root, uint32) error
+	detach     func(anchorFD int, volumeRootDevice uint64) error
+	detachRoot func(*os.Root) error
+}
+
+func (a xfsProjectAttributeFuncs) DetachTombstoneRoot(root *os.Root) error {
+	if a.detachRoot == nil {
+		return errors.New("unexpected tombstone-root detach")
+	}
+	return a.detachRoot(root)
 }
 
 func (a xfsProjectAttributeFuncs) ReadProjectAttributes(root *os.Root) (linuxFSXAttr, error) {
@@ -62,6 +74,10 @@ func (r fixedXFSProjectAttributeReader) SetProjectID(*os.Root, uint32) error {
 
 func (r fixedXFSProjectAttributeReader) DetachCondemnedAnchor(int, uint64) error {
 	return r.detachErr
+}
+
+func (r fixedXFSProjectAttributeReader) DetachTombstoneRoot(*os.Root) error {
+	return errors.New("unexpected tombstone-root detach")
 }
 
 // The path-scoped wrappers below are test fixtures. Production code already
