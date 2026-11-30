@@ -1243,6 +1243,18 @@ pending only keeps its own close or operation pending.
 
 ## XFS deletion recovery and legacy quota entries
 
+`fred_docker_backend_volume_project_id_skips_total` increments when volume
+creation finds that the project ID it was about to use still has usage or a
+limit in the kernel, although no volume and no pending deletion owns it. The
+volume is given the next free ID and the lease is not affected. The WARN line
+`xfs project ID still has a quota record and no volume` names the project. It
+is one of the retained entries described below, a file outside every volume
+that is charged to the project, or another project-quota user on the same
+filesystem. Inspect it with
+`xfs_quota -x -c 'report -p -b -n -N -L <projID> -U <projID>' <mount>` and the
+same with `-i`. If the quota read itself fails, the creation is refused and the
+lease's deploy fails; fix `xfs_quota` on the host and deploy again.
+
 `fred_docker_backend_volume_quota_clear_failed_total` increments only when the
 four-limit XFS clear command fails during interrupted-create compensation or
 typed deletion

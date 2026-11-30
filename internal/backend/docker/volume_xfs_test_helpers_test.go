@@ -1,9 +1,14 @@
 package docker
 
 import (
+	"context"
 	"errors"
 	"os"
 )
+
+// noQuotaRecord is the kernel read of a filesystem on which no project has
+// usage or a limit.
+func noQuotaRecord(context.Context, uint32) (bool, error) { return false, nil }
 
 type xfsProjectAttributeReaderFunc func(*os.Root) (linuxFSXAttr, error)
 
@@ -63,7 +68,7 @@ func (r fixedXFSProjectAttributeReader) DetachCondemnedAnchor(int, uint64) error
 // holds an attested directory root and uses the root-scoped primitives, which
 // keeps path re-resolution out of the mutation boundary.
 func (x *xfsVolumeManager) assignProjectID(volumeID string) (uint32, error) {
-	projectID, _, err := x.reserveProjectID(volumeID)
+	projectID, _, err := x.reserveProjectIDWith(context.Background(), volumeID, noQuotaRecord)
 	return projectID, err
 }
 

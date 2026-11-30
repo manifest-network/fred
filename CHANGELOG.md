@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- docker-backend no longer gives a new volume an XFS project ID that still has usage or a limit in the kernel. XFS quota records are filesystem-wide and keyed by project ID, so a volume created on such an ID would start with another project's usage and limit. Until now an ID was known to be free only from docker-backend's own bookkeeping: its volumes and its pending deletions. Creation now also reads the candidate's quota record, after reserving the candidate, and passes over one that has a record. If the read fails, the creation is refused and the deploy fails. Each skip is counted in the new `fred_docker_backend_volume_project_id_skips_total` and logged at WARN with the project ID. A volume creation runs two more `xfs_quota` reads.
+
 ### Deprecated
 
 ### Removed
