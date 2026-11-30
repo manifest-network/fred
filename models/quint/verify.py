@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 from run import ROOT, VERSION
@@ -44,12 +45,13 @@ def run_checker(command, cwd, timeout):
     Quint starts Java processes of its own. The command gets a session of its
     own, so that a timeout or an interrupt stops all of them, and its temporary
     files a directory of its own, so that a stopped checker's files are removed.
+    That directory is in the system's temporary location, not under cwd: the
+    Apalache launcher passes its path to Java unquoted, and cwd may hold spaces.
     """
-    scratch = Path(cwd) / "tmp"
-    scratch.mkdir(parents=True, exist_ok=True)
+    scratch = tempfile.mkdtemp(prefix="fred-quint-")
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=cwd,
-        env={**os.environ, "TMPDIR": str(scratch)}, start_new_session=True,
+        env={**os.environ, "TMPDIR": scratch}, start_new_session=True,
     )
     try:
         output, code = process.communicate(timeout=timeout)[0], process.returncode

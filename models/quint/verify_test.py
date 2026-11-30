@@ -11,21 +11,25 @@ import verify
 def running(pid):
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    # The read itself fails with ESRCH when the process is reaped during it.
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
 class RunCheckerTests(unittest.TestCase):
     def check(self, script, timeout):
         """Run a stand-in checker that starts a child, as Quint starts Java."""
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="with space ") as directory:
+            script = 'printf %s "$TMPDIR" > scratch; ' + script
             output, code = verify.run_checker(["sh", "-c", script], directory, timeout)
             child = int((Path(directory) / "child").read_text())
+            scratch = Path((Path(directory) / "scratch").read_text())
             deadline = time.monotonic() + 5
             while running(child) and time.monotonic() < deadline:
                 time.sleep(0.05)
             self.assertFalse(running(child), "the checker's child is still running")
-            self.assertFalse((Path(directory) / "tmp").exists())
+            self.assertFalse(scratch.exists(), "the checker's temporary directory was left")
+            self.assertNotIn(Path(directory), scratch.parents)
             return output, code
 
     def test_timeout_stops_the_processes_the_checker_started(self):
