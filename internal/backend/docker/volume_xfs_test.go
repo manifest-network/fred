@@ -168,7 +168,13 @@ func newXfsManagerForTest(dataPath string) *xfsVolumeManager {
 // heldForTest returns the one held deletion of volume, failing the test when
 // there is none or more than one. A tombstone is held under its own name, so
 // the deletion is found by the volume it deletes.
-func heldForTest(t *testing.T, mgr *xfsVolumeManager, volume string) volumeDeleteHoldView {
+func heldForTest(
+	t *testing.T,
+	mgr interface {
+		VolumeDeleteHolds() volumeDeleteHoldSnapshot
+	},
+	volume string,
+) volumeDeleteHoldView {
 	t.Helper()
 	var found []volumeDeleteHoldView
 	for _, hold := range mgr.VolumeDeleteHolds().holds {

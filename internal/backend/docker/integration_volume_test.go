@@ -482,12 +482,12 @@ func setXFSFileProjectID(t *testing.T, path string, projID uint32) {
 	require.Zero(t, xfsAttributeIoctl(int(file.Fd()), linuxFSIOCFSSetXAttr, &attr))
 }
 
-// TestIntegration_XFS_DestroyHoldsForeignTaggedInodeUsage pins the residual
-// hold on the real kernel: an inode outside the volume charged to its project
+// TestIntegration_XFS_DestroyHoldsForeignTaggedInodeUsage pins the tombstone
+// on the real kernel: an inode outside the volume charged to its project
 // keeps the project's usage nonzero after the volume is gone. Destroy settles
-// its caller, the hold keeps the stage, the project ID and its limits, the name
-// cannot be recreated, and once the planted inode is deleted the retry clears
-// everything.
+// its caller, the tombstone keeps the project ID and its limits, a volume
+// created again under the name gets a project of its own, and once the
+// planted inode is deleted the retry clears everything.
 func TestIntegration_XFS_DestroyHoldsForeignTaggedInodeUsage(t *testing.T) {
 	mount := fredtestutil.SetupXFSLoopback(t)
 	dataPath := filepath.Join(mount, "volumes")
@@ -501,35 +501,135 @@ func TestIntegration_XFS_DestroyHoldsForeignTaggedInodeUsage(t *testing.T) {
 	require.NoError(t, err)
 	projID, err := readProjectIDFile(volumePath)
 	require.NoError(t, err)
-	stage := mustXFSDeleteStage(t, projID, volumeName)
 
 	planted := filepath.Join(mount, "planted")
 	writeIncompressibleMiB(t, planted, 1)
 	setXFSFileProjectID(t, planted, projID)
 
 	require.NoError(t, volDestroyer(t, mgr).Destroy(ctx, volumeName),
-		"the volume's namespace is durably gone, so its caller settles")
+		"the volume's rename is durable, so its caller settles")
 	listed, err := mgr.ListForProof(ctx)
 	require.NoError(t, err)
-	assert.Contains(t, listed, volumeName, "until a publication counts it, proof listings keep the residual name")
-	hold, held := mgr.VolumeDeleteHolds().holds[volumeName]
-	require.True(t, held)
+	assert.Contains(t, listed, volumeName, "until a publication counts its tombstone, proof listings keep the name")
+	hold := heldForTest(t, mgr, volumeName)
+	require.True(t, hold.tombstone)
+	tombstonePath := filepath.Join(dataPath, hold.stage)
 	assert.True(t, hold.phase == holdPhaseResidual)
 	assert.Equal(t, holdReasonUsageNonzero, hold.reason)
-	assert.Equal(t, int64(20), hold.footprintMB, "the hold accounts the project's 20 MiB hard limit")
+	assert.Equal(t, int64(20), hold.footprintMB, "the tombstone accounts the project's 20 MiB hard limit")
 	assert.NoDirExists(t, volumePath)
-	assert.DirExists(t, stage.hostPath(dataPath))
+	assert.DirExists(t, tombstonePath)
+	requireXFSTombstoneRootDetached(t, tombstonePath)
 	assert.True(t, xfsReportListsProject(t, mount, projID), "the limits stay while the project still charges usage")
-	_, _, err = mgr.Create(ctx, volumeName, 20)
-	require.ErrorIs(t, err, ErrVolumeDeleteHeld, "the held name cannot be recreated")
+
+	// The name is free: a volume created under it again starts in a project
+	// of its own, empty, whatever the tombstone's project still holds.
+	againPath, created, err := mgr.Create(ctx, volumeName, 20)
+	require.NoError(t, err, "the name of a tombstoned volume can be used again")
+	require.True(t, created)
+	againID, err := readProjectIDFile(againPath)
+	require.NoError(t, err)
+	assert.NotEqual(t, projID, againID, "the new volume must not share the project that still has usage")
+	require.NoError(t, volDestroyer(t, mgr).Destroy(ctx, volumeName), "and deleted again, beside the first tombstone")
+	assert.Equal(t, hold.stage, heldForTest(t, mgr, volumeName).stage, "the first tombstone is still the only one held")
+	requireXFSProjectEventuallyAbsent(t, mount, againID)
 
 	require.NoError(t, os.Remove(planted))
 	retryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	require.NoError(t, mgr.RetryHeldVolumeDelete(retryCtx, volumeName))
-	assert.NoDirExists(t, stage.hostPath(dataPath))
+	require.NoError(t, mgr.RetryHeldVolumeDelete(retryCtx, hold.stage))
+	assert.NoDirExists(t, tombstonePath)
 	assert.Empty(t, mgr.VolumeDeleteHolds().holds)
 	requireXFSProjectEventuallyAbsent(t, mount, projID)
+}
+
+// requireXFSTombstoneRootDetached reads the kernel's attributes of a
+// tombstone's root: it must be in no project and hand none down.
+func requireXFSTombstoneRootDetached(t *testing.T, tombstonePath string) {
+	t.Helper()
+	root, err := os.OpenRoot(tombstonePath)
+	require.NoError(t, err)
+	attr, readErr := (linuxXFSProjectAttributes{}).ReadProjectAttributes(root)
+	require.NoError(t, root.Close())
+	require.NoError(t, readErr)
+	assert.Zero(t, attr.ProjectID, "a tombstone's root is charged to no project")
+	assert.Zero(t, attr.XFlags&linuxFSXFlagProjInherit, "and hands none down")
+}
+
+// TestIntegration_XFS_TombstoneKeepsItsProjectWhileAFileIsOpen pins deletion
+// by rename on the real kernel. A file a process still holds open keeps
+// charging the volume's project after its name is removed. Destroy renames
+// the volume, takes the tombstone's root out of the project, removes the
+// content and settles its caller; the tombstone keeps the project ID and its
+// limit while that usage remains, across a restart, which counts it from its
+// name alone; and once the file is closed a retry clears the limit and
+// removes the tombstone.
+func TestIntegration_XFS_TombstoneKeepsItsProjectWhileAFileIsOpen(t *testing.T) {
+	mount := fredtestutil.SetupXFSLoopback(t)
+	dataPath := filepath.Join(mount, "volumes")
+	require.NoError(t, os.MkdirAll(dataPath, 0o700))
+	ctx := context.Background()
+	mgr, err := newVolumeManager(dataPath, "xfs", 1024, slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, mgr.Validate())
+	volumeName := canonicalVolumeName("550e8400-e29b-41d4-a716-44665544010f", "app", 0)
+	volumePath, _, err := mgr.Create(ctx, volumeName, 20)
+	require.NoError(t, err)
+	projID, err := readProjectIDFile(volumePath)
+	require.NoError(t, err)
+	dataPathInVolume := filepath.Join(volumePath, writablePathSubdir)
+	require.NoError(t, os.MkdirAll(dataPathInVolume, 0o700))
+	writeIncompressibleMiB(t, filepath.Join(dataPathInVolume, "tenant-data"), 1)
+	held, err := os.Open(filepath.Join(dataPathInVolume, "tenant-data"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Close() })
+
+	destroyCtx, cancelDestroy := context.WithTimeout(ctx, 5*time.Second)
+	err = volDestroyer(t, mgr).Destroy(destroyCtx, volumeName)
+	cancelDestroy()
+	require.NoError(t, err, "the rename commits the deletion, whatever still charges the project")
+	hold := heldForTest(t, mgr, volumeName)
+	require.True(t, hold.tombstone)
+	tombstonePath := filepath.Join(dataPath, hold.stage)
+	assert.True(t, hold.phase == holdPhaseResidual)
+	assert.Equal(t, holdReasonUsageNonzero, hold.reason)
+	assert.Equal(t, int64(20), hold.footprintMB, "the tombstone accounts the project's 20 MiB hard limit")
+	assert.Contains(t, hold.stage, "-20m-", "and carries it in its name")
+	assert.NoDirExists(t, volumePath, "the volume's name is free")
+	left, err := os.ReadDir(tombstonePath)
+	require.NoError(t, err)
+	assert.Empty(t, left, "the content is removed although a file of it is still open")
+	requireXFSTombstoneRootDetached(t, tombstonePath)
+	assert.True(t, xfsReportListsProject(t, mount, projID), "an open unlinked file must retain the dquot and its limit")
+
+	restarted, err := newVolumeManager(dataPath, "xfs", 1024, slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, restarted.Validate())
+	require.ErrorContains(t, restarted.RequireNoInterruptedVolumeMutations(ctx), hold.stage,
+		"the exclusive commands still refuse a pending deletion")
+	require.NoError(t, restarted.RequireNoUnheldVolumeMutations(ctx), "Start accepts a held deletion")
+	require.NoError(t, restarted.RecoverInterruptedVolumeMutations(ctx))
+	recovered := heldForTest(t, restarted, volumeName)
+	assert.Equal(t, hold.stage, recovered.stage)
+	assert.True(t, recovered.phase == holdPhaseResidual, "Start counts a recovered tombstone")
+	assert.Equal(t, int64(20), recovered.footprintMB, "at the bound in its name")
+	retryCtx, cancelRetry := context.WithTimeout(ctx, 5*time.Second)
+	err = restarted.RetryHeldVolumeDelete(retryCtx, hold.stage)
+	cancelRetry()
+	require.ErrorIs(t, err, ErrVolumeDeleteHeld)
+	require.ErrorContains(t, err, "refuse to clear xfs project quota")
+	require.NotErrorIs(t, err, ErrVolumeMutationRecoveryPending)
+	assert.DirExists(t, tombstonePath, "nonzero kernel usage must retain the tombstone")
+
+	require.NoError(t, held.Close(), "closing the last reference releases the unlinked project inode")
+	retryCtx, cancelRetry = context.WithTimeout(ctx, 10*time.Second)
+	require.NoError(t, restarted.RetryHeldVolumeDelete(retryCtx, hold.stage))
+	cancelRetry()
+	require.NoError(t, restarted.RequireNoInterruptedVolumeMutations(ctx))
+	assert.NoDirExists(t, tombstonePath)
+	assert.Empty(t, restarted.VolumeDeleteHolds().holds)
+	assert.False(t, xfsReportListsProject(t, mount, projID),
+		"the retry after the last close must clear the dquot and the tombstone")
 }
 
 // TestIntegration_XFS_CreatePassesOverProjectIDsWithAQuotaRecord pins the
@@ -601,13 +701,21 @@ func TestIntegration_XFS_DestroyCutsChainDeeperThanMaxDepth(t *testing.T) {
 	before := testutil.ToFloat64(cuts)
 	// A chain this deep can outlast the inline budget; the executor's retries
 	// then finish it, exactly as in production.
-	destroyErr := volDestroyer(t, mgr).Destroy(ctx, volumeName)
-	for attempt := 0; errors.Is(destroyErr, ErrVolumeDeleteHeld) && attempt < 40; attempt++ {
-		retryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		destroyErr = mgr.RetryHeldVolumeDelete(retryCtx, volumeName)
-		cancel()
+	require.NoError(t, volDestroyer(t, mgr).Destroy(ctx, volumeName))
+	for attempt := 0; attempt < 40; attempt++ {
+		holds := mgr.VolumeDeleteHolds().holds
+		if len(holds) == 0 {
+			break
+		}
+		for id := range holds {
+			retryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			retryErr := mgr.RetryHeldVolumeDelete(retryCtx, id)
+			cancel()
+			if retryErr != nil {
+				require.ErrorIs(t, retryErr, ErrVolumeDeleteHeld)
+			}
+		}
 	}
-	require.NoError(t, destroyErr)
 	assert.Greater(t, testutil.ToFloat64(cuts), before, "a chain past the bound must be cut, not refused")
 	assert.NoDirExists(t, volumePath)
 	assert.Empty(t, mgr.VolumeDeleteHolds().holds)

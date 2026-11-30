@@ -34,6 +34,8 @@ func TestXFSUncountedTombstoneStaysVisibleToSettlementReaders(t *testing.T) {
 esac`, projID, projID))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
+	// A pinned data root lets the lock-free precheck vouch for an absence.
+	require.NoError(t, mgr.PinIdentityRoot())
 
 	require.NoError(t, mgr.Destroy(ctx, name.value()), "Destroy's own answer reaches its caller through a publication")
 	hold, _ := tombstoneForTest(t, mgr, name.value())
@@ -69,8 +71,7 @@ esac`, projID, projID))
 	assert.NotContains(t, listed, name.value(), "a counted tombstone's volume is settled")
 	verdict, precheckErr = mgr.PrecheckDestroy(name)
 	require.NoError(t, precheckErr)
-	assert.NotEqual(t, destroyPrecheckHeld, verdict,
-		"never held: the precheck answers from the final path, or leaves it to the locked destroy")
+	assert.Equal(t, destroyPrecheckGone, verdict, "the name is gone and its tombstone is counted")
 	snapshot = mgr.VolumeDeleteHolds()
 	assert.Equal(t, closeSlotDone, snapshot.slotState(name.value()))
 	assert.Empty(t, snapshot.admissionAccount().unacknowledged)
