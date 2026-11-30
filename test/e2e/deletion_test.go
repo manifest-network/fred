@@ -29,7 +29,12 @@ import (
 // serving: the other leases run, and it closes one and deploys another. A
 // restart succeeds. The disk of the volume is given to nobody else while any
 // of it is left. And once the deletion can finish, the volume and its quota
-// entry go, its lease is closed, and the next volume starts empty.
+// entry go, and the next volume starts empty.
+//
+// A close does not wait for the bytes. The backend deletes a volume by
+// renaming its directory, in place, to a name of its own, and the lease is
+// closed from then on. What is left under that name is removed by the close
+// itself when it can be, and in the background otherwise.
 //
 // The trees and files are made on the host. What the backend deletes is the
 // same whoever made it.
@@ -38,10 +43,6 @@ import (
 // built without it and to pass against one built without the others'
 // (CONTRIBUTING.md, "Proving a regression test"). If you change a guard, run
 // that proof again.
-
-// reasonVolumeDeletionInProgress is why a lease reports itself failed while
-// its close waits for its volume to be deleted.
-const reasonVolumeDeletionInProgress = "VolumeDeletionInProgress"
 
 // fullDisk starts as many leases with a volume as the backend's disk holds:
 // the fixture's total_disk_mb is 256, and a volume reserves 64.
@@ -105,23 +106,52 @@ func chargeOutsideFile(t *testing.T, b *Backend, project, megabytes int) string 
 	return path
 }
 
-// plantUndeletable puts a file in dir that no account can remove, root
-// included, until release is called: the file is immutable. The directory
-// that holds it cannot be removed either.
-func plantUndeletable(t *testing.T, dir string) (path string, release func()) {
+// whereNow finds a path that was made under a volume. A volume that is being
+// deleted was renamed in place, to a name that ends with its own, so the path
+// is either where it was made or under that name. It reports false when it is
+// in neither place.
+func whereNow(b *Backend, path string) (string, bool) {
+	if _, err := os.Lstat(path); err == nil {
+		return path, true
+	}
+	rel, err := filepath.Rel(b.VolumePath, path)
+	if err != nil {
+		return "", false
+	}
+	volume, rest, _ := strings.Cut(rel, string(filepath.Separator))
+	moved, err := filepath.Glob(filepath.Join(b.VolumePath, ".*-"+volume, rest))
+	if err != nil || len(moved) != 1 {
+		return "", false
+	}
+	return moved[0], true
+}
+
+// plantUndeletable puts a file in dir, a directory of one of the backend's
+// volumes, that no account can remove, root included, until release is
+// called: the file is immutable. The directory that holds it cannot be
+// removed either. stillThere checks that the file exists, wherever its volume
+// is now.
+func plantUndeletable(t *testing.T, b *Backend, dir string) (stillThere, release func()) {
 	t.Helper()
-	path = filepath.Join(dir, "undeletable")
+	path := filepath.Join(dir, "undeletable")
 	require.NoError(t, os.WriteFile(path, []byte("kept"), 0o600))
 	// Read-only: an immutable file cannot be opened for writing, by anyone.
 	xfsIO(t, path, "-r", "chattr +i")
 	_, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // G304: a path under the fixture's volume directory
 	require.ErrorIs(t, err, syscall.EPERM, "the file must be immutable")
+	stillThere = func() {
+		t.Helper()
+		_, found := whereNow(b, path)
+		require.True(t, found, "%s must still exist, under its volume or under the name its deletion gave it", path)
+	}
 	released := false
 	release = func() {
 		t.Helper()
 		released = true
-		xfsIO(t, path, "-r", "chattr -i")
-		file, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // G304: a path under the fixture's volume directory
+		now, found := whereNow(b, path)
+		require.True(t, found, "%s must exist until it is released", path)
+		xfsIO(t, now, "-r", "chattr -i")
+		file, err := os.OpenFile(now, os.O_WRONLY, 0) //nolint:gosec // G304: a path under the fixture's volume directory
 		if err == nil {
 			require.NoError(t, file.Close())
 			return
@@ -130,12 +160,15 @@ func plantUndeletable(t *testing.T, dir string) (path string, release func()) {
 		require.ErrorIs(t, err, os.ErrNotExist, "the file must no longer be immutable")
 	}
 	t.Cleanup(func() {
-		if !released {
+		if released {
+			return
+		}
+		if now, found := whereNow(b, path); found {
 			// Not the test's context: that one is canceled before cleanup runs.
-			_ = exec.CommandContext(context.Background(), "xfs_io", "-r", "-c", "chattr -i", path).Run() //nolint:gosec // G204: a fixed tool on a fixture-built path
+			_ = exec.CommandContext(context.Background(), "xfs_io", "-r", "-c", "chattr -i", now).Run() //nolint:gosec // G204: a fixed tool on a fixture-built path
 		}
 	})
-	return path, release
+	return stillThere, release
 }
 
 // xfsIO runs one xfs_io command on a host path. The last argument is the
@@ -204,7 +237,8 @@ func listed(t *testing.T, b *Backend, leaseUUID string) (bool, error) {
 }
 
 // requireClosed waits until the backend no longer lists the lease and its
-// volumes are gone from disk. A lease that reported a failure goes on
+// volumes are gone from disk, under their own names and under the names
+// their deletions gave them. A lease that reported a failure goes on
 // answering for itself after its close
 // (TestBackend_FailedDeployStaysExplained), so a lease the backend still
 // answers for may be closed all the same.
@@ -222,8 +256,9 @@ func requireClosed(t *testing.T, b *Backend, leaseUUID string, within time.Durat
 }
 
 // finishClose sends a close, as providerd goes on doing, until the backend
-// accepts it or no longer lists the lease, and then waits until the lease is
-// closed and its volumes are gone.
+// accepts it or no longer lists the lease, and then waits as long again
+// until the lease is closed and nothing of its volumes is left: the backend
+// accepts a close before the bytes are gone.
 func finishClose(t *testing.T, b *Backend, leaseUUID string, within time.Duration) {
 	t.Helper()
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
@@ -236,29 +271,28 @@ func finishClose(t *testing.T, b *Backend, leaseUUID string, within time.Duratio
 			assert.False(collect, open, "the close of lease %s must finish: %v", leaseUUID, closeErr)
 		}
 	}, within, 2*time.Second)
-	requireClosed(t, b, leaseUUID, 2*time.Minute)
+	requireClosed(t, b, leaseUUID, within)
 }
 
-// requireCloseWaitsForItsDeletion is what 0.14 shows while a lease's volume
-// cannot be deleted: the close is taken and stays pending, and the lease
-// reports itself failed because its volume is still being deleted. The other
-// assertions in this file are about what a stuck deletion costs. This one is
-// about how it is reported, and is the only one a backend that settles the
-// close before the bytes are gone would change.
-func requireCloseWaitsForItsDeletion(t *testing.T, b *Backend, leaseUUID string) {
+// requireClosedWithItsBytesLeft closes a lease whose volume cannot be
+// deleted yet. The close is accepted all the same: the backend no longer
+// knows the lease and runs none of its containers, while what is left of the
+// volume stays on disk under the name its deletion gave it. What that costs
+// is the other assertions' subject. This one is how it is reported, and is
+// what a backend that held the close until the bytes are gone would change.
+func requireClosedWithItsBytesLeft(t *testing.T, b *Backend, leaseUUID string) {
 	t.Helper()
-	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		err := b.Client.Close(t.Context(), leaseUUID)
-		var status *StatusError
-		if assert.True(collect, errors.As(err, &status), "the close must stay pending: %v", err) {
-			assert.Equal(collect, CodeLifecyclePending, status.Code, "%v", err)
-		}
-		lease, err := b.Client.Get(t.Context(), leaseUUID)
-		if assert.NoError(collect, err, "the backend must still know the lease") {
-			assert.Equal(collect, statusFailed, lease.Status)
-			assert.Equal(collect, reasonVolumeDeletionInProgress, lease.Reason, "%s", lease.Message)
-		}
-	}, 2*time.Minute, time.Second)
+	closeLease(t, b, leaseUUID)
+	requireGone(t, b, leaseUUID)
+	require.Empty(t, b.Containers(t, leaseUUID), "a closed lease runs nothing")
+	open, err := listed(t, b, leaseUUID)
+	require.NoError(t, err)
+	require.False(t, open, "the backend must no longer list lease %s", leaseUUID)
+	roots, err := volumeRoots(b, leaseUUID)
+	require.NoError(t, err)
+	require.Len(t, roots, 1, "what is left of the volume stays on disk")
+	require.True(t, strings.HasPrefix(filepath.Base(roots[0]), "."),
+		"under a name of the deletion's own, not the volume's: %s", roots[0])
 }
 
 // requireRunning checks that each lease is ready and runs its workload.
@@ -433,39 +467,38 @@ func TestBackend_UsageLeftOnADestroyedVolumesProjectStaysCounted(t *testing.T) {
 	requireRunning(t, b, running...)
 }
 
-// TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease closes a lease
+// TestBackend_VolumeThatCannotBeDeletedCostsOnlyItsOwnDisk closes a lease
 // whose volume holds a file the backend cannot remove. The deletion cannot
-// finish, and that must cost the one lease only: its close stays pending and
-// its disk stays counted, while the backend serves every other lease and
+// finish, and that must cost the volume's own disk only: the lease is closed
+// and its disk stays counted, while the backend serves every other lease and
 // starts again after a crash. When the file can be removed, the backend
-// finishes the deletion by itself and the close completes.
+// finishes the deletion by itself and the disk is free again.
 //
 // Guard: an entry that cannot be removed holds the deletion of its own
 // volume, and is not a failure of the backend's storage.
-func TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease(t *testing.T) {
+func TestBackend_VolumeThatCannotBeDeletedCostsOnlyItsOwnDisk(t *testing.T) {
 	b := StartBackendWithConfig(t, destroysOnClose)
 	leases := fullDisk(t, b)
 	victim, others := leases[0], leases[1:]
 	data, project := dataOf(t, b, victim)
-	stuck, release := plantUndeletable(t, data)
+	stillThere, release := plantUndeletable(t, b, data)
 
-	requireCloseWaitsForItsDeletion(t, b, victim.LeaseUUID)
-	require.Empty(t, b.Containers(t, victim.LeaseUUID), "a pending close has stopped the workload")
-	require.FileExists(t, stuck)
+	requireClosedWithItsBytesLeft(t, b, victim.LeaseUUID)
+	stillThere()
 	requireRefusedForCapacity(t, b, "while the deletion is stuck")
 	others = requireServes(t, b, others...)
 	requireRefusedForCapacity(t, b, "with the freed disk taken")
 
 	b.Kill()
 	b.Start()
-	require.FileExists(t, stuck)
+	stillThere()
 	requireRefusedForCapacity(t, b, "after a crash with the deletion stuck")
 	others = requireServes(t, b, others...)
 
 	// The backend looks again at a deletion it could not finish about every
 	// half minute, and less often the longer it has failed.
 	release()
-	finishClose(t, b, victim.LeaseUUID, 5*time.Minute)
+	requireClosed(t, b, victim.LeaseUUID, 5*time.Minute)
 	requireNoQuotaLeft(t, b, 3, project)
 	requireFits(t, b, 2*time.Minute)
 	requireRunning(t, b, others...)
@@ -477,34 +510,34 @@ func TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease(t *testing.T) {
 // stuck, the backend must serve and restart meanwhile, and the three must
 // keep their disk counted until they can be deleted too.
 //
-// Guard: the one of TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease.
+// Guard: the one of TestBackend_VolumeThatCannotBeDeletedCostsOnlyItsOwnDisk.
 // This test has no guard of its own.
 func TestBackend_StuckDeletionsDoNotDelayAnother(t *testing.T) {
 	b := StartBackendWithConfig(t, destroysOnClose)
 	leases := fullDisk(t, b)
 	projects := make([]int, len(leases))
-	files := make([]string, len(leases))
+	stillThere := make([]func(), len(leases))
 	releases := make([]func(), len(leases))
 	for i, lease := range leases {
 		var data string
 		data, projects[i] = dataOf(t, b, lease)
-		files[i], releases[i] = plantUndeletable(t, data)
+		stillThere[i], releases[i] = plantUndeletable(t, b, data)
 	}
 	for i, lease := range leases {
 		startClose(t, b, lease.LeaseUUID)
-		require.FileExists(t, files[i])
+		stillThere[i]()
 	}
 	requireRefusedForCapacity(t, b, "with four deletions stuck")
 
 	// The last one can now be deleted. Nothing sends its close again here:
-	// the backend must come back to it by itself, past the three it cannot
-	// finish.
+	// the backend must come back to its deletion by itself, past the three
+	// it cannot finish.
 	const freed = 3
 	releases[freed]()
 	requireClosed(t, b, leases[freed].LeaseUUID, 5*time.Minute)
 	requireNoQuotaLeft(t, b, 3, projects[freed])
-	for _, file := range files[:freed] {
-		require.FileExists(t, file, "the other deletions are still stuck")
+	for _, check := range stillThere[:freed] {
+		check()
 	}
 	next, _ := requireFits(t, b, 2*time.Minute)
 	requireRefusedForCapacity(t, b, "with three deletions stuck")
@@ -512,8 +545,8 @@ func TestBackend_StuckDeletionsDoNotDelayAnother(t *testing.T) {
 
 	b.Stop()
 	b.Start()
-	for _, file := range files[:freed] {
-		require.FileExists(t, file)
+	for _, check := range stillThere[:freed] {
+		check()
 	}
 	requireRefusedForCapacity(t, b, "after a restart with three deletions stuck")
 	running = requireServes(t, b, running...)
