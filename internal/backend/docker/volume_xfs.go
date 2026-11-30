@@ -2843,6 +2843,12 @@ func commitXFSVolumeRename(
 // xfsDirectoryRename is one rename of an attested directory to another name
 // in the volume root. Both names are validated path components, so neither
 // can leave the root.
+//
+// The type does not itself prove that attestDestination looks at newName, or
+// that sourceInfo was read from oldName. Only a wrapper that binds all four to
+// one operation may build it: commitXFSVolumeRename is the only one, pinned by
+// TestDeleteHoldTypesHaveSingleConstructors. A new kind of rename gets its own
+// wrapper there, not a literal at its call site.
 type xfsDirectoryRename struct {
 	oldName, newName storagePathComponent
 	// sourceInfo is the directory the caller attested under oldName. The
@@ -2866,6 +2872,12 @@ func commitXFSDirectoryRename(
 	syncParent func() error,
 ) error {
 	oldName, newName := string(commit.oldName), string(commit.newName)
+	// Refused before anything is renamed: found afterwards, either would be
+	// an ambiguous outcome of this function's own making.
+	if commit.sourceInfo == nil || commit.attestDestination == nil {
+		return fmt.Errorf("refuse to rename xfs volume %q to %q without an attested source and a destination attestation",
+			oldName, newName)
+	}
 	renameErr := rename(oldName, newName)
 	joinAmbiguity := func(ambiguous error) error {
 		if renameErr == nil {

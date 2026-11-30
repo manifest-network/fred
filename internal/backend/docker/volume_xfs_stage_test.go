@@ -819,3 +819,33 @@ func TestXFSDirectoryRenameCommitsBetweenAnyTwoPathComponents(t *testing.T) {
 		})
 	}
 }
+
+// A rename without an attested source or without a destination attestation is
+// refused before anything is renamed.
+func TestXFSDirectoryRenameRefusesAnIncompleteCommitBeforeRenaming(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	require.NoError(t, root.Mkdir("source", 0o700))
+	sourceInfo, err := root.Lstat("source")
+	require.NoError(t, err)
+	complete := xfsDirectoryRename{
+		oldName: "source", newName: "destination", sourceInfo: sourceInfo,
+		attestDestination: func() error { return nil },
+	}
+	withoutSource, withoutAttestation := complete, complete
+	withoutSource.sourceInfo = nil
+	withoutAttestation.attestDestination = nil
+
+	for name, commit := range map[string]xfsDirectoryRename{
+		"no attested source": withoutSource, "no destination attestation": withoutAttestation,
+	} {
+		err := commitXFSDirectoryRename(root, commit,
+			func(string, string) error { t.Errorf("%s: the rename ran", name); return nil },
+			func() error { t.Errorf("%s: the parent was synced", name); return nil })
+		require.Error(t, err, name)
+		require.NotErrorIs(t, err, backendidentity.ErrMutationOutcomeAmbiguous, "%s: nothing happened, so nothing is ambiguous", name)
+		require.DirExists(t, filepath.Join(dir, "source"), name)
+	}
+}
