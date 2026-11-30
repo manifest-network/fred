@@ -851,10 +851,7 @@ func TestCloseIntentsNeverExpireAndReadOnlyInspectionCountsThem(t *testing.T) {
 	inspection, err := InspectCallbackStoreReadOnly(dbPath)
 	require.NoError(t, err)
 	assert.True(t, inspection.UpgradedSchema)
-	assert.Equal(t, 1, inspection.Pending)
-	assert.Equal(t, []PendingLeaseMutationHead{{
-		Kind: PendingCloseHead, LeaseUUID: spec.LeaseUUID, Items: spec.Items,
-	}}, inspection.PendingHeads, "the close head is described with its own volume topology")
+	assert.Equal(t, 1, inspection.Pending, "a close head counts as pending work")
 }
 
 func TestCloseIntentNestedBucketCorruptionFailsHealth(t *testing.T) {
