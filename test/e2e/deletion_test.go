@@ -33,6 +33,11 @@ import (
 //
 // The trees and files are made on the host. What the backend deletes is the
 // same whoever made it.
+//
+// Each test names its guard, and was shown to fail against a docker-backend
+// built without it and to pass against one built without the others'
+// (CONTRIBUTING.md, "Proving a regression test"). If you change a guard, run
+// that proof again.
 
 // reasonVolumeDeletionInProgress is why a lease reports itself failed while
 // its close waits for its volume to be deleted.
@@ -304,6 +309,9 @@ func requireFits(t *testing.T, b *Backend, within time.Duration) (Spec, int) {
 // that failed stopped the backend, and every start ran the same deletion
 // again, so one lease stopped the backend for good (ENG-1117). The volume
 // must be deleted like any other.
+//
+// Guard: the removal of a volume's content holds a bounded number of
+// directories open, whatever the depth of the tree.
 func TestBackend_TreeDeeperThanTheFileLimitIsDeleted(t *testing.T) {
 	const (
 		fileLimit = 512
@@ -342,6 +350,8 @@ func TestBackend_TreeDeeperThanTheFileLimitIsDeleted(t *testing.T) {
 // descent: 65,536 levels. The removal must cut such a tree into pieces it can
 // follow, and delete all of it. The chain takes 70,000 of the 262,144 inodes
 // a volume may hold.
+//
+// Guard: the removal cuts a tree past its bound instead of refusing it.
 func TestBackend_TreeDeeperThanTheRemovalBoundIsDeleted(t *testing.T) {
 	const depth = 70_000
 	b := StartBackendWithConfig(t, destroysOnClose)
@@ -378,6 +388,9 @@ func TestBackend_TreeDeeperThanTheRemovalBoundIsDeleted(t *testing.T) {
 // restart. A lease that fits elsewhere gets a project of its own and starts
 // empty. Once the file is removed, the project's quota entry goes and the
 // disk is free again.
+//
+// Guard: admission counts the footprint of a destroyed volume whose project
+// still has usage.
 func TestBackend_UsageLeftOnADestroyedVolumesProjectStaysCounted(t *testing.T) {
 	const leftMB = 1
 	b := StartBackendWithConfig(t, destroysOnClose)
@@ -426,6 +439,9 @@ func TestBackend_UsageLeftOnADestroyedVolumesProjectStaysCounted(t *testing.T) {
 // its disk stays counted, while the backend serves every other lease and
 // starts again after a crash. When the file can be removed, the backend
 // finishes the deletion by itself and the close completes.
+//
+// Guard: an entry that cannot be removed holds the deletion of its own
+// volume, and is not a failure of the backend's storage.
 func TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease(t *testing.T) {
 	b := StartBackendWithConfig(t, destroysOnClose)
 	leases := fullDisk(t, b)
@@ -460,6 +476,10 @@ func TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease(t *testing.T) {
 // lets one of them go. That one must be finished while the other three stay
 // stuck, the backend must serve and restart meanwhile, and the three must
 // keep their disk counted until they can be deleted too.
+//
+// Guard: the one of TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease.
+// This test has none of its own: no single change was found that breaks it
+// alone.
 func TestBackend_StuckDeletionsDoNotDelayAnother(t *testing.T) {
 	b := StartBackendWithConfig(t, destroysOnClose)
 	leases := fullDisk(t, b)
