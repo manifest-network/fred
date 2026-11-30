@@ -184,11 +184,11 @@ func (s volumeDeleteHoldSnapshot) settledResidual(name string) bool {
 }
 
 // residualAccountingToken names one entry of one hold into the residual
-// phase, counted by an admission publication. Only admissionAccount builds
-// one.
+// phase, counted by an admission publication. The hold is named by the
+// project ID its deletion retires. Only admissionAccount builds one.
 type residualAccountingToken struct {
-	volume string
-	seq    uint64
+	projectID uint32
+	seq       uint64
 }
 
 // heldDeletionAccount is the admission pool's view of the held deletions
@@ -214,7 +214,7 @@ func (s volumeDeleteHoldSnapshot) admissionAccount() heldDeletionAccount {
 		case holdPhaseResidual:
 			if !hold.callerSettled {
 				account.unacknowledged = append(account.unacknowledged,
-					residualAccountingToken{volume: hold.volume.value(), seq: hold.residualSeq})
+					residualAccountingToken{projectID: hold.projectID, seq: hold.residualSeq})
 			}
 			if hold.footprintMB > math.MaxInt64-account.residualMB {
 				account.residualMB = math.MaxInt64

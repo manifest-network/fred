@@ -238,7 +238,7 @@ func TestVolumeDeleteHoldSnapshotDueOrderRotates(t *testing.T) {
 		name(1).value(): {volume: name(1), nextAttempt: now},
 		name(2).value(): {volume: name(2), lastAttempt: now.Add(-time.Hour), nextAttempt: now.Add(-time.Second)},
 		name(3).value(): {volume: name(3), lastAttempt: now.Add(-time.Hour), nextAttempt: now.Add(time.Minute)},
-		name(4).value(): {volume: name(4), phase: holdPhaseResidual, footprintMB: 7, residualSeq: 3,
+		name(4).value(): {volume: name(4), projectID: 44, phase: holdPhaseResidual, footprintMB: 7, residualSeq: 3,
 			nextAttempt: now.Add(time.Hour)},
 		name(5).value(): {volume: name(5), phase: holdPhaseUnsized, lastAttempt: now, nextAttempt: now},
 		name(6).value(): {volume: name(6), phase: holdPhaseResidual, footprintMB: 5, residualSeq: 2,
@@ -255,7 +255,7 @@ func TestVolumeDeleteHoldSnapshotDueOrderRotates(t *testing.T) {
 		volumeDeleteHoldPhaseRemoval: 4, volumeDeleteHoldPhaseUnsized: 1, volumeDeleteHoldPhaseResidual: 2,
 	}, snapshot.phaseCounts())
 	assert.Equal(t, heldDeletionAccount{residualMB: 12, unsized: 1,
-		unacknowledged: []residualAccountingToken{{volume: name(4).value(), seq: 3}}}, snapshot.admissionAccount(),
+		unacknowledged: []residualAccountingToken{{projectID: 44, seq: 3}}}, snapshot.admissionAccount(),
 		"every residual footprint counts; only the unacknowledged one is named for acknowledgment")
 	assert.True(t, snapshot.callerHeld(name(0).value()))
 	assert.True(t, snapshot.callerHeld(name(5).value()), "an unsized hold keeps its caller pending")
@@ -850,7 +850,7 @@ esac`, stage.projID, stage.projID))
 	account := mgr.VolumeDeleteHolds().admissionAccount()
 	assert.Equal(t, int64(2), account.residualMB)
 	assert.Zero(t, account.unsized)
-	assert.Equal(t, []residualAccountingToken{{volume: stage.volumeID.value(), seq: hold.residualSeq}},
+	assert.Equal(t, []residualAccountingToken{{projectID: stage.projID, seq: hold.residualSeq}},
 		account.unacknowledged)
 	require.NoError(t, mgr.Destroy(t.Context(), stage.volumeID.value()), "a residual hold settles its caller")
 }
@@ -1013,7 +1013,7 @@ func TestXFSStartGateAcceptsOnlyHeldDeletes(t *testing.T) {
 	assert.NotContains(t, mgr.RequireNoUnheldVolumeMutations(t.Context()).Error(), deleting.value())
 
 	mgr.mu.Lock()
-	delete(mgr.deleteHolds, deleting.volumeID.value())
+	delete(mgr.deleteHolds, deleting.projID)
 	mgr.mu.Unlock()
 	require.ErrorContains(t, mgr.RequireNoUnheldVolumeMutations(t.Context()), deleting.value(),
 		"a delete stage the manager does not hold refuses Start")

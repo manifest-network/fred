@@ -255,12 +255,50 @@ func TestXFSPrepareDeleteStageRollbackClassifiesDurability(t *testing.T) {
 	}
 }
 
+// The pending deletions are keyed by the project ID each one retires. A
+// second deletion on that ID, for another volume, must not replace the first:
+// the first would lose its record while its stage is still on disk.
+func TestXFSRememberDeleteStageRefusesAnotherDeletionOnItsProjectID(t *testing.T) {
+	const other = "fred-550e8400-e29b-41d4-a716-446655440099-app-0"
+	first := mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)
+	second := mustXFSDeleteStage(t, xfsDeleteTestProjectID, other)
+
+	mgr := newXfsManagerForTest(t.TempDir())
+	require.NoError(t, mgr.rememberDurableDeleteStage(first))
+	require.NoError(t, mgr.rememberDurableDeleteStage(first), "the same deletion may be recorded again")
+	require.ErrorContains(t, mgr.rememberDurableDeleteStage(second), "already has durable delete-stage")
+	assert.Equal(t, map[uint32]xfsDeleteStageName{xfsDeleteTestProjectID: first}, mgr.durableDeleteStages)
+
+	recovered := newXfsManagerForTest(t.TempDir())
+	recovered.recoveredDeleteStages = map[uint32]recoveredXFSDeleteStage{xfsDeleteTestProjectID: {stage: first}}
+	require.ErrorContains(t, recovered.rememberDurableDeleteStage(second), "already has recovered delete-stage")
+	assert.Empty(t, recovered.durableDeleteStages)
+}
+
+// A volume name has at most one hold. A hold recorded for a name under a new
+// stage replaces the one that name had under another, whatever project that
+// one retired.
+func TestXFSRecordedHoldReplacesTheOneItsNameHadUnderAnotherStage(t *testing.T) {
+	stale := mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)
+	current := mustXFSDeleteStage(t, xfsDeleteTestProjectID+1, xfsStageTestVolume)
+	mgr := newXfsManagerForTest(t.TempDir())
+	held := holdable(holdReasonUndeletable, errors.New("an entry cannot be removed"))
+
+	mgr.recordXFSDeleteStageOutcome(stale, xfsDeleteAttempt{}, held, true)
+	require.Contains(t, mgr.deleteHolds, stale.projID)
+	mgr.recordXFSDeleteStageOutcome(current, xfsDeleteAttempt{}, held, true)
+
+	require.Len(t, mgr.deleteHolds, 1)
+	assert.Equal(t, current, mgr.deleteHolds[current.projID].stage)
+	assert.Equal(t, current.value(), heldForTest(t, mgr, xfsStageTestVolume).stage)
+}
+
 func TestXFSPrepareDeleteStageRememberConflictIsAmbiguous(t *testing.T) {
 	dataPath := t.TempDir()
 	mgr := newXfsManagerForTest(dataPath)
 	stage := mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)
 	conflicting := mustXFSDeleteStage(t, xfsDeleteTestProjectID+1, xfsStageTestVolume)
-	mgr.durableDeleteStages = map[string]xfsDeleteStageName{stage.volumeID.value(): conflicting}
+	mgr.durableDeleteStages = map[uint32]xfsDeleteStageName{conflicting.projID: conflicting}
 	installXFSQuotaFixture(t, "")
 	root, parent, err := openXFSRootCapabilities(dataPath)
 	require.NoError(t, err)
@@ -317,7 +355,7 @@ func TestXFSPrepareDeleteStageResetsAndAttestsDefaultProjectBeforePublication(t 
 	assert.Equal(t, 1, resets)
 	assert.NoFileExists(t, logPath, "project normalization uses only the pinned inode")
 	assert.DirExists(t, stage.hostPath(dataPath))
-	assert.Equal(t, stage, mgr.durableDeleteStages[stage.volumeID.value()])
+	assert.Equal(t, stage, mgr.durableDeleteStages[stage.projID])
 }
 
 func TestXFSPrepareDeleteStageRollsBackFailedDefaultProjectReset(t *testing.T) {
@@ -414,7 +452,7 @@ func TestXFSDestroyMarkerFirstPartialDeleteRecoversAfterRestart(t *testing.T) {
 	restarted := newXfsManagerForTest(dataPath)
 	require.NoError(t, restarted.loadProjectIDs())
 	assert.Equal(t, stage.projID, restarted.volumeToID[stage.volumeID.value()])
-	_, recovered := restarted.recoveredDeleteStages[stage.volumeID.value()]
+	_, recovered := restarted.recoveredDeleteStages[stage.projID]
 	require.True(t, recovered)
 	recoveredHold := heldForTest(t, restarted, stage.volumeID.value())
 	assert.Equal(t, holdReasonRecovered, recoveredHold.reason, "startup registers every recovered stage as a hold")
@@ -461,7 +499,7 @@ esac`, xfsInodeGCTriggerCmd()))
 	assert.False(t, hold.phase == holdPhaseResidual, "an unread footprint keeps the hold in the removal phase")
 	assert.DirExists(t, stage.hostPath(dataPath),
 		"a failed inode-GC trigger must retain the typed cleanup tombstone")
-	assert.Equal(t, stage, mgr.durableDeleteStages[stage.volumeID.value()])
+	assert.Equal(t, stage, mgr.durableDeleteStages[stage.projID])
 	assert.Equal(t, stage.projID, mgr.volumeToID[stage.volumeID.value()])
 	assert.Equal(t, stage.volumeID.value(), mgr.activeIDs[stage.projID])
 
@@ -855,7 +893,7 @@ func TestXFSRenameRejectsPendingMutationForEitherName(t *testing.T) {
 			dataPath := t.TempDir()
 			mgr := newXfsManagerForTest(dataPath)
 			mgr.durableStages = make(map[string]xfsStageName)
-			mgr.durableDeleteStages = make(map[string]xfsDeleteStageName)
+			mgr.durableDeleteStages = make(map[uint32]xfsDeleteStageName)
 			oldVolume, err := parseManagedVolumeName(oldName)
 			require.NoError(t, err)
 			newVolume, err := parseManagedVolumeName(newName)
@@ -873,7 +911,7 @@ func TestXFSRenameRejectsPendingMutationForEitherName(t *testing.T) {
 			if tc.deleteStage {
 				stage, stageErr := newXFSDeleteStageName(pendingID, target)
 				require.NoError(t, stageErr)
-				mgr.durableDeleteStages[target.value()] = stage
+				mgr.durableDeleteStages[pendingID] = stage
 			} else {
 				stage, stageErr := newXFSStageName(pendingID, target)
 				require.NoError(t, stageErr)
