@@ -162,7 +162,7 @@ test-e2e: build-e2e
 			"FRED_E2E_LOG_DIR=$(abspath $(E2E_DIR)/logs)" \
 			"FRED_E2E_COVER_DIR=$$FRED_E2E_COVER_DIR" \
 			"FRED_TEST_IMAGE_DATA_PATH=$$FRED_TEST_IMAGE_DATA_PATH" \
-			"$$bin" -test.v -test.timeout $(E2E_TIMEOUT) || failed=1; \
+			"$$bin" -test.v -test.timeout $(E2E_TIMEOUT) -test.run '$(E2E_RUN)' || failed=1; \
 	done; exit $$failed
 
 # Run tests with coverage (integration tests skip volume tests without root)

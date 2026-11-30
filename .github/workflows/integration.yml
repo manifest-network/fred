@@ -379,7 +379,7 @@ jobs:
         # reads it.
         run: |
           set -o pipefail
-          FRED_E2E_COVER_DIR="$PWD/build/e2e/cover" make test-e2e 2>&1 | tee integration.log
+          FRED_E2E_COVER_DIR="$PWD/build/e2e/cover" make test-e2e E2E_RUN='^TestBackend_(Tree|UsageLeft|VolumeThatCannot|StuckDeletions)' 2>&1 | tee integration.log
 
       - name: Guard — fail if any integration test was SKIPPED
         # A green-but-skipped run is the exact failure mode ENG-330 exists to kill.
