@@ -753,7 +753,7 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 		// the lease's lock another lease may already hold that ID with a
 		// deletion of its own. Only this volume's hold goes: never whatever
 		// is recorded under the ID.
-		x.forgetDeleteHoldsOfLocked(volume, nil)
+		x.forgetDeleteHoldsOfLocked(stage.volumeID, nil)
 		delete(x.verifiedDeleteStages, stage)
 	case deleteStageHeld:
 		current := previous
@@ -788,7 +788,7 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 		// is replaced, as it was when the holds were keyed by name. No other
 		// deletion can be recorded under this ID: a deletion that is held has
 		// not released its project, so no other volume can have been given it.
-		x.forgetDeleteHoldsOfLocked(volume, current)
+		x.forgetDeleteHoldsOfLocked(stage.volumeID, current)
 		x.deleteHolds[stage.projID] = current
 		hold = current.view()
 	}
@@ -831,7 +831,7 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 // attempt that did nothing, so it keeps the hold's phase and reason.
 func (x *xfsVolumeManager) registeredHoldOutcome(name managedVolumeName) (deleteStageOutcome, bool) {
 	x.mu.Lock()
-	hold, ok := x.deleteHoldOfLocked(name.value())
+	hold, ok := x.deleteHoldOfLocked(name)
 	var current xfsDeleteHold
 	if ok {
 		current = *hold
@@ -893,7 +893,7 @@ func (x *xfsVolumeManager) RetryHeldVolumeDelete(ctx context.Context, id string)
 		return fmt.Errorf("validate xfs volume ID for held delete: %w", err)
 	}
 	x.mu.Lock()
-	hold, held := x.deleteHoldOfLocked(volumeID.value())
+	hold, held := x.deleteHoldOfLocked(volumeID)
 	var stage xfsDeleteStageName
 	if held {
 		stage = hold.stage

@@ -565,11 +565,11 @@ func (x *xfsVolumeManager) rememberDurableDeleteStage(stage xfsDeleteStageName) 
 		x.durableDeleteStages = make(map[uint32]xfsDeleteStageName)
 	}
 	volumeID := stage.volumeID.value()
-	if existing, ok := x.durableDeleteStageOfLocked(volumeID); ok && existing != stage {
+	if existing, ok := x.durableDeleteStageOfLocked(stage.volumeID); ok && existing != stage {
 		return fmt.Errorf("xfs volume %q already has durable delete-stage %q, refusing %q",
 			volumeID, existing.value(), stage.value())
 	}
-	if recovered, ok := x.recoveredDeleteStageOfLocked(volumeID); ok && recovered.stage != stage {
+	if recovered, ok := x.recoveredDeleteStageOfLocked(stage.volumeID); ok && recovered.stage != stage {
 		return fmt.Errorf("xfs volume %q already has recovered delete-stage %q, refusing %q",
 			volumeID, recovered.stage.value(), stage.value())
 	}
@@ -591,31 +591,32 @@ func (x *xfsVolumeManager) rememberDurableDeleteStage(stage xfsDeleteStageName) 
 // recoveredDeleteStages and deleteHolds) are keyed by the project ID each one
 // retires: the ID is what a deletion owns until it finishes, and it stays
 // unique while the volume's name does not have to. The three functions below
-// find the pending deletion of a volume name. A name has at most one, which
+// find the pending deletion of a volume name, given as the validated name: a
+// project ID alone never names one. A name has at most one deletion, which
 // rememberDurableDeleteStage and the startup scan enforce. The caller holds
 // x.mu.
 
-func (x *xfsVolumeManager) durableDeleteStageOfLocked(volume string) (xfsDeleteStageName, bool) {
+func (x *xfsVolumeManager) durableDeleteStageOfLocked(volume managedVolumeName) (xfsDeleteStageName, bool) {
 	for _, stage := range x.durableDeleteStages {
-		if stage.volumeID.value() == volume {
+		if stage.volumeID == volume {
 			return stage, true
 		}
 	}
 	return xfsDeleteStageName{}, false
 }
 
-func (x *xfsVolumeManager) recoveredDeleteStageOfLocked(volume string) (recoveredXFSDeleteStage, bool) {
+func (x *xfsVolumeManager) recoveredDeleteStageOfLocked(volume managedVolumeName) (recoveredXFSDeleteStage, bool) {
 	for _, recovered := range x.recoveredDeleteStages {
-		if recovered.stage.volumeID.value() == volume {
+		if recovered.stage.volumeID == volume {
 			return recovered, true
 		}
 	}
 	return recoveredXFSDeleteStage{}, false
 }
 
-func (x *xfsVolumeManager) deleteHoldOfLocked(volume string) (*xfsDeleteHold, bool) {
+func (x *xfsVolumeManager) deleteHoldOfLocked(volume managedVolumeName) (*xfsDeleteHold, bool) {
 	for _, hold := range x.deleteHolds {
-		if hold.stage.volumeID.value() == volume {
+		if hold.stage.volumeID == volume {
 			return hold, true
 		}
 	}
@@ -628,9 +629,9 @@ func (x *xfsVolumeManager) deleteHoldOfLocked(volume string) (*xfsDeleteHold, bo
 // holds by the name they carry, never by project ID: an ID is free for
 // another lease's deletion as soon as its own deletion has released it, while
 // a name cannot be another lease's. The caller holds x.mu.
-func (x *xfsVolumeManager) forgetDeleteHoldsOfLocked(volume string, keep *xfsDeleteHold) {
+func (x *xfsVolumeManager) forgetDeleteHoldsOfLocked(volume managedVolumeName, keep *xfsDeleteHold) {
 	for projID, hold := range x.deleteHolds {
-		if hold != keep && hold.stage.volumeID.value() == volume {
+		if hold != keep && hold.stage.volumeID == volume {
 			delete(x.deleteHolds, projID)
 		}
 	}
@@ -639,8 +640,8 @@ func (x *xfsVolumeManager) forgetDeleteHoldsOfLocked(volume string, keep *xfsDel
 func (x *xfsVolumeManager) deleteStage(volumeID managedVolumeName) (xfsDeleteStageName, bool, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	durable, durableOK := x.durableDeleteStageOfLocked(volumeID.value())
-	recovered, recoveredOK := x.recoveredDeleteStageOfLocked(volumeID.value())
+	durable, durableOK := x.durableDeleteStageOfLocked(volumeID)
+	recovered, recoveredOK := x.recoveredDeleteStageOfLocked(volumeID)
 	if durableOK && recoveredOK && durable != recovered.stage {
 		return xfsDeleteStageName{}, false, fmt.Errorf(
 			"%w: xfs volume %q has conflicting live and recovered delete-stages",
@@ -672,10 +673,10 @@ func (x *xfsVolumeManager) pendingMutationNamesLocked(volumeID managedVolumeName
 	if recovered, ok := x.recoveredStages[volumeID.value()]; ok {
 		appendUnique(recovered.stage.value())
 	}
-	if stage, ok := x.durableDeleteStageOfLocked(volumeID.value()); ok {
+	if stage, ok := x.durableDeleteStageOfLocked(volumeID); ok {
 		appendUnique(stage.value())
 	}
-	if recovered, ok := x.recoveredDeleteStageOfLocked(volumeID.value()); ok {
+	if recovered, ok := x.recoveredDeleteStageOfLocked(volumeID); ok {
 		appendUnique(recovered.stage.value())
 	}
 	sort.Strings(names)
