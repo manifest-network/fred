@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -13,44 +14,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A hold that becomes residual counts toward admission at once, but the
-// readers that infer completion without a destroy of their own (proof
-// listings, the lock-free precheck, the close-wait predicates) treat it like
-// the removal phase until an admission publication acknowledges it (#250
-// review, P1). Destroy's own answer is not gated: it reaches its caller only
-// through afterVolumeDestroy, which publishes first.
-func TestXFSUncountedResidualHoldStaysVisibleToSettlementReaders(t *testing.T) {
+// A tombstone counts toward admission from its first record, but the readers
+// that infer completion without a destroy of their own (proof listings, the
+// lock-free precheck, the close-wait predicates) do not treat its volume as
+// gone until an admission publication acknowledges it (#250 review, P1).
+// Destroy's own answer is not gated: it reaches its caller only through
+// afterVolumeDestroy, which publishes first.
+func TestXFSUncountedTombstoneStaysVisibleToSettlementReaders(t *testing.T) {
 	dataPath := t.TempDir()
 	mgr := newXfsManagerForTest(dataPath)
-	stage := mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)
-	mgr.activeIDs[stage.projID] = stage.volumeID.value()
-	mgr.volumeToID[stage.volumeID.value()] = stage.projID
+	const projID = xfsDeleteTestProjectID
+	name, err := parseManagedVolumeName(xfsStageTestVolume)
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(name.hostPath(dataPath), 0o700))
+	require.NoError(t, writeProjectIDFile(name.hostPath(dataPath), projID))
 	installXFSQuotaFixture(t, fmt.Sprintf(`case "$*" in
   *"report -p -b -n -N"*) printf '#%d 9 0 20480 0\n' ;;
   *"report -p -i -n -N"*) printf '#%d 1 0 0 0\n' ;;
-esac`, stage.projID, stage.projID))
+esac`, projID, projID))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	name := stage.volumeID
 
 	require.NoError(t, mgr.Destroy(ctx, name.value()), "Destroy's own answer reaches its caller through a publication")
-	hold := heldForTest(t, mgr, name.value())
+	hold, _ := tombstoneForTest(t, mgr, name.value())
 	require.Equal(t, holdPhaseResidual, hold.phase)
 	require.False(t, hold.callerSettled)
 	require.NotZero(t, hold.residualSeq)
 
 	listed, err := mgr.ListForProof(t.Context())
 	require.NoError(t, err)
-	assert.Contains(t, listed, name.value(), "no reader may infer completion from an uncounted residual name's absence")
+	assert.Contains(t, listed, name.value(), "no reader may infer completion from an uncounted tombstone's volume being absent")
 	verdict, precheckErr := mgr.PrecheckDestroy(name)
-	assert.Equal(t, destroyPrecheckHeld, verdict, "a lock-free answer is not followed by a publication of its own")
-	assert.ErrorIs(t, precheckErr, ErrVolumeDeleteHeld)
+	require.NoError(t, precheckErr)
+	assert.Equal(t, destroyPrecheckNeedsLock, verdict, "a lock-free answer is not followed by a publication of its own")
 	require.NoError(t, mgr.AttestManagedVolume(t.Context(), name), "a listed name must attest")
 	snapshot := mgr.VolumeDeleteHolds()
-	assert.True(t, snapshot.callerHeld(name.value()))
-	assert.Equal(t, closeSlotHeld, snapshot.slotState(name.value()))
+	assert.False(t, snapshot.deletePending(name.value()), "the name itself is free")
+	assert.Equal(t, closeSlotRemaining, snapshot.slotState(name.value()),
+		"the close's own destroy settles the slot, through a publication; the executor does not")
 	account := snapshot.admissionAccount()
-	assert.Equal(t, int64(20), account.residualMB, "the footprint counts from the moment the hold is residual")
+	assert.Equal(t, int64(20), account.residualMB, "the footprint counts from the tombstone's first record")
 	require.Equal(t, []residualAccountingToken{{projectID: hold.projectID, seq: hold.residualSeq}}, account.unacknowledged)
 
 	assert.Empty(t, mgr.AcknowledgeResidualAccounting(
@@ -63,17 +66,17 @@ esac`, stage.projID, stage.projID))
 
 	listed, err = mgr.ListForProof(t.Context())
 	require.NoError(t, err)
-	assert.NotContains(t, listed, name.value(), "a counted residual name is settled")
+	assert.NotContains(t, listed, name.value(), "a counted tombstone's volume is settled")
 	verdict, precheckErr = mgr.PrecheckDestroy(name)
 	require.NoError(t, precheckErr)
 	assert.NotEqual(t, destroyPrecheckHeld, verdict,
-		"no longer held: the precheck answers from the final path, or leaves it to the locked destroy")
+		"never held: the precheck answers from the final path, or leaves it to the locked destroy")
 	snapshot = mgr.VolumeDeleteHolds()
 	assert.Equal(t, closeSlotDone, snapshot.slotState(name.value()))
 	assert.Empty(t, snapshot.admissionAccount().unacknowledged)
-	assert.Equal(t, int64(20), snapshot.admissionAccount().residualMB, "a settled residual footprint stays counted")
+	assert.Equal(t, int64(20), snapshot.admissionAccount().residualMB, "a settled tombstone stays counted")
 	require.NoError(t, mgr.Destroy(ctx, name.value()))
-	assert.True(t, heldForTest(t, mgr, name.value()).callerSettled, "a hold that stays residual stays acknowledged")
+	assert.True(t, heldForTest(t, mgr, name.value()).callerSettled, "a tombstone that stays stays acknowledged")
 }
 
 // setHoldPhaseLocked starts every entry into the residual phase

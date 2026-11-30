@@ -79,6 +79,28 @@ func commitXFSTombstoneRename(
 	}, rename, syncParent)
 }
 
+// inspectXFSTombstone is the startup scan's proof of one tombstone: a real
+// directory under the tombstone's name whose project marker, when the cleanup
+// has not removed it yet, names the tombstone's project. Its content is
+// tenant data in any state of removal and is not inspected.
+func inspectXFSTombstone(root *os.Root, stage xfsDeleteStageName) error {
+	tombstoneRoot, err := openAttestedXFSDeleteStageRoot(root, stage)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tombstoneRoot.Close() }()
+	markerID, err := readProjectIDFileInVolumeRoot(tombstoneRoot)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read project marker: %w", err)
+	case markerID != stage.projID:
+		return fmt.Errorf("the name encodes project ID %d but the marker names %d", stage.projID, markerID)
+	}
+	return nil
+}
+
 // rememberPendingTombstone records a tombstone before its rename. From here
 // on the listing that settlement readers use keeps the volume's name
 // (removalVisibleDeleteNamesLocked), whatever the disk shows, until admission
@@ -156,6 +178,7 @@ func (x *xfsVolumeManager) destroyByRename(
 	parent *fsidentity.Directory,
 	volumeID managedVolumeName,
 	projID uint32,
+	exists bool,
 	removeContent xfsRemoveTree,
 ) error {
 	// What admission counts for the tombstone: the larger of what the project
@@ -174,16 +197,24 @@ func (x *xfsVolumeManager) destroyByRename(
 	if err != nil {
 		return err
 	}
-	sourceInfo, err := root.Lstat(volumeID.value())
-	if err != nil {
-		return fmt.Errorf("stat xfs volume %q before its deletion: %w", volumeID.value(), err)
-	}
 	if err := x.rememberPendingTombstone(stage); err != nil {
 		return err
 	}
-	if err := commitXFSTombstoneRename(root, volumeID, stage, sourceInfo, parent.RenameNoReplace, parent.Sync); err != nil {
+	if exists {
+		sourceInfo, err := root.Lstat(volumeID.value())
+		if err != nil {
+			x.forgetUnrenamedTombstone(stage)
+			return fmt.Errorf("stat xfs volume %q before its deletion: %w", volumeID.value(), err)
+		}
+		if err := commitXFSTombstoneRename(root, volumeID, stage, sourceInfo, parent.RenameNoReplace, parent.Sync); err != nil {
+			if !errors.Is(err, backendidentity.ErrMutationOutcomeAmbiguous) {
+				// The volume is still there under its own name.
+				x.forgetUnrenamedTombstone(stage)
+			}
+			return err
+		}
+	} else if err := createEmptyXFSTombstone(root, stage, parent.Sync); err != nil {
 		if !errors.Is(err, backendidentity.ErrMutationOutcomeAmbiguous) {
-			// The volume is still there under its own name.
 			x.forgetUnrenamedTombstone(stage)
 		}
 		return err
@@ -195,6 +226,23 @@ func (x *xfsVolumeManager) destroyByRename(
 		return fmt.Errorf("%w: %w", ErrVolumeMutationRecoveryPending, moveErr)
 	}
 	return x.firstDeleteAttempt(ctx, volumeID, stage, removeContent)
+}
+
+// createEmptyXFSTombstone makes the tombstone of a volume whose directory is
+// already gone while its project is still recorded. There is nothing to
+// rename, but the project may still have usage, so the deletion needs the same
+// durable authority as any other: an empty directory under the tombstone's
+// name. It is created in the volume root, which hands down no project, so it
+// charges nothing.
+func createEmptyXFSTombstone(root *os.Root, stage xfsDeleteStageName, syncParent func() error) error {
+	if err := root.Mkdir(stage.value(), 0o700); err != nil {
+		return fmt.Errorf("create empty xfs tombstone %q: %w", stage.value(), err)
+	}
+	if err := syncParent(); err != nil {
+		return fmt.Errorf("%w: xfs tombstone %q was created but the parent sync failed: %w",
+			backendidentity.ErrMutationOutcomeAmbiguous, stage.value(), err)
+	}
+	return nil
 }
 
 // runXFSTombstoneCleanup is one cleanup attempt of a tombstone. As in

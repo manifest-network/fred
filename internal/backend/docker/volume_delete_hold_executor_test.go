@@ -876,9 +876,9 @@ esac`, gone.projID, gone.projID))
 }
 
 // Start never waits on a tenant tree: a deletion first requested during
-// Start, under the deferral Start holds, is handed to the executor without an
-// attempt, so several closes whose volumes need long removals do not stretch
-// Start.
+// Start, under the deferral Start holds, commits its rename and is handed to
+// the executor without an attempt, so several closes whose volumes need long
+// removals do not stretch Start.
 func TestStartDefersFirstTimeDeletesToTheExecutor(t *testing.T) {
 	dataPath := t.TempDir()
 	mgr := newXfsManagerForTest(dataPath)
@@ -891,12 +891,13 @@ func TestStartDefersFirstTimeDeletesToTheExecutor(t *testing.T) {
 		require.NoError(t, os.Mkdir(volumePath, 0o700))
 		require.NoError(t, writeProjectIDFile(volumePath, xfsDeleteTestProjectID+uint32(i)))
 		buildDirectoryChain(t, volumePath, writablePathSubdir, 64)
-		require.ErrorIs(t, mgr.Destroy(t.Context(), name), ErrVolumeDeleteHeld)
-		assert.DirExists(t, filepath.Join(volumePath, writablePathSubdir), "nothing is removed during Start")
+		require.NoError(t, mgr.Destroy(t.Context(), name))
+		_, tombstone := tombstoneForTest(t, mgr, name)
+		assert.DirExists(t, filepath.Join(tombstone, writablePathSubdir), "nothing is removed during Start")
 	}
 	assert.Less(t, time.Since(started), liveXFSDeleteBudget, "three deferrals take no removal time")
-	removal := mgr.VolumeDeleteHolds().phaseCounts()[volumeDeleteHoldPhaseRemoval]
-	assert.Equal(t, 3, removal)
+	counted := mgr.VolumeDeleteHolds().phaseCounts()[volumeDeleteHoldPhaseResidual]
+	assert.Equal(t, 3, counted, "each tombstone is counted without an attempt")
 }
 
 // Start's deferral lasts only while Start runs: it is open from Start's entry,
@@ -1445,21 +1446,8 @@ func TestStartWithPendingClosesDefersTheirDeletesToTheExecutor(t *testing.T) {
 	started := time.Now()
 	require.NoError(t, b.Start(context.Background()))
 	assert.Less(t, time.Since(started), liveXFSDeleteBudget, "Start does not wait on any tenant tree")
-	holds := mgr.VolumeDeleteHolds()
-	for _, name := range names {
-		hold, held := holds.holds[name]
-		require.True(t, held, "%s: the close's deletion is handed to the executor", name)
-		assert.Equal(t, holdReasonDeadline, hold.reason)
-		assert.Zero(t, hold.attempts, "%s: no removal is attempted during Start", name)
-		assert.DirExists(t, filepath.Join(dataPath, name, writablePathSubdir), "%s: nothing is removed during Start", name)
-	}
-	for _, lease := range leases {
-		_, found, err := stores.callbacks.GetCloseIntent(lease)
-		require.NoError(t, err)
-		assert.True(t, found, "the close stays pending on its held deletion")
-	}
-
-	close(gate)
+	// The closes complete while the executor's first pass is still held: a
+	// close needs its volume renamed and its tombstone counted, not removed.
 	require.Eventually(t, func() bool {
 		for _, lease := range leases {
 			if _, found, err := stores.callbacks.GetCloseIntent(lease); err != nil || found {
@@ -1467,11 +1455,22 @@ func TestStartWithPendingClosesDefersTheirDeletesToTheExecutor(t *testing.T) {
 			}
 		}
 		return true
-	}, 30*time.Second, 50*time.Millisecond, "the executor removes the volumes and resumes the closes")
+	}, 30*time.Second, 50*time.Millisecond, "each close completes on its committed, counted deletion")
 	for _, name := range names {
-		assert.NoDirExists(t, filepath.Join(dataPath, name))
+		hold, tombstone := tombstoneForTest(t, mgr, name)
+		assert.Equal(t, holdReasonDeadline, hold.reason)
+		assert.Zero(t, hold.attempts, "%s: no removal is attempted during Start", name)
+		assert.True(t, hold.callerSettled, "%s: its tombstone is counted", name)
+		assert.NoDirExists(t, filepath.Join(dataPath, name), "%s: the volume's name is free", name)
+		assert.DirExists(t, filepath.Join(tombstone, writablePathSubdir), "%s: nothing is removed during Start", name)
 	}
-	assert.Empty(t, mgr.VolumeDeleteHolds().holds)
+
+	close(gate)
+	require.Eventually(t, func() bool { return len(mgr.VolumeDeleteHolds().holds) == 0 },
+		30*time.Second, 50*time.Millisecond, "the executor removes the tombstones")
+	left, err := os.ReadDir(dataPath)
+	require.NoError(t, err)
+	assert.Empty(t, left)
 	require.NoError(t, b.terminalStorageAuthorityError())
 	require.NoError(t, stop())
 }

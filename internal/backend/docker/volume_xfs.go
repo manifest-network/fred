@@ -642,14 +642,18 @@ func (x *xfsVolumeManager) rememberDurableDeleteStage(stage xfsDeleteStageName) 
 // recoveredDeleteStages and deleteHolds) are keyed by the project ID each one
 // retires: the ID is what a deletion owns until it finishes, and it stays
 // unique while the volume's name does not have to. The three functions below
-// find the pending deletion of a volume name, given as the validated name: a
-// project ID alone never names one. A name has at most one deletion, which
-// rememberDurableDeleteStage and the startup scan enforce. The caller holds
-// x.mu.
+// find the 0.14 delete stage of a volume name, given as the validated name: a
+// project ID alone never names one. A name has at most one such stage, which
+// rememberDurableDeleteStage and the startup scan enforce.
+//
+// They never return a tombstone. A tombstone no longer holds its volume's
+// name: the name is free from the rename on, a new volume may carry it, and
+// several tombstones may have carried it. A tombstone is found by its own
+// name only. The caller holds x.mu.
 
 func (x *xfsVolumeManager) durableDeleteStageOfLocked(volume managedVolumeName) (xfsDeleteStageName, bool) {
 	for _, stage := range x.durableDeleteStages {
-		if stage.volumeID == volume {
+		if !stage.tombstone && stage.volumeID == volume {
 			return stage, true
 		}
 	}
@@ -658,7 +662,7 @@ func (x *xfsVolumeManager) durableDeleteStageOfLocked(volume managedVolumeName) 
 
 func (x *xfsVolumeManager) recoveredDeleteStageOfLocked(volume managedVolumeName) (recoveredXFSDeleteStage, bool) {
 	for _, recovered := range x.recoveredDeleteStages {
-		if recovered.stage.volumeID == volume {
+		if !recovered.stage.tombstone && recovered.stage.volumeID == volume {
 			return recovered, true
 		}
 	}
@@ -667,7 +671,7 @@ func (x *xfsVolumeManager) recoveredDeleteStageOfLocked(volume managedVolumeName
 
 func (x *xfsVolumeManager) deleteHoldOfLocked(volume managedVolumeName) (*xfsDeleteHold, bool) {
 	for _, hold := range x.deleteHolds {
-		if hold.stage.volumeID == volume {
+		if !hold.stage.tombstone && hold.stage.volumeID == volume {
 			return hold, true
 		}
 	}
@@ -682,7 +686,7 @@ func (x *xfsVolumeManager) deleteHoldOfLocked(volume managedVolumeName) (*xfsDel
 // a name cannot be another lease's. The caller holds x.mu.
 func (x *xfsVolumeManager) forgetDeleteHoldsOfLocked(volume managedVolumeName, keep *xfsDeleteHold) {
 	for projID, hold := range x.deleteHolds {
-		if hold != keep && hold.stage.volumeID == volume {
+		if hold != keep && !hold.stage.tombstone && hold.stage.volumeID == volume {
 			delete(x.deleteHolds, projID)
 		}
 	}
@@ -2679,20 +2683,13 @@ func (x *xfsVolumeManager) destroyWith(ctx context.Context, id string, removeAll
 		return nil
 	}
 
-	// Even if the final directory disappeared out-of-band before this call, the
-	// live collision-checked map still proves which dquot belongs to the volume.
-	// Persist that authority into the same typed sibling before checking usage.
-	// This forbids the old unsafe shortcut of clearing a limit merely because the
-	// namespace is absent: an open-unlinked project inode can still consume and
-	// grow after its pathname is gone.
-	deleteStage, stageErr := newXFSDeleteStageName(projID, volumeID)
-	if stageErr != nil {
-		return stageErr
-	}
-	if stageErr := x.prepareXFSDeleteStage(root, parent, deleteStage); stageErr != nil {
-		return stageErr
-	}
-	return x.firstDeleteAttempt(ctx, volumeID, deleteStage, removeAll)
+	// The deletion is committed by renaming the volume to its tombstone. Even
+	// if the final directory disappeared out-of-band before this call, the live
+	// collision-checked map still proves which dquot belongs to the volume: an
+	// empty tombstone then carries that authority, because an open-unlinked
+	// project inode can still consume and grow after its pathname is gone, and
+	// a limit must never be cleared merely because the namespace is absent.
+	return x.destroyByRename(ctx, root, parent, volumeID, projID, exists, removeAll)
 }
 
 // firstDeleteAttempt runs the first cleanup attempt of a freshly durable
@@ -2722,6 +2719,11 @@ func (x *xfsVolumeManager) firstDeleteAttempt(
 // The Lstat runs inside the storage-mutation bracket, whose post-check
 // re-attests the data root.
 func (x *xfsVolumeManager) destroyResult(volumeID managedVolumeName, outcome deleteStageOutcome) error {
+	if outcome.stage.tombstone {
+		// The synced rename is what made the name's absence durable. A
+		// directory under that name now is another volume, not this one back.
+		return outcome.result(finalPathAbsent)
+	}
 	if !outcome.heldResidual() {
 		return outcome.result(finalPathNotObserved)
 	}
@@ -2837,9 +2839,22 @@ func (x *xfsVolumeManager) AttestManagedVolume(ctx context.Context, name managed
 func (x *xfsVolumeManager) attestAbsentDeletingVolume(root *os.Root, name managedVolumeName) error {
 	x.mu.Lock()
 	visible := slices.Contains(x.removalVisibleDeleteNamesLocked(), name.value())
+	tombstones := x.uncountedTombstonesOfLocked(name)
 	x.mu.Unlock()
 	if !visible {
 		return fmt.Errorf("xfs volume %s does not exist", name.hostPath(x.dataPath))
+	}
+	if len(tombstones) != 0 {
+		// The name is listed because admission does not count its tombstone
+		// yet. Each such tombstone must still be the attested directory that
+		// reserves its project.
+		for _, tombstone := range tombstones {
+			if err := inspectXFSTombstone(root, tombstone); err != nil {
+				return fmt.Errorf("attest xfs tombstone %q of absent volume %s: %w",
+					tombstone.value(), name.hostPath(x.dataPath), err)
+			}
+		}
+		return nil
 	}
 	deleteStage, deleting, err := x.deleteStage(name)
 	if err != nil {
@@ -3451,6 +3466,20 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 		stage, parseErr := parseXFSDeleteStageName(entry.Name())
 		if parseErr != nil {
 			return fmt.Errorf("reject malformed entry in reserved xfs delete-stage namespace: %w", parseErr)
+		}
+		if stage.tombstone {
+			// A tombstone reserves its project ID under its own name and
+			// nothing else: its volume's name is free, so a volume, a create
+			// stage or other tombstones may carry that name too.
+			if inspectErr := inspectXFSTombstone(root, stage); inspectErr != nil {
+				return fmt.Errorf("attest xfs tombstone %q: %w", stage.value(), inspectErr)
+			}
+			if owner, taken := candidateActive[stage.projID]; taken {
+				return fmt.Errorf("duplicate project ID %d: %q and xfs tombstone %q", stage.projID, owner, stage.value())
+			}
+			candidateActive[stage.projID] = stage.value()
+			candidateRecoveredDeletes[stage.projID] = recoveredXFSDeleteStage{stage: stage}
+			continue
 		}
 		if previous, duplicate := candidatePrivateTargets[stage.volumeID.value()]; duplicate {
 			return fmt.Errorf("xfs private stages %q and %q target volume %q",

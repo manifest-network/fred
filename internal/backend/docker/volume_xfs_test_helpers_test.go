@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 )
 
 // noQuotaRecord is the kernel read of a filesystem on which no project has
@@ -57,14 +58,52 @@ func (a xfsProjectAttributeFuncs) DetachCondemnedAnchor(anchorFD int, volumeRoot
 	return a.detach(anchorFD, volumeRootDevice)
 }
 
+// fixedXFSProjectAttributeReader reads every directory as attr, except the
+// roots of tombstones it has detached, which read as project 0 without
+// inheritance from then on. It is a stand-in for a filesystem that has no
+// project attributes, such as the one a unit test's temporary directory is on.
 type fixedXFSProjectAttributeReader struct {
 	attr      linuxFSXAttr
 	err       error
 	setErr    error
 	detachErr error
+	// detachRootErr, when set, refuses every tombstone-root detach.
+	detachRootErr error
+	// detached holds the directories whose root was detached. A zero value
+	// keeps none: use newFixedXFSProjectAttributes for a manager that deletes.
+	detached *detachedXFSRoots
 }
 
-func (r fixedXFSProjectAttributeReader) ReadProjectAttributes(*os.Root) (linuxFSXAttr, error) {
+// detachedXFSRoots remembers directories by identity, across the roots opened
+// on them.
+type detachedXFSRoots struct {
+	mu    sync.Mutex
+	roots []os.FileInfo
+}
+
+func (d *detachedXFSRoots) has(root *os.Root) bool {
+	info, err := root.Stat(".")
+	if err != nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, known := range d.roots {
+		if os.SameFile(known, info) {
+			return true
+		}
+	}
+	return false
+}
+
+func newFixedXFSProjectAttributes(attr linuxFSXAttr) fixedXFSProjectAttributeReader {
+	return fixedXFSProjectAttributeReader{attr: attr, detached: &detachedXFSRoots{}}
+}
+
+func (r fixedXFSProjectAttributeReader) ReadProjectAttributes(root *os.Root) (linuxFSXAttr, error) {
+	if r.err == nil && r.detached != nil && r.detached.has(root) {
+		return linuxFSXAttr{}, nil
+	}
 	return r.attr, r.err
 }
 
@@ -76,8 +115,21 @@ func (r fixedXFSProjectAttributeReader) DetachCondemnedAnchor(int, uint64) error
 	return r.detachErr
 }
 
-func (r fixedXFSProjectAttributeReader) DetachTombstoneRoot(*os.Root) error {
-	return errors.New("unexpected tombstone-root detach")
+func (r fixedXFSProjectAttributeReader) DetachTombstoneRoot(root *os.Root) error {
+	if r.detachRootErr != nil {
+		return r.detachRootErr
+	}
+	if r.detached == nil {
+		return errors.New("unexpected tombstone-root detach")
+	}
+	info, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	r.detached.mu.Lock()
+	defer r.detached.mu.Unlock()
+	r.detached.roots = append(r.detached.roots, info)
+	return nil
 }
 
 // The path-scoped wrappers below are test fixtures. Production code already

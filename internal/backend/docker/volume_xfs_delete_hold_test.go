@@ -608,8 +608,8 @@ esac`, stage.projID, stage.projID))
 }
 
 // Before the hold executor runs (during Start, under the deferral Start
-// holds), a first-time Destroy mints its stage and is held at once, removing
-// nothing, so Start never waits on a tree.
+// holds), a first-time Destroy commits its rename and is held at once,
+// removing nothing, so Start never waits on a tree.
 func TestXFSDestroyBeforeTheExecutorRunsIsHeldWithoutAnAttempt(t *testing.T) {
 	dataPath := t.TempDir()
 	mgr := newXfsManagerForTest(dataPath)
@@ -624,20 +624,22 @@ func TestXFSDestroyBeforeTheExecutorRunsIsHeldWithoutAnAttempt(t *testing.T) {
 		t.Fatal("Start must never remove inline")
 		return fstree.RemoveReport{}, nil
 	})
-	require.ErrorIs(t, err, ErrVolumeDeleteHeld)
-	hold := heldForTest(t, mgr, name)
+	require.NoError(t, err, "the rename commits the deletion; its cleanup is the executor's")
+	hold, tombstone := tombstoneForTest(t, mgr, name)
 	assert.Equal(t, holdReasonDeadline, hold.reason)
 	assert.Zero(t, hold.attempts)
+	assert.True(t, hold.phase == holdPhaseResidual, "a tombstone is counted without an attempt")
 	assert.False(t, time.Now().Before(hold.nextAttempt), "a deferred deletion is due at once")
-	assert.FileExists(t, filepath.Join(volumePath, projectIDFile))
-	stage := mustXFSDeleteStage(t, xfsDeleteTestProjectID, name)
-	assert.DirExists(t, stage.hostPath(dataPath), "the stage is minted and durable")
-	assert.NoFileExists(t, logPath)
+	assert.NoDirExists(t, volumePath, "the volume's name is free")
+	assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "nothing is removed")
+	for _, command := range strings.Split(strings.TrimSpace(readQuotaLog(t, logPath)), "\n") {
+		assert.Contains(t, command, "report -p", "only the read that sizes the tombstone runs")
+	}
 }
 
 // A manager no Backend is starting (an offline tool, a test driving a manager
 // directly) deletes inline. Built by the production constructor and never
-// started, its first-time Destroy removes the volume, the stage and the
+// started, its first-time Destroy removes the volume, its tombstone and the
 // project mapping in the same call, and leaves no hold for an executor it
 // does not have.
 func TestXFSStandaloneManagerDestroysInline(t *testing.T) {
@@ -655,8 +657,9 @@ func TestXFSStandaloneManagerDestroysInline(t *testing.T) {
 
 	require.NoError(t, mgr.Destroy(t.Context(), name))
 	assert.NoDirExists(t, volumePath)
-	stage := mustXFSDeleteStage(t, xfsDeleteTestProjectID, name)
-	assert.NoDirExists(t, stage.hostPath(dataPath), "the stage is removed in the same call")
+	left, err := os.ReadDir(dataPath)
+	require.NoError(t, err)
+	assert.Empty(t, left, "the tombstone is removed in the same call")
 	assert.Empty(t, mgr.VolumeDeleteHolds().holds, "nothing is left for an executor")
 	mgr.mu.Lock()
 	_, mapped := mgr.volumeToID[name]
@@ -684,17 +687,20 @@ func TestXFSDeleteDeferralLastsOnlyWhileOpen(t *testing.T) {
 	}
 	requireDeferred := func(name string) {
 		t.Helper()
-		require.ErrorIs(t, mgr.Destroy(t.Context(), name), ErrVolumeDeleteHeld)
-		hold := heldForTest(t, mgr, name)
+		require.NoError(t, mgr.Destroy(t.Context(), name))
+		hold, tombstone := tombstoneForTest(t, mgr, name)
 		assert.Equal(t, holdReasonDeadline, hold.reason)
 		assert.Zero(t, hold.attempts, "%s is handed to the executor without an attempt", name)
-		assert.DirExists(t, filepath.Join(dataPath, name))
+		assert.NoDirExists(t, filepath.Join(dataPath, name))
+		assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "%s: nothing is removed", name)
 	}
 	requireInline := func(name string) {
 		t.Helper()
 		require.NoError(t, mgr.Destroy(t.Context(), name))
 		assert.NoDirExists(t, filepath.Join(dataPath, name))
-		assert.NotContains(t, mgr.VolumeDeleteHolds().holds, name)
+		for _, hold := range mgr.VolumeDeleteHolds().holds {
+			assert.NotEqual(t, name, hold.volume.value(), "%s is deleted in the same call", name)
+		}
 	}
 
 	volumeDeleteDeferral{}.End()
@@ -711,20 +717,22 @@ func TestXFSDeleteDeferralLastsOnlyWhileOpen(t *testing.T) {
 	requireInline(volume(3))
 }
 
-// A retry of a held deletion reads the stage's attributes instead of
-// rewriting and re-syncing a stage this process already verified.
-func TestXFSRetrySkipsNormalizingAVerifiedStage(t *testing.T) {
+// A retry of a held tombstone reads its root's attributes and leaves a root
+// that is already out of the volume's project alone.
+func TestXFSRetryDoesNotDetachATombstoneRootTwice(t *testing.T) {
 	dataPath := t.TempDir()
 	mgr := newXfsManagerForTest(dataPath)
-	var sets, reads int
+	attributes := newFixedXFSProjectAttributes(linuxFSXAttr{XFlags: linuxFSXFlagProjInherit})
+	var detaches, reads int
 	mgr.projectAttributes = xfsProjectAttributeFuncs{
-		read: func(*os.Root) (linuxFSXAttr, error) {
+		read: func(root *os.Root) (linuxFSXAttr, error) {
 			reads++
-			return linuxFSXAttr{XFlags: linuxFSXFlagProjInherit}, nil
+			return attributes.ReadProjectAttributes(root)
 		},
-		set: func(*os.Root, uint32) error {
-			sets++
-			return nil
+		set: attributes.SetProjectID,
+		detachRoot: func(root *os.Root) error {
+			detaches++
+			return attributes.DetachTombstoneRoot(root)
 		},
 	}
 	const name = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
@@ -732,14 +740,15 @@ func TestXFSRetrySkipsNormalizingAVerifiedStage(t *testing.T) {
 	require.NoError(t, os.Mkdir(volumePath, 0o700))
 	require.NoError(t, writeProjectIDFile(volumePath, xfsDeleteTestProjectID))
 	installXFSQuotaFixture(t, "")
-	require.ErrorIs(t, mgr.destroyWith(t.Context(), name, failingRemoval(fmt.Errorf("x: %w", unix.EIO))),
-		ErrVolumeDeleteHeld)
-	require.Equal(t, 1, sets, "prepare normalizes the new stage once")
+	require.NoError(t, mgr.destroyWith(t.Context(), name, failingRemoval(fmt.Errorf("x: %w", unix.EIO))))
+	require.Equal(t, 1, detaches, "the first attempt detaches the tombstone's root once")
+	hold, tombstone := tombstoneForTest(t, mgr, name)
 
 	readsBefore := reads
-	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), name))
-	assert.Equal(t, 1, sets, "the retry must not rewrite a stage this process verified")
+	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage))
+	assert.Equal(t, 1, detaches, "the retry must not detach a root that is already out of the project")
 	assert.Greater(t, reads, readsBefore, "the retry still reads the attributes")
+	assert.NoDirExists(t, tombstone)
 }
 
 // ListForProof keeps every in-flight or removal-phase deletion visible, once,
