@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,6 +254,78 @@ func TestXFSPrepareDeleteStageRollbackClassifiesDurability(t *testing.T) {
 			assert.Empty(t, mgr.durableDeleteStages)
 		})
 	}
+}
+
+// A tombstone's name carries the project its deletion retires, the bound that
+// admission counts for it, and the volume it was. It reads back to the same
+// three, and never as a 0.14 delete stage, whose name has no bound.
+func TestXFSTombstoneNameCarriesItsProjectItsBoundAndItsVolume(t *testing.T) {
+	volume, err := parseManagedVolumeName(xfsStageTestVolume)
+	require.NoError(t, err)
+
+	tombstone, err := newXFSTombstoneName(42, 64, volume)
+	require.NoError(t, err)
+	assert.Equal(t, ".fred-xfs-delete-42-64m-"+xfsStageTestVolume, tombstone.value())
+	assert.True(t, tombstone.tombstone)
+	assert.Equal(t, uint32(42), tombstone.projID)
+	assert.Equal(t, int64(64), tombstone.boundMB)
+	assert.Equal(t, volume, tombstone.volumeID)
+	parsed, err := parseXFSDeleteStageName(tombstone.value())
+	require.NoError(t, err)
+	assert.Equal(t, tombstone, parsed)
+
+	stage, err := newXFSDeleteStageName(42, volume)
+	require.NoError(t, err)
+	assert.False(t, stage.tombstone, "a name without a bound is a 0.14 delete stage")
+	assert.Zero(t, stage.boundMB)
+	assert.NotEqual(t, tombstone, stage)
+
+	unlimited, err := newXFSTombstoneName(42, 0, volume)
+	require.NoError(t, err, "a project with no usage and no limit has a bound of zero")
+	assert.True(t, unlimited.tombstone)
+
+	retained, err := parseManagedVolumeName(retainedName(xfsStageTestVolume))
+	require.NoError(t, err)
+	ofRetained, err := newXFSTombstoneName(42, 64, retained)
+	require.NoError(t, err)
+	assert.Equal(t, retained, ofRetained.volumeID)
+
+	_, err = newXFSTombstoneName(0, 64, volume)
+	require.Error(t, err, "project 0 is the default project")
+	_, err = newXFSTombstoneName(42, -1, volume)
+	require.Error(t, err)
+
+	for _, bound := range []string{
+		"064m",                  // not canonical
+		"64",                    // no unit
+		"64mb",                  // another unit
+		"64M",                   // another unit
+		"m",                     // no number
+		"-1m",                   // negative
+		"99999999999999999999m", // does not fit
+		"6.4m",                  // not an integer
+	} {
+		name := ".fred-xfs-delete-42-" + bound + "-" + xfsStageTestVolume
+		_, err := parseXFSDeleteStageName(name)
+		require.Error(t, err, name)
+	}
+	_, err = parseXFSDeleteStageName(".fred-xfs-delete-42-64m")
+	require.Error(t, err, "a bound without a volume")
+	_, err = parseXFSDeleteStageName(".fred-xfs-delete-42-64m-not-a-volume")
+	require.Error(t, err)
+}
+
+// The longest name a tombstone can have must fit one file name: a volume
+// whose tombstone could not be named could never be deleted.
+func TestXFSTombstoneNameOfTheLongestVolumeNameFitsAFileName(t *testing.T) {
+	longest := retainedName(canonicalVolumeName(
+		"550e8400-e29b-41d4-a716-446655440000", strings.Repeat("s", 63), 0))
+	volume, err := parseManagedVolumeName(longest)
+	require.NoError(t, err)
+	tombstone, err := newXFSTombstoneName(math.MaxUint32, math.MaxInt64, volume)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(tombstone.value()), 255-64,
+		"the name must fit, with room for an instance index of any length the parser accepts")
 }
 
 // The pending deletions are keyed by the project ID each one retires. A

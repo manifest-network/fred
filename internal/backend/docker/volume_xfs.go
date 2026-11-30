@@ -209,17 +209,37 @@ func (stage xfsStageName) hostPath(rootPath string) string {
 	return filepath.Join(rootPath, stage.value())
 }
 
-// xfsDeleteStageName is durable teardown authority. Destroy creates this empty
-// sibling with no-replace semantics and fsyncs the parent after attesting the
-// managed volume; only then may recursive deletion start. Consequently a failed
-// deletion can remove any subset of the volume contents, including
-// .fred-project-id, without erasing the project ID or managed-volume identity
-// needed by a retry/restart. The sibling itself is not tagged with the retiring
-// project ID, so exact block/inode usage can reach zero while it remains named.
+// xfsDeleteStageName is durable teardown authority: the name of a directory in
+// the volume root that says which project a pending deletion retires and
+// which volume it deletes. It has two forms.
+//
+// A tombstone is the volume's own directory, renamed:
+//
+//	.fred-xfs-delete-<project ID>-<bound>m-<volume name>
+//
+// The rename and the sync of the root are the commit of the deletion. The
+// bound is what admission counts for the tombstone until it is gone, in MiB:
+// the larger of the project's used blocks and its hard limit when the volume
+// was renamed. It is in the name because the name is all that survives every
+// partial removal of the directory's content, and one listing of the root
+// then sizes every pending deletion.
+//
+// A 0.14 delete stage is an empty sibling of the volume, which was deleted
+// under its own name:
+//
+//	.fred-xfs-delete-<project ID>-<volume name>
+//
+// A volume name starts with "fred-" and a bound never does, so no name reads
+// as both. Either way a failed deletion can remove any subset of the volume's
+// content, .fred-project-id included, without erasing the project ID or the
+// volume's identity that a retry or a restart needs.
 type xfsDeleteStageName struct {
 	entry    storagePathComponent
 	projID   uint32
 	volumeID managedVolumeName
+	// tombstone is set for the first form, and boundMB only then.
+	tombstone bool
+	boundMB   int64
 }
 
 func newXFSDeleteStageName(projID uint32, volumeID managedVolumeName) (xfsDeleteStageName, error) {
@@ -227,6 +247,18 @@ func newXFSDeleteStageName(projID uint32, volumeID managedVolumeName) (xfsDelete
 		return xfsDeleteStageName{}, errors.New("xfs delete-stage project ID 0 is reserved")
 	}
 	return parseXFSDeleteStageName(fmt.Sprintf("%s%d-%s", xfsDeleteStagePrefix, projID, volumeID.value()))
+}
+
+// newXFSTombstoneName names the tombstone of volumeID, whose deletion retires
+// projID and counts for boundMB in admission.
+func newXFSTombstoneName(projID uint32, boundMB int64, volumeID managedVolumeName) (xfsDeleteStageName, error) {
+	if projID == 0 {
+		return xfsDeleteStageName{}, errors.New("xfs tombstone project ID 0 is reserved")
+	}
+	if boundMB < 0 {
+		return xfsDeleteStageName{}, fmt.Errorf("xfs tombstone bound %d MiB is negative", boundMB)
+	}
+	return parseXFSDeleteStageName(fmt.Sprintf("%s%d-%dm-%s", xfsDeleteStagePrefix, projID, boundMB, volumeID.value()))
 }
 
 func parseXFSDeleteStageName(value string) (xfsDeleteStageName, error) {
@@ -237,19 +269,33 @@ func parseXFSDeleteStageName(value string) (xfsDeleteStageName, error) {
 	if !strings.HasPrefix(value, xfsDeleteStagePrefix) {
 		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name %q is outside the reserved namespace", value)
 	}
-	idText, finalName, found := strings.Cut(strings.TrimPrefix(value, xfsDeleteStagePrefix), "-")
-	if !found || idText == "" || finalName == "" {
+	idText, rest, found := strings.Cut(strings.TrimPrefix(value, xfsDeleteStagePrefix), "-")
+	if !found || idText == "" || rest == "" {
 		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name %q has no project ID and final volume", value)
 	}
 	parsedID, err := strconv.ParseUint(idText, 10, 32)
 	if err != nil || parsedID == 0 || strconv.FormatUint(parsedID, 10) != idText {
 		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name %q has invalid canonical project ID %q", value, idText)
 	}
+	stage := xfsDeleteStageName{entry: entry, projID: uint32(parsedID)}
+	finalName := rest
+	if !strings.HasPrefix(rest, volumePrefix) {
+		// Not a volume name, so it must be a tombstone's bound and its volume.
+		boundText, volumeName, hasBound := strings.Cut(rest, "-")
+		digits, isMiB := strings.CutSuffix(boundText, "m")
+		boundMB, boundErr := strconv.ParseInt(digits, 10, 64)
+		if !hasBound || !isMiB || boundErr != nil || boundMB < 0 || strconv.FormatInt(boundMB, 10) != digits {
+			return xfsDeleteStageName{}, fmt.Errorf(
+				"xfs delete-stage name %q has neither a final volume nor a canonical bound after its project ID", value)
+		}
+		stage.tombstone, stage.boundMB, finalName = true, boundMB, volumeName
+	}
 	volumeID, err := parseManagedVolumeName(finalName)
 	if err != nil {
 		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name %q has invalid final volume: %w", value, err)
 	}
-	return xfsDeleteStageName{entry: entry, projID: uint32(parsedID), volumeID: volumeID}, nil
+	stage.volumeID = volumeID
+	return stage, nil
 }
 
 func (stage xfsDeleteStageName) value() string { return string(stage.entry) }
