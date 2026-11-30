@@ -26,10 +26,10 @@ import (
 // bytes stay counted until they are gone (ENG-1117).
 //
 // Each test therefore checks the same four outcomes. The backend keeps
-// serving the other leases and takes new ones. A restart succeeds. The disk
-// of the volume is given to nobody else while any of it is left. And once the
-// deletion can finish, the volume, its quota entry and its lease go, and the
-// next volume starts empty.
+// serving: the other leases run, and it closes one and deploys another. A
+// restart succeeds. The disk of the volume is given to nobody else while any
+// of it is left. And once the deletion can finish, the volume and its quota
+// entry go, its lease is closed, and the next volume starts empty.
 //
 // The trees and files are made on the host. What the backend deletes is the
 // same whoever made it.
@@ -186,19 +186,52 @@ func startClose(t *testing.T, b *Backend, leaseUUID string) {
 	}, 2*time.Minute, time.Second)
 }
 
+// listed reports whether the backend lists the lease.
+func listed(t *testing.T, b *Backend, leaseUUID string) (bool, error) {
+	t.Helper()
+	leases, err := b.Client.List(t.Context())
+	for _, lease := range leases {
+		if lease.UUID == leaseUUID {
+			return true, err
+		}
+	}
+	return false, err
+}
+
+// requireClosed waits until the backend no longer lists the lease and its
+// volumes are gone from disk. A lease that reported a failure goes on
+// answering for itself after its close
+// (TestBackend_FailedDeployStaysExplained), so a lease the backend still
+// answers for may be closed all the same.
+func requireClosed(t *testing.T, b *Backend, leaseUUID string, within time.Duration) {
+	t.Helper()
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		open, err := listed(t, b, leaseUUID)
+		if assert.NoError(collect, err) {
+			assert.False(collect, open, "the backend still lists lease %s", leaseUUID)
+		}
+		roots, err := volumeRoots(b, leaseUUID)
+		assert.NoError(collect, err)
+		assert.Empty(collect, roots, "the lease's volumes must be gone")
+	}, within, 2*time.Second)
+}
+
 // finishClose sends a close, as providerd goes on doing, until the backend
-// accepts it or no longer knows the lease, and then waits until the lease
-// and its volumes are gone.
+// accepts it or no longer lists the lease, and then waits until the lease is
+// closed and its volumes are gone.
 func finishClose(t *testing.T, b *Backend, leaseUUID string, within time.Duration) {
 	t.Helper()
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		if err := b.Client.Close(t.Context(), leaseUUID); err == nil {
+		closeErr := b.Client.Close(t.Context(), leaseUUID)
+		if closeErr == nil {
 			return
 		}
-		_, err := b.Client.Get(t.Context(), leaseUUID)
-		assert.ErrorIs(collect, err, ErrNotFound, "the close of lease %s must finish", leaseUUID)
+		open, err := listed(t, b, leaseUUID)
+		if assert.NoError(collect, err) {
+			assert.False(collect, open, "the close of lease %s must finish: %v", leaseUUID, closeErr)
+		}
 	}, within, 2*time.Second)
-	requireDestroyed(t, b, leaseUUID)
+	requireClosed(t, b, leaseUUID, 2*time.Minute)
 }
 
 // requireCloseWaitsForItsDeletion is what 0.14 shows while a lease's volume
@@ -223,19 +256,27 @@ func requireCloseWaitsForItsDeletion(t *testing.T, b *Backend, leaseUUID string)
 	}, 2*time.Minute, time.Second)
 }
 
-// requireServes checks that the backend still does its work: each of the
-// given leases is ready and runs, and a new lease is deployed and closed.
-func requireServes(t *testing.T, b *Backend, running ...Spec) {
+// requireRunning checks that each lease is ready and runs its workload.
+func requireRunning(t *testing.T, b *Backend, leases ...Spec) {
 	t.Helper()
-	for _, lease := range running {
+	for _, lease := range leases {
 		requireStatus(t, b, lease.LeaseUUID, statusReady)
 		requireOneRunningContainer(t, b, lease.LeaseUUID)
 	}
-	fresh := stateless("tenant-b")
-	require.NoError(t, b.Client.Apply(t.Context(), fresh))
-	requireStatus(t, b, fresh.LeaseUUID, statusReady)
-	closeLease(t, b, fresh.LeaseUUID)
-	requireGone(t, b, fresh.LeaseUUID)
+}
+
+// requireServes checks that the backend still does its work. Every given
+// lease is ready and runs. The backend then closes the first of them,
+// destroys its volume, and deploys a new lease in the disk that frees: on a
+// full disk no lease can be deployed otherwise, and a lease without a volume
+// reserves disk too. It returns the leases that run afterwards.
+func requireServes(t *testing.T, b *Backend, running ...Spec) []Spec {
+	t.Helper()
+	requireRunning(t, b, running...)
+	closeLease(t, b, running[0].LeaseUUID)
+	requireDestroyed(t, b, running[0].LeaseUUID)
+	replacement, _ := requireFits(t, b, 2*time.Minute)
+	return append([]Spec{replacement}, running[1:]...)
 }
 
 // requireFits deploys a new lease with a volume, as soon as the backend has
@@ -289,12 +330,11 @@ func TestBackend_TreeDeeperThanTheFileLimitIsDeleted(t *testing.T) {
 
 	finishClose(t, b, victim.LeaseUUID, 2*time.Minute)
 	requireNoQuotaLeft(t, b, 1, project)
-	requireServes(t, b, bystander)
+	running := requireServes(t, b, bystander)
 
 	b.Stop()
 	b.Start()
-	requireServes(t, b, bystander)
-	requireFits(t, b, time.Minute)
+	requireServes(t, b, running...)
 }
 
 // TestBackend_TreeDeeperThanTheRemovalBoundIsDeleted closes a lease whose
@@ -320,14 +360,13 @@ func TestBackend_TreeDeeperThanTheRemovalBoundIsDeleted(t *testing.T) {
 	// A tree this deep can outlast the attempt a close makes itself. The
 	// backend then goes on in the background, a slice at a time.
 	startClose(t, b, victim.LeaseUUID)
-	requireServes(t, b, bystander)
+	running := requireServes(t, b, bystander)
 	finishClose(t, b, victim.LeaseUUID, 10*time.Minute)
 	requireNoQuotaLeft(t, b, 1, project)
 
 	b.Stop()
 	b.Start()
-	requireServes(t, b, bystander)
-	requireFits(t, b, time.Minute)
+	requireServes(t, b, running...)
 }
 
 // TestBackend_UsageLeftOnADestroyedVolumesProjectStaysCounted destroys a
@@ -366,7 +405,7 @@ func TestBackend_UsageLeftOnADestroyedVolumesProjectStaysCounted(t *testing.T) {
 	b.Start()
 	requireRefusedForCapacity(t, b, "after a restart")
 	running := append([]Spec{next}, others...)
-	requireServes(t, b, running...)
+	requireRunning(t, b, running...)
 
 	// The backend looks again at a deletion it could not finish about every
 	// half minute, and less often the longer it has failed.
@@ -378,7 +417,7 @@ func TestBackend_UsageLeftOnADestroyedVolumesProjectStaysCounted(t *testing.T) {
 		cleared = append(cleared, project)
 	}
 	requireNoQuotaLeft(t, b, 4, cleared...)
-	requireServes(t, b, running...)
+	requireRunning(t, b, running...)
 }
 
 // TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease closes a lease
@@ -398,21 +437,24 @@ func TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease(t *testing.T) {
 	require.Empty(t, b.Containers(t, victim.LeaseUUID), "a pending close has stopped the workload")
 	require.FileExists(t, stuck)
 	requireRefusedForCapacity(t, b, "while the deletion is stuck")
-	requireServes(t, b, others...)
+	others = requireServes(t, b, others...)
+	requireRefusedForCapacity(t, b, "with the freed disk taken")
 
 	b.Kill()
 	b.Start()
 	require.FileExists(t, stuck)
 	requireRefusedForCapacity(t, b, "after a crash with the deletion stuck")
-	requireServes(t, b, others...)
+	others = requireServes(t, b, others...)
 
 	// The backend looks again at a deletion it could not finish about every
 	// half minute, and less often the longer it has failed.
 	release()
 	finishClose(t, b, victim.LeaseUUID, 5*time.Minute)
 	requireNoQuotaLeft(t, b, 3, project)
+	after, err := b.Client.Get(t.Context(), victim.LeaseUUID)
+	t.Logf("after its close completed, the backend answers for the lease: %+v (%v)", after, err)
 	requireFits(t, b, 2*time.Minute)
-	requireServes(t, b, others...)
+	requireRunning(t, b, others...)
 }
 
 // TestBackend_StuckDeletionsDoNotDelayAnother closes four leases whose
@@ -442,19 +484,14 @@ func TestBackend_StuckDeletionsDoNotDelayAnother(t *testing.T) {
 	// finish.
 	const freed = 3
 	releases[freed]()
-	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		roots, err := volumeRoots(b, leases[freed].LeaseUUID)
-		assert.NoError(collect, err)
-		assert.Empty(collect, roots, "the volume that can be deleted must go")
-	}, 5*time.Minute, 2*time.Second)
-	requireDestroyed(t, b, leases[freed].LeaseUUID)
+	requireClosed(t, b, leases[freed].LeaseUUID, 5*time.Minute)
 	requireNoQuotaLeft(t, b, 3, projects[freed])
 	for _, file := range files[:freed] {
 		require.FileExists(t, file, "the other deletions are still stuck")
 	}
 	next, _ := requireFits(t, b, 2*time.Minute)
 	requireRefusedForCapacity(t, b, "with three deletions stuck")
-	requireServes(t, b, next)
+	running := requireServes(t, b, next)
 
 	b.Stop()
 	b.Start()
@@ -462,7 +499,7 @@ func TestBackend_StuckDeletionsDoNotDelayAnother(t *testing.T) {
 		require.FileExists(t, file)
 	}
 	requireRefusedForCapacity(t, b, "after a restart with three deletions stuck")
-	requireServes(t, b, next)
+	running = requireServes(t, b, running...)
 
 	for _, release := range releases[:freed] {
 		release()
@@ -471,5 +508,5 @@ func TestBackend_StuckDeletionsDoNotDelayAnother(t *testing.T) {
 		finishClose(t, b, lease.LeaseUUID, 5*time.Minute)
 	}
 	requireNoQuotaLeft(t, b, 1, projects[:freed]...)
-	requireServes(t, b, next)
+	requireRunning(t, b, running...)
 }
