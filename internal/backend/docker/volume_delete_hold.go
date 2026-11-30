@@ -289,7 +289,7 @@ func (s volumeDeleteHoldSnapshot) mappedName(name string) bool {
 // awaitsOnlyHeldDeletes reports whether the slots named by their canonical
 // volume names wait on nothing but held deletions: at least one is held, and
 // every other is done. It is the one predicate behind the close-churn skip,
-// the HTTP short-circuit, the close-age gauges and the stopped drain proof.
+// the HTTP short-circuit and the close-age gauges.
 func (s volumeDeleteHoldSnapshot) awaitsOnlyHeldDeletes(canonical []string) bool {
 	held := 0
 	for _, name := range canonical {

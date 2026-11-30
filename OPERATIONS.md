@@ -1194,18 +1194,13 @@ delete stage exists.
 **Upgrades and deploys.**
 
 - The coordinated update's native drain proof runs against the stopped
-  backend. It reports a pending close or operation whose remaining volume
-  slots all carry a delete stage as `delete_held`, separately from `pending`
-  (`docker.ClassifyStoppedDrain`, which reads the stopped volume root once,
-  read-only). manifest-deploy's `update.py` must emit that count and treat it as
-  non-blocking (ENG-1109): such work resumes by itself after the restart,
-  because `Start` registers every stage as a held deletion. That is safe only
-  when both the target and any rollback revision are hold-aware (this release
-  or later); a pre-hold binary stops at every start on such a stage. All other
-  pending work still blocks. The proof reads only the volume root: it does not
-  check for remaining containers, and for a restore operation it sees only the
-  destination lease's volumes, so a `delete_held` head may also owe other work
-  that the restarted backend then retries.
+  backend and counts a close or operation that waits on a held deletion as
+  pending work, like any other. Pending work blocks the update, so finish or
+  unblock the held deletion first (see the reasons above). The work itself is
+  safe across a restart: `Start` registers every delete stage as a held
+  deletion and the backend resumes it. A binary older than 0.14.0 stops at
+  every start on such a stage, so never roll back past 0.14.0 while one
+  exists.
 - To check delete-held work before stopping a host:
   `fred_docker_backend_close_intents_delete_held` and
   `fred_docker_backend_volume_delete_holds{phase}` while it runs, and the
