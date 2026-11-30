@@ -40,6 +40,10 @@ const CodeInsufficientResources = backend.CodeInsufficientResources
 // next command while its report of the previous one is unacknowledged.
 const CodeCompletionPending = backend.CodeOperationCompletionPending
 
+// CodeLifecyclePending is the code of the answer a backend gives a close it
+// has taken and not finished: the same close is expected again.
+const CodeLifecyclePending = backend.CodeLifecyclePending
+
 // CodeDemoteExceedsTier is the code of the refusal a backend gives a restore
 // into a lease with less disk than the retained data takes.
 const CodeDemoteExceedsTier = backend.CodeDemoteExceedsTier
