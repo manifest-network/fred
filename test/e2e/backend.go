@@ -94,6 +94,9 @@ type Backend struct {
 	// Registry is an image registry of the test's own that this backend
 	// pulls from, for the images no public registry has.
 	Registry *Registry
+	// OpenFiles, when not zero, is the most files the process may hold open,
+	// from its next Start. The production unit allows 65,536.
+	OpenFiles int
 
 	// What a providerd needs to reach this backend: its base URL, the CA that
 	// signed its server certificate, a client certificate it accepts, and the
@@ -343,7 +346,7 @@ func (b *Backend) command(ctx context.Context, args ...string) *exec.Cmd {
 		fmt.Sprintf("--groups=%d", b.dockerGID),
 		fmt.Sprintf("--uid=%d", serviceUID),
 		"--addamb=" + productionCaps,
-		"--", "-c", `exec "$0" "$@"`, b.binary,
+		"--", "-c", b.launchScript(), b.binary,
 	}
 	cmd := exec.CommandContext(ctx, "capsh", append(argv, args...)...) //nolint:gosec // G204: the binary under test and fixture-built arguments
 	// docker-backend has no setting for the authorities it trusts as a
@@ -351,6 +354,17 @@ func (b *Backend) command(ctx context.Context, args ...string) *exec.Cmd {
 	// file this variable names.
 	cmd.Env = append(b.process.Env(), "SSL_CERT_FILE="+b.trustFile)
 	return cmd
+}
+
+// launchScript is what bash runs to become the binary. A limit on open files
+// is set here, as both the soft and the hard limit: the Go runtime raises the
+// soft limit of a process to its hard limit at startup.
+func (b *Backend) launchScript() string {
+	const become = `exec "$0" "$@"`
+	if b.OpenFiles == 0 {
+		return become
+	}
+	return fmt.Sprintf("ulimit -n %d && %s", b.OpenFiles, become)
 }
 
 // servingIdentity reports the storage identity a healthy backend answers with.
