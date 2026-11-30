@@ -248,6 +248,8 @@ func createEmptyXFSTombstone(root *os.Root, stage xfsDeleteStageName, syncParent
 // runXFSTombstoneCleanup is one cleanup attempt of a tombstone. As in
 // runXFSDeleteStageCleanup, a failure confined to this one deletion is wrapped
 // with holdable, and anything else returns an unmarked error, which latches.
+// What the attempt reaches does not change how the tombstone is counted:
+// classifyXFSDeleteStageCleanup counts every tombstone at its name's bound.
 func (x *xfsVolumeManager) runXFSTombstoneCleanup(
 	ctx context.Context,
 	stage xfsDeleteStageName,
@@ -255,11 +257,6 @@ func (x *xfsVolumeManager) runXFSTombstoneCleanup(
 	removeTombstone xfsRemove,
 	attempt *xfsDeleteAttempt,
 ) error {
-	// A tombstone exists only after its rename was synced, and its name sizes
-	// it: both hold from the first attempt, whatever the attempt reaches.
-	footprint, _ := residualFootprintFromTombstone(stage)
-	attempt.absenceDurable, attempt.footprint = true, footprint
-
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
 	if err != nil {
 		return fmt.Errorf("open xfs root for tombstone cleanup: %w", err)

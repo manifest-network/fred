@@ -620,13 +620,32 @@ When provisioning `redis:latest` on this SKU:
 2. Host directory created: `/var/lib/fred/volumes/fred-<lease>-app-0/` (service `app`, instance 0) with 2048 MB quota
 3. Subdirectory `data/` bind-mounted to container `/data`
 4. Redis writes to `/data` — quota enforced by kernel
-5. On deprovision: an XFS delete authority is synced first, the host directory
-   is removed in place, block and inode usage are proved zero, and all
-   project-quota limits are cleared (`bhard=0 bsoft=0 ihard=0 isoft=0`) before
-   the authority is removed
+5. On deprovision: the host directory is renamed in place to a tombstone and
+   the parent is synced, which commits the deletion; the tombstone's content
+   is removed, block and inode usage are proved zero, and all project-quota
+   limits are cleared (`bhard=0 bsoft=0 ihard=0 isoft=0`) before the tombstone
+   is removed
 
-> **XFS quota-table hygiene and crash recovery (ENG-459/ENG-632/ENG-1117):**
-> before removing any final-volume bytes, `Destroy` creates an empty,
+> **Deletion by rename (ENG-459/ENG-632/ENG-1117):** `Destroy` reads the
+> project's block quota row and renames the volume to
+> `.fred-xfs-delete-<project-id>-<bound>m-<managed-volume>`. Once the parent
+> is synced the volume's name is free: a volume created under it again gets a
+> project of its own. The tombstone keeps the project ID, and admission counts
+> the bound in its name (the block hard limit, or the block usage if larger)
+> until it is gone, so the close that asked for the deletion completes as soon
+> as that count is published and never waits for bytes. Cleanup takes the
+> tombstone's root out of the project, removes its content with
+> `internal/fstree`, proves block and inode usage zero, strictly clears all
+> four limits, then removes the tombstone and syncs. An open-but-unlinked file
+> therefore keeps the tombstone, counted. A failure confined to one deletion
+> holds its tombstone, and one background hold executor retries it while the
+> backend serves; `Start` finds every tombstone by its name. Only a
+> contradiction of a tombstone's own authority, or an unclassifiable outcome,
+> latches the backend. See OPERATIONS.md, "Held volume deletions".
+>
+> **Delete stages left by 0.14:** a 0.14 backend deleted in place. This release
+> still finishes such a deletion when it finds one at `Start`. There,
+> before removing any final-volume bytes, `Destroy` created an empty,
 > project-zero, parent-synced
 > `.fred-xfs-delete-<project-id>-<managed-volume>` sibling. The final name stays
 > in place while deletion progresses; its tree is removed with
@@ -1253,6 +1272,7 @@ these phases do not measure the full wall time of a failed replacement.
   falling behind: deaths the sweep reaches first are `unknown` and never
   count, while `die_event_dropped_total` stays flat until the queue is full.
 - `fred_docker_backend_volume_delete_holds{phase}` — XFS volume deletions held per volume and retried by the hold executor, by phase (`removal`: the caller stays pending; `unsized`: the volume is gone, a caller may have settled, and the footprint is not known yet, so disk admission is withheld; `residual`: the volume is gone and only its quota project remains). `fred_docker_backend_volume_delete_outcomes_total{outcome}` counts deletion attempts (`completed`, `held_removal`, `held_unsized`, `held_residual`, `latched`), and `fred_docker_backend_volume_delete_held_residual_mb` is the disk (MiB) that admission counts for residual holds (ENG-1117).
+- `fred_docker_backend_volume_tombstones`, `fred_docker_backend_volume_tombstone_bytes` and `fred_docker_backend_volume_tombstone_oldest_timestamp_seconds` — deleted XFS volumes whose tombstone is held and retried by the hold executor: how many, the disk in bytes that admission counts for them (the sum of the bounds in their names), and when this process first held the oldest (0 when none). A tombstone costs disk and keeps no close pending.
 - `fred_docker_backend_close_intents_delete_held` — pending close intents waiting only on held volume deletions (every remaining volume slot held, the rest done); the hold executor resumes them. `fred_docker_backend_oldest_unheld_close_intent_age_seconds` is the oldest age among the other pending closes, the gauge close-age paging uses (ENG-1117).
 - `fred_docker_backend_tree_removals_total{site,outcome}` and `fred_docker_backend_tree_removal_cuts_total{site}` — removals of tenant directory trees (`site` ∈ `delete_stage`, `writable_path`) by outcome, and the subtrees moved into the removal anchor because the tree was deeper than the remover's ancestry bound (ENG-1117).
 - `fred_docker_backend_volume_project_id_skips_total` — XFS project IDs passed over at volume creation because the kernel still held usage or a limit for them and no volume or pending deletion owned them. The volume gets the next free ID, so it never starts with another project's usage or limit.

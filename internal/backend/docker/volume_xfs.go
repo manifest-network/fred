@@ -1724,9 +1724,10 @@ func (x *xfsVolumeManager) normalizeXFSDeleteStageProjectWith(
 }
 
 // condemnedXFSVolume is the opened root directory of one managed volume whose
-// deletion a parent-durable delete stage authorizes. emptyAndRemoveCondemnedXFSVolume,
-// reached only through cleanupXFSDeleteStageWith, is the only code that mints
-// one, after the stage, the project-ID authority and the volume root were
+// deletion is durable: its tombstone, or, under a 0.14 delete stage, the
+// volume under its own name. emptyCondemnedXFSDirectory, reached only through
+// cleanupXFSDeleteStageWith, is the only code that mints one, after the
+// tombstone or stage, the project-ID authority and the directory were
 // attested. Nothing that holds a live volume can therefore obtain one, nor the
 // anchor detach that only it can build (pinned by
 // TestDeleteHoldTypesHaveSingleConstructors).
@@ -2568,23 +2569,25 @@ func (x *xfsVolumeManager) EnsureQuota(ctx context.Context, id string, sizeMB in
 	return volumeQuotaApplied, nil
 }
 
-// Destroy deletes one managed volume under a parent-durable delete stage.
+// Destroy deletes one managed volume by renaming it to its tombstone
+// (destroyByRename). The synced rename commits the deletion and frees the
+// volume's name; the caller's ownership check happened before it. Destroy
+// answers nil from then on, whatever the tombstone's cleanup reaches, and that
+// answer reaches its caller only through afterVolumeDestroy, which first
+// publishes the bound that admission counts for the tombstone.
 //
-// Once that stage is durable, no path can publish a new owner for the name:
-// Create and RenameVolume refuse it while the stage exists. So a deletion the
-// manager holds and finishes later needs no new ownership check; the caller's
-// ownership check happened before the stage was minted.
+// The first cleanup attempt runs inline under liveXFSDeleteBudget, which ends
+// early when the caller or the Backend stops. Only while a starting Backend
+// defers deletions (from Start's entry until its hold executor runs) is it not
+// attempted at all, and the tombstone held at once. Only the hold executor
+// (RetryHeldVolumeDelete) runs held work.
 //
-// A held name is answered from the hold, without any filesystem work: the
-// removal and unsized phases answer ErrVolumeDeleteHeld, and the residual
-// phase answers nil once an Lstat in this call proves the final path absent;
-// that answer reaches its caller only through afterVolumeDestroy, which
-// publishes the residual footprint first. Only the hold
-// executor (RetryHeldVolumeDelete) runs held work. A first-time deletion runs
-// inline under liveXFSDeleteBudget, which ends early when the caller or the
-// Backend stops. Only while a starting Backend defers deletions (from Start's
-// entry until its hold executor runs) is it not attempted at all and held at
-// once.
+// A name whose volume is already gone has nothing to delete and answers nil;
+// the tombstones that carried it are the executor's. A name that still has a
+// delete stage of a 0.14 backend is answered from that stage's hold, without
+// any filesystem work: its removal and unsized phases answer
+// ErrVolumeDeleteHeld, and its residual phase answers nil once an Lstat in
+// this call proves the final path absent.
 func (x *xfsVolumeManager) Destroy(ctx context.Context, id string) error {
 	return x.destroyWith(ctx, id, removeCondemnedXFSEntry)
 }
@@ -2741,9 +2744,10 @@ func (x *xfsVolumeManager) List() ([]string, error) {
 }
 
 // ListForProof is the on-disk listing united with every name whose deletion
-// has not settled its caller (an in-flight delete stage, or one held in the
-// removal or unsized phase, or residual and not yet acknowledged as
-// counted), sorted and de-duplicated. The latch used to keep
+// has not settled its caller (a volume renamed to a tombstone that is not yet
+// acknowledged as counted; or a 0.14 delete stage in flight, held in the
+// removal or unsized phase, or residual and not yet acknowledged), sorted and
+// de-duplicated. The latch used to keep
 // consumers from reading such a name's absence as completion; this listing now
 // does (ENG-1117). The registry is read after the disk, so a stage minted
 // between the two reads cannot hide a name the listing missed.
@@ -2935,7 +2939,8 @@ func commitXFSVolumeRename(
 //
 // The type does not itself prove that attestDestination looks at newName, or
 // that sourceInfo was read from oldName. Only a wrapper that binds all four to
-// one operation may build it: commitXFSVolumeRename is the only one, pinned by
+// one operation may build it: commitXFSVolumeRename and
+// commitXFSTombstoneRename are the only ones, pinned by
 // TestDeleteHoldTypesHaveSingleConstructors. A new kind of rename gets its own
 // wrapper there, not a literal at its call site.
 type xfsDirectoryRename struct {

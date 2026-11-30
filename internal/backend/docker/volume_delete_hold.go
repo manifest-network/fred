@@ -255,6 +255,34 @@ func (s volumeDeleteHoldSnapshot) admissionAccount() heldDeletionAccount {
 	return account
 }
 
+// tombstoneTotals is the held tombstones of a snapshot: how many, the sum of
+// their bounds in MiB, and when the oldest was first held (zero when none).
+type tombstoneTotals struct {
+	count   int
+	boundMB int64
+	oldest  time.Time
+}
+
+// tombstones sums the held tombstones, saturating rather than wrapping.
+func (s volumeDeleteHoldSnapshot) tombstones() tombstoneTotals {
+	var totals tombstoneTotals
+	for _, hold := range s.holds {
+		if !hold.tombstone {
+			continue
+		}
+		totals.count++
+		if hold.footprintMB > math.MaxInt64-totals.boundMB {
+			totals.boundMB = math.MaxInt64
+		} else {
+			totals.boundMB += hold.footprintMB
+		}
+		if totals.oldest.IsZero() || hold.since.Before(totals.oldest) {
+			totals.oldest = hold.since
+		}
+	}
+	return totals
+}
+
 // phaseCounts counts the holds in each phase.
 func (s volumeDeleteHoldSnapshot) phaseCounts() map[string]int {
 	counts := make(map[string]int, len(volumeDeleteHoldPhases))
@@ -876,9 +904,18 @@ func (f *closeTeardownFacts) forget(leaseUUID string) {
 }
 
 // sampleVolumeDeleteHoldMetrics projects the manager's holds into the
-// Backend-owned gauge.
+// Backend-owned gauges.
 func (b *Backend) sampleVolumeDeleteHoldMetrics() {
-	for phase, count := range b.volumes.VolumeDeleteHolds().phaseCounts() {
+	holds := b.volumes.VolumeDeleteHolds()
+	for phase, count := range holds.phaseCounts() {
 		volumeDeleteHolds.WithLabelValues(phase).Set(float64(count))
 	}
+	tombstones := holds.tombstones()
+	volumeTombstones.Set(float64(tombstones.count))
+	volumeTombstoneBytes.Set(float64(tombstones.boundMB) * (1 << 20))
+	oldest := 0.0
+	if !tombstones.oldest.IsZero() {
+		oldest = float64(tombstones.oldest.Unix())
+	}
+	volumeTombstoneOldestTimestamp.Set(oldest)
 }

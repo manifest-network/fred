@@ -64,8 +64,10 @@ func newVolumeCleanupContext(parent context.Context) (context.Context, context.C
 type volumeReader interface {
 	// ListForProof returns the complete managed-volume substrate inventory under
 	// a caller-owned deadline. Beyond List, XFS
-	// additionally lists every name whose deletion is held, so a volume cannot
-	// disappear from the proof merely because its directory is already gone.
+	// additionally lists every name whose deletion has not settled its caller:
+	// a volume renamed to a tombstone that admission does not count yet, or a
+	// 0.14 delete stage that still holds its caller. A volume cannot disappear
+	// from the proof merely because its directory is already gone.
 	ListForProof(context.Context) ([]string, error)
 
 	// AttestManagedVolume proves that name is backed by this manager's exact
@@ -87,8 +89,10 @@ type volumeReader interface {
 	RequireNoUnheldVolumeMutations(context.Context) error
 
 	// VolumeDeleteHolds returns a point-in-time view of the manager's pending
-	// deletions: every name that has a delete stage, and the held ones with
-	// their phase. It reads only the manager's memory.
+	// deletions: the held ones with their phase, each under the name that
+	// addresses it (volumeDeleteHoldView.id), every name that has a 0.14
+	// delete stage, and every name whose tombstone admission does not count
+	// yet. It reads only the manager's memory.
 	VolumeDeleteHolds() volumeDeleteHoldSnapshot
 
 	// PrecheckDestroy answers a destroy from the manager's own state without
@@ -165,8 +169,10 @@ type volumeMutationSink interface {
 	// lineage verification.
 	RecoverInterruptedVolumeMutations(context.Context) error
 
-	// RetryHeldVolumeDelete runs one cleanup attempt of the held deletion of
-	// id, if it is still held. It is the only way held deletion work runs: the
+	// RetryHeldVolumeDelete runs one cleanup attempt of the held deletion that
+	// id addresses (volumeDeleteHoldView.id: a tombstone's own name, or the
+	// volume name of a 0.14 delete stage), if it is still held. It is the only
+	// way held deletion work runs: the
 	// hold executor calls it through the storage-mutation bracket, under the
 	// lease's namespace lock. A destructive sink, it is reachable only from the
 	// composition file (forbidigo).
