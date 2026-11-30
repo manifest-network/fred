@@ -769,3 +769,53 @@ func TestXFSCreateRefusesUntrackedStageAndReleasesFreshReservation(t *testing.T)
 	}
 	assert.DirExists(t, stage.hostPath(rootPath))
 }
+
+// The rename commit is not tied to managed volume names: it takes any two
+// validated path components and the caller's own attestation of the
+// destination. An attestation that fails makes the outcome ambiguous, and the
+// parent is then not synced.
+func TestXFSDirectoryRenameCommitsBetweenAnyTwoPathComponents(t *testing.T) {
+	component := func(value string) storagePathComponent {
+		parsed, err := parseStoragePathComponent(value)
+		require.NoError(t, err)
+		return parsed
+	}
+	for name, attestErr := range map[string]error{
+		"attested":     nil,
+		"not attested": errors.New("the destination is not what was renamed"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			defer func() { _ = root.Close() }()
+			require.NoError(t, root.Mkdir("source", 0o700))
+			sourceInfo, err := root.Lstat("source")
+			require.NoError(t, err)
+			synced := 0
+
+			err = commitXFSDirectoryRename(root, xfsDirectoryRename{
+				oldName:           component("source"),
+				newName:           component(".reserved-destination"),
+				sourceInfo:        sourceInfo,
+				attestDestination: func() error { return attestErr },
+			}, func(oldName, newName string) error {
+				return os.Rename(filepath.Join(dir, oldName), filepath.Join(dir, newName))
+			}, func() error {
+				synced++
+				return nil
+			})
+
+			require.DirExists(t, filepath.Join(dir, ".reserved-destination"), "the rename itself happened")
+			require.NoDirExists(t, filepath.Join(dir, "source"))
+			if attestErr == nil {
+				require.NoError(t, err)
+				assert.Equal(t, 1, synced, "a committed rename syncs its parent once")
+				return
+			}
+			require.ErrorIs(t, err, backendidentity.ErrMutationOutcomeAmbiguous)
+			require.ErrorIs(t, err, attestErr)
+			assert.Zero(t, synced, "an unattested destination is not made durable as a success")
+		})
+	}
+}
