@@ -451,8 +451,6 @@ func TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease(t *testing.T) {
 	release()
 	finishClose(t, b, victim.LeaseUUID, 5*time.Minute)
 	requireNoQuotaLeft(t, b, 3, project)
-	after, err := b.Client.Get(t.Context(), victim.LeaseUUID)
-	t.Logf("after its close completed, the backend answers for the lease: %+v (%v)", after, err)
 	requireFits(t, b, 2*time.Minute)
 	requireRunning(t, b, others...)
 }
