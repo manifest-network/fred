@@ -67,7 +67,9 @@ jobs:
           retention-days: 14
 
       - name: Test delivery checks
-        run: python3 -m unittest discover -s scripts -p '*_test.py'
+        run: |
+          python3 -m unittest discover -s scripts -p '*_test.py'
+          python3 -m unittest discover -s models/quint -p '*_test.py'
 
   release-snapshot:
     name: release configuration + snapshot
