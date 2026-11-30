@@ -105,6 +105,7 @@ test-models:
 # Check the cases marked exhaustive in every reachable state (needs Java)
 .PHONY: test-models-exhaustive
 test-models-exhaustive:
+	python3 -m unittest discover -s models/quint -p '*_test.py'
 	python3 models/quint/verify.py
 
 # Run volume unit tests (no special requirements)

@@ -2,11 +2,14 @@
 """Check the cases marked exhaustive in every reachable state, with pinned Quint and TLC."""
 
 import argparse
+import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -33,6 +36,33 @@ def single_variant(source, keep, variants):
         elif line.rstrip() == "}":
             dropping = False
     return "".join(kept)
+
+
+def run_checker(command, cwd, timeout):
+    """Run one checker command. Return its output and exit code, -1 on a timeout.
+
+    Quint starts Java processes of its own. The command gets a session of its
+    own, so that a timeout or an interrupt stops all of them, and its temporary
+    files a directory of its own, so that a stopped checker's files are removed.
+    """
+    scratch = Path(cwd) / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=cwd,
+        env={**os.environ, "TMPDIR": str(scratch)}, start_new_session=True,
+    )
+    try:
+        output, code = process.communicate(timeout=timeout)[0], process.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        output = process.communicate()[0] + f"\nChecker timed out after {timeout} seconds\n"
+        code = -1
+    finally:
+        # Also after an interrupt, and for a process that outlives Quint.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        shutil.rmtree(scratch, ignore_errors=True)
+    return output, code
 
 
 def main():
@@ -80,13 +110,8 @@ def main():
             f"--step={case['step']}",
         ]
         start = time.monotonic()
-        try:
-            # The checker leaves its working files in the current directory.
-            process = subprocess.run(command, capture_output=True, text=True, timeout=args.timeout, cwd=out)
-            output = process.stdout + process.stderr
-            code = process.returncode
-        except subprocess.TimeoutExpired:
-            output, code = f"Checker timed out after {args.timeout} seconds", -1
+        # The checker leaves its working files in the current directory.
+        output, code = run_checker(command, out, args.timeout)
         (out / (name + ".log")).write_text(output)
         counts = DISTINCT.findall(output)
         states = int(counts[-1]) if counts else None

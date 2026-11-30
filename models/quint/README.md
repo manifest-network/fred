@@ -64,6 +64,11 @@ produce TLA+, and the command fails with `error: error`. A model that imports
 another file is checked whole. Copies, logs and a JSON summary go to ignored
 `results/exhaustive/`.
 
+A case that exceeds `--timeout` (600 seconds by default) fails. The runner then
+stops the Java processes Quint started for it and removes their temporary
+files; `verify_test.py` checks this with a stand-in command and needs neither
+Quint nor Java.
+
 A completed search covers the model as bounded in its source (for example two
 leases), not larger instances, and says nothing about the implementation.
 
