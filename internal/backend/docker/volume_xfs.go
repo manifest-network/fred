@@ -285,12 +285,81 @@ type createdXFSProjectIDReservation struct {
 	projID   uint32
 }
 
+// maxPopulatedProjectIDSkips bounds how many project IDs one allocation passes
+// over because the kernel still holds a quota record for them. Each costs two
+// xfs_quota reads; a run this long is a filesystem to look at, not to probe.
+const maxPopulatedProjectIDSkips = 32
+
+// xfsProjectIDPopulated reports whether the kernel still holds a quota record
+// for a project: blocks or inodes charged to it, or a limit on either.
+type xfsProjectIDPopulated func(ctx context.Context, projID uint32) (bool, error)
+
 // reserveProjectID returns a collision-free XFS project ID for volumeID and a
 // cleanup capability only when this call inserted the reservation. It uses
-// CRC32 as the initial candidate and probes (increments) on collision. The
-// caller must NOT hold x.mu.
+// CRC32 as the initial candidate and probes (increments) past the IDs of
+// volumes and pending deletions, and past any ID the kernel still holds a
+// quota record for. The caller must NOT hold x.mu.
 func (x *xfsVolumeManager) reserveProjectID(
+	ctx context.Context,
 	volumeID string,
+) (uint32, *createdXFSProjectIDReservation, error) {
+	return x.reserveProjectIDWith(ctx, volumeID, x.projectIDPopulated)
+}
+
+// reserveProjectIDWith is reserveProjectID with the kernel read given. A
+// volume must never start on a project that something else is still charged
+// to or limited by: XFS quota records are filesystem-wide and keyed by ID, so
+// the new volume would inherit that usage and that limit.
+//
+// The candidate is reserved under x.mu BEFORE the kernel is asked, and the
+// read runs without the lock. Two creators therefore never hold the same
+// candidate, however their reads interleave. A populated candidate is given
+// back and passed over for the rest of this call. A read that fails refuses
+// the allocation: an ID whose record cannot be read is not known to be free.
+func (x *xfsVolumeManager) reserveProjectIDWith(
+	ctx context.Context,
+	volumeID string,
+	populated xfsProjectIDPopulated,
+) (uint32, *createdXFSProjectIDReservation, error) {
+	var skipped map[uint32]struct{}
+	for {
+		projID, reservation, err := x.reserveProjectIDCandidate(volumeID, skipped)
+		if err != nil || reservation == nil {
+			// An error, or the ID this volume already owns: its record is its own.
+			return projID, reservation, err
+		}
+		inUse, err := populated(ctx, projID)
+		if err != nil {
+			x.releaseCreatedProjectID(reservation)
+			return 0, nil, fmt.Errorf("refuse xfs project ID %d for volume %q: read its quota record: %w",
+				projID, volumeID, err)
+		}
+		if !inUse {
+			return projID, reservation, nil
+		}
+		x.releaseCreatedProjectID(reservation)
+		volumeProjectIDSkipsTotal.Inc()
+		x.logger.Warn("xfs project ID still has a quota record and no volume; passing over it",
+			"project_id", projID, "volume_id", volumeID)
+		if len(skipped) >= maxPopulatedProjectIDSkips {
+			return 0, nil, fmt.Errorf(
+				"refuse to allocate an xfs project ID for volume %q: %d candidates still have a quota record",
+				volumeID, len(skipped)+1)
+		}
+		if skipped == nil {
+			skipped = make(map[uint32]struct{})
+		}
+		skipped[projID] = struct{}{}
+	}
+}
+
+// reserveProjectIDCandidate reserves the first project ID from volumeID's
+// CRC32 that no volume or pending deletion holds and that is not in skipped.
+// It returns no capability for the ID volumeID already owns. The caller must
+// NOT hold x.mu.
+func (x *xfsVolumeManager) reserveProjectIDCandidate(
+	volumeID string,
+	skipped map[uint32]struct{},
 ) (uint32, *createdXFSProjectIDReservation, error) {
 	candidate := crc32.ChecksumIEEE([]byte(volumeID))
 
@@ -308,23 +377,47 @@ func (x *xfsVolumeManager) reserveProjectID(
 	// Probe until we find a free slot. Project ID 0 is reserved by XFS,
 	// so skip it. Cap iterations to prevent an infinite loop if the
 	// ID space is exhausted.
-	for range int64(math.MaxUint32) {
-		if candidate == 0 {
-			candidate++
+	free := func(id uint32) bool {
+		if id == 0 {
+			return false
 		}
-		if _, taken := x.activeIDs[candidate]; !taken {
+		if _, taken := x.activeIDs[id]; taken {
+			return false
+		}
+		_, passedOver := skipped[id]
+		return !passedOver
+	}
+	for range int64(math.MaxUint32) {
+		if free(candidate) {
 			break
 		}
 		candidate++
 	}
-
-	if _, taken := x.activeIDs[candidate]; taken {
+	if !free(candidate) {
 		return 0, nil, fmt.Errorf("xfs project ID space exhausted (%d active IDs)", len(x.activeIDs))
 	}
 
 	x.activeIDs[candidate] = volumeID
 	x.volumeToID[volumeID] = candidate
 	return candidate, &createdXFSProjectIDReservation{volumeID: volumeID, projID: candidate}, nil
+}
+
+// projectIDPopulated is the production xfsProjectIDPopulated. XFS lists a
+// project in a report for as long as it has usage or a limit of that
+// resource, so a project with a row in neither the block nor the inode report
+// has no quota record. Any row counts, whatever it holds: a row this cannot
+// explain is not proof that the ID is free.
+func (x *xfsVolumeManager) projectIDPopulated(ctx context.Context, projID uint32) (bool, error) {
+	for _, resource := range []xfsQuotaResource{xfsQuotaBlocks, xfsQuotaInodes} {
+		row, err := x.readProjectQuotaRow(ctx, projID, resource)
+		if err != nil {
+			return false, err
+		}
+		if row.found {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // registerProjectIDLocked records an observed marker without allowing it to
@@ -2159,7 +2252,7 @@ func (x *xfsVolumeManager) Create(ctx context.Context, id string, sizeMB int64) 
 
 	// Reserve the ID before naming the stage; the name is the durable allocation
 	// record once the parent directory is synced.
-	projID, createdProjectID, err := x.reserveProjectID(volumeID.value())
+	projID, createdProjectID, err := x.reserveProjectID(ctx, volumeID.value())
 	if err != nil {
 		return "", false, err
 	}

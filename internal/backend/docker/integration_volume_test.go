@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -529,6 +530,51 @@ func TestIntegration_XFS_DestroyHoldsForeignTaggedInodeUsage(t *testing.T) {
 	assert.NoDirExists(t, stage.hostPath(dataPath))
 	assert.Empty(t, mgr.VolumeDeleteHolds().holds)
 	requireXFSProjectEventuallyAbsent(t, mount, projID)
+}
+
+// TestIntegration_XFS_CreatePassesOverProjectIDsWithAQuotaRecord pins the
+// allocator's kernel check on real XFS. A project that no volume owns still
+// has a quota record: usage from a file tagged with it, or a limit alone. A
+// volume whose name hashes to that project must be given the next one, so
+// that it starts with no usage and no limit but its own.
+func TestIntegration_XFS_CreatePassesOverProjectIDsWithAQuotaRecord(t *testing.T) {
+	mount := fredtestutil.SetupXFSLoopback(t)
+	dataPath := filepath.Join(mount, "volumes")
+	require.NoError(t, os.MkdirAll(dataPath, 0o700))
+	ctx := context.Background()
+	mgr, err := newVolumeManager(dataPath, "xfs", 1024, slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, mgr.Validate())
+	skipsBefore := testutil.ToFloat64(volumeProjectIDSkipsTotal)
+
+	// Usage and no limit: an inode outside every volume, charged to the project.
+	charged := canonicalVolumeName("550e8400-e29b-41d4-a716-446655440111", "app", 0)
+	chargedID := crc32.ChecksumIEEE([]byte(charged))
+	planted := filepath.Join(mount, "planted")
+	writeIncompressibleMiB(t, planted, 1)
+	setXFSFileProjectID(t, planted, chargedID)
+
+	// A limit and no usage.
+	limited := canonicalVolumeName("550e8400-e29b-41d4-a716-446655440112", "app", 0)
+	limitedID := crc32.ChecksumIEEE([]byte(limited))
+	out, err := exec.CommandContext(ctx, "xfs_quota", xfsQuotaArgs(xfsLimitCmd(limitedID, "1m", 0), mount)...).CombinedOutput()
+	require.NoError(t, err, "set a limit on project %d: %s", limitedID, out)
+
+	// Control: a name whose project has no quota record gets its own hash.
+	clean := canonicalVolumeName("550e8400-e29b-41d4-a716-446655440113", "app", 0)
+	cleanID := crc32.ChecksumIEEE([]byte(clean))
+	require.False(t, xfsReportListsProject(t, mount, cleanID), "the control project must start without a quota record")
+
+	for name, want := range map[string]uint32{charged: chargedID + 1, limited: limitedID + 1, clean: cleanID} {
+		volumePath, created, createErr := mgr.Create(ctx, name, 20)
+		require.NoError(t, createErr, name)
+		require.True(t, created, name)
+		projID, readErr := readProjectIDFile(volumePath)
+		require.NoError(t, readErr, name)
+		assert.Equal(t, want, projID, "project of volume %s", name)
+	}
+	assert.InDelta(t, 2, testutil.ToFloat64(volumeProjectIDSkipsTotal)-skipsBefore, 0, "both populated projects were passed over")
+	assert.True(t, xfsReportListsProject(t, mount, chargedID), "the leftover usage stays with its own project")
 }
 
 // TestIntegration_XFS_DestroyCutsChainDeeperThanMaxDepth removes a chain deeper

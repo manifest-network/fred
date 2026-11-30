@@ -143,7 +143,9 @@ Each container gets a directory with an xfs project quota.
 > **XFS project IDs and their dquots belong to the entire containing
 > filesystem, not to `volume_data_path`.** Fred discovers collisions only among
 > the managed volumes beneath its own configured root and may select any nonzero
-> 32-bit project ID. It must therefore be the sole project-ID allocator on that
+> 32-bit project ID. When it creates a volume it also passes over an ID for
+> which the filesystem still holds usage or a limit, but that reading is taken
+> once, at creation. It must therefore be the sole project-ID allocator on that
 > XFS mount. Two Fred roots, or Fred plus another project-quota manager, cannot
 > safely share the filesystem merely by using different directories: one could
 > reassign, limit, or clear the other's dquot. Prefer a dedicated XFS filesystem

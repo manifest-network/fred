@@ -603,7 +603,7 @@ esac`, stage.projID, stage.projID, stage.projID, stage.projID))
 	require.NotErrorIs(t, err, ErrVolumeMutationRecoveryPending, "the refusal must never latch")
 	for i := range 4 {
 		other := canonicalVolumeName("550e8400-e29b-41d4-a716-446655440000", "app", i+1)
-		projID, _, reserveErr := mgr.reserveProjectID(other)
+		projID, _, reserveErr := mgr.reserveProjectIDWith(t.Context(), other, noQuotaRecord)
 		require.NoError(t, reserveErr)
 		assert.NotEqual(t, stage.projID, projID, "a held project ID is never handed out again")
 	}

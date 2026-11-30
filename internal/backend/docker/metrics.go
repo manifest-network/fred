@@ -650,6 +650,17 @@ var (
 		Help:      "Subtrees moved into the removal anchor because the tree was deeper than the removal's ancestry bound, by site",
 	}, []string{"site"})
 
+	// volumeProjectIDSkipsTotal counts XFS project IDs that volume creation
+	// passed over because the kernel still held a quota record for them while
+	// no volume or pending deletion owned them. Any increase means usage or a
+	// limit was left on a project outside docker-backend's own bookkeeping.
+	volumeProjectIDSkipsTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: metricsNamespace,
+		Subsystem: metricsSubsystem,
+		Name:      "volume_project_id_skips_total",
+		Help:      "XFS project IDs passed over at volume creation because the kernel still held usage or a limit for them and no volume owned them",
+	})
+
 	// volumeBindSymlinkRejectedTotal counts stateful-volume bind sources refused
 	// because the declared VOLUME's leaf was a symlink (ENG-795). Only a tenant that
 	// planted the link inside its own read-write volume can produce one, so an

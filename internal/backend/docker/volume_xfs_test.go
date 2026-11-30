@@ -453,7 +453,7 @@ func TestXFSDurableStageCleanupRetainsProjectIDUntilRemoval(t *testing.T) {
 	volumeID, err := parseManagedVolumeName(name)
 	require.NoError(t, err)
 	mgr := newXfsManagerForTest(dataPath)
-	reservedID, createdProjectID, err := mgr.reserveProjectID(name)
+	reservedID, createdProjectID, err := mgr.reserveProjectIDWith(t.Context(), name, noQuotaRecord)
 	require.NoError(t, err)
 	require.NotNil(t, createdProjectID)
 	stage, err := newXFSStageName(reservedID, volumeID)
