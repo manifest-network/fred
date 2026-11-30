@@ -478,8 +478,7 @@ func TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease(t *testing.T) {
 // keep their disk counted until they can be deleted too.
 //
 // Guard: the one of TestBackend_VolumeThatCannotBeDeletedHoldsOnlyItsOwnLease.
-// This test has none of its own: no single change was found that breaks it
-// alone.
+// This test has no guard of its own.
 func TestBackend_StuckDeletionsDoNotDelayAnother(t *testing.T) {
 	b := StartBackendWithConfig(t, destroysOnClose)
 	leases := fullDisk(t, b)
