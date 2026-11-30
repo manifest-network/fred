@@ -622,6 +622,20 @@ func (x *xfsVolumeManager) deleteHoldOfLocked(volume string) (*xfsDeleteHold, bo
 	return nil, false
 }
 
+// forgetDeleteHoldsOfLocked removes the holds of a volume name, except keep.
+// It is the only way a hold leaves deleteHolds without its exact stage in
+// hand (removeDeleteStageAuthorityLocked compares the stage). It finds the
+// holds by the name they carry, never by project ID: an ID is free for
+// another lease's deletion as soon as its own deletion has released it, while
+// a name cannot be another lease's. The caller holds x.mu.
+func (x *xfsVolumeManager) forgetDeleteHoldsOfLocked(volume string, keep *xfsDeleteHold) {
+	for projID, hold := range x.deleteHolds {
+		if hold != keep && hold.stage.volumeID.value() == volume {
+			delete(x.deleteHolds, projID)
+		}
+	}
+}
+
 func (x *xfsVolumeManager) deleteStage(volumeID managedVolumeName) (xfsDeleteStageName, bool, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()

@@ -737,10 +737,7 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 ) deleteStageOutcome {
 	now := time.Now()
 	x.mu.Lock()
-	// A name has at most one hold. One left for the same name under another
-	// stage is replaced, as it was when the holds were keyed by name.
 	volume := stage.volumeID.value()
-	stale, hasStale := x.deleteHoldOfLocked(volume)
 	previous := x.deleteHolds[stage.projID]
 	if previous != nil && previous.stage != stage {
 		previous = nil
@@ -752,10 +749,11 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 	)
 	switch outcome.kind {
 	case deleteStageCompleted:
-		if hasStale {
-			delete(x.deleteHolds, stale.stage.projID)
-		}
-		delete(x.deleteHolds, stage.projID)
+		// The cleanup released the project ID before this runs, and without
+		// the lease's lock another lease may already hold that ID with a
+		// deletion of its own. Only this volume's hold goes: never whatever
+		// is recorded under the ID.
+		x.forgetDeleteHoldsOfLocked(volume, nil)
 		delete(x.verifiedDeleteStages, stage)
 	case deleteStageHeld:
 		current := previous
@@ -786,9 +784,11 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 		if x.deleteHolds == nil {
 			x.deleteHolds = make(map[uint32]*xfsDeleteHold)
 		}
-		if hasStale && stale != current {
-			delete(x.deleteHolds, stale.stage.projID)
-		}
+		// A name has at most one hold: one left for it under another stage
+		// is replaced, as it was when the holds were keyed by name. No other
+		// deletion can be recorded under this ID: a deletion that is held has
+		// not released its project, so no other volume can have been given it.
+		x.forgetDeleteHoldsOfLocked(volume, current)
 		x.deleteHolds[stage.projID] = current
 		hold = current.view()
 	}

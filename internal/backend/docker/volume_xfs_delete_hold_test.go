@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1135,4 +1136,61 @@ func runChildTest(t *testing.T, executable, test, env string) (string, error) {
 	command.Env = append(os.Environ(), env)
 	output, err := command.CombinedOutput()
 	return string(output), err
+}
+
+// A deletion that completes releases its project ID before its outcome is
+// recorded, and it holds only its own lease's lock. Another lease can take
+// that ID in between and come to hold a deletion of its own on it. Recording
+// the first completion must not forget that hold: the second deletion would
+// lose its retries, and admission the disk it still counts for it.
+//
+// The two names have one CRC32, so the second volume is given the first
+// one's ID by the allocator itself.
+func TestXFSCompletedDeletionKeepsTheHoldOfALeaseThatReusedItsProjectID(t *testing.T) {
+	const first = "fred-32af69e2-42f6-435e-b200-51a7fcb1c9e4-app-0"
+	const second = "fred-4c813afe-0e21-441d-a4bf-c667296b1e8d-app-0"
+	projectID := crc32.ChecksumIEEE([]byte(first))
+	require.Equal(t, projectID, crc32.ChecksumIEEE([]byte(second)))
+	mgr := newXfsManagerForTest(t.TempDir())
+	oldStage := mustXFSDeleteStage(t, projectID, first)
+	prepareDeleteStageForTest(t, mgr, oldStage)
+	installXFSQuotaFixture(t, "")
+
+	// The first deletion finishes its cleanup and releases its ID. Its
+	// outcome is not recorded yet.
+	var attempt xfsDeleteAttempt
+	err := mgr.runXFSDeleteStageCleanup(t.Context(), oldStage,
+		removeCondemnedXFSEntry, removeFromXFSRoot, removeFromXFSRoot, &attempt)
+	require.NoError(t, err)
+	require.NotContains(t, mgr.activeIDs, projectID)
+
+	// The second volume takes the same ID, and its deletion is then held
+	// with a footprint that admission counts.
+	newID, reservation, err := mgr.reserveProjectIDWith(t.Context(), second, noQuotaRecord)
+	require.NoError(t, err)
+	require.NotNil(t, reservation)
+	require.Equal(t, projectID, newID)
+	newStage := mustXFSDeleteStage(t, newID, second)
+	prepareDeleteStageForTest(t, mgr, newStage)
+	installXFSQuotaFixture(t, fmt.Sprintf(`case "$*" in
+  *"report -p -b -n -N"*) printf '#%d 7 0 20480 0\n' ;;
+  *"report -p -i -n -N"*) printf '#%d 1 0 0 0\n' ;;
+esac`, newID, newID))
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	result := mgr.cleanupXFSDeleteStageWith(ctx, newStage,
+		removeCondemnedXFSEntry, removeFromXFSRoot, removeFromXFSRoot)
+	require.True(t, result.heldResidual())
+	account := mgr.VolumeDeleteHolds().admissionAccount()
+	require.Equal(t, int64(20), account.residualMB)
+	require.Len(t, mgr.AcknowledgeResidualAccounting(account.unacknowledged), 1)
+
+	// The first deletion's completion is recorded now.
+	require.NoError(t, mgr.settleXFSDeleteStageCleanup(oldStage, attempt, nil).result(finalPathNotObserved))
+	snapshot := mgr.VolumeDeleteHolds()
+	assert.Contains(t, snapshot.holds, second, "the other lease's hold must stay")
+	assert.Equal(t, int64(20), snapshot.admissionAccount().residualMB,
+		"the other lease's residual disk must stay counted")
+	assert.Equal(t, second, mgr.activeIDs[newID], "the second deletion still owns the project")
+	assert.DirExists(t, newStage.hostPath(mgr.dataPath), "the second deletion is unfinished")
 }
