@@ -450,6 +450,12 @@ const (
 	// and the name has either a counted residual hold or no stage and no
 	// project mapping; the destroy answers nil without the lock.
 	destroyPrecheckGone
+	// destroyPrecheckUncounted: an identity-bound Lstat proved the path
+	// absent, but the volume was renamed to a tombstone that admission does
+	// not count yet. The name is not a volume and must not be read as one
+	// (retained, renamed, requota'd), and it is not settled either: only a
+	// locked destroy, which publishes before it answers, settles it.
+	destroyPrecheckUncounted
 )
 
 // precheckDestroy answers a destroy of id from the manager's own state,

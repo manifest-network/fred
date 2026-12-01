@@ -1041,7 +1041,7 @@ func (x *xfsVolumeManager) PrecheckDestroy(name managedVolumeName) (destroyPrech
 	if len(x.uncountedTombstonesOfLocked(name)) != 0 {
 		// The name is gone, but admission does not count its tombstone yet.
 		// Only a destroy, which publishes before it answers, may say so.
-		return destroyPrecheckNeedsLock, nil
+		return destroyPrecheckUncounted, nil
 	}
 	if _, mapped := x.volumeToID[name.value()]; mapped {
 		return destroyPrecheckNeedsLock, nil
