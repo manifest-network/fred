@@ -27,13 +27,13 @@ const volumeCleanupTimeout = 10 * time.Second
 // volume's deletion is ErrVolumeDeleteHeld instead and never stops the Backend.
 var ErrVolumeMutationRecoveryPending = errors.New("volume mutation recovery pending")
 
-// ErrVolumeDeleteHeld means a volume's deletion could not finish for a reason
-// confined to that one volume, and the manager holds it. The delete stage and
-// the volume's reserved project ID are kept, so are its quota limits unless the
-// deletion had already reached them, the name cannot be created again, and the
-// manager's hold executor retries the deletion in the background. It never
-// stops the Backend: a caller keeps its own durable authority, exactly as for
-// any failed destroy, and retries later. (ENG-1117)
+// ErrVolumeDeleteHeld means the cleanup of a deleted volume's tombstone could
+// not finish for a reason confined to that one deletion, and the manager holds
+// it. The tombstone and its reserved project ID are kept, so are its quota
+// limits unless the cleanup had already reached them, and the manager's hold
+// executor retries it in the background. It never stops the Backend. Only the
+// executor's retry answers it: the Destroy that made the tombstone has
+// committed the deletion and answers success. (ENG-1117)
 var ErrVolumeDeleteHeld = errors.New("volume delete held")
 
 // newDetachedBoundedContext lets compensation finish after request
@@ -65,9 +65,9 @@ type volumeReader interface {
 	// ListForProof returns the complete managed-volume substrate inventory under
 	// a caller-owned deadline. Beyond List, XFS
 	// additionally lists every name whose deletion has not settled its caller:
-	// a volume renamed to a tombstone that admission does not count yet, or a
-	// 0.14 delete stage that still holds its caller. A volume cannot disappear
-	// from the proof merely because its directory is already gone.
+	// a volume renamed to a tombstone that admission does not count yet. A
+	// volume cannot disappear from the proof merely because its directory is
+	// already gone.
 	ListForProof(context.Context) ([]string, error)
 
 	// AttestManagedVolume proves that name is backed by this manager's exact
@@ -83,24 +83,22 @@ type volumeReader interface {
 	RequireNoInterruptedVolumeMutations(context.Context) error
 
 	// RequireNoUnheldVolumeMutations is Start's post-recovery gate. It refuses
-	// interrupted creates and any delete stage the manager does not hold, but
-	// accepts held deletes: the hold executor owns them, and one volume's
+	// interrupted creates and any tombstone the manager does not hold, but
+	// accepts held tombstones: the hold executor owns them, and one volume's
 	// deletion must never block Start. Its only caller is Backend.Start.
 	RequireNoUnheldVolumeMutations(context.Context) error
 
 	// VolumeDeleteHolds returns a point-in-time view of the manager's pending
 	// deletions: the held ones with their phase, each under the name that
-	// addresses it (volumeDeleteHoldView.id), every name that has a 0.14
-	// delete stage, and every name whose tombstone admission does not count
-	// yet. It reads only the manager's memory.
+	// addresses it (volumeDeleteHoldView.id), and every name whose tombstone
+	// admission does not count yet. It reads only the manager's memory.
 	VolumeDeleteHolds() volumeDeleteHoldSnapshot
 
 	// PrecheckDestroy answers a destroy from the manager's own state without
-	// the caller's namespace lock: held (in the removal or unsized phase, or
-	// residual and not yet counted by an admission publication), gone (a
-	// counted residual hold, or a name with no stage and no project mapping,
-	// whose final path an identity-bound Lstat proved absent), or needs-lock
-	// for everything else.
+	// the caller's namespace lock: gone (a name with no create stage, no
+	// project mapping and no tombstone that admission does not count yet,
+	// whose path an identity-bound Lstat proved absent), or needs-lock for
+	// everything else. The XFS manager never answers held.
 	PrecheckDestroy(managedVolumeName) (destroyPrecheckVerdict, error)
 
 	// AcknowledgeResidualAccounting records that an admission publication
@@ -131,8 +129,8 @@ type volumeReader interface {
 
 	// OpenProjectIDAudit opens one managed volume for the read-only
 	// project-ID audit. Managers without XFS project quotas return
-	// errProjectIDAuditUnsupported; a volume with a registered delete stage
-	// returns errProjectIDAuditDeletePending.
+	// errProjectIDAuditUnsupported. A volume deleted since the audit listed it
+	// is simply absent.
 	OpenProjectIDAudit(context.Context, managedVolumeName) (*projidAuditVolume, error)
 }
 
@@ -169,10 +167,9 @@ type volumeMutationSink interface {
 	// lineage verification.
 	RecoverInterruptedVolumeMutations(context.Context) error
 
-	// RetryHeldVolumeDelete runs one cleanup attempt of the held deletion that
-	// id addresses (volumeDeleteHoldView.id: a tombstone's own name, or the
-	// volume name of a 0.14 delete stage), if it is still held. It is the only
-	// way held deletion work runs: the
+	// RetryHeldVolumeDelete runs one cleanup attempt of the held tombstone
+	// that id names (volumeDeleteHoldView.id), if it is still held. It is the
+	// only way held deletion work runs: the
 	// hold executor calls it through the storage-mutation bracket, under the
 	// lease's namespace lock. A destructive sink, it is reachable only from the
 	// composition file (forbidigo).
@@ -180,8 +177,8 @@ type volumeMutationSink interface {
 
 	// DeferDeletesUntilExecutorRuns opens Backend.Start's deferral of
 	// first-time deletions (see volumeDeleteDeferral): until the returned
-	// deferral is ended, a first-time Destroy mints its delete stage and hands
-	// the deletion to the hold executor without attempting it. A manager is
+	// deferral is ended, a Destroy commits its rename and hands the
+	// tombstone to the hold executor without attempting its cleanup. A manager is
 	// constructed with no deferral open and deletes inline under its short
 	// budget. Only the composition file reaches it (forbidigo).
 	DeferDeletesUntilExecutorRuns() volumeDeleteDeferral

@@ -32,7 +32,7 @@ package docker
 //     from text. The steps that detach a root, remove content and clear
 //     limits take a condemnedXFSRoot, built only after the deletion's
 //     authority and its directory were attested, and are called only from
-//     the two cleanups.
+//     the cleanup.
 //
 // The older single-constructor rules (cause, outcome, hold record), the only
 // callers of the cleanup attempt, the allowlisted holdable sites, and the
@@ -164,43 +164,38 @@ var deleteHoldPins = []deleteHoldPin{
 	{"tombstone bound size assigned", assignedField("sizedMB"), nil},
 	{"tombstone name bound set", keyedField("boundMB"), nil},
 	{"tombstone name bound assigned", assignedField("boundMB"), []string{"parseXFSDeleteStageName"}},
-	{"tombstone name mark set", keyedField("tombstone"), []string{"xfsDeleteHold.view"}},
-	{"tombstone name mark assigned", assignedField("tombstone"), []string{"parseXFSDeleteStageName"}},
-	{"delete-stage name read from text", callOf("parseXFSDeleteStageName"),
-		[]string{"newXFSDeleteStageName", "newXFSTombstoneName", "xfsVolumeManager.loadProjectIDs"}},
+	{"tombstone name read from text", callOf("parseXFSDeleteStageName"),
+		[]string{"newXFSTombstoneName", "xfsVolumeManager.loadProjectIDs"}},
 	{"quota row literal", typedLiteral("xfsProjectQuotaRow"), []string{"parseXfsReportRow"}},
 	{"quota row parsed bit set", keyedField("parsedFromReport"), []string{"parseXfsReportRow"}},
 	{"quota row parsed bit assigned", assignedField("parsedFromReport"), nil},
 	{"quota row resource set", keyedField("quotaResource"), []string{"parseXfsReportRow"}},
 	{"quota row resource assigned", assignedField("quotaResource"), nil},
 	{"live subtree removal", callOf("removeManagedVolumeSubtree"), []string{"launchVolume.removeWritablePaths"}},
-	{"hold phase literal", typedLiteral("xfsDeleteHoldPhase"),
-		[]string{"removalHoldPhase", "unsizedHoldPhase", "residualHoldPhase"}},
+	{"hold phase literal", typedLiteral("xfsDeleteHoldPhase"), []string{"residualHoldPhase"}},
 	{"residual phase written", writtenIdent("holdPhaseResidual"), []string{"residualHoldPhase"}},
 	{"condemned volume literal", typedLiteral("condemnedXFSVolume"),
 		[]string{"xfsVolumeManager.emptyCondemnedXFSDirectory"}},
 	{"tombstone root detach call", selectorNamed("DetachTombstoneRoot"),
 		[]string{"xfsVolumeManager.detachXFSTombstoneRoot"}},
-	// The steps that destroy take an opened directory only as a
-	// condemnedXFSRoot, which is built only after the deletion's authority
-	// and the directory were attested, and are called only from the two
-	// cleanups. The quota clear, which takes a deletion's name, is called
-	// only from them too.
+	// The steps that destroy take an opened tombstone only as a
+	// condemnedXFSRoot, which is built only after the deletion's record and
+	// the directory were attested, and are called only from the cleanup.
 	{"condemned root literal", typedLiteral("condemnedXFSRoot"),
-		[]string{"xfsVolumeManager.openXFSTombstone", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume"}},
+		[]string{"xfsVolumeManager.openXFSTombstone"}},
 	{"condemned root directory set", keyedField("condemnedDir"),
-		[]string{"xfsVolumeManager.openXFSTombstone", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume"}},
+		[]string{"xfsVolumeManager.openXFSTombstone"}},
 	{"condemned root identity set", keyedField("condemnedInfo"),
-		[]string{"xfsVolumeManager.openXFSTombstone", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume"}},
+		[]string{"xfsVolumeManager.openXFSTombstone"}},
 	{"condemned root directory assigned", assignedField("condemnedDir"), nil},
 	{"condemned root identity assigned", assignedField("condemnedInfo"), nil},
 	{"tombstone opened", selectorNamed("openXFSTombstone"), []string{"xfsVolumeManager.runXFSTombstoneCleanup"}},
 	{"tombstone root detached", selectorNamed("detachXFSTombstoneRoot"),
 		[]string{"xfsVolumeManager.runXFSTombstoneCleanup"}},
 	{"condemned directory emptied", selectorNamed("emptyCondemnedXFSDirectory"),
-		[]string{"xfsVolumeManager.runXFSTombstoneCleanup", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume"}},
+		[]string{"xfsVolumeManager.runXFSTombstoneCleanup"}},
 	{"quota limits cleared", selectorNamed("proveZeroUsageAndClearXFSLimits"),
-		[]string{"xfsVolumeManager.runXFSTombstoneCleanup", "xfsVolumeManager.runXFSDeleteStageCleanup"}},
+		[]string{"xfsVolumeManager.runXFSTombstoneCleanup"}},
 	{"deletion committed by rename", selectorNamed("destroyByRename"), []string{"xfsVolumeManager.destroyWithin"}},
 	{"tombstone rename committed", callOf("commitXFSTombstoneRename"), []string{"xfsVolumeManager.destroyByRename"}},
 	{"anchor detach call", selectorNamed("DetachCondemnedAnchor"), []string{"condemnedXFSVolume.detachAnchor"}},
@@ -210,10 +205,8 @@ var deleteHoldPins = []deleteHoldPin{
 	{"cleanup attempt", selectorNamed("cleanupXFSDeleteStageWith"),
 		[]string{"xfsVolumeManager.RetryHeldVolumeDelete", "xfsVolumeManager.firstDeleteAttempt"}},
 	{"holdable site", callOf("holdable"), []string{
-		"stopHold", "recoveredXFSDeleteHold",
-		"xfsVolumeManager.runXFSDeleteStageCleanup", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume",
-		"xfsVolumeManager.firstDeleteAttempt", "xfsVolumeManager.registeredHoldOutcome",
-		// The tombstone cleanup and the steps it shares with a 0.14 stage.
+		"stopHold", "recoveredXFSDeleteHold", "xfsVolumeManager.firstDeleteAttempt",
+		// The tombstone cleanup and its steps.
 		"xfsVolumeManager.runXFSTombstoneCleanup", "xfsVolumeManager.detachXFSTombstoneRoot",
 		"xfsVolumeManager.emptyCondemnedXFSDirectory", "xfsVolumeManager.proveZeroUsageAndClearXFSLimits",
 	}},
@@ -355,22 +348,22 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = residualFootprintMB{mb: 1, fromTombstoneName: true}
 	bound := xfsTombstoneBound{sizedProjID: 1, sizedMB: 1}
 	bound.sizedProjID, bound.sizedMB = 2, 2
-	name := xfsDeleteStageName{tombstone: true, boundMB: 1}
-	name.tombstone, name.boundMB = true, 2
+	name := xfsDeleteStageName{boundMB: 1}
+	name.boundMB = 2
 	_, _ = parseXFSDeleteStageName(".fred-xfs-delete-1-0m-fred-a")
 	root := condemnedXFSRoot{name: "a", condemnedDir: nil, condemnedInfo: nil}
 	root.condemnedDir, root.condemnedInfo = nil, nil
 	_, _ = x.openXFSTombstone(nil, name)
 	_ = x.detachXFSTombstoneRoot(root)
 	_ = x.emptyCondemnedXFSDirectory(nil, nil, root, nil, nil)
-	_ = x.proveZeroUsageAndClearXFSLimits(nil, name, nil)
+	_ = x.proveZeroUsageAndClearXFSLimits(nil, root)
 	_ = x.destroyByRename(nil, nil, nil, "", 1, true, nil, 0)
 	_ = commitXFSTombstoneRename(nil, "", name, nil, nil, nil)
 	_ = bound
 	_ = v.detachAnchor(0)
 	_ = v.removeOptions()
 	_, _ = v.removeEntry(nil, fstree.Name{})
-	_ = x.cleanupXFSDeleteStageWith(nil, xfsDeleteStageName{}, nil, nil, nil)
+	_ = x.cleanupXFSDeleteStageWith(nil, xfsDeleteStageName{}, nil, nil)
 	_ = holdable(holdReasonDeadline, nil)
 	_ = x.deferVolumeDeletesUntilExecutorRuns()
 	_ = x.DeferDeletesUntilExecutorRuns()
@@ -399,7 +392,7 @@ func elided(volume managedVolumeName) {
 	bounds := []xfsTombstoneBound{{sizedProjID: 42, sizedMB: 0}}
 	stage, _ := newXFSTombstoneName(bounds[0], volume)
 	_, _ = residualFootprintFromTombstone(stage)
-	_ = map[string]xfsDeleteStageName{"a": {tombstone: true, boundMB: 0}}
+	_ = map[string]xfsDeleteStageName{"a": {boundMB: 0}}
 	_ = []residualFootprintMB{{mb: 0, fromTombstoneName: true}}
 	_ = []condemnedXFSRoot{{condemnedDir: nil, condemnedInfo: nil}}
 }
@@ -415,7 +408,7 @@ func TestDeleteHoldPinsFireOnElidedLiterals(t *testing.T) {
 	violations, _ := deleteHoldPinFindings(fset, []*ast.File{file})
 	for _, pin := range []string{
 		"tombstone bound project set", "tombstone bound size set",
-		"tombstone name mark set", "tombstone name bound set",
+		"tombstone name bound set",
 		"footprint tombstone-name bit set",
 		"condemned root directory set", "condemned root identity set",
 	} {

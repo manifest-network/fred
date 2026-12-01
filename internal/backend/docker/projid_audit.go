@@ -160,11 +160,6 @@ func (x *xfsVolumeManager) OpenProjectIDAudit(ctx context.Context, name managedV
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, deleting, err := x.deleteStage(name); err != nil {
-		return nil, err
-	} else if deleting {
-		return nil, errProjectIDAuditDeletePending
-	}
 	root, err := os.OpenRoot(x.dataPath)
 	if err != nil {
 		return nil, fmt.Errorf("open xfs volume root: %w", err)

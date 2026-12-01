@@ -715,10 +715,10 @@ type validatingXFSManager struct{ *xfsVolumeManager }
 
 func (m validatingXFSManager) Validate() error { return m.loadProjectIDs() }
 
-// Acceptance (ENG-1117): Start serves with a recovered delete stage whose
+// Acceptance (ENG-1117): Start serves with a recovered tombstone whose
 // cleanup always fails. Start returns nil without any storage-authority
-// latch, the hold executor holds the deletion, and Stop is clean.
-func TestStartServesWithHeldDeleteStage(t *testing.T) {
+// latch, the hold executor holds the tombstone, and Stop is clean.
+func TestStartServesWithAHeldTombstone(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root bypasses directory permissions, so the removal would not fail")
 	}
@@ -739,27 +739,23 @@ func TestStartServesWithHeldDeleteStage(t *testing.T) {
 	b.operationSettlement = operations
 	b.cfg.StartupVerifyDuration = 10 * time.Millisecond
 	dataPath := t.TempDir()
-	stage := mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)
-	require.NoError(t, os.Mkdir(stage.hostPath(dataPath), 0o700))
-	locked := filepath.Join(stage.volumeID.hostPath(dataPath), writablePathSubdir, "locked")
+	stage := mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)
+	locked := filepath.Join(stage.hostPath(dataPath), writablePathSubdir, "locked")
 	require.NoError(t, os.MkdirAll(locked, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(locked, "pinned"), []byte("x"), 0o600))
 	require.NoError(t, os.Chmod(locked, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	// A second recovered deletion whose final directory is already gone: Start
-	// sizes it as residual and the executor finishes it.
-	gone := mustXFSDeleteStage(t, xfsDeleteTestProjectID+1, "fred-550e8400-e29b-41d4-a716-446655440001-app-0")
+	// A second recovered tombstone that is already empty: the executor
+	// finishes it.
+	gone := mustXFSTombstone(t, xfsDeleteTestProjectID+1, "fred-550e8400-e29b-41d4-a716-446655440001-app-0")
 	require.NoError(t, os.Mkdir(gone.hostPath(dataPath), 0o700))
 	installXFSQuotaFixture(t, "")
 	mgr := newXfsManagerForTest(dataPath)
 	b.volumes = validatingXFSManager{mgr}
 	installTestStorageMutationAdapters(b)
 	bindRetentionOrphanPrunerForTest(t, b)
-	holdsGauge := volumeDeleteHolds.WithLabelValues(volumeDeleteHoldPhaseRemoval)
-	b.sampleVolumeDeleteHoldMetrics()
-	gaugeBefore := testutil.ToFloat64(holdsGauge)
 	// New's identity probe scans before Start's Validate does: the second scan
-	// must accept the same stages without a duplicate name.
+	// must accept the same tombstones.
 	require.NoError(t, mgr.loadProjectIDs())
 	_, err := attestManagedVolumeInventory(t.Context(), mgr)
 	require.NoError(t, err, "the probe's inventory proof accepts both deletions")
@@ -771,23 +767,23 @@ func TestStartServesWithHeldDeleteStage(t *testing.T) {
 	require.NoError(t, b.Health(t.Context()), "the Backend reports healthy")
 	assert.False(t, mgr.deletesDeferred(), "Start ends its deferral once the executor runs")
 	require.Eventually(t, func() bool {
-		hold, held := mgr.VolumeDeleteHolds().holds[stage.volumeID.value()]
+		hold, held := mgr.VolumeDeleteHolds().holds[stage.value()]
 		return held && hold.attempts >= 1
-	}, 10*time.Second, 20*time.Millisecond, "the executor's first pass retries the recovered hold at once")
-	hold := mgr.VolumeDeleteHolds().holds[stage.volumeID.value()]
+	}, 10*time.Second, 20*time.Millisecond, "the executor's first pass retries the recovered tombstone at once")
+	hold := mgr.VolumeDeleteHolds().holds[stage.value()]
 	assert.Equal(t, holdReasonUndeletable, hold.reason)
-	b.sampleVolumeDeleteHoldMetrics()
-	assert.Equal(t, gaugeBefore+1, testutil.ToFloat64(holdsGauge), "the gauge reports the held deletion")
-	assert.DirExists(t, stage.hostPath(dataPath), "the stage keeps its authority")
+	assert.DirExists(t, stage.hostPath(dataPath), "the tombstone stays")
 	mgr.mu.Lock()
-	reserved := mgr.volumeToID[stage.volumeID.value()]
+	owner := mgr.activeIDs[stage.projID]
 	mgr.mu.Unlock()
-	assert.Equal(t, stage.projID, reserved, "the project ID stays reserved")
+	assert.Equal(t, stage.value(), owner, "the project ID stays reserved")
 	require.Eventually(t, func() bool {
-		_, held := mgr.VolumeDeleteHolds().holds[gone.volumeID.value()]
+		_, held := mgr.VolumeDeleteHolds().holds[gone.value()]
 		_, statErr := os.Lstat(gone.hostPath(dataPath))
 		return !held && errors.Is(statErr, fs.ErrNotExist)
-	}, 10*time.Second, 20*time.Millisecond, "the executor finishes the residual deletion")
+	}, 10*time.Second, 20*time.Millisecond, "the executor finishes the empty tombstone")
+	b.sampleVolumeDeleteHoldMetrics()
+	assert.InDelta(t, 1, testutil.ToFloat64(volumeTombstones), 0, "the gauge reports the one held tombstone")
 
 	const otherLease = "550e8400-e29b-41d4-a716-446655449999"
 	// The bound-identity fixture makes every profile stateless, so this
@@ -802,80 +798,6 @@ func TestStartServesWithHeldDeleteStage(t *testing.T) {
 	}, provisionFlowTimeout, 20*time.Millisecond, "another lease provisions while the deletion is held")
 	require.NoError(t, b.terminalStorageAuthorityError())
 	require.NoError(t, stop(), "Stop is clean with a hold outstanding")
-}
-
-// A recovered deletion whose final path is gone, whose caller a previous
-// process may already have settled (no close, reaping record or operation
-// remains to count it), and whose footprint Start cannot read, fails disk
-// admission closed: when Start returns, every disk-bearing allocation is
-// refused while diskless ones and /health are unaffected. Once the executor
-// sizes it, admission reopens with the footprint counted.
-func TestStartWithholdsDiskAdmissionForAnUnsizedRecoveredDeletion(t *testing.T) {
-	dockerClient := &mockDockerClient{
-		PingFn:  func(context.Context) error { return nil },
-		CloseFn: func() error { return nil },
-	}
-	b := newBackendForProvisionTest(t, dockerClient, nil)
-	bindTestStorageIdentity(t, b, dockerClient)
-	t.Cleanup(b.stopCancel)
-	b.cfg.StartupVerifyDuration = 10 * time.Millisecond
-	dataPath := t.TempDir()
-	gone := mustXFSDeleteStage(t, xfsDeleteTestProjectID, "fred-550e8400-e29b-41d4-a716-446655440001-app-0")
-	require.NoError(t, os.Mkdir(gone.hostPath(dataPath), 0o700))
-	sizable := filepath.Join(t.TempDir(), "sizable")
-	t.Setenv("FRED_TEST_XFS_SIZABLE", sizable)
-	installXFSQuotaFixture(t, fmt.Sprintf(`case "$*" in
-  *"report -p -b -n -N"*) [ -e "$FRED_TEST_XFS_SIZABLE" ] || exit 23; printf '#%d 5 0 2048 0\n' ;;
-  *"report -p -i -n -N"*) printf '#%d 1 0 0 0\n' ;;
-esac`, gone.projID, gone.projID))
-	mgr := newXfsManagerForTest(dataPath)
-	b.volumes = validatingXFSManager{mgr}
-	installTestStorageMutationAdapters(b)
-	bindRetentionOrphanPrunerForTest(t, b)
-	// The test drives the executor's passes itself.
-	pass := b.backgroundMaintenance.retryHeldVolumeDeletesFn
-	b.backgroundMaintenance.retryHeldVolumeDeletesFn = func(ctx context.Context) volumeDeleteHoldPassReport {
-		<-ctx.Done()
-		return volumeDeleteHoldPassReport{}
-	}
-	stop := sync.OnceValue(b.Stop)
-	t.Cleanup(func() { _ = stop() })
-
-	require.NoError(t, b.Start(context.Background()))
-	require.Equal(t, holdPhaseUnsized, heldForTest(t, mgr, gone.volumeID.value()).phase)
-	stats := b.pool.Stats()
-	assert.True(t, stats.DiskAccountingHeld, "Start returns with disk admission withheld")
-	assert.Zero(t, stats.AvailableDiskMB())
-	disk := shared.SKUResourceSnapshot{SKU: "disk", CPUCores: 0.1, MemoryMB: 16, DiskMB: 64}
-	diskless := shared.SKUResourceSnapshot{SKU: "diskless", CPUCores: 0.1, MemoryMB: 16}
-	require.ErrorIs(t, b.pool.TryAllocateResolved("550e8400-e29b-41d4-a716-446655449998-app-0", "tenant-b", disk),
-		shared.ErrDiskAccountingIncomplete)
-	require.NoError(t, b.pool.TryAllocateResolved("550e8400-e29b-41d4-a716-446655449997-app-0", "tenant-b", diskless))
-	require.NoError(t, b.Health(t.Context()), "an unsized hold withholds disk, not the backend")
-	b.sampleVolumeDeleteHoldMetrics()
-	assert.Equal(t, float64(1), testutil.ToFloat64(volumeDeleteHolds.WithLabelValues(volumeDeleteHoldPhaseUnsized)))
-
-	// A short pass: the nonzero usage this fixture reports keeps the zero-usage
-	// wait polling until the attempt's slice ends.
-	runPass := func() {
-		passCtx, cancelPass := context.WithTimeout(t.Context(), 2*volumeDeleteHoldMinSlice)
-		defer cancelPass()
-		pass(passCtx)
-	}
-	runPass()
-	assert.Equal(t, holdPhaseUnsized, heldForTest(t, mgr, gone.volumeID.value()).phase)
-	assert.True(t, b.pool.Stats().DiskAccountingHeld, "a pass that cannot size it keeps admission withheld")
-
-	retainedBefore := b.pool.Stats().RetainedDiskMB
-	require.NoError(t, os.WriteFile(sizable, []byte("x"), 0o600))
-	runPass()
-	assert.Equal(t, holdPhaseResidual, heldForTest(t, mgr, gone.volumeID.value()).phase)
-	stats = b.pool.Stats()
-	assert.False(t, stats.DiskAccountingHeld, "a sized hold releases the exclusion")
-	assert.Equal(t, retainedBefore+2, stats.RetainedDiskMB, "and is counted at its block hard limit instead")
-	require.NoError(t, b.pool.TryAllocateResolved("550e8400-e29b-41d4-a716-446655449998-app-0", "tenant-b", disk))
-	require.NoError(t, b.terminalStorageAuthorityError())
-	require.NoError(t, stop())
 }
 
 // Start never waits on a tenant tree: a deletion first requested during
