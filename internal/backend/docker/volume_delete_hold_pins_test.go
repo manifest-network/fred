@@ -165,7 +165,14 @@ var deleteHoldPins = []deleteHoldPin{
 	{"tombstone name bound set", keyedField("boundMB"), nil},
 	{"tombstone name bound assigned", assignedField("boundMB"), []string{"parseXFSDeleteStageName"}},
 	{"tombstone name read from text", callOf("parseXFSDeleteStageName"),
-		[]string{"newXFSTombstoneName", "xfsVolumeManager.loadProjectIDs"}},
+		[]string{"newXFSTombstoneName", "xfsVolumeManager.loadProjectIDs", "xfsDeleteStageName.valid"}},
+	// A name is a tombstone's only as the parser returned it: only the parser
+	// builds one and marks it parsed, and valid() compares every field with a
+	// fresh parse, so a zero value, a literal without its bound, and a name
+	// changed after it was parsed all fail it.
+	{"tombstone name literal", typedLiteral("xfsDeleteStageName"), []string{"parseXFSDeleteStageName"}},
+	{"tombstone name witness set", keyedField("parsedTombstone"), nil},
+	{"tombstone name witness assigned", assignedField("parsedTombstone"), []string{"parseXFSDeleteStageName"}},
 	{"quota row literal", typedLiteral("xfsProjectQuotaRow"), []string{"parseXfsReportRow"}},
 	{"quota row parsed bit set", keyedField("parsedFromReport"), []string{"parseXfsReportRow"}},
 	{"quota row parsed bit assigned", assignedField("parsedFromReport"), nil},
@@ -348,8 +355,9 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = residualFootprintMB{mb: 1, fromTombstoneName: true}
 	bound := xfsTombstoneBound{sizedProjID: 1, sizedMB: 1}
 	bound.sizedProjID, bound.sizedMB = 2, 2
-	name := xfsDeleteStageName{boundMB: 1}
+	name := xfsDeleteStageName{boundMB: 1, parsedTombstone: true}
 	name.boundMB = 2
+	name.parsedTombstone = true
 	_, _ = parseXFSDeleteStageName(".fred-xfs-delete-1-0m-fred-a")
 	root := condemnedXFSRoot{name: "a", condemnedDir: nil, condemnedInfo: nil}
 	root.condemnedDir, root.condemnedInfo = nil, nil
@@ -392,7 +400,7 @@ func elided(volume managedVolumeName) {
 	bounds := []xfsTombstoneBound{{sizedProjID: 42, sizedMB: 0}}
 	stage, _ := newXFSTombstoneName(bounds[0], volume)
 	_, _ = residualFootprintFromTombstone(stage)
-	_ = map[string]xfsDeleteStageName{"a": {boundMB: 0}}
+	_ = map[string]xfsDeleteStageName{"a": {boundMB: 0, parsedTombstone: true}}
 	_ = []residualFootprintMB{{mb: 0, fromTombstoneName: true}}
 	_ = []condemnedXFSRoot{{condemnedDir: nil, condemnedInfo: nil}}
 }
@@ -408,7 +416,7 @@ func TestDeleteHoldPinsFireOnElidedLiterals(t *testing.T) {
 	violations, _ := deleteHoldPinFindings(fset, []*ast.File{file})
 	for _, pin := range []string{
 		"tombstone bound project set", "tombstone bound size set",
-		"tombstone name bound set",
+		"tombstone name bound set", "tombstone name witness set",
 		"footprint tombstone-name bit set",
 		"condemned root directory set", "condemned root identity set",
 	} {

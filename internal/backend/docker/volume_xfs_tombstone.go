@@ -61,8 +61,13 @@ func (x *xfsVolumeManager) sizeXFSTombstone(ctx context.Context, projID uint32) 
 
 // residualFootprintFromTombstone is what admission counts for a tombstone:
 // the bound in its name, which sizeXFSTombstone read before the rename, or
-// which the startup scan read back from the volume root.
+// which the startup scan read back from the volume root. A name that is not
+// a valid tombstone's sizes nothing, so nothing can be held, counted or
+// answered on it.
 func residualFootprintFromTombstone(stage xfsDeleteStageName) residualFootprintMB {
+	if !stage.valid() {
+		return residualFootprintMB{}
+	}
 	return residualFootprintMB{mb: stage.boundMB, fromTombstoneName: true}
 }
 
@@ -78,7 +83,7 @@ func commitXFSTombstoneRename(
 	rename func(string, string) error,
 	syncParent func() error,
 ) error {
-	if tombstone.volumeID != volume {
+	if !tombstone.valid() || tombstone.volumeID != volume {
 		return fmt.Errorf("refuse to rename xfs volume %q to %q: not its tombstone name", volume.value(), tombstone.value())
 	}
 	return commitXFSDirectoryRename(root, xfsDirectoryRename{
@@ -135,6 +140,9 @@ func inspectXFSTombstone(root *os.Root, stage xfsDeleteStageName) error {
 // whose outcome this process never learned, and a second attempt on top of it
 // could drop that record while the tombstone is on disk.
 func (x *xfsVolumeManager) rememberPendingTombstone(stage xfsDeleteStageName) error {
+	if !stage.valid() {
+		return fmt.Errorf("refuse to record %q as a pending deletion: not a tombstone name", stage.value())
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if existing, ok := x.durableDeleteStages[stage.projID]; ok {
@@ -374,6 +382,9 @@ func (x *xfsVolumeManager) runXFSTombstoneCleanup(
 // project ID, and must be a real directory under its own name. A tombstone
 // that is no longer on disk answers fs.ErrNotExist. The caller closes root.
 func (x *xfsVolumeManager) openXFSTombstone(volumeRoot *os.Root, stage xfsDeleteStageName) (condemnedXFSRoot, error) {
+	if !stage.valid() {
+		return condemnedXFSRoot{}, fmt.Errorf("refuse to open %q for cleanup: not a tombstone name", stage.value())
+	}
 	x.mu.Lock()
 	durable, isDurable := x.durableDeleteStages[stage.projID]
 	recovered, isRecovered := x.recoveredDeleteStages[stage.projID]

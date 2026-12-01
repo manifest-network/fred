@@ -232,6 +232,24 @@ type xfsDeleteStageName struct {
 	projID   uint32
 	volumeID managedVolumeName
 	boundMB  int64
+	// parsedTombstone is set only by parseXFSDeleteStageName. A name that was
+	// not parsed is not a tombstone's, whatever its other fields say: the
+	// zero value, and a literal that leaves the bound out, would otherwise
+	// read as a tombstone with a bound of zero. A bound of zero is a real
+	// one, so the bound cannot say whether the name is valid.
+	parsedTombstone bool
+}
+
+// valid reports whether the name is exactly what parseXFSDeleteStageName
+// reads from its own entry: it was parsed, and no field changed since. Every
+// place that gives a name authority (the record of a deletion, the footprint
+// admission counts, the opening of a tombstone for cleanup) asks it first.
+func (stage xfsDeleteStageName) valid() bool {
+	if !stage.parsedTombstone {
+		return false
+	}
+	parsed, err := parseXFSDeleteStageName(string(stage.entry))
+	return err == nil && parsed == stage
 }
 
 // errXFSLegacyDeleteStage marks the name of a delete stage a 0.14 backend
@@ -252,8 +270,9 @@ func newXFSTombstoneName(bound xfsTombstoneBound, volumeID managedVolumeName) (x
 	return parseXFSDeleteStageName(fmt.Sprintf("%s%d-%dm-%s", xfsDeleteStagePrefix, bound.sizedProjID, bound.sizedMB, volumeID.value()))
 }
 
-// parseXFSDeleteStageName reads a name of the reserved namespace. A new name
-// is built by the two constructors above. An existing one is read only by the
+// parseXFSDeleteStageName reads a name of the reserved namespace, and is the
+// only place that builds a valid one. A new name is built by the constructor
+// above. An existing one is read only by the
 // startup scan, from an entry of the volume root that it then attests
 // (pinned by TestDeleteHoldTypesHaveSingleConstructors): a tombstone's bound
 // is trusted because it is on disk under that name, never because some code
@@ -290,6 +309,7 @@ func parseXFSDeleteStageName(value string) (xfsDeleteStageName, error) {
 	}
 	stage := xfsDeleteStageName{entry: entry, projID: uint32(parsedID), volumeID: volumeID}
 	stage.boundMB = boundMB
+	stage.parsedTombstone = true
 	return stage, nil
 }
 
