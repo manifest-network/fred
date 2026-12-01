@@ -45,7 +45,8 @@ func TestVolumeDeleteHoldPassRetriesDueHoldsInOrderWithinBudget(t *testing.T) {
 
 		var order []string
 		var sliceBudgets []time.Duration
-		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, name string) error {
+		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, held volumeDeleteHoldView) error {
+			name := held.id()
 			deadline, ok := ctx.Deadline()
 			require.True(t, ok, "every attempt runs under a slice deadline")
 			sliceBudgets = append(sliceBudgets, time.Until(deadline))
@@ -85,7 +86,8 @@ func TestVolumeDeleteHoldPassRunsDifferentLeasesInParallel(t *testing.T) {
 	running, peak := 0, 0
 	sameLeaseOverlap := false
 	proceed := make(chan struct{})
-	retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, name string) error {
+	retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, held volumeDeleteHoldView) error {
+		name := held.id()
 		parsed, err := parseManagedVolumeName(name)
 		require.NoError(t, err)
 		lease := managedVolumeLeaseUUID(parsed)
@@ -158,7 +160,8 @@ func TestVolumeDeleteHoldPassRotatesHoldsThatNeverReachTheManager(t *testing.T) 
 		b.volumes = &mockVolumeManager{VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return holds }}
 		var mu sync.Mutex
 		var order []string
-		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, name string) error {
+		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, held volumeDeleteHoldView) error {
+			name := held.id()
 			mu.Lock()
 			order = append(order, name)
 			mu.Unlock()

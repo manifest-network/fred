@@ -360,7 +360,8 @@ func TestVolumeDeleteHoldPassReachesARemovalHoldBehindManyUnsizedOnes(t *testing
 		b.volumes = &mockVolumeManager{VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return holds }}
 
 		var removalAttempted atomic.Bool
-		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, name string) error {
+		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, held volumeDeleteHoldView) error {
+			name := held.id()
 			if name == removal {
 				removalAttempted.Store(true)
 			}

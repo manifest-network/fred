@@ -139,15 +139,6 @@ func (v volumeDeleteHoldView) id() string {
 	return v.volume.value()
 }
 
-// heldDeletionVolume is the volume name of the deletion that id addresses
-// (volumeDeleteHoldView.id): its lease's namespace is where a retry runs.
-func heldDeletionVolume(id string) string {
-	if stage, err := parseXFSDeleteStageName(id); err == nil {
-		return stage.volumeID.value()
-	}
-	return id
-}
-
 // phaseLabel is the hold's phase as reported in logs and metrics.
 func (v volumeDeleteHoldView) phaseLabel() string { return v.phase.label() }
 
@@ -258,9 +249,9 @@ func (s volumeDeleteHoldSnapshot) admissionAccount() heldDeletionAccount {
 // tombstoneTotals is the held tombstones of a snapshot: how many, the sum of
 // their bounds in MiB, and when the oldest was first held (zero when none).
 type tombstoneTotals struct {
-	count   int
-	boundMB int64
-	oldest  time.Time
+	count     int
+	countedMB int64
+	oldest    time.Time
 }
 
 // tombstones sums the held tombstones, saturating rather than wrapping.
@@ -271,10 +262,10 @@ func (s volumeDeleteHoldSnapshot) tombstones() tombstoneTotals {
 			continue
 		}
 		totals.count++
-		if hold.footprintMB > math.MaxInt64-totals.boundMB {
-			totals.boundMB = math.MaxInt64
+		if hold.footprintMB > math.MaxInt64-totals.countedMB {
+			totals.countedMB = math.MaxInt64
 		} else {
-			totals.boundMB += hold.footprintMB
+			totals.countedMB += hold.footprintMB
 		}
 		if totals.oldest.IsZero() || hold.since.Before(totals.oldest) {
 			totals.oldest = hold.since
@@ -693,7 +684,7 @@ func (b *Backend) attemptHeldVolumeDelete(
 	var attempt heldDeleteAttempt
 	util.RunCleanupIteration(func() error {
 		slice, cancel := context.WithTimeout(ctx, volumeDeleteHoldSlice)
-		err := retry(slice, hold.id())
+		err := retry(slice, hold)
 		cancel()
 		if err != nil && !errors.Is(err, ErrVolumeDeleteHeld) {
 			b.logger.Warn("held volume delete retry failed",
@@ -912,7 +903,7 @@ func (b *Backend) sampleVolumeDeleteHoldMetrics() {
 	}
 	tombstones := holds.tombstones()
 	volumeTombstones.Set(float64(tombstones.count))
-	volumeTombstoneBytes.Set(float64(tombstones.boundMB) * (1 << 20))
+	volumeTombstoneBytes.Set(float64(tombstones.countedMB) * (1 << 20))
 	oldest := 0.0
 	if !tombstones.oldest.IsZero() {
 		oldest = float64(tombstones.oldest.Unix())

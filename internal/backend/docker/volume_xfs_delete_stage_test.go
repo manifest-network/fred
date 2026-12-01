@@ -263,7 +263,7 @@ func TestXFSTombstoneNameCarriesItsProjectItsBoundAndItsVolume(t *testing.T) {
 	volume, err := parseManagedVolumeName(xfsStageTestVolume)
 	require.NoError(t, err)
 
-	tombstone, err := newXFSTombstoneName(42, 64, volume)
+	tombstone, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: 42, sizedMB: 64}, volume)
 	require.NoError(t, err)
 	assert.Equal(t, ".fred-xfs-delete-42-64m-"+xfsStageTestVolume, tombstone.value())
 	assert.True(t, tombstone.tombstone)
@@ -280,19 +280,19 @@ func TestXFSTombstoneNameCarriesItsProjectItsBoundAndItsVolume(t *testing.T) {
 	assert.Zero(t, stage.boundMB)
 	assert.NotEqual(t, tombstone, stage)
 
-	unlimited, err := newXFSTombstoneName(42, 0, volume)
+	unlimited, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: 42, sizedMB: 0}, volume)
 	require.NoError(t, err, "a project with no usage and no limit has a bound of zero")
 	assert.True(t, unlimited.tombstone)
 
 	retained, err := parseManagedVolumeName(retainedName(xfsStageTestVolume))
 	require.NoError(t, err)
-	ofRetained, err := newXFSTombstoneName(42, 64, retained)
+	ofRetained, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: 42, sizedMB: 64}, retained)
 	require.NoError(t, err)
 	assert.Equal(t, retained, ofRetained.volumeID)
 
-	_, err = newXFSTombstoneName(0, 64, volume)
+	_, err = newXFSTombstoneName(xfsTombstoneBound{sizedProjID: 0, sizedMB: 64}, volume)
 	require.Error(t, err, "project 0 is the default project")
-	_, err = newXFSTombstoneName(42, -1, volume)
+	_, err = newXFSTombstoneName(xfsTombstoneBound{sizedProjID: 42, sizedMB: -1}, volume)
 	require.Error(t, err)
 
 	for _, bound := range []string{
@@ -322,7 +322,7 @@ func TestXFSTombstoneNameOfTheLongestVolumeNameFitsAFileName(t *testing.T) {
 		"550e8400-e29b-41d4-a716-446655440000", strings.Repeat("s", 63), 0))
 	volume, err := parseManagedVolumeName(longest)
 	require.NoError(t, err)
-	tombstone, err := newXFSTombstoneName(math.MaxUint32, math.MaxInt64, volume)
+	tombstone, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: math.MaxUint32, sizedMB: math.MaxInt64}, volume)
 	require.NoError(t, err)
 	assert.LessOrEqual(t, len(tombstone.value()), 255-64,
 		"the name must fit, with room for an instance index of any length the parser accepts")
