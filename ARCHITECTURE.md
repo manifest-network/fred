@@ -1787,57 +1787,11 @@ while they make progress. It addresses a tombstone by its own name: several
 tombstones may have carried one volume's name, beside a live volume that
 carries it now.
 
-A 0.14 backend deleted a volume in place instead. This release makes no such
-deletion, but still finishes one it finds at `Start`, as the rest of this
-passage describes. It used a separate typed, parent-synced authority named
-`.fred-xfs-delete-<project-id>-<managed-volume>`. It is an empty sibling that is
-normalized to project ID zero and synced before the final volume is changed; the
-final name remains in place while its contents are removed with
-`internal/fstree`, which bounds descriptors, depth and work however the tenant
-shaped the tree. This lets a restart recognize the exact deletion even if the
-tenant volume's marker was already unlinked. Before touching the final tree,
-cleanup re-checks the authority: a retry in the process that already verified
-this exact stage only re-reads its project attributes, and anything else (a
-stage recovered from disk, a replaced directory, or wrong or unreadable
-attributes) is normalized and synced again. Cleanup then requires the final
-name's absence to be parent-synced, and then proves both block and inode usage
-for the encoded project ID are zero. An open-but-unlinked file therefore keeps
-the operation pending. Only after that proof does cleanup clear all block and
-inode limits, remove the delete authority, and sync the parent again.
-
-A failure confined to that one volume holds the deletion instead of stopping
-the backend (ENG-1117). The hold reasons are a closed set, and only a cause
-built for one of them can become a hold; any other error, an authority
-contradiction, or an ambiguous outcome still takes the graceful nonzero latch
-path. A held deletion keeps its authority and project ID and rejects creation of
-the same final name. In the removal phase the final path's absence is not yet
-durable, so `Destroy` keeps answering `ErrVolumeDeleteHeld` and every caller
-keeps its own durable authority: the close stays pending, the reaping record
-stays, the operation intent stays, and proof listings keep the name. In the
-residual phase the final path is durably gone and admission counts the
-project's block hard limit (or its block usage, if larger) until the zero-usage
-proof, the clear and the stage removal finish. `Destroy` answers success after
-observing the final path's absence, and its caller settles only after the
-publication that follows every destroy has counted that footprint. Every reader
-that infers completion without a destroy of its own (proof listings, the
-lock-free precheck, the close-wait predicates) keeps treating the hold like the
-removal phase until a publication that counted it acknowledges it (make before
-break); a close that waited on it is then resumed. `Start` registers every
-authority it finds as a held deletion and serves. A recovered authority whose
-final path is already gone may have settled its caller in an earlier process;
-if `Start` cannot size it from its quota row, it is unsized: callers still see
-it held, and admission refuses every disk-bearing provision until a later
-read sizes it, so its footprint is never counted as zero. One background hold
-executor, the only runner of held work, retries due holds in bounded
-per-volume slices under each lease's namespace lock, up to two leases at once,
-and starts its next pass at once while holds make progress. A destroy answers
-a held or already-absent name before taking that lock, so a close or reaper
-never waits behind the executor. A close waits only on held deletions when
-each of its volume slots is held or done and no container of the lease remains:
-its projection records none, or, for a cleanup-only close, this process's own
-attempt of it completed the container teardown (so such a close runs once after
-every start). Such closes are skipped by periodic recovery, answered from
-memory by Deprovision, and left out of the close-age gauge that pages.
+A 0.14 backend deleted a volume in place instead, under an empty sibling
+named `.fred-xfs-delete-<project-id>-<managed-volume>`. This release does not
+finish such a deletion: the startup scan refuses a volume root that holds one
+and names it, before it changes anything there, so 0.14 can be started again
+to finish it.
 
 Any ambiguous recovery preserves evidence
 and prevents readiness. Initialization rejects both
