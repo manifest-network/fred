@@ -2812,12 +2812,9 @@ func (x *xfsVolumeManager) mappedProjectIDLocked(volumeID string) (uint32, bool,
 	return reverseID, true, nil
 }
 
-// commitXFSVolumeRename crosses the filesystem publication boundary for one
-// already-attested source. A rename syscall error is not by itself proof that
-// the namespace stayed unchanged: re-read both names and accept a committed
-// result only when the destination is the exact source inode with the expected
-// marker. Once committed, failure to verify or sync the parent leaves crash
-// durability unknown and is therefore a typed ambiguous outcome.
+// commitXFSVolumeRename renames one already-attested managed volume to another
+// managed name and proves the result: the destination must hold the volume's
+// project marker, unchanged.
 func commitXFSVolumeRename(
 	root *os.Root,
 	oldVolume, newVolume managedVolumeName,
@@ -2826,19 +2823,74 @@ func commitXFSVolumeRename(
 	rename func(string, string) error,
 	syncParent func() error,
 ) error {
-	renameErr := rename(oldVolume.value(), newVolume.value())
+	return commitXFSDirectoryRename(root, xfsDirectoryRename{
+		oldName:    storagePathComponent(oldVolume),
+		newName:    storagePathComponent(newVolume),
+		sourceInfo: sourceInfo,
+		attestDestination: func() error {
+			newProjID, err := readProjectIDFileAtRoot(root, newVolume)
+			if err != nil {
+				return fmt.Errorf("attest renamed xfs volume: %w", err)
+			}
+			if newProjID != projID {
+				return fmt.Errorf("renamed xfs marker changed from project ID %d to %d", projID, newProjID)
+			}
+			return nil
+		},
+	}, rename, syncParent)
+}
+
+// xfsDirectoryRename is one rename of an attested directory to another name
+// in the volume root. Both names are validated path components, so neither
+// can leave the root.
+//
+// The type does not itself prove that attestDestination looks at newName, or
+// that sourceInfo was read from oldName. Only a wrapper that binds all four to
+// one operation may build it: commitXFSVolumeRename is the only one, pinned by
+// TestDeleteHoldTypesHaveSingleConstructors. A new kind of rename gets its own
+// wrapper there, not a literal at its call site.
+type xfsDirectoryRename struct {
+	oldName, newName storagePathComponent
+	// sourceInfo is the directory the caller attested under oldName. The
+	// rename is committed only when newName is that same inode.
+	sourceInfo os.FileInfo
+	// attestDestination proves what the caller requires of the directory
+	// once it is under newName. Its error makes the outcome ambiguous.
+	attestDestination func() error
+}
+
+// commitXFSDirectoryRename crosses the filesystem publication boundary for one
+// already-attested source. A rename syscall error is not by itself proof that
+// the namespace stayed unchanged: re-read both names and accept a committed
+// result only when the destination is the exact source inode and passes the
+// caller's attestation. Once committed, failure to verify or sync the parent
+// leaves crash durability unknown and is therefore a typed ambiguous outcome.
+func commitXFSDirectoryRename(
+	root *os.Root,
+	commit xfsDirectoryRename,
+	rename func(string, string) error,
+	syncParent func() error,
+) error {
+	oldName, newName := string(commit.oldName), string(commit.newName)
+	// Refused before anything is renamed: found afterwards, either would be
+	// an ambiguous outcome of this function's own making.
+	if commit.sourceInfo == nil || commit.attestDestination == nil {
+		return fmt.Errorf("refuse to rename xfs volume %q to %q without an attested source and a destination attestation",
+			oldName, newName)
+	}
+	renameErr := rename(oldName, newName)
 	joinAmbiguity := func(ambiguous error) error {
 		if renameErr == nil {
 			return ambiguous
 		}
 		return errors.Join(
-			fmt.Errorf("rename xfs volume %q to %q: %w", oldVolume.value(), newVolume.value(), renameErr),
+			fmt.Errorf("rename xfs volume %q to %q: %w", oldName, newName, renameErr),
 			ambiguous,
 		)
 	}
 
-	oldInfo, oldErr := root.Lstat(oldVolume.value())
-	newInfo, newErr := root.Lstat(newVolume.value())
+	oldInfo, oldErr := root.Lstat(oldName)
+	newInfo, newErr := root.Lstat(newName)
 	oldExists := oldErr == nil
 	newExists := newErr == nil
 	if oldErr != nil && !errors.Is(oldErr, fs.ErrNotExist) {
@@ -2852,28 +2904,22 @@ func commitXFSVolumeRename(
 
 	switch {
 	case oldExists && !newExists:
-		if !oldInfo.IsDir() || oldInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(sourceInfo, oldInfo) {
+		if !oldInfo.IsDir() || oldInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(commit.sourceInfo, oldInfo) {
 			return fmt.Errorf("%w: xfs rename source %q changed identity while the destination remained absent",
-				backendidentity.ErrMutationOutcomeAmbiguous, oldVolume.value())
+				backendidentity.ErrMutationOutcomeAmbiguous, oldName)
 		}
 		if renameErr == nil {
 			return fmt.Errorf("%w: xfs rename %q to %q reported success but the source remains",
-				backendidentity.ErrMutationOutcomeAmbiguous, oldVolume.value(), newVolume.value())
+				backendidentity.ErrMutationOutcomeAmbiguous, oldName, newName)
 		}
-		return fmt.Errorf("rename xfs volume %q to %q: %w", oldVolume.value(), newVolume.value(), renameErr)
+		return fmt.Errorf("rename xfs volume %q to %q: %w", oldName, newName, renameErr)
 	case !oldExists && newExists:
-		if !newInfo.IsDir() || newInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(sourceInfo, newInfo) {
+		if !newInfo.IsDir() || newInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(commit.sourceInfo, newInfo) {
 			return fmt.Errorf("%w: xfs rename destination %q is not the attested source inode",
-				backendidentity.ErrMutationOutcomeAmbiguous, newVolume.value())
+				backendidentity.ErrMutationOutcomeAmbiguous, newName)
 		}
-		newProjID, err := readProjectIDFileAtRoot(root, newVolume)
-		if err != nil {
-			return fmt.Errorf("%w: attest renamed xfs volume: %w",
-				backendidentity.ErrMutationOutcomeAmbiguous, err)
-		}
-		if newProjID != projID {
-			return fmt.Errorf("%w: renamed xfs marker changed from project ID %d to %d",
-				backendidentity.ErrMutationOutcomeAmbiguous, projID, newProjID)
+		if err := commit.attestDestination(); err != nil {
+			return fmt.Errorf("%w: %w", backendidentity.ErrMutationOutcomeAmbiguous, err)
 		}
 	default:
 		return joinAmbiguity(fmt.Errorf("%w: ambiguous xfs rename result: old_exists=%t new_exists=%t",
@@ -2882,7 +2928,7 @@ func commitXFSVolumeRename(
 
 	if err := syncParent(); err != nil {
 		return fmt.Errorf("%w: xfs volume %q reached destination %q but the parent sync failed: %w",
-			backendidentity.ErrMutationOutcomeAmbiguous, oldVolume.value(), newVolume.value(), err)
+			backendidentity.ErrMutationOutcomeAmbiguous, oldName, newName, err)
 	}
 	return nil
 }

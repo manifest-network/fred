@@ -166,6 +166,13 @@ var deleteHoldPins = []deleteHoldPin{
 		[]string{"newBackgroundMaintenanceCoordinator"}},
 	{"delete deferral literal", typedLiteral("volumeDeleteDeferral"),
 		[]string{"xfsVolumeManager.DeferDeletesUntilExecutorRuns"}},
+	// A directory rename is built only by a wrapper that binds its names, its
+	// attested source and its destination attestation to one operation. The
+	// attestation's field name is unique, so pinning it also covers a literal
+	// whose type is elided, and no code may assign the field afterwards.
+	{"directory rename literal", typedLiteral("xfsDirectoryRename"), []string{"commitXFSVolumeRename"}},
+	{"directory rename attestation set", keyedField("attestDestination"), []string{"commitXFSVolumeRename"}},
+	{"directory rename attestation assigned", assignedField("attestDestination"), nil},
 	// A residual hold settles its caller only after an admission publication
 	// counted it (make before break): every phase write goes through the one
 	// setter that starts a residual entry unacknowledged, and only the
@@ -293,6 +300,9 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = x.deferVolumeDeletesUntilExecutorRuns()
 	_ = x.DeferDeletesUntilExecutorRuns()
 	_ = volumeDeleteDeferral{release: func() {}}
+	_ = xfsDirectoryRename{oldName: "a", newName: "b"}
+	renames := []xfsDirectoryRename{{attestDestination: func() error { return nil }}}
+	renames[0].attestDestination = nil
 	_ = view
 	hold := &xfsDeleteHold{}
 	hold.phase = xfsDeleteHoldPhase{}
