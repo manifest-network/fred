@@ -431,7 +431,7 @@ func (x *xfsVolumeManager) AcknowledgeResidualAccounting(tokens []residualAccoun
 	defer x.mu.Unlock()
 	var acknowledged []managedVolumeName
 	for _, token := range tokens {
-		hold, ok := x.deleteHolds[token.volume]
+		hold, ok := x.deleteHolds[token.projectID]
 		if !ok || !hold.phase.residual() || hold.residualSeq != token.seq || hold.residualAcknowledged {
 			continue
 		}
@@ -738,7 +738,7 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 	now := time.Now()
 	x.mu.Lock()
 	volume := stage.volumeID.value()
-	previous := x.deleteHolds[volume]
+	previous := x.deleteHolds[stage.projID]
 	if previous != nil && previous.stage != stage {
 		previous = nil
 	}
@@ -749,7 +749,11 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 	)
 	switch outcome.kind {
 	case deleteStageCompleted:
-		delete(x.deleteHolds, volume)
+		// The cleanup released the project ID before this runs, and without
+		// the lease's lock another lease may already hold that ID with a
+		// deletion of its own. Only this volume's hold goes: never whatever
+		// is recorded under the ID.
+		x.forgetDeleteHoldsOfLocked(stage.volumeID, nil)
 		delete(x.verifiedDeleteStages, stage)
 	case deleteStageHeld:
 		current := previous
@@ -778,9 +782,14 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 			}
 		}
 		if x.deleteHolds == nil {
-			x.deleteHolds = make(map[string]*xfsDeleteHold)
+			x.deleteHolds = make(map[uint32]*xfsDeleteHold)
 		}
-		x.deleteHolds[volume] = current
+		// A name has at most one hold: one left for it under another stage
+		// is replaced, as it was when the holds were keyed by name. No other
+		// deletion can be recorded under this ID: a deletion that is held has
+		// not released its project, so no other volume can have been given it.
+		x.forgetDeleteHoldsOfLocked(stage.volumeID, current)
+		x.deleteHolds[stage.projID] = current
 		hold = current.view()
 	}
 	x.mu.Unlock()
@@ -822,7 +831,7 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 // attempt that did nothing, so it keeps the hold's phase and reason.
 func (x *xfsVolumeManager) registeredHoldOutcome(name managedVolumeName) (deleteStageOutcome, bool) {
 	x.mu.Lock()
-	hold, ok := x.deleteHolds[name.value()]
+	hold, ok := x.deleteHoldOfLocked(name)
 	var current xfsDeleteHold
 	if ok {
 		current = *hold
@@ -849,7 +858,7 @@ func recoveredXFSDeleteHold(stage xfsDeleteStageName, now time.Time) (*xfsDelete
 func (x *xfsVolumeManager) heldDeletionOf(stage xfsDeleteStageName) (xfsDeleteHold, bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	hold, ok := x.deleteHolds[stage.volumeID.value()]
+	hold, ok := x.deleteHolds[stage.projID]
 	if !ok || hold.stage != stage {
 		return xfsDeleteHold{}, false
 	}
@@ -884,7 +893,7 @@ func (x *xfsVolumeManager) RetryHeldVolumeDelete(ctx context.Context, id string)
 		return fmt.Errorf("validate xfs volume ID for held delete: %w", err)
 	}
 	x.mu.Lock()
-	hold, held := x.deleteHolds[volumeID.value()]
+	hold, held := x.deleteHoldOfLocked(volumeID)
 	var stage xfsDeleteStageName
 	if held {
 		stage = hold.stage
@@ -911,13 +920,13 @@ func (x *xfsVolumeManager) VolumeDeleteHolds() volumeDeleteHoldSnapshot {
 			len(x.durableDeleteStages)+len(x.recoveredDeleteStages)+len(x.durableStages)+len(x.recoveredStages)),
 		mapped: make(map[string]struct{}, len(x.volumeToID)),
 	}
-	for volume := range x.durableDeleteStages {
-		snapshot.pending[volume] = struct{}{}
-		snapshot.staged[volume] = struct{}{}
+	for _, stage := range x.durableDeleteStages {
+		snapshot.pending[stage.volumeID.value()] = struct{}{}
+		snapshot.staged[stage.volumeID.value()] = struct{}{}
 	}
-	for volume := range x.recoveredDeleteStages {
-		snapshot.pending[volume] = struct{}{}
-		snapshot.staged[volume] = struct{}{}
+	for _, recovered := range x.recoveredDeleteStages {
+		snapshot.pending[recovered.stage.volumeID.value()] = struct{}{}
+		snapshot.staged[recovered.stage.volumeID.value()] = struct{}{}
 	}
 	for volume := range x.durableStages {
 		snapshot.staged[volume] = struct{}{}
@@ -928,7 +937,8 @@ func (x *xfsVolumeManager) VolumeDeleteHolds() volumeDeleteHoldSnapshot {
 	for volume := range x.volumeToID {
 		snapshot.mapped[volume] = struct{}{}
 	}
-	for volume, hold := range x.deleteHolds {
+	for _, hold := range x.deleteHolds {
+		volume := hold.stage.volumeID.value()
 		snapshot.pending[volume] = struct{}{}
 		snapshot.staged[volume] = struct{}{}
 		snapshot.holds[volume] = hold.view()
@@ -985,7 +995,7 @@ func (x *xfsVolumeManager) RequireNoUnheldVolumeMutations(ctx context.Context) e
 		names = append(names, stage.value())
 	}
 	unheld := func(stage xfsDeleteStageName) bool {
-		hold, ok := x.deleteHolds[stage.volumeID.value()]
+		hold, ok := x.deleteHolds[stage.projID]
 		return !ok || hold.stage != stage
 	}
 	for _, recovered := range x.recoveredDeleteStages {
@@ -1015,7 +1025,7 @@ func (x *xfsVolumeManager) RequireNoUnheldVolumeMutations(ctx context.Context) e
 func (x *xfsVolumeManager) removalVisibleDeleteNamesLocked() []string {
 	var names []string
 	add := func(stage xfsDeleteStageName) {
-		if hold, ok := x.deleteHolds[stage.volumeID.value()]; ok && hold.stage == stage && hold.settlesCaller() {
+		if hold, ok := x.deleteHolds[stage.projID]; ok && hold.stage == stage && hold.settlesCaller() {
 			return
 		}
 		names = append(names, stage.volumeID.value())
@@ -1143,7 +1153,7 @@ func (x *xfsVolumeManager) classifyRecoveredDeleteHoldsWithin(ctx context.Contex
 // that has had no attempt yet. It counts no attempt and no outcome.
 func (x *xfsVolumeManager) setRecoveredHoldPhase(stage xfsDeleteStageName, phase xfsDeleteHoldPhase) {
 	x.mu.Lock()
-	hold, ok := x.deleteHolds[stage.volumeID.value()]
+	hold, ok := x.deleteHolds[stage.projID]
 	if !ok || hold.stage != stage || hold.attempts != 0 {
 		x.mu.Unlock()
 		return

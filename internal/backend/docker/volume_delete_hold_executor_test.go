@@ -416,7 +416,7 @@ func TestCloseSettlesOnAResidualHoldOnlyAfterItsFootprintIsCounted(t *testing.T)
 			return heldDeleteErr(name)
 		},
 		AcknowledgeResidualAccountingFn: func(tokens []residualAccountingToken) []managedVolumeName {
-			if len(tokens) == 1 && tokens[0].volume == name && state.CompareAndSwap(residualUncounted, residualCounted) {
+			if len(tokens) == 1 && tokens[0].projectID == 1 && state.CompareAndSwap(residualUncounted, residualCounted) {
 				retainedAtAcknowledgment.Store(b.pool.Stats().RetainedDiskMB)
 				parsed, err := parseManagedVolumeName(name)
 				require.NoError(t, err)

@@ -39,7 +39,7 @@ func pendingDeletes(names ...string) volumeDeleteHoldSnapshot {
 		staged:  make(map[string]struct{}, len(names)),
 		mapped:  make(map[string]struct{}, len(names)),
 	}
-	for _, name := range names {
+	for i, name := range names {
 		parsed, err := parseManagedVolumeName(name)
 		if err != nil {
 			panic(err)
@@ -47,7 +47,8 @@ func pendingDeletes(names ...string) volumeDeleteHoldSnapshot {
 		snapshot.pending[name] = struct{}{}
 		snapshot.staged[name] = struct{}{}
 		snapshot.mapped[name] = struct{}{}
-		snapshot.holds[name] = volumeDeleteHoldView{volume: parsed, reason: holdReasonUndeletable}
+		// Each deletion retires a project of its own: 1 for the first name.
+		snapshot.holds[name] = volumeDeleteHoldView{volume: parsed, projectID: uint32(i + 1), reason: holdReasonUndeletable}
 	}
 	return snapshot
 }

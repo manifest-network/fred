@@ -51,10 +51,10 @@ esac`, stage.projID, stage.projID))
 	assert.Equal(t, closeSlotHeld, snapshot.slotState(name.value()))
 	account := snapshot.admissionAccount()
 	assert.Equal(t, int64(20), account.residualMB, "the footprint counts from the moment the hold is residual")
-	require.Equal(t, []residualAccountingToken{{volume: name.value(), seq: hold.residualSeq}}, account.unacknowledged)
+	require.Equal(t, []residualAccountingToken{{projectID: hold.projectID, seq: hold.residualSeq}}, account.unacknowledged)
 
 	assert.Empty(t, mgr.AcknowledgeResidualAccounting(
-		[]residualAccountingToken{{volume: name.value(), seq: hold.residualSeq + 1}}))
+		[]residualAccountingToken{{projectID: hold.projectID, seq: hold.residualSeq + 1}}))
 	assert.False(t, heldForTest(t, mgr, name.value()).callerSettled, "a token for another entry acknowledges nothing")
 	assert.Equal(t, []managedVolumeName{name}, mgr.AcknowledgeResidualAccounting(account.unacknowledged))
 	assert.True(t, heldForTest(t, mgr, name.value()).callerSettled)
@@ -85,7 +85,6 @@ func TestSetHoldPhaseLockedStartsEveryResidualEntryUnacknowledged(t *testing.T) 
 	residual, ok := residualHoldPhase(residualFootprintMB{mb: 4, fromParsedRow: true})
 	require.True(t, ok)
 	hold := &xfsDeleteHold{stage: mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)}
-	name := hold.stage.volumeID.value()
 
 	mgr.mu.Lock()
 	mgr.setHoldPhaseLocked(hold, residual)
@@ -94,8 +93,8 @@ func TestSetHoldPhaseLockedStartsEveryResidualEntryUnacknowledged(t *testing.T) 
 	require.NotZero(t, first)
 	require.False(t, hold.settlesCaller())
 
-	mgr.deleteHolds = map[string]*xfsDeleteHold{name: hold}
-	mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{volume: name, seq: first}})
+	mgr.deleteHolds = map[uint32]*xfsDeleteHold{hold.stage.projID: hold}
+	mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{projectID: hold.stage.projID, seq: first}})
 	require.True(t, hold.settlesCaller())
 
 	mgr.mu.Lock()
@@ -111,10 +110,10 @@ func TestSetHoldPhaseLockedStartsEveryResidualEntryUnacknowledged(t *testing.T) 
 	assert.Greater(t, second, first, "a new entry gets a fresh sequence")
 	assert.False(t, hold.settlesCaller(), "a new entry starts unacknowledged")
 
-	assert.Empty(t, mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{volume: name, seq: first}}),
+	assert.Empty(t, mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{projectID: hold.stage.projID, seq: first}}),
 		"a token counted for the earlier entry acknowledges nothing")
 	assert.False(t, hold.settlesCaller())
-	mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{volume: name, seq: second}})
+	mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{projectID: hold.stage.projID, seq: second}})
 	assert.True(t, hold.settlesCaller())
 }
 
@@ -145,9 +144,11 @@ func TestPublicationAcknowledgesOnlyWhatItCounted(t *testing.T) {
 			acknowledged = append(acknowledged, tokens)
 			var names []managedVolumeName
 			for _, token := range tokens {
-				parsed, err := parseManagedVolumeName(token.volume)
-				require.NoError(t, err)
-				names = append(names, parsed)
+				for _, hold := range uncountedResidualDeletes(footprintMB, nameA, nameB).holds {
+					if hold.projectID == token.projectID {
+						names = append(names, hold.volume)
+					}
+				}
 			}
 			return names
 		},
@@ -165,7 +166,7 @@ func TestPublicationAcknowledgesOnlyWhatItCounted(t *testing.T) {
 	require.NoError(t, b.refreshHeldResidualAccounting())
 	require.Equal(t, int64(footprintMB), b.pool.Stats().RetainedDiskMB)
 	require.Len(t, acknowledged, 1)
-	assert.Equal(t, []residualAccountingToken{{volume: nameA, seq: 1}}, acknowledged[0],
+	assert.Equal(t, []residualAccountingToken{{projectID: 1, seq: 1}}, acknowledged[0],
 		"only the hold the published total counted is acknowledged")
 	assert.Equal(t, []string{leaseA}, b.holdExecutor.takeResumes(), "its lease is owed a close resume")
 }
