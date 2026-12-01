@@ -104,18 +104,22 @@ func inspectXFSTombstone(root *os.Root, stage xfsDeleteStageName) error {
 // rememberPendingTombstone records a tombstone before its rename. From here
 // on the listing that settlement readers use keeps the volume's name
 // (removalVisibleDeleteNamesLocked), whatever the disk shows, until admission
-// has counted the tombstone. It refuses a project ID that another deletion
-// holds.
+// has counted the tombstone.
+//
+// It refuses a project ID that already has a pending deletion, this
+// tombstone's own name included: a record that is already there is a rename
+// whose outcome this process never learned, and a second attempt on top of it
+// could drop that record while the tombstone is on disk.
 func (x *xfsVolumeManager) rememberPendingTombstone(stage xfsDeleteStageName) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if existing, ok := x.durableDeleteStages[stage.projID]; ok && existing != stage {
-		return fmt.Errorf("xfs project ID %d already has durable delete-stage %q, refusing tombstone %q",
-			stage.projID, existing.value(), stage.value())
+	if existing, ok := x.durableDeleteStages[stage.projID]; ok {
+		return fmt.Errorf("%w: xfs project ID %d already has pending deletion %q, refusing tombstone %q",
+			ErrVolumeMutationRecoveryPending, stage.projID, existing.value(), stage.value())
 	}
-	if recovered, ok := x.recoveredDeleteStages[stage.projID]; ok && recovered.stage != stage {
-		return fmt.Errorf("xfs project ID %d already has recovered delete-stage %q, refusing tombstone %q",
-			stage.projID, recovered.stage.value(), stage.value())
+	if recovered, ok := x.recoveredDeleteStages[stage.projID]; ok {
+		return fmt.Errorf("%w: xfs project ID %d already has recovered deletion %q, refusing tombstone %q",
+			ErrVolumeMutationRecoveryPending, stage.projID, recovered.stage.value(), stage.value())
 	}
 	if x.durableDeleteStages == nil {
 		x.durableDeleteStages = make(map[uint32]xfsDeleteStageName)

@@ -145,6 +145,33 @@ func TestXFSDestroyThatCannotSizeItsVolumeCommitsNothing(t *testing.T) {
 	}
 }
 
+// A rename whose parent sync failed leaves its record behind: the volume may
+// be under either name after a crash. A second destroy of that volume in the
+// same process must not start over on top of it, and must leave the record of
+// the first rename in place.
+func TestXFSDestroyOverAnUnresolvedRenameIsRefused(t *testing.T) {
+	dataPath := t.TempDir()
+	mgr := newXfsManagerForTest(dataPath)
+	installXFSQuotaFixture(t, "")
+	volume, err := parseManagedVolumeName(xfsStageTestVolume)
+	require.NoError(t, err)
+	// The state an ambiguous rename leaves: the directory is under its
+	// tombstone's name, the record of the rename is kept, and the project
+	// still belongs to the volume's name.
+	tombstone, err := newXFSTombstoneName(xfsDeleteTestProjectID, 0, volume)
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(tombstone.hostPath(dataPath), 0o700))
+	require.NoError(t, writeProjectIDFile(tombstone.hostPath(dataPath), xfsDeleteTestProjectID))
+	mgr.activeIDs[xfsDeleteTestProjectID] = volume.value()
+	mgr.volumeToID[volume.value()] = xfsDeleteTestProjectID
+	require.NoError(t, mgr.rememberPendingTombstone(tombstone))
+
+	err = mgr.Destroy(t.Context(), volume.value())
+	require.ErrorIs(t, err, ErrVolumeMutationRecoveryPending)
+	assert.Equal(t, tombstone, mgr.durableDeleteStages[xfsDeleteTestProjectID], "the first rename's record is kept")
+	assert.FileExists(t, filepath.Join(tombstone.hostPath(dataPath), projectIDFile), "and its tombstone is untouched")
+}
+
 // A tombstone root that is still in its volume's project after the detach is
 // a failure of this one deletion: the tombstone stays, counted, with its
 // content, its limit and its project ID, and a later attempt tries again.
