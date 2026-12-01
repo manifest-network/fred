@@ -83,30 +83,30 @@ esac`, projID, projID))
 // is then held under the same project ID.
 func TestRecordHoldLockedNumbersEveryHoldAndAnAcknowledgmentNamesOne(t *testing.T) {
 	mgr := newXfsManagerForTest(t.TempDir())
-	stage := mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)
+	tombstone := mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)
 	token := func() residualAccountingToken {
 		t.Helper()
-		hold := heldForTest(t, mgr, stage.volumeID.value())
+		hold := heldForTest(t, mgr, tombstone.volumeID.value())
 		return residualAccountingToken{projectID: hold.projectID, seq: hold.residualSeq}
 	}
 
-	mgr.recordXFSDeleteStageOutcome(stage, xfsDeleteAttempt{}, holdable(holdReasonDeadline, errors.New("deferred")), false)
+	mgr.recordXFSTombstoneOutcome(tombstone, xfsDeleteAttempt{}, holdable(holdReasonDeadline, errors.New("deferred")), false)
 	first := token()
 	require.NotZero(t, first.seq)
-	require.False(t, heldForTest(t, mgr, stage.volumeID.value()).callerSettled, "a new hold starts unacknowledged")
+	require.False(t, heldForTest(t, mgr, tombstone.volumeID.value()).callerSettled, "a new hold starts unacknowledged")
 	require.Len(t, mgr.AcknowledgeResidualAccounting([]residualAccountingToken{first}), 1)
-	require.True(t, heldForTest(t, mgr, stage.volumeID.value()).callerSettled)
+	require.True(t, heldForTest(t, mgr, tombstone.volumeID.value()).callerSettled)
 
 	// A retry that leaves the tombstone held is the same hold.
-	mgr.recordXFSDeleteStageOutcome(stage, xfsDeleteAttempt{}, holdable(holdReasonUsageNonzero, errors.New("still used")), true)
+	mgr.recordXFSTombstoneOutcome(tombstone, xfsDeleteAttempt{}, holdable(holdReasonUsageNonzero, errors.New("still used")), true)
 	assert.Equal(t, first, token(), "a later attempt keeps the hold's number")
-	assert.True(t, heldForTest(t, mgr, stage.volumeID.value()).callerSettled, "and its acknowledgment")
+	assert.True(t, heldForTest(t, mgr, tombstone.volumeID.value()).callerSettled, "and its acknowledgment")
 
 	// The deletion finishes, and another one is then held under its project ID.
-	mgr.recordXFSDeleteStageOutcome(stage, xfsDeleteAttempt{}, nil, true)
+	mgr.recordXFSTombstoneOutcome(tombstone, xfsDeleteAttempt{}, nil, true)
 	require.Empty(t, mgr.VolumeDeleteHolds().holds)
 	other := mustXFSTombstone(t, xfsDeleteTestProjectID, "fred-550e8400-e29b-41d4-a716-446655440000-app-1")
-	mgr.recordXFSDeleteStageOutcome(other, xfsDeleteAttempt{}, holdable(holdReasonDeadline, errors.New("deferred")), false)
+	mgr.recordXFSTombstoneOutcome(other, xfsDeleteAttempt{}, holdable(holdReasonDeadline, errors.New("deferred")), false)
 	later := heldForTest(t, mgr, other.volumeID.value())
 	assert.Greater(t, later.residualSeq, first.seq, "a new hold gets a fresh number")
 	assert.False(t, later.callerSettled, "and starts unacknowledged")

@@ -22,7 +22,7 @@ import (
 // (TestVolumeDeleteHeldKeepsReapingRecordWithoutLatch) or, once the name is
 // durably gone, counts its project in admission
 // (TestVolumeDeleteResidualSettlesReapingRecordAndCountsInAdmission).
-func TestVolumeRecoveryPendingPreventsHiddenDeleteStageReaperBypass(t *testing.T) {
+func TestVolumeRecoveryPendingPreventsHiddenTombstoneReaperBypass(t *testing.T) {
 	t.Parallel()
 
 	const leaseUUID = "550e8400-e29b-41d4-a716-446655440321"
@@ -47,7 +47,7 @@ func TestVolumeRecoveryPendingPreventsHiddenDeleteStageReaperBypass(t *testing.T
 				return []string{name}, nil
 			}
 			// Models the final namespace being gone while the dot-prefixed typed
-			// XFS delete-stage remains intentionally hidden from ordinary List.
+			// XFS tombstone remains intentionally hidden from ordinary List.
 			return nil, nil
 		},
 		DestroyFn: func(context.Context, string) error {

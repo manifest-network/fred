@@ -144,9 +144,8 @@ func (v *projidAuditVolume) Close() error {
 // audit, the same way the manager opens volume roots: descriptor-relative from
 // the data root, refusing a symlinked or replaced volume entry. It returns the
 // volume directory, its device and the project ID its marker records. A
-// volume with a delete stage is not opened: the audit skips it, and this check
-// covers a stage registered after the audit read the manager's pending
-// deletions.
+// volume whose deletion began is not found: it was renamed to its tombstone,
+// and a tombstone is not a managed volume name.
 func (x *xfsVolumeManager) OpenProjectIDAudit(ctx context.Context, name managedVolumeName) (*projidAuditVolume, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

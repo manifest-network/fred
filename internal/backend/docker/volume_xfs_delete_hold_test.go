@@ -23,49 +23,49 @@ import (
 // The settle function is total, and its default is the latch: only an error
 // marked holdable at an allowlisted site becomes a hold, and never when its
 // chain also carries an ambiguous outcome or a recovery-pending contradiction.
-func TestClassifyXFSDeleteStageCleanupIsTotalWithLatchDefault(t *testing.T) {
+func TestClassifyXFSTombstoneCleanupIsTotalWithLatchDefault(t *testing.T) {
 	t.Parallel()
 
-	stage := mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)
+	tombstone := mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)
 	cause := errors.New("cause")
 	for _, tc := range []struct {
 		name   string
 		err    error
-		kind   deleteStageOutcomeKind
+		kind   tombstoneCleanupKind
 		reason volumeDeleteHoldReason
 	}{
-		{name: "nil completes", err: nil, kind: deleteStageCompleted},
-		{name: "unknown error latches", err: errors.New("never seen before"), kind: deleteStageLatched},
-		{name: "plain errno latches", err: fmt.Errorf("x: %w", unix.EIO), kind: deleteStageLatched},
-		{name: "holdable holds", err: holdable(holdReasonUndeletable, cause), kind: deleteStageHeld,
+		{name: "nil completes", err: nil, kind: cleanupCompleted},
+		{name: "unknown error latches", err: errors.New("never seen before"), kind: cleanupLatched},
+		{name: "plain errno latches", err: fmt.Errorf("x: %w", unix.EIO), kind: cleanupLatched},
+		{name: "holdable holds", err: holdable(holdReasonUndeletable, cause), kind: cleanupHeld,
 			reason: holdReasonUndeletable},
 		{name: "wrapped holdable holds", err: fmt.Errorf("outer: %w", holdable(holdReasonUsageNonzero, cause)),
-			kind: deleteStageHeld, reason: holdReasonUsageNonzero},
+			kind: cleanupHeld, reason: holdReasonUsageNonzero},
 		{name: "holdable over an ambiguous outcome latches",
 			err:  holdable(holdReasonRootDetachFailed, backendidentity.ErrMutationOutcomeAmbiguous),
-			kind: deleteStageLatched},
+			kind: cleanupLatched},
 		{name: "holdable joined with an ambiguous re-read latches",
 			err:  errors.Join(holdable(holdReasonStageRemovalFailed, cause), backendidentity.ErrMutationOutcomeAmbiguous),
-			kind: deleteStageLatched},
+			kind: cleanupLatched},
 		{name: "holdable over recovery pending latches",
 			err:  holdable(holdReasonRemovalFailed, ErrVolumeMutationRecoveryPending),
-			kind: deleteStageLatched},
-		{name: "an error that merely says held latches", err: ErrVolumeDeleteHeld, kind: deleteStageLatched},
+			kind: cleanupLatched},
+		{name: "an error that merely says held latches", err: ErrVolumeDeleteHeld, kind: cleanupLatched},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			outcome := classifyXFSDeleteStageCleanup(stage, tc.err)
+			outcome := classifyXFSTombstoneCleanup(tombstone, tc.err)
 			assert.Equal(t, tc.kind, outcome.kind)
 			result := outcome.result()
 			switch tc.kind {
-			case deleteStageCompleted:
+			case cleanupCompleted:
 				require.NoError(t, result)
-			case deleteStageHeld:
+			case cleanupHeld:
 				assert.Equal(t, tc.reason, outcome.reason)
 				require.ErrorIs(t, result, ErrVolumeDeleteHeld)
 				require.ErrorIs(t, result, cause, "a held error always wraps the original chain")
 				require.NotErrorIs(t, result, ErrVolumeMutationRecoveryPending)
-			case deleteStageLatched:
+			case cleanupLatched:
 				require.ErrorIs(t, result, ErrVolumeMutationRecoveryPending)
 				if tc.err != nil {
 					require.ErrorIs(t, result, tc.err, "a latch preserves the original chain")
@@ -110,7 +110,7 @@ func TestResidualFootprintIsBuiltOnlyFromAParsedRow(t *testing.T) {
 	footprint, ok := residualFootprintFromRow(xfsProjectQuotaRow{})
 	assert.False(t, ok)
 	assert.False(t, footprint.sized())
-	hold, held := newXFSDeleteHold(deleteStageOutcome{kind: deleteStageHeld, footprint: footprint}, time.Now())
+	hold, held := newXFSDeleteHold(tombstoneCleanupOutcome{kind: cleanupHeld, footprint: footprint}, time.Now())
 	assert.False(t, held, "there is no hold without a sized footprint")
 	assert.Nil(t, hold)
 	_, readErr := (&xfsVolumeManager{}).readProjectQuotaRow(t.Context(), xfsDeleteTestProjectID, xfsQuotaResource(0))
@@ -156,8 +156,8 @@ func TestVolumeDeleteHoldSnapshotDueOrderRotates(t *testing.T) {
 	held := map[string]volumeDeleteHoldView{}
 	hold := func(i int, view volumeDeleteHoldView) string {
 		t.Helper()
-		stage := mustXFSTombstone(t, uint32(40+i), canonicalVolumeName("550e8400-e29b-41d4-a716-446655440000", "app", i))
-		view.volume, view.stage, view.projectID = stage.volumeID, stage.value(), stage.projID
+		tombstone := mustXFSTombstone(t, uint32(40+i), canonicalVolumeName("550e8400-e29b-41d4-a716-446655440000", "app", i))
+		view.volume, view.tombstone, view.projectID = tombstone.volumeID, tombstone.value(), tombstone.projID
 		held[view.id()] = view
 		return view.id()
 	}
@@ -333,7 +333,7 @@ func TestXFSRetryDoesNotDetachATombstoneRootTwice(t *testing.T) {
 	hold, tombstone := tombstoneForTest(t, mgr, name)
 
 	readsBefore := reads
-	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage))
+	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone))
 	assert.Equal(t, 1, detaches, "the retry must not detach a root that is already out of the project")
 	assert.Greater(t, reads, readsBefore, "the retry still reads the attributes")
 	assert.NoDirExists(t, tombstone)

@@ -930,7 +930,7 @@ typed forms before operation-intent recovery:
   and stops the current backend instance.
 
 First fix the filesystem or quota-control-plane error and retry the same sealed
-backend. Do not rename or delete a create/delete stage, or synthesize a marker
+backend. Do not rename or delete a create stage or a tombstone, or synthesize a marker
 merely to make readiness green. If retry still
 fails, do not leave `Restart=on-failure` probing the lineage every few seconds:
 run `systemctl stop docker-backend` (`fred-docker-backend` under
@@ -942,9 +942,9 @@ latch closes the listener and drains before exiting 1; a recovery error found by
 new process retries recovery.
 
 The stopped `-initialize-storage-identity new` command is deliberately
-different: it refuses XFS create/delete stages without normalizing them. A
-stage on a backend that was never sealed means another process already mutated
-the root or the wrong snapshot is in use; preserve the evidence and restore the
+different: it refuses XFS create stages and tombstones without normalizing
+them. Either on a backend that was never sealed means another process already
+mutated the root or the wrong snapshot is in use; preserve the evidence and restore the
 matching stopped snapshot. Never interpret a failed one-shot command as cleanup authority.
 
 ---
@@ -1119,7 +1119,7 @@ be partly or fully cleared.
 tombstones, and `fred_docker_backend_volume_tombstone_oldest_timestamp_seconds`
 is when this process first held the oldest of them (0 when there is none; a
 restart starts it again). A new or changed hold logs `volume delete held` with
-`volume_id`, `delete_stage` (the tombstone's name), `project_id`,
+`volume_id`, `tombstone` (the tombstone's name), `project_id`,
 `reason`, `attempts`, `next_attempt` and `error`: at INFO while the cleanup is
 merely still running (`recovered`, `deadline`, `stopped`), at WARN when it was
 refused. `fred_docker_backend_volume_delete_outcomes_total{outcome}` counts
@@ -1159,7 +1159,7 @@ admission must count for it.
 **A tombstone deleted by mistake.** The next attempt on it finds it gone before
 its own removal, which the backend cannot tell from lost storage: it logs ERROR
 `volume delete cannot proceed; storage authority must be recovered by a fresh
-start` with the tombstone's name as `delete_stage`, and exits 1. Every start
+start` with the tombstone's name as `tombstone`, and exits 1. Every start
 that follows serves normally, because nothing on disk names the deletion any
 more, but the project's usage and limits were never proven clear. (A tombstone
 deleted while the backend is stopped is not noticed at all.) Put the
@@ -1169,7 +1169,7 @@ first failing step (the unit is `fred-docker-backend` under manifest-deploy):
 
 ```bash
 systemctl stop docker-backend &&
-  mkdir -m 0700 <volume_data_path>/<delete_stage from the log line> &&
+  mkdir -m 0700 <volume_data_path>/<tombstone from the log line> &&
   systemctl start docker-backend
 ```
 
@@ -1200,7 +1200,7 @@ tombstone exists.
   raised by that pass stops a rolling update on the first host.
 - If the executor latches, the backend logs ERROR `volume delete cannot proceed;
   storage authority must be recovered by a fresh start` with `volume_id`,
-  `delete_stage` and `project_id`, then exits 1. Two causes are particular to a
+  `tombstone` and `project_id`, then exits 1. Two causes are particular to a
   tombstone: its root directory is in a quota project that is neither its
   volume's nor none, or it disappeared before its own removal (see above).
   Otherwise follow

@@ -25,9 +25,9 @@ import (
 // dueHold is a held tombstone of the volume name, due at once.
 func dueHold(t *testing.T, name string, lastAttempt time.Time) volumeDeleteHoldView {
 	t.Helper()
-	stage := mustXFSTombstone(t, 1, name)
+	tombstone := mustXFSTombstone(t, 1, name)
 	return volumeDeleteHoldView{
-		volume: stage.volumeID, stage: stage.value(), projectID: stage.projID,
+		volume: tombstone.volumeID, tombstone: tombstone.value(), projectID: tombstone.projID,
 		reason: holdReasonDeadline, lastAttempt: lastAttempt,
 	}
 }
@@ -201,7 +201,7 @@ func TestClassifyHeldDeleteAttempt(t *testing.T) {
 	now := time.Now()
 	parsed, err := parseManagedVolumeName(xfsStageTestVolume)
 	require.NoError(t, err)
-	before := volumeDeleteHoldView{volume: parsed, stage: "stage", reason: holdReasonRecovered, attempts: 1}
+	before := volumeDeleteHoldView{volume: parsed, tombstone: "stage", reason: holdReasonRecovered, attempts: 1}
 	with := func(edit func(*volumeDeleteHoldView)) volumeDeleteHoldView {
 		view := before
 		view.attempts = 2
@@ -235,7 +235,7 @@ func TestClassifyHeldDeleteAttempt(t *testing.T) {
 		{"refused and due at once", with(func(v *volumeDeleteHoldView) {
 			v.reason, v.nextAttempt = holdReasonUsageUnprovable, now
 		}), true, heldDeleteAttempt{}},
-		{"a different stage", with(func(v *volumeDeleteHoldView) { v.stage = "other" }), true, heldDeleteAttempt{}},
+		{"a different tombstone", with(func(v *volumeDeleteHoldView) { v.tombstone = "other" }), true, heldDeleteAttempt{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -507,8 +507,8 @@ func TestStartServesWithAHeldTombstone(t *testing.T) {
 	b.operationSettlement = operations
 	b.cfg.StartupVerifyDuration = 10 * time.Millisecond
 	dataPath := t.TempDir()
-	stage := mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)
-	locked := filepath.Join(stage.hostPath(dataPath), writablePathSubdir, "locked")
+	tombstone := mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)
+	locked := filepath.Join(tombstone.hostPath(dataPath), writablePathSubdir, "locked")
 	require.NoError(t, os.MkdirAll(locked, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(locked, "pinned"), []byte("x"), 0o600))
 	require.NoError(t, os.Chmod(locked, 0o500))
@@ -535,16 +535,16 @@ func TestStartServesWithAHeldTombstone(t *testing.T) {
 	require.NoError(t, b.Health(t.Context()), "the Backend reports healthy")
 	assert.False(t, mgr.deletesDeferred(), "Start ends its deferral once the executor runs")
 	require.Eventually(t, func() bool {
-		hold, held := mgr.VolumeDeleteHolds().holds[stage.value()]
+		hold, held := mgr.VolumeDeleteHolds().holds[tombstone.value()]
 		return held && hold.attempts >= 1
 	}, 10*time.Second, 20*time.Millisecond, "the executor's first pass retries the recovered tombstone at once")
-	hold := mgr.VolumeDeleteHolds().holds[stage.value()]
+	hold := mgr.VolumeDeleteHolds().holds[tombstone.value()]
 	assert.Equal(t, holdReasonUndeletable, hold.reason)
-	assert.DirExists(t, stage.hostPath(dataPath), "the tombstone stays")
+	assert.DirExists(t, tombstone.hostPath(dataPath), "the tombstone stays")
 	mgr.mu.Lock()
-	owner := mgr.activeIDs[stage.projID]
+	owner := mgr.activeIDs[tombstone.projID]
 	mgr.mu.Unlock()
-	assert.Equal(t, stage.value(), owner, "the project ID stays reserved")
+	assert.Equal(t, tombstone.value(), owner, "the project ID stays reserved")
 	require.Eventually(t, func() bool {
 		_, held := mgr.VolumeDeleteHolds().holds[gone.value()]
 		_, statErr := os.Lstat(gone.hostPath(dataPath))

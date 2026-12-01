@@ -88,8 +88,8 @@ type volumeDeleteHoldView struct {
 	// volume is the volume the tombstone deleted. Its name is free: a new
 	// volume may carry it, and so may other tombstones.
 	volume managedVolumeName
-	// stage is the tombstone's own name, which is what addresses the hold.
-	stage       string
+	// tombstone is its name, which is what addresses the hold.
+	tombstone   string
 	projectID   uint32
 	footprintMB int64
 	reason      volumeDeleteHoldReason
@@ -110,7 +110,7 @@ type volumeDeleteHoldView struct {
 
 // id is the name that addresses this deletion, in a snapshot and for a retry:
 // the tombstone's own name.
-func (v volumeDeleteHoldView) id() string { return v.stage }
+func (v volumeDeleteHoldView) id() string { return v.tombstone }
 
 // volumeDeleteHoldSnapshot is one point-in-time view of a manager's held
 // tombstones, each under the name that addresses it. Managers that never hold
@@ -178,13 +178,13 @@ func (s volumeDeleteHoldSnapshot) tombstones() tombstoneTotals {
 	return totals
 }
 
-// compareHeldDeletions orders two held deletions by volume, then by stage:
+// compareHeldDeletions orders two held deletions by volume, then by tombstone:
 // several tombstones may share a volume's name.
 func compareHeldDeletions(a, b volumeDeleteHoldView) int {
 	if c := strings.Compare(a.volume.value(), b.volume.value()); c != 0 {
 		return c
 	}
-	return strings.Compare(a.stage, b.stage)
+	return strings.Compare(a.tombstone, b.tombstone)
 }
 
 // dueInOrder returns the holds due at now, least recently attempted first
@@ -434,7 +434,7 @@ func (b *Backend) attemptHeldVolumeDelete(
 		cancel()
 		if err != nil && !errors.Is(err, ErrVolumeDeleteHeld) {
 			b.logger.Warn("held volume delete retry failed",
-				"volume_id", hold.volume.value(), "delete_stage", hold.stage, "error", err)
+				"volume_id", hold.volume.value(), "tombstone", hold.tombstone, "error", err)
 		}
 		after, stillHeld := b.volumes.VolumeDeleteHolds().holds[hold.id()]
 		attempt = classifyHeldDeleteAttempt(hold, after, stillHeld, time.Now())
@@ -460,7 +460,7 @@ func classifyHeldDeleteAttempt(
 	if !stillHeld {
 		return heldDeleteAttempt{progressed: true}
 	}
-	if after.stage != before.stage || after.attempts <= before.attempts {
+	if after.tombstone != before.tombstone || after.attempts <= before.attempts {
 		return heldDeleteAttempt{}
 	}
 	return heldDeleteAttempt{
