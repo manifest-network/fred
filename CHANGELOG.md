@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- docker-backend exports three gauges for deleted XFS volumes whose tombstone is held: `fred_docker_backend_volume_tombstones` (how many), `fred_docker_backend_volume_tombstone_bytes` (the disk admission counts for them) and `fred_docker_backend_volume_tombstone_oldest_timestamp_seconds` (when this process first held the oldest; 0 when none). A tombstone is also counted in `fred_docker_backend_volume_delete_holds{phase="residual"}` and `fred_docker_backend_volume_delete_held_residual_mb`.
+- docker-backend exports three gauges for deleted XFS volumes whose tombstone is held: `fred_docker_backend_volume_tombstones` (how many), `fred_docker_backend_volume_tombstone_bytes` (the disk admission counts for them) and `fred_docker_backend_volume_tombstone_oldest_timestamp_seconds` (when this process first held the oldest; 0 when none).
 
 ### Changed
 
