@@ -45,7 +45,7 @@ func TestClassifyXFSTombstoneCleanupIsTotalWithLatchDefault(t *testing.T) {
 			err:  holdable(holdReasonRootDetachFailed, backendidentity.ErrMutationOutcomeAmbiguous),
 			kind: cleanupLatched},
 		{name: "holdable joined with an ambiguous re-read latches",
-			err:  errors.Join(holdable(holdReasonStageRemovalFailed, cause), backendidentity.ErrMutationOutcomeAmbiguous),
+			err:  errors.Join(holdable(holdReasonTombstoneRemovalFailed, cause), backendidentity.ErrMutationOutcomeAmbiguous),
 			kind: cleanupLatched},
 		{name: "holdable over recovery pending latches",
 			err:  holdable(holdReasonRemovalFailed, ErrVolumeMutationRecoveryPending),
@@ -142,7 +142,7 @@ func TestVolumeDeleteHoldBackoffDoublesToItsCap(t *testing.T) {
 	for _, reason := range []volumeDeleteHoldReason{
 		holdReasonRemovalFailed, holdReasonTreeChanged, holdReasonCrossDevice, holdReasonUndeletable,
 		holdReasonCutRefused, holdReasonWriterActive, holdReasonRootDetachFailed, holdReasonUsageUnprovable,
-		holdReasonUsageNonzero, holdReasonQuotaClearFailed, holdReasonStageRemovalFailed,
+		holdReasonUsageNonzero, holdReasonQuotaClearFailed, holdReasonTombstoneRemovalFailed,
 	} {
 		assert.False(t, reason.keepsProgressing(), "%s must back off", reason)
 		assert.NotEqual(t, "unknown", reason.String())

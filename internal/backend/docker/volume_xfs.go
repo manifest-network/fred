@@ -1502,7 +1502,7 @@ func usageFailureReason(ctx context.Context, err error) volumeDeleteHoldReason {
 // most one bounded entry name and a depth, never a path.
 func removeCondemnedXFSEntry(ctx context.Context, volume condemnedXFSVolume, name fstree.Name) (fstree.RemoveReport, error) {
 	report, err := volume.removeEntry(ctx, name)
-	observeTreeRemoval(treeRemovalSiteDeleteStage, report, err)
+	observeTreeRemoval(treeRemovalSiteTombstone, report, err)
 	return report, err
 }
 

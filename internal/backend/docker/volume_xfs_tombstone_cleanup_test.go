@@ -175,10 +175,10 @@ esac`,
 		},
 		{name: "removal of the tombstone fails and it remains",
 			setup: removeTombstoneWith(func(*os.Root, string) error { return unix.EBUSY }),
-			held:  true, reason: holdReasonStageRemovalFailed, cleared: true},
+			held:  true, reason: holdReasonTombstoneRemovalFailed, cleared: true},
 		{name: "removal of the tombstone reports success but it remains",
 			setup: removeTombstoneWith(func(*os.Root, string) error { return nil }),
-			held:  true, reason: holdReasonStageRemovalFailed, want: "reported success but the directory remains", cleared: true},
+			held:  true, reason: holdReasonTombstoneRemovalFailed, want: "reported success but the directory remains", cleared: true},
 		{
 			name: "fault: ambiguous re-read after the tombstone's removal",
 			setup: func(t *testing.T, mgr *xfsVolumeManager, _ xfsTombstoneName, _ string) (

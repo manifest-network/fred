@@ -81,9 +81,9 @@ const (
 	// holdReasonQuotaClearFailed: the limit clear failed; the limits may
 	// already be cleared.
 	holdReasonQuotaClearFailed
-	// holdReasonStageRemovalFailed: the tombstone is still there after its rmdir;
+	// holdReasonTombstoneRemovalFailed: the tombstone is still there after its rmdir;
 	// the limits are already cleared.
-	holdReasonStageRemovalFailed
+	holdReasonTombstoneRemovalFailed
 	// holdReasonRootDetachFailed: the tombstone's root is still in the
 	// volume's project after its detach, so the project's usage cannot reach
 	// zero yet.
@@ -117,8 +117,8 @@ func (r volumeDeleteHoldReason) String() string {
 		return "usage_nonzero"
 	case holdReasonQuotaClearFailed:
 		return "quota_clear_failed"
-	case holdReasonStageRemovalFailed:
-		return "stage_removal_failed"
+	case holdReasonTombstoneRemovalFailed:
+		return "tombstone_removal_failed"
 	case holdReasonRootDetachFailed:
 		return "root_detach_failed"
 	default:

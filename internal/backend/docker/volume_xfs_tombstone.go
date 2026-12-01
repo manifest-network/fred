@@ -353,10 +353,10 @@ func (x *xfsVolumeManager) runXFSTombstoneCleanup(
 		// the failure holdable; the limits are already cleared, and the
 		// tombstone keeps its project ID reserved.
 		if removeErr == nil {
-			return holdable(holdReasonStageRemovalFailed, fmt.Errorf(
+			return holdable(holdReasonTombstoneRemovalFailed, fmt.Errorf(
 				"remove xfs tombstone %q reported success but the directory remains", tombstone.value()))
 		}
-		return holdable(holdReasonStageRemovalFailed, fmt.Errorf(
+		return holdable(holdReasonTombstoneRemovalFailed, fmt.Errorf(
 			"remove xfs tombstone %q after quota clear: %w", tombstone.value(), removeErr))
 	case !errors.Is(rereadErr, fs.ErrNotExist):
 		return errors.Join(
@@ -464,7 +464,7 @@ func (x *xfsVolumeManager) detachXFSTombstoneRoot(condemned condemnedXFSRoot) er
 // longer on disk. Fred removes a tombstone only as the last step of its
 // cleanup, after the zero-usage proof and the limit clear, so one may be gone
 // only after an attempt of this process reached that step and left it held as
-// stage_removal_failed. Anything else is a tombstone removed from outside: the
+// tombstone_removal_failed. Anything else is a tombstone removed from outside: the
 // error is unmarked, and the project ID stays reserved.
 func (x *xfsVolumeManager) commitVanishedTombstone(
 	parent *fsidentity.Directory,
@@ -472,7 +472,7 @@ func (x *xfsVolumeManager) commitVanishedTombstone(
 	held xfsDeleteHold,
 	wasHeld bool,
 ) error {
-	if !wasHeld || held.reason != holdReasonStageRemovalFailed {
+	if !wasHeld || held.reason != holdReasonTombstoneRemovalFailed {
 		return fmt.Errorf("xfs tombstone %q disappeared before its cleanup reached its removal", tombstone.value())
 	}
 	if err := parent.Sync(); err != nil {
