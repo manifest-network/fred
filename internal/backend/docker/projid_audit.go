@@ -48,14 +48,9 @@ const (
 	projidAuditPaceBatch = 100
 )
 
-var (
-	// errProjectIDAuditUnsupported is returned by volume managers without XFS
-	// project quotas; the audit skips them entirely.
-	errProjectIDAuditUnsupported = errors.New("project-ID audit is supported only on XFS volumes")
-	// errProjectIDAuditDeletePending marks a volume whose deletion has been
-	// registered; the audit skips it.
-	errProjectIDAuditDeletePending = errors.New("managed volume has a registered delete stage")
-)
+// errProjectIDAuditUnsupported is returned by volume managers without XFS
+// project quotas; the audit skips them entirely.
+var errProjectIDAuditUnsupported = errors.New("project-ID audit is supported only on XFS volumes")
 
 // projidAuditOutcome is the closed result of auditing one volume. Drift is
 // reported only from completed attribute reads; a failed, vanished or
@@ -71,12 +66,11 @@ const (
 	projidAuditIncomplete
 	projidAuditChanged
 	projidAuditError
-	projidAuditSkipped
 )
 
 var projidAuditOutcomes = [...]projidAuditOutcome{
 	projidAuditClean, projidAuditDrift, projidAuditTooDeep, projidAuditIncomplete,
-	projidAuditChanged, projidAuditError, projidAuditSkipped,
+	projidAuditChanged, projidAuditError,
 }
 
 func (o projidAuditOutcome) label() string {
@@ -93,8 +87,6 @@ func (o projidAuditOutcome) label() string {
 		return "changed"
 	case projidAuditError:
 		return "error"
-	case projidAuditSkipped:
-		return "skipped"
 	default:
 		return ""
 	}
@@ -129,7 +121,6 @@ func (xfsProjectAttributeGetter) GetProjectAttributes(fd int) (linuxFSXAttr, err
 // satisfies it.
 type projidAuditVolumes interface {
 	ListForProof(context.Context) ([]string, error)
-	VolumeDeleteHolds() volumeDeleteHoldSnapshot
 	OpenProjectIDAudit(context.Context, managedVolumeName) (*projidAuditVolume, error)
 }
 
@@ -338,11 +329,6 @@ func (a *projidAuditor) record(name managedVolumeName, outcome projidAuditOutcom
 			"drifted_directories", findings.driftedDirs, "drifted_files", findings.driftedFiles,
 			"unauditable_entries", findings.unauditable)
 	case projidAuditClean:
-	case projidAuditSkipped:
-		if driftRecorded {
-			a.logger.Info("project-ID audit skipped a managed volume being deleted; its recorded drift is kept",
-				"volume", name.value())
-		}
 	default:
 		a.logger.Info("project-ID audit did not complete for a managed volume",
 			"volume", name.value(), "outcome", outcome.label(), "drift_recorded", driftRecorded)
@@ -362,17 +348,12 @@ func (a *projidAuditor) publish() {
 // unsupported reports a manager without project quotas, which ends the pass
 // uncounted.
 func (a *projidAuditor) auditVolume(ctx context.Context, name managedVolumeName) (outcome projidAuditOutcome, findings projidAuditFindings, unsupported bool) {
-	if a.volumes.VolumeDeleteHolds().deletePending(name.value()) {
-		return projidAuditSkipped, findings, false
-	}
 	ctx, cancel := context.WithTimeout(ctx, projidAuditVolumeBudget)
 	defer cancel()
 	volume, err := a.volumes.OpenProjectIDAudit(ctx, name)
 	switch {
 	case errors.Is(err, errProjectIDAuditUnsupported):
 		return projidAuditInvalid, findings, true
-	case errors.Is(err, errProjectIDAuditDeletePending):
-		return projidAuditSkipped, findings, false
 	case err != nil:
 		return classifyProjidAuditWalk(findings, err), findings, false
 	}

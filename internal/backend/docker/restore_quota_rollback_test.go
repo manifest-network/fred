@@ -149,13 +149,6 @@ func TestRollbackRestoreAdoption_QuotaProofFailureFailsClosed(t *testing.T) {
 			wantEnsureCalls: 1,
 		},
 		{
-			// A skipped quota is not a restored quota (ENG-1117).
-			name:            "the retained volume's deletion is pending",
-			usage:           50 * bytesPerMiB,
-			ensureOutcome:   volumeQuotaDeletePending,
-			wantEnsureCalls: 1,
-		},
-		{
 			name:            "the retained volume is gone",
 			usage:           50 * bytesPerMiB,
 			ensureOutcome:   volumeQuotaAbsent,

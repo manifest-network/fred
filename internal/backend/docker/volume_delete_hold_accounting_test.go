@@ -2,12 +2,12 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -39,7 +39,6 @@ esac`, projID, projID))
 
 	require.NoError(t, mgr.Destroy(ctx, name.value()), "Destroy's own answer reaches its caller through a publication")
 	hold, _ := tombstoneForTest(t, mgr, name.value())
-	require.Equal(t, holdPhaseResidual, hold.phase)
 	require.False(t, hold.callerSettled)
 	require.NotZero(t, hold.residualSeq)
 
@@ -52,9 +51,6 @@ esac`, projID, projID))
 		"a lock-free answer is not followed by a publication of its own, and the name is not a volume")
 	require.NoError(t, mgr.AttestManagedVolume(t.Context(), name), "a listed name must attest")
 	snapshot := mgr.VolumeDeleteHolds()
-	assert.False(t, snapshot.deletePending(name.value()), "the name itself is free")
-	assert.Equal(t, closeSlotRemaining, snapshot.slotState(name.value()),
-		"the close's own destroy settles the slot, through a publication; the executor does not")
 	account := snapshot.admissionAccount()
 	assert.Equal(t, int64(20), account.residualMB, "the footprint counts from the tombstone's first record")
 	require.Equal(t, []residualAccountingToken{{projectID: hold.projectID, seq: hold.residualSeq}}, account.unacknowledged)
@@ -74,57 +70,58 @@ esac`, projID, projID))
 	require.NoError(t, precheckErr)
 	assert.Equal(t, destroyPrecheckGone, verdict, "the name is gone and its tombstone is counted")
 	snapshot = mgr.VolumeDeleteHolds()
-	assert.Equal(t, closeSlotDone, snapshot.slotState(name.value()))
 	assert.Empty(t, snapshot.admissionAccount().unacknowledged)
 	assert.Equal(t, int64(20), snapshot.admissionAccount().residualMB, "a settled tombstone stays counted")
 	require.NoError(t, mgr.Destroy(ctx, name.value()))
 	assert.True(t, heldForTest(t, mgr, name.value()).callerSettled, "a tombstone that stays stays acknowledged")
 }
 
-// setHoldPhaseLocked starts every entry into the residual phase
-// unacknowledged under a fresh sequence, keeps both while the hold stays
-// residual, and drops both when it leaves; an acknowledgment matches only
-// the exact entry it was counted for.
-func TestSetHoldPhaseLockedStartsEveryResidualEntryUnacknowledged(t *testing.T) {
+// recordHoldLocked numbers every new hold and starts it unacknowledged. A
+// later attempt on the same hold keeps its number and its acknowledgment. An
+// acknowledgment names one hold by its project ID and its number: once that
+// hold has ended, its token acknowledges nothing, even when another deletion
+// is then held under the same project ID.
+func TestRecordHoldLockedNumbersEveryHoldAndAnAcknowledgmentNamesOne(t *testing.T) {
 	mgr := newXfsManagerForTest(t.TempDir())
-	residual, ok := residualHoldPhase(residualFootprintMB{mb: 4, fromParsedRow: true})
-	require.True(t, ok)
-	hold := &xfsDeleteHold{stage: mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)}
+	stage := mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)
+	token := func() residualAccountingToken {
+		t.Helper()
+		hold := heldForTest(t, mgr, stage.volumeID.value())
+		return residualAccountingToken{projectID: hold.projectID, seq: hold.residualSeq}
+	}
 
-	mgr.mu.Lock()
-	mgr.setHoldPhaseLocked(hold, residual)
-	first := hold.residualSeq
-	mgr.mu.Unlock()
-	require.NotZero(t, first)
-	require.False(t, hold.settlesCaller())
+	mgr.recordXFSDeleteStageOutcome(stage, xfsDeleteAttempt{}, holdable(holdReasonDeadline, errors.New("deferred")), false)
+	first := token()
+	require.NotZero(t, first.seq)
+	require.False(t, heldForTest(t, mgr, stage.volumeID.value()).callerSettled, "a new hold starts unacknowledged")
+	require.Len(t, mgr.AcknowledgeResidualAccounting([]residualAccountingToken{first}), 1)
+	require.True(t, heldForTest(t, mgr, stage.volumeID.value()).callerSettled)
 
-	mgr.deleteHolds = map[uint32]*xfsDeleteHold{hold.stage.projID: hold}
-	mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{projectID: hold.stage.projID, seq: first}})
-	require.True(t, hold.settlesCaller())
+	// A retry that leaves the tombstone held is the same hold.
+	mgr.recordXFSDeleteStageOutcome(stage, xfsDeleteAttempt{}, holdable(holdReasonUsageNonzero, errors.New("still used")), true)
+	assert.Equal(t, first, token(), "a later attempt keeps the hold's number")
+	assert.True(t, heldForTest(t, mgr, stage.volumeID.value()).callerSettled, "and its acknowledgment")
 
-	mgr.mu.Lock()
-	mgr.setHoldPhaseLocked(hold, residual)
-	assert.Equal(t, first, hold.residualSeq, "staying residual keeps the entry")
-	assert.True(t, hold.settlesCaller(), "and its acknowledgment")
-	mgr.setHoldPhaseLocked(hold, xfsDeleteHoldPhase{})
-	assert.Zero(t, hold.residualSeq)
-	assert.False(t, hold.residualAcknowledged, "leaving the phase drops the acknowledgment")
-	mgr.setHoldPhaseLocked(hold, residual)
-	second := hold.residualSeq
-	mgr.mu.Unlock()
-	assert.Greater(t, second, first, "a new entry gets a fresh sequence")
-	assert.False(t, hold.settlesCaller(), "a new entry starts unacknowledged")
+	// The deletion finishes, and another one is then held under its project ID.
+	mgr.recordXFSDeleteStageOutcome(stage, xfsDeleteAttempt{}, nil, true)
+	require.Empty(t, mgr.VolumeDeleteHolds().holds)
+	other := mustXFSTombstone(t, xfsDeleteTestProjectID, "fred-550e8400-e29b-41d4-a716-446655440000-app-1")
+	mgr.recordXFSDeleteStageOutcome(other, xfsDeleteAttempt{}, holdable(holdReasonDeadline, errors.New("deferred")), false)
+	later := heldForTest(t, mgr, other.volumeID.value())
+	assert.Greater(t, later.residualSeq, first.seq, "a new hold gets a fresh number")
+	assert.False(t, later.callerSettled, "and starts unacknowledged")
 
-	assert.Empty(t, mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{projectID: hold.stage.projID, seq: first}}),
-		"a token counted for the earlier entry acknowledges nothing")
-	assert.False(t, hold.settlesCaller())
-	mgr.AcknowledgeResidualAccounting([]residualAccountingToken{{projectID: hold.stage.projID, seq: second}})
-	assert.True(t, hold.settlesCaller())
+	assert.Empty(t, mgr.AcknowledgeResidualAccounting([]residualAccountingToken{first}),
+		"a token counted for the ended hold acknowledges nothing, although the project ID is the same")
+	assert.False(t, heldForTest(t, mgr, other.volumeID.value()).callerSettled)
+	require.Len(t, mgr.AcknowledgeResidualAccounting(
+		[]residualAccountingToken{{projectID: later.projectID, seq: later.residualSeq}}), 1)
+	assert.True(t, heldForTest(t, mgr, other.volumeID.value()).callerSettled)
 }
 
 // The publication acknowledges exactly the holds its own snapshot counted,
-// only once the pool accepted that total, and owes their leases a close
-// resume; a failed publication acknowledges nothing (#250 review).
+// only once the pool accepted that total; a failed publication acknowledges
+// nothing (#250 review).
 func TestPublicationAcknowledgesOnlyWhatItCounted(t *testing.T) {
 	const (
 		leaseA = "550e8400-e29b-41d4-a716-446655440331"
@@ -139,17 +136,17 @@ func TestPublicationAcknowledgesOnlyWhatItCounted(t *testing.T) {
 	b.volumes = &mockVolumeManager{
 		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot {
 			if b.pool.Stats().RetainedDiskMB >= footprintMB {
-				// B became residual after the publication's snapshot: the
+				// B was held after the publication's snapshot: the
 				// published total does not count it.
-				return uncountedResidualDeletes(footprintMB, nameA, nameB)
+				return uncountedTombstones(footprintMB, nameA, nameB)
 			}
-			return uncountedResidualDeletes(footprintMB, nameA)
+			return uncountedTombstones(footprintMB, nameA)
 		},
 		AcknowledgeResidualAccountingFn: func(tokens []residualAccountingToken) []managedVolumeName {
 			acknowledged = append(acknowledged, tokens)
 			var names []managedVolumeName
 			for _, token := range tokens {
-				for _, hold := range uncountedResidualDeletes(footprintMB, nameA, nameB).holds {
+				for _, hold := range uncountedTombstones(footprintMB, nameA, nameB).holds {
 					if hold.projectID == token.projectID {
 						names = append(names, hold.volume)
 					}
@@ -164,7 +161,6 @@ func TestPublicationAcknowledgesOnlyWhatItCounted(t *testing.T) {
 	require.Error(t, b.publishRetainedDiskLocked(math.MaxInt64), "an overflowing total is never published")
 	b.retentionAccountingMu.Unlock()
 	assert.Empty(t, acknowledged, "a failed publication acknowledges nothing")
-	assert.Empty(t, b.holdExecutor.takeResumes())
 
 	// The snapshot includes B as soon as the pool holds the new total.
 	require.Zero(t, b.pool.Stats().RetainedDiskMB)
@@ -173,67 +169,53 @@ func TestPublicationAcknowledgesOnlyWhatItCounted(t *testing.T) {
 	require.Len(t, acknowledged, 1)
 	assert.Equal(t, []residualAccountingToken{{projectID: 1, seq: 1}}, acknowledged[0],
 		"only the hold the published total counted is acknowledged")
-	assert.Equal(t, []string{leaseA}, b.holdExecutor.takeResumes(), "its lease is owed a close resume")
 }
 
-// A residual hold that a publication other than its own attempt's
-// acknowledges (here, a plain refresh) still resumes the close that waited on
-// it: the executor's next iteration takes the owed resume although no attempt
-// saw the release (#250 review).
-func TestAcknowledgmentOutsideAnAttemptResumesTheClose(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	seedCloseDeprovisionLease(t, b, stores)
-	name := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	var counted atomic.Bool
+// Before the first full refresh the store-derived part of the projection is
+// not known, so the publication that follows a destroy publishes nothing and
+// acknowledges nothing. The first full refresh is the publication that counts
+// the tombstones held until then, and acknowledges them. From then on the
+// publication after a destroy keeps the term current: a tombstone that is
+// gone leaves the pool at once.
+func TestFirstRefreshCountsAndAcknowledgesTheTombstonesHeldBeforeIt(t *testing.T) {
+	const boundMB = 16
+	name := canonicalVolumeName("550e8400-e29b-41d4-a716-446655440341", "app", 0)
+	b := newBackendForTest(&mockDockerClient{}, nil)
+	attachRetentionStore(t, b)
+	var held atomic.Bool
+	held.Store(true)
+	var acknowledged [][]residualAccountingToken
 	b.volumes = &mockVolumeManager{
-		ListFn: func() ([]string, error) {
-			if counted.Load() {
-				return nil, nil
-			}
-			return []string{name}, nil
-		},
 		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot {
-			snapshot := uncountedResidualDeletes(16, name)
-			hold := snapshot.holds[name]
-			hold.nextAttempt = time.Now().Add(time.Hour) // not due: no executor attempt
-			hold.callerSettled = counted.Load()
-			snapshot.holds[name] = hold
-			return snapshot
-		},
-		PrecheckDestroyFn: func(managedVolumeName) (destroyPrecheckVerdict, error) {
-			if counted.Load() {
-				return destroyPrecheckGone, nil
+			if !held.Load() {
+				return volumeDeleteHoldSnapshot{}
 			}
-			return destroyPrecheckHeld, heldDeleteErr(name)
+			return uncountedTombstones(boundMB, name)
 		},
 		AcknowledgeResidualAccountingFn: func(tokens []residualAccountingToken) []managedVolumeName {
-			if len(tokens) == 1 && counted.CompareAndSwap(false, true) {
-				parsed, err := parseManagedVolumeName(name)
-				require.NoError(t, err)
-				return []managedVolumeName{parsed}
+			if len(tokens) != 0 {
+				acknowledged = append(acknowledged, tokens)
 			}
 			return nil
 		},
 	}
-	installTestStorageMutationAdapters(b)
 	b.retentionAccountingMu.Lock()
-	b.retentionStoreDiskKnown = false // no publication yet
+	b.retentionStoreDiskKnown = false // no full refresh yet
 	b.retentionAccountingMu.Unlock()
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID))
-	closePending := func() bool {
-		_, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-		require.NoError(t, err)
-		return found
-	}
-	require.True(t, closePending(), "the uncounted residual hold keeps the close pending")
+
+	require.NoError(t, b.afterVolumeDestroy(nil))
+	assert.Zero(t, b.pool.Stats().RetainedDiskMB, "nothing is published before the first full refresh")
+	assert.Empty(t, acknowledged, "and so nothing is acknowledged")
 
 	require.NoError(t, b.refreshRetentionAccountingChecked())
-	require.True(t, counted.Load(), "the refresh's publication acknowledged the hold")
-	require.True(t, closePending())
-	b.runVolumeDeleteHoldIteration()
-	assert.False(t, closePending(), "the executor took the owed resume and completed the close")
-	closeCloseRecoveryBackend(t, b, stores)
+	assert.Equal(t, int64(boundMB), b.pool.Stats().RetainedDiskMB, "the first full refresh counts the tombstone")
+	require.Len(t, acknowledged, 1, "and acknowledges it")
+	assert.Equal(t, []residualAccountingToken{{projectID: 1, seq: 1}}, acknowledged[0])
+
+	held.Store(false)
+	failed := errors.New("the destroy's own failure")
+	require.ErrorIs(t, b.afterVolumeDestroy(failed), failed, "the destroy's own answer passes through")
+	assert.Zero(t, b.pool.Stats().RetainedDiskMB, "a tombstone that is gone leaves the pool with the next destroy")
 }
 
 // A close whose own inline delete ends residual completes in that same pass.
@@ -266,9 +248,9 @@ func TestCloseWhoseOwnDeleteEndsResidualCompletesInOnePass(t *testing.T) {
 			case live:
 				return volumeDeleteHoldSnapshot{}
 			case residualUncounted:
-				return uncountedResidualDeletes(footprintMB, name)
+				return uncountedTombstones(footprintMB, name)
 			default:
-				return residualDeletes(footprintMB, name)
+				return countedTombstones(footprintMB, name)
 			}
 		},
 		PrecheckDestroyFn: func(managedVolumeName) (destroyPrecheckVerdict, error) {
@@ -276,7 +258,7 @@ func TestCloseWhoseOwnDeleteEndsResidualCompletesInOnePass(t *testing.T) {
 			case live:
 				return destroyPrecheckNeedsLock, nil
 			case residualUncounted:
-				return destroyPrecheckHeld, heldDeleteErr(name)
+				return destroyPrecheckUncounted, nil
 			default:
 				return destroyPrecheckGone, nil
 			}
@@ -309,70 +291,4 @@ func TestCloseWhoseOwnDeleteEndsResidualCompletesInOnePass(t *testing.T) {
 		"acknowledged only once the published total counted the footprint")
 	assert.Equal(t, base+footprintMB, b.pool.Stats().RetainedDiskMB)
 	closeCloseRecoveryBackend(t, b, stores)
-}
-
-// Unsized holds lead every pass, since they withhold disk admission, but they
-// never take more than every other dispatch while another hold is due (#250
-// review, P2). Each class keeps its oldest-first order.
-func TestInterleaveUnsizedAlternatesWithTheOtherPhases(t *testing.T) {
-	now := time.Now()
-	view := func(lease string, phase xfsDeleteHoldPhaseKind, age time.Duration) volumeDeleteHoldView {
-		hold := dueHold(t, canonicalVolumeName(lease, "app", 0), now.Add(-age))
-		hold.phase = phase
-		return hold
-	}
-	u1 := view("550e8400-e29b-41d4-a716-446655440401", holdPhaseUnsized, 9*time.Minute)
-	u2 := view("550e8400-e29b-41d4-a716-446655440402", holdPhaseUnsized, 8*time.Minute)
-	u3 := view("550e8400-e29b-41d4-a716-446655440403", holdPhaseUnsized, 7*time.Minute)
-	r1 := view("550e8400-e29b-41d4-a716-446655440404", holdPhaseRemoval, 3*time.Minute)
-	r2 := view("550e8400-e29b-41d4-a716-446655440405", holdPhaseResidual, 2*time.Minute)
-	names := func(holds []volumeDeleteHoldView) []string {
-		out := make([]string, 0, len(holds))
-		for _, hold := range holds {
-			out = append(out, hold.volume.value())
-		}
-		return out
-	}
-	assert.Equal(t, names([]volumeDeleteHoldView{u1, r1, u2, r2, u3}),
-		names(interleaveUnsized([]volumeDeleteHoldView{u1, u2, u3, r1, r2})))
-	assert.Equal(t, names([]volumeDeleteHoldView{u1, u2}), names(interleaveUnsized([]volumeDeleteHoldView{u1, u2})),
-		"with nothing else due, unsized holds take every dispatch")
-	assert.Equal(t, names([]volumeDeleteHoldView{r1, r2}), names(interleaveUnsized([]volumeDeleteHoldView{r1, r2})))
-	assert.Empty(t, interleaveUnsized(nil))
-}
-
-// Eight unsized holds whose attempts each spend their whole slice can fill a
-// pass's budget. They still alternate with an ordinary removal hold, which is
-// therefore attempted in the very first pass instead of never (#250 review,
-// P2).
-func TestVolumeDeleteHoldPassReachesARemovalHoldBehindManyUnsizedOnes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		now := time.Now()
-		holds := volumeDeleteHoldSnapshot{holds: map[string]volumeDeleteHoldView{}}
-		for i := range 8 {
-			name := canonicalVolumeName(fmt.Sprintf("550e8400-e29b-41d4-a716-4466554405%02d", i), "app", 0)
-			hold := dueHold(t, name, now.Add(-time.Hour)) // older than the removal hold
-			hold.phase = holdPhaseUnsized
-			holds.holds[name] = hold
-		}
-		removal := canonicalVolumeName("550e8400-e29b-41d4-a716-446655440599", "app", 0)
-		holds.holds[removal] = dueHold(t, removal, now.Add(-time.Minute))
-		b := newBackendForTest(&mockDockerClient{}, nil)
-		b.volumes = &mockVolumeManager{VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return holds }}
-
-		var removalAttempted atomic.Bool
-		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, held volumeDeleteHoldView) error {
-			name := held.id()
-			if name == removal {
-				removalAttempted.Store(true)
-			}
-			<-ctx.Done() // every attempt spends its whole slice
-			return ctx.Err()
-		})
-		ctx, cancel := context.WithTimeout(t.Context(), volumeDeleteHoldPassBudget)
-		defer cancel()
-		report := b.runVolumeDeleteHoldPass(ctx, now, retry)
-		assert.True(t, removalAttempted.Load(), "the removal hold must not starve behind unsized holds")
-		assert.Less(t, report.attempted, 9, "the unsized holds alone could fill this pass")
-	})
 }

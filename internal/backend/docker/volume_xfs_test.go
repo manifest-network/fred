@@ -190,7 +190,6 @@ func heldForTest(
 func tombstoneForTest(t *testing.T, mgr *xfsVolumeManager, volume string) (volumeDeleteHoldView, string) {
 	t.Helper()
 	hold := heldForTest(t, mgr, volume)
-	require.True(t, hold.tombstone, "the deletion of %s must be a tombstone", volume)
 	return hold, filepath.Join(mgr.dataPath, hold.stage)
 }
 
@@ -699,7 +698,6 @@ esac
 		"a clear failure must be recorded on the leak counter")
 	assert.Equal(t, hold.stage, mgr.activeIDs[4242], "the project ID must remain reserved, by the tombstone, for retry")
 	assert.NotContains(t, mgr.volumeToID, id, "the volume's name owns no project any more")
-	assert.True(t, hold.phase == holdPhaseResidual)
 	assert.Equal(t, holdReasonQuotaClearFailed, hold.reason)
 
 	// A crash here loses every in-memory map after the tenant tree is gone but
@@ -756,7 +754,6 @@ func TestXFSDestroyStopsWithItsCallerAndTheRetryFinishes(t *testing.T) {
 	require.NoError(t, mgr.Destroy(ctx, name), "the rename committed the deletion")
 	hold, tombstone := tombstoneForTest(t, mgr, name)
 	assert.Equal(t, holdReasonStopped, hold.reason)
-	assert.True(t, hold.phase == holdPhaseResidual, "a tombstone is counted from its first record")
 	assert.False(t, time.Now().Before(hold.nextAttempt), "a stopped attempt stays due")
 	assert.NoDirExists(t, dirPath)
 	assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "a stopped attempt removes nothing more")
@@ -849,7 +846,6 @@ func TestDestroy_RemoveAllFailure_KeepsQuotaAndTheTombstone(t *testing.T) {
 	hold, tombstone := tombstoneForTest(t, mgr, id)
 	t.Cleanup(func() { _ = os.Chmod(tombstone, 0700) })
 	assert.Equal(t, holdReasonUndeletable, hold.reason)
-	assert.True(t, hold.phase == holdPhaseResidual, "a tombstone is counted while its bytes remain")
 	assert.NoDirExists(t, dir, "the volume's name is free")
 	assert.FileExists(t, filepath.Join(tombstone, "data.bin"), "a partial removal retains the tombstone for an exact retry")
 	assert.Equal(t, before, testutil.ToFloat64(volumeQuotaClearFailedTotal),

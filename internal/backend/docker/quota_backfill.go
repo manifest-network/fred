@@ -157,11 +157,7 @@ func (b *Backend) reconcileVolumeQuotasUsing(
 		}
 	}
 
-	// A name with a pending deletion keeps the limits its delete authority set
-	// until the zero-usage proof clears them, and its marker is usually
-	// already gone (ENG-1117): EnsureQuota answers volumeQuotaDeletePending
-	// for it, its own outcome, never "applied".
-	var applied, failed, absent, deletePending int
+	var applied, failed, absent int
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		sizeMB := want[name]
 		if _, ok := existing[name]; !ok {
@@ -181,9 +177,6 @@ func (b *Backend) reconcileVolumeQuotasUsing(
 		case outcome == volumeQuotaApplied:
 			applied++
 			quotaBackfills.applied.Inc()
-		case outcome == volumeQuotaDeletePending:
-			deletePending++
-			quotaBackfills.deletePending.Inc()
 		case outcome == volumeQuotaAbsent:
 			absent++ // listed a moment ago, gone now (e.g. a concurrent deprovision)
 		default:
@@ -194,9 +187,9 @@ func (b *Backend) reconcileVolumeQuotasUsing(
 			))
 		}
 	}
-	if applied > 0 || failed > 0 || deletePending > 0 {
+	if applied > 0 || failed > 0 {
 		b.logger.Info("volume quota backfill complete", "backend", b.volumes.Kind(),
-			"applied", applied, "failed", failed, "delete_pending", deletePending, "expected_absent", absent)
+			"applied", applied, "failed", failed, "expected_absent", absent)
 	}
 	return errors.Join(reconcileErrs...)
 }

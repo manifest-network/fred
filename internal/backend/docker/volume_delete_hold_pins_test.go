@@ -4,12 +4,12 @@ package docker
 // P1-class if broken, and Go cannot keep the fields of a same-package type
 // private, so these rules keep them structural instead of conventional:
 //
-//  1. A residual settle is backed by a footprint parsed from a quota row: a
-//     residual phase is built only by residualHoldPhase, from a
-//     residualFootprintMB that only residualFootprintFromRow sizes, from an
-//     xfsProjectQuotaRow that only a successful parseXfsReportRow marks
-//     parsed. No other code writes the parsed bits or the residual phase
-//     constant.
+//  1. What admission counts for a hold is backed by a footprint parsed from
+//     a quota row: a hold is built only by newXFSDeleteHold, from an outcome
+//     whose footprint only the classifier sets, from the bound in a
+//     tombstone's name (rule 4), which was sized from an xfsProjectQuotaRow
+//     that only a successful parseXfsReportRow marks parsed. No other code
+//     writes the parsed bits or a hold's footprint.
 //     The row also records its resource, so an inode row cannot size a
 //     footprint in blocks; only parseXfsReportRow writes it.
 //  2. The anchor detach (project 0, PROJINHERIT cleared) is reachable only
@@ -179,8 +179,8 @@ var deleteHoldPins = []deleteHoldPin{
 	{"quota row resource set", keyedField("quotaResource"), []string{"parseXfsReportRow"}},
 	{"quota row resource assigned", assignedField("quotaResource"), nil},
 	{"live subtree removal", callOf("removeManagedVolumeSubtree"), []string{"launchVolume.removeWritablePaths"}},
-	{"hold phase literal", typedLiteral("xfsDeleteHoldPhase"), []string{"residualHoldPhase"}},
-	{"residual phase written", writtenIdent("holdPhaseResidual"), []string{"residualHoldPhase"}},
+	{"hold footprint set", keyedField("footprint"), []string{"newXFSDeleteHold", "classifyXFSDeleteStageCleanup"}},
+	{"hold footprint assigned", assignedField("footprint"), nil},
 	{"condemned volume literal", typedLiteral("condemnedXFSVolume"),
 		[]string{"xfsVolumeManager.emptyCondemnedXFSDirectory"}},
 	{"tombstone root detach call", selectorNamed("DetachTombstoneRoot"),
@@ -231,21 +231,21 @@ var deleteHoldPins = []deleteHoldPin{
 	{"directory rename attestation set", keyedField("attestDestination"),
 		[]string{"commitXFSVolumeRename", "commitXFSTombstoneRename"}},
 	{"directory rename attestation assigned", assignedField("attestDestination"), nil},
-	// A residual hold settles its caller only after an admission publication
-	// counted it (make before break): every phase write goes through the one
-	// setter that starts a residual entry unacknowledged, and only the
+	// A hold settles its caller only after an admission publication counted
+	// it (make before break): a hold enters the table through the one
+	// function that numbers it and starts it unacknowledged, and only the
 	// publication may acknowledge one.
-	{"hold phase assigned", assignedField("phase"), []string{"xfsVolumeManager.setHoldPhaseLocked"}},
-	{"residual sequence assigned", assignedField("residualSeq"), []string{"xfsVolumeManager.setHoldPhaseLocked"}},
+	{"hold recorded", selectorNamed("recordHoldLocked"),
+		[]string{"xfsVolumeManager.recordXFSDeleteStageOutcome", "xfsVolumeManager.loadProjectIDs"}},
+	{"residual sequence assigned", assignedField("residualSeq"), []string{"xfsVolumeManager.recordHoldLocked"}},
 	{"residual acknowledgment assigned", assignedField("residualAcknowledged"),
-		[]string{"xfsVolumeManager.setHoldPhaseLocked", "xfsVolumeManager.AcknowledgeResidualAccounting"}},
+		[]string{"xfsVolumeManager.recordHoldLocked", "xfsVolumeManager.AcknowledgeResidualAccounting"}},
 	{"residual acknowledgment set", keyedField("residualAcknowledged"), nil},
 	{"residual accounting acknowledged", selectorNamed("AcknowledgeResidualAccounting"),
 		[]string{"Backend.publishRetainedDiskLocked", "projectVolumeRead"}},
 	// The derived settlement bit every settlement reader consumes is built
-	// only from the hold, by the classifier and the hold's view.
-	{"settlement bit set", keyedField("callerSettled"),
-		[]string{"classifyXFSDeleteStageCleanup", "xfsDeleteHold.view"}},
+	// only from the hold, by the hold's view.
+	{"settlement bit set", keyedField("callerSettled"), []string{"xfsDeleteHold.view"}},
 	{"settlement bit assigned", assignedField("callerSettled"), nil},
 }
 
@@ -346,8 +346,8 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	row.parsedFromReport = true
 	row.quotaResource = xfsQuotaBlocks
 	_ = removeManagedVolumeSubtree(nil, "", "", "")
-	_ = xfsDeleteHoldPhase{kind: holdPhaseUnsized}
-	view := volumeDeleteHoldView{phase: holdPhaseResidual}
+	_ = deleteStageOutcome{footprint: f}
+	view := volumeDeleteHoldView{}
 	_ = condemnedXFSVolume{device: 1}
 	_ = v.attributes.DetachCondemnedAnchor(0, 0)
 	_ = v.attributes.DetachTombstoneRoot(nil)
@@ -381,7 +381,8 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	renames[0].attestDestination = nil
 	_ = view
 	hold := &xfsDeleteHold{}
-	hold.phase = xfsDeleteHoldPhase{}
+	hold.footprint = f
+	x.recordHoldLocked(hold)
 	hold.residualSeq++
 	hold.residualAcknowledged = true
 	_ = struct{ residualAcknowledged bool }{residualAcknowledged: true}

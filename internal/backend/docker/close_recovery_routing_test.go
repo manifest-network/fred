@@ -81,82 +81,67 @@ func TestRecoverState_CloseQueuedBehindALiveCloseIsNotAFailure(t *testing.T) {
 // waits: a cleanup-only close has no projection, so its actor retires even when
 // the attempt fails. Recovery's close was never handled; admitted again, it
 // finds the intent still pending and runs on the actor that replaces the
-// retiring one, through either recovery entry point (ENG-2154).
+// retiring one (ENG-2154).
 func TestResumeRecoveredCloseReroutesACloseTheRetiringActorDidNotHandle(t *testing.T) {
-	for _, entry := range []struct {
-		name   string
-		resume func(*Backend) error
-	}{
-		{"blocking", func(b *Backend) error {
-			claim, found, err := b.closeSettlement.GetCloseIntent(closeRecoveryLeaseUUID)
-			if err != nil || !found {
-				return errors.Join(err, errors.New("no close intent to resume"))
-			}
-			return b.resumeRecoveredClose(context.Background(), claim)
-		}},
-		{"try", func(b *Backend) error {
-			resumed, err := b.tryResumeRecoveredClose(context.Background(), closeRecoveryLeaseUUID)
-			if err == nil && !resumed {
-				return errors.New("the fence was free, so the close must have been resumed")
-			}
-			return err
-		}},
-	} {
-		t.Run(entry.name, func(t *testing.T) {
-			dir := t.TempDir()
-			volumeState := newVolumeSet(canonicalVolumeName(closeRecoveryLeaseUUID, "app", 0))
-			var destroys atomic.Int32
-			destroyStarted, continueDestroy := make(chan struct{}), make(chan struct{})
-			volumeState.destroyFn = func(string) error {
-				if destroys.Add(1) > 1 {
-					return nil
-				}
-				close(destroyStarted)
-				<-continueDestroy
-				return errors.New("injected volume failure")
-			}
-			mock := &mockDockerClient{
-				ListManagedContainersFn: func(context.Context) ([]ContainerInfo, error) { return nil, nil },
-			}
-			b, stores := openCloseRecoveryBackend(t, dir, mock, volumeState.manager())
-			seedCloseRecoveryRelease(t, stores)
-
-			closeDone := make(chan error, 1)
-			go func() { closeDone <- b.Deprovision(context.Background(), closeRecoveryLeaseUUID) }()
-			select {
-			case <-destroyStarted:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the live close did not reach teardown")
-			}
-			claim, found, err := stores.callbacks.GetCloseIntent(closeRecoveryLeaseUUID)
-			require.NoError(t, err)
-			require.True(t, found)
-			require.True(t, claim.CleanupOnly())
-			closing := b.actorFor(closeRecoveryLeaseUUID)
-
-			resumeDone := make(chan error, 1)
-			go func() { resumeDone <- entry.resume(b) }()
-			require.Eventually(t, func() bool { return closing.InboxDepth() == 1 }, 5*time.Second, time.Millisecond,
-				"recovery's close must queue behind the live one")
-			close(continueDestroy)
-			require.Error(t, <-closeDone, "the live attempt failed")
-			select {
-			case err := <-resumeDone:
-				require.NoError(t, err, "the close the retiring actor did not handle is routed again, not reported")
-			case <-time.After(5 * time.Second):
-				t.Fatal("the recovered close was not answered")
-			}
-
-			select {
-			case <-closing.Done():
-			default:
-				t.Fatal("the failed cleanup-only close must have retired its actor")
-			}
-			require.EqualValues(t, 2, destroys.Load(), "the recovered close ran once, on the replacement actor")
-			_, found, err = stores.callbacks.GetCloseIntent(closeRecoveryLeaseUUID)
-			require.NoError(t, err)
-			require.False(t, found, "the recovered close settled")
-			closeCloseRecoveryBackend(t, b, stores)
-		})
+	resume := func(b *Backend) error {
+		claim, found, err := b.closeSettlement.GetCloseIntent(closeRecoveryLeaseUUID)
+		if err != nil || !found {
+			return errors.Join(err, errors.New("no close intent to resume"))
+		}
+		return b.resumeRecoveredClose(context.Background(), claim)
 	}
+	dir := t.TempDir()
+	volumeState := newVolumeSet(canonicalVolumeName(closeRecoveryLeaseUUID, "app", 0))
+	var destroys atomic.Int32
+	destroyStarted, continueDestroy := make(chan struct{}), make(chan struct{})
+	volumeState.destroyFn = func(string) error {
+		if destroys.Add(1) > 1 {
+			return nil
+		}
+		close(destroyStarted)
+		<-continueDestroy
+		return errors.New("injected volume failure")
+	}
+	mock := &mockDockerClient{
+		ListManagedContainersFn: func(context.Context) ([]ContainerInfo, error) { return nil, nil },
+	}
+	b, stores := openCloseRecoveryBackend(t, dir, mock, volumeState.manager())
+	seedCloseRecoveryRelease(t, stores)
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- b.Deprovision(context.Background(), closeRecoveryLeaseUUID) }()
+	select {
+	case <-destroyStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the live close did not reach teardown")
+	}
+	claim, found, err := stores.callbacks.GetCloseIntent(closeRecoveryLeaseUUID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.True(t, claim.CleanupOnly())
+	closing := b.actorFor(closeRecoveryLeaseUUID)
+
+	resumeDone := make(chan error, 1)
+	go func() { resumeDone <- resume(b) }()
+	require.Eventually(t, func() bool { return closing.InboxDepth() == 1 }, 5*time.Second, time.Millisecond,
+		"recovery's close must queue behind the live one")
+	close(continueDestroy)
+	require.Error(t, <-closeDone, "the live attempt failed")
+	select {
+	case err := <-resumeDone:
+		require.NoError(t, err, "the close the retiring actor did not handle is routed again, not reported")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the recovered close was not answered")
+	}
+
+	select {
+	case <-closing.Done():
+	default:
+		t.Fatal("the failed cleanup-only close must have retired its actor")
+	}
+	require.EqualValues(t, 2, destroys.Load(), "the recovered close ran once, on the replacement actor")
+	_, found, err = stores.callbacks.GetCloseIntent(closeRecoveryLeaseUUID)
+	require.NoError(t, err)
+	require.False(t, found, "the recovered close settled")
+	closeCloseRecoveryBackend(t, b, stores)
 }
