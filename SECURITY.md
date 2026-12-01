@@ -408,7 +408,25 @@ any earlier aggregate parent deadline. Any failed or ambiguous cleanup retains
 the stage, latches and stops the current backend instance, and requires a fresh
 `Start` to recover the authority before serving.
 
-Destruction has distinct authority:
+Destruction is a rename of the attested volume directory, in the same parent,
+to `.fred-xfs-delete-<project-id>-<bound>m-<managed-volume>`, followed by a
+parent sync. The rename refuses an existing destination, and the result is
+attested before the sync: the tombstone must be the directory that was
+renamed, with the volume's project marker unchanged. From then on the
+tombstone's name is the deletion's whole authority. The project ID in it stays
+reserved, and is never given to another volume, until the tombstone is gone;
+the bound in it is what admission counts until then, so a file a tenant
+process still holds open cannot make the provider hand the same disk to
+another lease. Cleanup takes the tombstone's root out of the project and
+verifies it, removes the content, requires numeric block and inode usage for
+the project to be zero before clearing its dquot, and removes the tombstone
+last. A tombstone root found in a project that is neither its volume's nor
+none, and a tombstone that disappeared before its own removal, are authority
+contradictions and latch the backend. The volume's name is free from the
+rename on, and a volume created under it again gets a project of its own.
+
+A delete stage left by a 0.14 backend is still finished when `Start` finds
+one, under that release's distinct authority:
 `.fred-xfs-delete-<project-id>-<managed-volume>` is created empty, normalized to
 project ID zero, and parent-synced before the final volume is changed. Cleanup
 re-normalizes and re-attests that sibling, deletes only the encoded final tree,

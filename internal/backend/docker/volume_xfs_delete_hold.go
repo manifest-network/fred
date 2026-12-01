@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -91,6 +92,10 @@ const (
 	// holdReasonStageRemovalFailed: the stage is still there after its rmdir;
 	// the limits are already cleared.
 	holdReasonStageRemovalFailed
+	// holdReasonRootDetachFailed: the tombstone's root is still in the
+	// volume's project after its detach, so the project's usage cannot reach
+	// zero yet.
+	holdReasonRootDetachFailed
 )
 
 // String returns the reason's stable log and runbook label.
@@ -124,6 +129,8 @@ func (r volumeDeleteHoldReason) String() string {
 		return "quota_clear_failed"
 	case holdReasonStageRemovalFailed:
 		return "stage_removal_failed"
+	case holdReasonRootDetachFailed:
+		return "root_detach_failed"
 	default:
 		return "unknown"
 	}
@@ -257,13 +264,16 @@ type xfsProjectQuotaRow struct {
 // footprint can never be a guess. The zero value is unsized.
 type residualFootprintMB struct {
 	mb int64
-	// fromParsedRow is set only by residualFootprintFromRow (pinned by
+	// fromParsedRow is set only by residualFootprintFromRow, and
+	// fromTombstoneName only by residualFootprintFromTombstone (both pinned by
 	// TestDeleteHoldTypesHaveSingleConstructors).
-	fromParsedRow bool
+	fromParsedRow     bool
+	fromTombstoneName bool
 }
 
-// sized reports whether the footprint came from a parsed quota row.
-func (f residualFootprintMB) sized() bool { return f.fromParsedRow }
+// sized reports whether the footprint has a source: a parsed quota row, or
+// the bound in a tombstone's name, which was itself sized from one.
+func (f residualFootprintMB) sized() bool { return f.fromParsedRow || f.fromTombstoneName }
 
 // residualFootprintFromRow sizes a residual hold from its project's block row.
 // It reports false for a row that was not parsed from a report (the zero row
@@ -444,6 +454,7 @@ func (x *xfsVolumeManager) AcknowledgeResidualAccounting(tokens []residualAccoun
 func (h *xfsDeleteHold) view() volumeDeleteHoldView {
 	return volumeDeleteHoldView{
 		volume:         h.stage.volumeID,
+		tombstone:      h.stage.tombstone,
 		stage:          h.stage.value(),
 		projectID:      h.stage.projID,
 		phase:          h.phase.kind,
@@ -533,6 +544,13 @@ func classifyXFSDeleteStageCleanup(
 		return deleteStageOutcome{kind: deleteStageLatched, stage: stage, err: err}
 	}
 	phase := holdPhaseAfter(attempt, previous)
+	if footprint, ok := residualFootprintFromTombstone(stage); ok {
+		// A tombstone is counted at its name's bound from its first record,
+		// whatever an attempt reached and even when none ran yet.
+		if residual, sized := residualHoldPhase(footprint); sized {
+			phase = residual
+		}
+	}
 	return deleteStageOutcome{
 		kind:   deleteStageHeld,
 		stage:  stage,
@@ -751,9 +769,17 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 	case deleteStageCompleted:
 		// The cleanup released the project ID before this runs, and without
 		// the lease's lock another lease may already hold that ID with a
-		// deletion of its own. Only this volume's hold goes: never whatever
-		// is recorded under the ID.
-		x.forgetDeleteHoldsOfLocked(stage.volumeID, nil)
+		// deletion of its own. Only this deletion's hold goes: never whatever
+		// is recorded under the ID. A 0.14 stage is the only pending deletion
+		// of its volume's name, so its hold is found by that name. A
+		// tombstone shares its name with others, and is compared exactly.
+		if stage.tombstone {
+			if hold, ok := x.deleteHolds[stage.projID]; ok && hold.stage == stage {
+				delete(x.deleteHolds, stage.projID)
+			}
+		} else {
+			x.forgetDeleteHoldsOfLocked(stage.volumeID, nil)
+		}
 		delete(x.verifiedDeleteStages, stage)
 	case deleteStageHeld:
 		current := previous
@@ -788,7 +814,9 @@ func (x *xfsVolumeManager) recordXFSDeleteStageOutcome(
 		// is replaced, as it was when the holds were keyed by name. No other
 		// deletion can be recorded under this ID: a deletion that is held has
 		// not released its project, so no other volume can have been given it.
-		x.forgetDeleteHoldsOfLocked(stage.volumeID, current)
+		if !stage.tombstone {
+			x.forgetDeleteHoldsOfLocked(stage.volumeID, current)
+		}
 		x.deleteHolds[stage.projID] = current
 		hold = current.view()
 	}
@@ -888,17 +916,27 @@ func (x *xfsVolumeManager) deletesDeferred() bool {
 // caller's context, which the hold executor bounds to one slice. A name that is
 // no longer held needs no work.
 func (x *xfsVolumeManager) RetryHeldVolumeDelete(ctx context.Context, id string) error {
-	volumeID, err := parseManagedVolumeName(id)
-	if err != nil {
-		return fmt.Errorf("validate xfs volume ID for held delete: %w", err)
+	// A tombstone is addressed by its own name: its volume's name may be
+	// another volume's by now, or several tombstones'. The name is only
+	// compared with the held ones, never read as a tombstone itself.
+	stage, held := x.heldTombstoneNamed(id)
+	if !held && strings.HasPrefix(id, xfsDeleteStagePrefix) {
+		// A tombstone that is no longer held: finished since it was listed.
+		return nil
 	}
-	x.mu.Lock()
-	hold, held := x.deleteHoldOfLocked(volumeID)
-	var stage xfsDeleteStageName
-	if held {
-		stage = hold.stage
+	if !held {
+		volumeID, err := parseManagedVolumeName(id)
+		if err != nil {
+			return fmt.Errorf("validate xfs volume ID for held delete: %w", err)
+		}
+		x.mu.Lock()
+		hold, ok := x.deleteHoldOfLocked(volumeID)
+		if ok {
+			stage = hold.stage
+		}
+		held = ok
+		x.mu.Unlock()
 	}
-	x.mu.Unlock()
 	if !held {
 		return nil
 	}
@@ -906,6 +944,18 @@ func (x *xfsVolumeManager) RetryHeldVolumeDelete(ctx context.Context, id string)
 		ctx, stage, removeCondemnedXFSEntry, removeFromXFSRoot, removeFromXFSRoot,
 	)
 	return outcome.result(finalPathNotObserved)
+}
+
+// heldTombstoneNamed returns the held tombstone whose name is exactly name.
+func (x *xfsVolumeManager) heldTombstoneNamed(name string) (xfsDeleteStageName, bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, hold := range x.deleteHolds {
+		if hold.stage.tombstone && hold.stage.value() == name {
+			return hold.stage, true
+		}
+	}
+	return xfsDeleteStageName{}, false
 }
 
 // VolumeDeleteHolds returns the manager's pending deletions and holds, and
@@ -918,13 +968,29 @@ func (x *xfsVolumeManager) VolumeDeleteHolds() volumeDeleteHoldSnapshot {
 		holds:   make(map[string]volumeDeleteHoldView, len(x.deleteHolds)),
 		staged: make(map[string]struct{},
 			len(x.durableDeleteStages)+len(x.recoveredDeleteStages)+len(x.durableStages)+len(x.recoveredStages)),
-		mapped: make(map[string]struct{}, len(x.volumeToID)),
+		mapped:    make(map[string]struct{}, len(x.volumeToID)),
+		uncounted: make(map[string]struct{}),
 	}
+	// A tombstone no longer holds its volume's name, so it makes no name
+	// pending or staged. Its hold is in the view under its own name, and its
+	// volume's name is uncounted until a publication has counted the hold.
 	for _, stage := range x.durableDeleteStages {
+		if stage.tombstone {
+			if !x.tombstoneCountedLocked(stage) {
+				snapshot.uncounted[stage.volumeID.value()] = struct{}{}
+			}
+			continue
+		}
 		snapshot.pending[stage.volumeID.value()] = struct{}{}
 		snapshot.staged[stage.volumeID.value()] = struct{}{}
 	}
 	for _, recovered := range x.recoveredDeleteStages {
+		if recovered.stage.tombstone {
+			if !x.tombstoneCountedLocked(recovered.stage) {
+				snapshot.uncounted[recovered.stage.volumeID.value()] = struct{}{}
+			}
+			continue
+		}
 		snapshot.pending[recovered.stage.volumeID.value()] = struct{}{}
 		snapshot.staged[recovered.stage.volumeID.value()] = struct{}{}
 	}
@@ -938,10 +1004,14 @@ func (x *xfsVolumeManager) VolumeDeleteHolds() volumeDeleteHoldSnapshot {
 		snapshot.mapped[volume] = struct{}{}
 	}
 	for _, hold := range x.deleteHolds {
+		view := hold.view()
+		snapshot.holds[view.id()] = view
+		if hold.stage.tombstone {
+			continue
+		}
 		volume := hold.stage.volumeID.value()
 		snapshot.pending[volume] = struct{}{}
 		snapshot.staged[volume] = struct{}{}
-		snapshot.holds[volume] = hold.view()
 	}
 	return snapshot
 }
@@ -967,6 +1037,11 @@ func (x *xfsVolumeManager) PrecheckDestroy(name managedVolumeName) (destroyPrech
 	defer x.mu.Unlock()
 	if len(x.pendingMutationNamesLocked(name)) != 0 {
 		return destroyPrecheckNeedsLock, nil
+	}
+	if len(x.uncountedTombstonesOfLocked(name)) != 0 {
+		// The name is gone, but admission does not count its tombstone yet.
+		// Only a destroy, which publishes before it answers, may say so.
+		return destroyPrecheckUncounted, nil
 	}
 	if _, mapped := x.volumeToID[name.value()]; mapped {
 		return destroyPrecheckNeedsLock, nil
@@ -1037,6 +1112,34 @@ func (x *xfsVolumeManager) removalVisibleDeleteNamesLocked() []string {
 		add(recovered.stage)
 	}
 	return names
+}
+
+// tombstoneCountedLocked reports whether an admission publication has counted
+// the tombstone: it is held, and its hold is acknowledged. The caller holds
+// x.mu.
+func (x *xfsVolumeManager) tombstoneCountedLocked(stage xfsDeleteStageName) bool {
+	hold, ok := x.deleteHolds[stage.projID]
+	return ok && hold.stage == stage && hold.settlesCaller()
+}
+
+// uncountedTombstonesOfLocked returns the tombstones of the volumes that
+// carried name which no admission publication has counted yet. The caller
+// holds x.mu.
+func (x *xfsVolumeManager) uncountedTombstonesOfLocked(name managedVolumeName) []xfsDeleteStageName {
+	var tombstones []xfsDeleteStageName
+	add := func(stage xfsDeleteStageName) {
+		if stage.tombstone && stage.volumeID == name && !x.tombstoneCountedLocked(stage) &&
+			!slices.Contains(tombstones, stage) {
+			tombstones = append(tombstones, stage)
+		}
+	}
+	for _, stage := range x.durableDeleteStages {
+		add(stage)
+	}
+	for _, recovered := range x.recoveredDeleteStages {
+		add(recovered.stage)
+	}
+	return tombstones
 }
 
 // unionSortedNames returns the sorted, de-duplicated union of two listings.
@@ -1110,8 +1213,33 @@ func (x *xfsVolumeManager) classifyRecoveredDeleteHoldsWithin(ctx context.Contex
 	}
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
-	var absent []xfsDeleteStageName
+	// A tombstone found on disk was renamed by a process that may have died
+	// before its parent sync. One sync makes every one of them durable, and
+	// each is then counted at the bound in its name: a previous process may
+	// already have answered its caller. A sync that fails is a fault of the
+	// shared root and fails Start.
+	var stages []xfsDeleteStageName
+	synced := false
 	for _, stage := range candidates {
+		footprint, isTombstone := residualFootprintFromTombstone(stage)
+		if !isTombstone {
+			stages = append(stages, stage)
+			continue
+		}
+		if !synced {
+			if err := parent.Sync(); err != nil {
+				return fmt.Errorf("make recovered xfs tombstones durable: %w", err)
+			}
+			synced = true
+		}
+		phase, sized := residualHoldPhase(footprint)
+		if !sized {
+			return fmt.Errorf("recovered xfs tombstone %q carries no bound", stage.value())
+		}
+		x.setRecoveredHoldPhase(stage, phase)
+	}
+	var absent []xfsDeleteStageName
+	for _, stage := range stages {
 		switch observeFinalPathAtRoot(root, stage.volumeID) {
 		case finalPathPresent:
 			x.setRecoveredHoldPhase(stage, recoveredHoldPhase(finalPresentAtStart, residualFootprintMB{}))

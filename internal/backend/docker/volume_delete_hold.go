@@ -104,7 +104,11 @@ const (
 // volumeDeleteHoldView is a read-only copy of one hold. It grants nothing: the
 // executor's retry re-reads the hold under the manager's lock.
 type volumeDeleteHoldView struct {
-	volume      managedVolumeName
+	volume managedVolumeName
+	// tombstone: the deletion was committed by renaming the volume to the
+	// directory stage names. The volume's name is then free, and the hold is
+	// found by its stage only.
+	tombstone   bool
 	stage       string
 	projectID   uint32
 	phase       xfsDeleteHoldPhaseKind
@@ -123,6 +127,16 @@ type volumeDeleteHoldView struct {
 	callerSettled bool
 	// residualSeq names the hold's current entry into the residual phase.
 	residualSeq uint64
+}
+
+// id is the name that addresses this deletion, in a snapshot and for a retry:
+// the tombstone's own name, or, for a 0.14 delete stage, the name of its
+// volume, which that stage still holds.
+func (v volumeDeleteHoldView) id() string {
+	if v.tombstone {
+		return v.stage
+	}
+	return v.volume.value()
 }
 
 // phaseLabel is the hold's phase as reported in logs and metrics.
@@ -152,13 +166,19 @@ var volumeDeleteHoldPhases = []string{
 type volumeDeleteHoldSnapshot struct {
 	// pending holds every managed name with a delete stage, held or not.
 	pending map[string]struct{}
-	// holds holds the held subset, by managed name.
+	// holds holds the held subset, by volumeDeleteHoldView.id: the managed
+	// name for a 0.14 delete stage, the tombstone's own name for a tombstone.
 	holds map[string]volumeDeleteHoldView
 	// staged holds every managed name with a create or delete stage.
 	staged map[string]struct{}
 	// mapped holds every managed name with a project mapping: a volume that
 	// exists, or whose deletion has not released its project yet.
 	mapped map[string]struct{}
+	// uncounted holds every managed name with a tombstone that no admission
+	// publication has counted yet: its rename is in flight, or its hold is
+	// not acknowledged. The name itself is free; what is not settled yet is
+	// the accounting of the volume that carried it.
+	uncounted map[string]struct{}
 }
 
 // deletePending reports whether name has a delete stage, held or in flight.
@@ -226,6 +246,34 @@ func (s volumeDeleteHoldSnapshot) admissionAccount() heldDeletionAccount {
 	return account
 }
 
+// tombstoneTotals is the held tombstones of a snapshot: how many, the sum of
+// their bounds in MiB, and when the oldest was first held (zero when none).
+type tombstoneTotals struct {
+	count     int
+	countedMB int64
+	oldest    time.Time
+}
+
+// tombstones sums the held tombstones, saturating rather than wrapping.
+func (s volumeDeleteHoldSnapshot) tombstones() tombstoneTotals {
+	var totals tombstoneTotals
+	for _, hold := range s.holds {
+		if !hold.tombstone {
+			continue
+		}
+		totals.count++
+		if hold.footprintMB > math.MaxInt64-totals.countedMB {
+			totals.countedMB = math.MaxInt64
+		} else {
+			totals.countedMB += hold.footprintMB
+		}
+		if totals.oldest.IsZero() || hold.since.Before(totals.oldest) {
+			totals.oldest = hold.since
+		}
+	}
+	return totals
+}
+
 // phaseCounts counts the holds in each phase.
 func (s volumeDeleteHoldSnapshot) phaseCounts() map[string]int {
 	counts := make(map[string]int, len(volumeDeleteHoldPhases))
@@ -267,6 +315,10 @@ func (s volumeDeleteHoldSnapshot) slotState(canonical string) closeSlotState {
 		return closeSlotDone
 	case s.stagedName(canonical) || s.stagedName(retained):
 		return closeSlotRemaining
+	case s.uncountedTombstone(canonical) || s.uncountedTombstone(retained):
+		// Not the executor's to finish: the close's own destroy answers once
+		// a publication has counted the tombstone (afterVolumeDestroy).
+		return closeSlotRemaining
 	case s.mappedName(canonical):
 		return closeSlotRemaining
 	default:
@@ -284,6 +336,22 @@ func (s volumeDeleteHoldSnapshot) stagedName(name string) bool {
 func (s volumeDeleteHoldSnapshot) mappedName(name string) bool {
 	_, ok := s.mapped[name]
 	return ok
+}
+
+// uncountedTombstone reports whether a volume that carried name was renamed
+// to a tombstone that admission does not count yet.
+func (s volumeDeleteHoldSnapshot) uncountedTombstone(name string) bool {
+	_, ok := s.uncounted[name]
+	return ok
+}
+
+// compareHeldDeletions orders two held deletions by volume, then by stage:
+// several tombstones may share a volume's name.
+func compareHeldDeletions(a, b volumeDeleteHoldView) int {
+	if c := strings.Compare(a.volume.value(), b.volume.value()); c != 0 {
+		return c
+	}
+	return strings.Compare(a.stage, b.stage)
 }
 
 // awaitsOnlyHeldDeletes reports whether the slots named by their canonical
@@ -318,7 +386,7 @@ func (s volumeDeleteHoldSnapshot) dueInOrder(now time.Time) []volumeDeleteHoldVi
 		if c := a.lastAttempt.Compare(b.lastAttempt); c != 0 {
 			return c
 		}
-		return strings.Compare(a.volume.value(), b.volume.value())
+		return compareHeldDeletions(a, b)
 	})
 	return interleaveUnsized(due)
 }
@@ -382,6 +450,12 @@ const (
 	// and the name has either a counted residual hold or no stage and no
 	// project mapping; the destroy answers nil without the lock.
 	destroyPrecheckGone
+	// destroyPrecheckUncounted: an identity-bound Lstat proved the path
+	// absent, but the volume was renamed to a tombstone that admission does
+	// not count yet. The name is not a volume and must not be read as one
+	// (retained, renamed, requota'd), and it is not settled either: only a
+	// locked destroy, which publishes before it answers, settles it.
+	destroyPrecheckUncounted
 )
 
 // precheckDestroy answers a destroy of id from the manager's own state,
@@ -462,7 +536,7 @@ func (s *volumeDeleteHoldExecutorState) order(due []volumeDeleteHoldView, held v
 		}
 	}
 	last := func(hold volumeDeleteHoldView) time.Time {
-		if dispatched := s.lastDispatched[hold.volume.value()]; dispatched.After(hold.lastAttempt) {
+		if dispatched := s.lastDispatched[hold.id()]; dispatched.After(hold.lastAttempt) {
 			return dispatched
 		}
 		return hold.lastAttempt
@@ -471,7 +545,7 @@ func (s *volumeDeleteHoldExecutorState) order(due []volumeDeleteHoldView, held v
 		if c := last(a).Compare(last(b)); c != 0 {
 			return c
 		}
-		return strings.Compare(a.volume.value(), b.volume.value())
+		return compareHeldDeletions(a, b)
 	})
 	copy(due, interleaveUnsized(due))
 }
@@ -575,7 +649,7 @@ func (b *Backend) runVolumeDeleteHoldPass(
 				if !ok {
 					return
 				}
-				b.holdExecutor.dispatched(hold.volume.value(), time.Now())
+				b.holdExecutor.dispatched(hold.id(), time.Now())
 				attempt := b.attemptHeldVolumeDelete(ctx, hold, retry)
 				queue.finish(hold)
 				reportMu.Lock()
@@ -616,13 +690,13 @@ func (b *Backend) attemptHeldVolumeDelete(
 	var attempt heldDeleteAttempt
 	util.RunCleanupIteration(func() error {
 		slice, cancel := context.WithTimeout(ctx, volumeDeleteHoldSlice)
-		err := retry(slice, hold.volume.value())
+		err := retry(slice, hold)
 		cancel()
 		if err != nil && !errors.Is(err, ErrVolumeDeleteHeld) {
 			b.logger.Warn("held volume delete retry failed",
 				"volume_id", hold.volume.value(), "delete_stage", hold.stage, "error", err)
 		}
-		after, stillHeld := b.volumes.VolumeDeleteHolds().holds[hold.volume.value()]
+		after, stillHeld := b.volumes.VolumeDeleteHolds().holds[hold.id()]
 		attempt = classifyHeldDeleteAttempt(hold, after, stillHeld, time.Now())
 		return nil
 	}, volumeDeleteHoldComponent, func(any) {
@@ -827,9 +901,18 @@ func (f *closeTeardownFacts) forget(leaseUUID string) {
 }
 
 // sampleVolumeDeleteHoldMetrics projects the manager's holds into the
-// Backend-owned gauge.
+// Backend-owned gauges.
 func (b *Backend) sampleVolumeDeleteHoldMetrics() {
-	for phase, count := range b.volumes.VolumeDeleteHolds().phaseCounts() {
+	holds := b.volumes.VolumeDeleteHolds()
+	for phase, count := range holds.phaseCounts() {
 		volumeDeleteHolds.WithLabelValues(phase).Set(float64(count))
 	}
+	tombstones := holds.tombstones()
+	volumeTombstones.Set(float64(tombstones.count))
+	volumeTombstoneBytes.Set(float64(tombstones.countedMB) * (1 << 20))
+	oldest := 0.0
+	if !tombstones.oldest.IsZero() {
+		oldest = float64(tombstones.oldest.Unix())
+	}
+	volumeTombstoneOldestTimestamp.Set(oldest)
 }

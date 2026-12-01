@@ -708,6 +708,13 @@ func (b *Backend) doClosePhysical(
 					// Its deletion began after the pending set was read.
 					redriveDeletion(c)
 					continue
+				case destroyPrecheckUncounted:
+					// The listing names it only because admission does not
+					// count its tombstone yet: there is no volume to retain.
+					// The locked destroy finds the name gone and publishes,
+					// which settles it.
+					redriveDeletion(c)
+					continue
 				}
 			}
 			if b.isWritablePathOnly(c) {

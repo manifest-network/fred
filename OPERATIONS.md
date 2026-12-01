@@ -244,7 +244,8 @@ when later probes or recovery passes succeed.
 | `increase(fred_docker_backend_retention_sweep_total{outcome="error"}[6h]) > 0` | At least one sweep stage failed. Distinct causes land here, so **read the log line before acting**: an unenumerable `retention.db` (the common one — the reaper and orphan pruner reclaim nothing and **every lease close skips volume teardown entirely**, leaving closes `Failed` and retrying, so the provider degrades toward refusing new work), an unreadable **volume root**, which the orphan stage reports through the same outcome with a perfectly healthy store, or a restore finalizer that cannot finish | **Start with the sweep's `retention cleanup failed` log line, not the database.** It prefixes each failure with its stage — `reap expired:` / `retry reaping:` / `list restoring:` are store reads, `reconcile orphans:` can be either (pair it with `retention_orphan_skips_total`: `reason="store_error"` vs `reason="list_error"` separates them exactly), and `reconcile restoring source "…" destination "…":` is one restore finalizer. Then fix whichever dependency it names; the parked work resumes on its own. Shares a root cause with the `claims_unreadable` row below |
 | `fred_docker_backend_retention_accounting_refresh_failed_total` rising | The retained-disk projection could not be recomputed, so the five retention gauges **and** the admission pool's retained input are frozen at their last values. That is the data-safe direction (a zeroed projection would over-admit), but it means those gauges are stale — do not read them as current while this is rising | Same root cause as the row above: fix the retention store. Until then, treat `retained_volume_bytes` / `retention_reaping_bytes` as last-known-good, not live |
 | `fred_docker_backend_volume_quota_clear_failed_total` rising | An XFS quota-clear command failed during interrupted-create compensation or typed deletion. The preceding block/inode proof failures do not increment this metric. Typed authority is retained either way. During a deletion, that one volume's deletion is held (reason `quota_clear_failed`) and retried in the background while the backend keeps serving. During create compensation, the current backend instance fail-stops and a fresh `Start` recovers the stage before readiness. A historical already-absent volume without typed authority can still leave an unowned table entry | [Held volume deletions](#held-volume-deletions); [XFS deletion recovery and legacy quota entries](#xfs-deletion-recovery-and-legacy-quota-entries) |
-| `fred_docker_backend_volume_delete_holds > 0` for 1h | At least one XFS volume deletion could not finish for a reason confined to that volume. Its delete stage and project ID are kept, the hold executor retries it, and the backend keeps serving; a hold in the `removal` or `unsized` phase keeps its close or operation pending, and an `unsized` hold also withholds disk admission, which refuses every new provision, diskless ones included. Ticket, do not page | [Held volume deletions](#held-volume-deletions) |
+| `fred_docker_backend_volume_tombstones > 0` for 1h | The cleanup of at least one deleted XFS volume could not finish for a reason confined to that deletion. Its tombstone, its project ID and its limits are kept, admission counts its bound (`fred_docker_backend_volume_tombstone_bytes`), the hold executor retries it, and the backend keeps serving. No close waits for it. Ticket, do not page | [Held volume deletions](#held-volume-deletions) |
+| `fred_docker_backend_volume_delete_holds{phase=~"removal\|unsized"} > 0` for 1h | A delete stage left by a 0.14 backend is held. A hold in the `removal` or `unsized` phase keeps its close or operation pending, and an `unsized` hold also withholds disk admission, which refuses every new provision, diskless ones included. Ticket, do not page | [Delete stages left by 0.14](#delete-stages-left-by-014) |
 | `fred_docker_backend_volume_destroy_refused_total{reason="claims_unreadable"}` > 0 | The retention store could not be read, so an exact close or retained-data finalizer could not establish who owns a volume and **nothing was destroyed** — data-safe, but those operations are parked. Runtime closing leases stay `Failed` and retry; retained-data reaping retries on its next sweep. Unattributed managed volumes are preserved without attempting destruction and therefore do not emit this series | Fix `retention.db` health first; parked work resumes when its exact authority is readable. See the `store_error` row in [Partition collapse triage](#partition-collapse-triage) |
 | `fred_docker_backend_volume_destroy_refused_total{reason="claimed"}` sustained | An exact destroy path keeps meeting a volume another lease owns — normally an in-flight restore that is not converging, since a healthy restore clears its own claim on commit or rollback. Never data loss: the refusal is the guard working | Read with `reconcile restoring operations:` errors (see the `fred_docker_backend_reconciliation_total` row) and `retention_reaping_leases`; the WARN log names the volume and its owning lease. [Reclaiming retained-data / stuck-reaping volumes](#reclaiming-retained-data--stuck-reaping-volumes) |
 | `increase(fred_docker_backend_volume_bind_symlink_rejected_total[1h]) > 0` | A launch was refused because a path the image declares as a VOLUME is a symlink inside the lease's own managed volume (ENG-795). Only that tenant could have planted the link, so this is a tenant attempt, not a fred fault. It counts attempts: the volume is not wedged, and a repeated count is the tenant retrying | Informational; no operator cleanup is needed. An image that does not declare that path still launches on the volume and can remove the link |
@@ -1074,7 +1075,164 @@ the JSON reports and backup with the incident evidence.
 
 ## Held volume deletions
 
-When docker-backend cannot finish deleting one XFS volume for a reason
+docker-backend deletes an XFS volume by renaming its directory, in place, to a
+tombstone:
+
+```
+<volume_data_path>/.fred-xfs-delete-<project-id>-<bound>m-<managed-volume>
+```
+
+The rename and one sync of the volume root commit the deletion. From then on
+the volume's name is free, a volume created under it again gets a quota
+project of its own, and the close or reaper that asked for the deletion is
+answered. What is left is cleanup of the tombstone: take its root directory out
+of the quota project, remove its content, prove that the project has no usage
+left, clear the project's limits, and remove the tombstone. Most deletions do
+all of that within the call that asked for them.
+
+When the cleanup cannot finish for a reason confined to that one deletion, the
+tombstone is held. The backend keeps serving every other lease, `/health` and
+readiness are unaffected, and no close waits for it. A restart is safe: `Start`
+finds every tombstone by its name and serves. One background hold executor
+finishes held tombstones. Its first pass runs as soon as `Start` returns. A
+pass that moved a tombstone forward (finished it or removed content) is
+followed at once by the next; otherwise the executor waits 30 seconds. A slice
+spent waiting on the quota subsystem is not progress. A pass lasts at most 60
+seconds and runs up to two attempts at once, never two of the same lease. Each
+attempt is limited to a 15-second slice and takes only that lease's volume
+namespace, which it can keep for up to about 10 seconds longer when the slice
+ends during the one quota-clear command.
+
+**What a tombstone costs.** Its disk. Until a tombstone is gone, admission
+counts the `<bound>` in its name, in MiB: the project's block hard limit when
+the volume was deleted, or its block usage if that was larger. A file that a
+process still holds open keeps charging the project after its name is removed,
+and the limit is all that bounds it, so the whole limit stays counted, not only
+what is still on disk. The bound is read before the rename and never changes.
+`fred_docker_backend_volume_tombstone_bytes` is the sum over all tombstones.
+
+**What is kept.** The tombstone with whatever content is not removed yet, the
+project ID (never given to another volume while the tombstone exists), and the
+project's limits. Two reasons are the exception: after `stage_removal_failed`
+the limits are already cleared, and after `quota_clear_failed` they may already
+be partly or fully cleared.
+
+**Signal.** `fred_docker_backend_volume_tombstones` is the number of held
+tombstones, and `fred_docker_backend_volume_tombstone_oldest_timestamp_seconds`
+is when this process first held the oldest of them (0 when there is none; a
+restart starts it again). A new or changed hold logs `volume delete held` with
+`volume_id`, `delete_stage` (the tombstone's name), `project_id`, `phase`,
+`reason`, `attempts`, `next_attempt` and `error`: at INFO while the cleanup is
+merely still running (`recovered`, `deadline`, `stopped`), at WARN when it was
+refused. `fred_docker_backend_volume_delete_outcomes_total{outcome}` counts
+attempts; a held tombstone counts as `held_residual`. A tombstone is also
+counted in `fred_docker_backend_volume_delete_holds{phase="residual"}` and
+`fred_docker_backend_volume_delete_held_residual_mb`, with the delete stages
+described [below](#delete-stages-left-by-014).
+
+**Retry pacing.** `recovered`, `deadline` and `stopped` stay due on every pass:
+they mean the attempt did not run, ran out of its time slice, or was stopped,
+and the next attempt continues where it left off. Every other reason backs off
+from 30 seconds, doubling to at most 30 minutes.
+
+**Triage by reason.**
+
+| `reason` | Meaning | Action |
+|---|---|---|
+| `recovered` | Found by `Start`; retried at once | None |
+| `deadline` | A large tree ran out of its time slice, or the deletion was requested while `Start` ran | None. If it persists for hours, check whether something keeps writing under the tombstone |
+| `stopped` | The attempt's caller or the backend stopped | None |
+| `root_detach_failed` | The tombstone's root directory is still in the volume's quota project after the attempt to take it out | Confirm docker-backend runs with `CAP_FOWNER` as [DEPLOYMENT.md](DEPLOYMENT.md) requires, and check the kernel log. Nothing of the tombstone is removed until this succeeds |
+| `removal_failed` | An entry could not be removed (I/O error) | Check the kernel log and filesystem health |
+| `tree_changed` | The tree changed while it was being removed | Find and stop the process still writing under the tombstone |
+| `cross_device` | Another filesystem is mounted inside the tombstone | Unmount it. (A kernel older than Linux 5.8 would cause this on every volume; docker-backend refuses to start on one.) |
+| `undeletable` | An entry refuses removal: an immutable or append-only attribute, or permissions | Inspect the entry named in `error` (`lsattr`); clear the attribute. The executor cannot finish this one alone |
+| `cut_refused` | The deepest part of a tree could not be detached for removal | Confirm docker-backend runs with `CAP_FOWNER` as [DEPLOYMENT.md](DEPLOYMENT.md) requires |
+| `writer_active` | Entries reappeared after removal | Find and stop the writer |
+| `usage_unprovable` | The quota report could not prove the project's usage | Check `xfs_quota` and the `pquota` mount option |
+| `usage_nonzero` | The project still uses blocks or inodes, usually an open but unlinked file | Find the process holding it (`lsof +L1` on the mount) and close it. If none holds one, inodes elsewhere may still be charged to this project. The XFS project-ID audit (ENG-1118) can only point at candidates: its warning `managed volume has inodes outside its project` names a volume that holds another project's inodes, with that volume's own `project_id`, not the drifted inodes' project. Check the volumes it names and `fred_docker_backend_volumes_with_projid_drift`. Until the tombstone is gone, admission keeps counting its bound |
+| `quota_clear_failed` | The limit clear command failed | Check the quota control plane |
+| `stage_removal_failed` | The emptied tombstone itself could not be removed | Check that it is an empty directory without attributes |
+
+**Never** delete, rename or move a tombstone, or change its name; clear a
+project's limits by hand while its usage is nonzero; or set a project ID on any
+path (`chproj`) without first confirming the ID is neither a live volume's
+`.fred-project-id` nor the `<project-id>` of a tombstone. A tombstone's name is
+the only record of which project it still reserves and of how much disk
+admission must count for it.
+
+**A tombstone deleted by mistake.** The next attempt on it finds it gone before
+its own removal, which the backend cannot tell from lost storage: it logs ERROR
+`volume delete cannot proceed; storage authority must be recovered by a fresh
+start` with the tombstone's name as `delete_stage`, and exits 1. Every start
+that follows serves normally, because nothing on disk names the deletion any
+more, but the project's usage and limits were never proven clear. (A tombstone
+deleted while the backend is stopped is not noticed at all.) Put the
+record back as an empty directory under exactly that name, with the backend
+stopped. Create it only once the stop has succeeded; the `&&` chain ends at the
+first failing step (the unit is `fred-docker-backend` under manifest-deploy):
+
+```bash
+systemctl stop docker-backend &&
+  mkdir -m 0700 <volume_data_path>/<delete_stage from the log line> &&
+  systemctl start docker-backend
+```
+
+`Start` registers it as a held tombstone, and the executor proves the
+project's usage zero, clears its limits and removes it.
+
+The stopped `-initialize-storage-identity new` command refuses while any
+tombstone exists.
+
+**Upgrades and deploys.**
+
+- A tombstone is safe across a restart of this release: `Start` registers it
+  and the executor goes on with it.
+- **Do not roll back to 0.14 while a tombstone exists.** 0.14 does not know the
+  tombstone's name and refuses to start on a volume root that holds one
+  (`reject malformed entry in reserved xfs delete-stage namespace`). It deletes
+  nothing. With the backend stopped, list them with
+  `ls -d <volume_data_path>/.fred-xfs-delete-*m-fred-*`; each directory is one
+  tombstone. Let this release finish them first.
+- To check for tombstones before stopping a host:
+  `fred_docker_backend_volume_tombstones` while it runs, and the `volume delete
+  held` lines for the volume, tombstone and reason.
+- The coordinated update's native drain proof no longer counts a close whose
+  volume is a held tombstone as pending work: that close is complete.
+- The executor's first pass runs right after `Start`. Deployment automation that
+  checks each host before moving on must wait at least about 90 seconds after a
+  restart (manifest-deploy `docker_backend_settle_seconds`), so that a latch
+  raised by that pass stops a rolling update on the first host.
+- If the executor latches, the backend logs ERROR `volume delete cannot proceed;
+  storage authority must be recovered by a fresh start` with `volume_id`,
+  `delete_stage` and `project_id`, then exits 1. Two causes are particular to a
+  tombstone: its root directory is in a quota project that is neither its
+  volume's nor none, or it disappeared before its own removal (see above).
+  Otherwise follow
+  [Interrupted managed-volume mutation at startup](#interrupted-managed-volume-mutation-at-startup).
+
+**Alerting.**
+
+- Ticket on `fred_docker_backend_volume_tombstones > 0` for one hour; do not
+  page. A tombstone costs disk and nothing else.
+- `time() - fred_docker_backend_volume_tombstone_oldest_timestamp_seconds`,
+  where the gauge is not 0, is how long the oldest tombstone has been held
+  since this process started.
+- Watch `fred_docker_backend_volume_tombstone_bytes` against
+  `fred_docker_backend_disk_pool_bytes`: tombstones that cannot be finished
+  take disk from new leases.
+
+A tombstone does not join `/health` or readiness, and keeps no close or
+operation pending.
+
+### Delete stages left by 0.14
+
+A 0.14 backend deleted a volume in place, under an empty sibling directory
+named `.fred-xfs-delete-<project-id>-<managed-volume>` (no `<bound>m-`). This
+release makes no such stage, but still finishes one it finds at `Start`, the
+way 0.14 did. The rest of this section describes those stages only.
+
+When docker-backend cannot finish deleting one such volume for a reason
 confined to that volume, it holds that deletion instead of stopping. The
 backend keeps serving every other lease, `/health` and readiness are unaffected,
 and a restart is safe: `Start` registers every delete stage it finds as a held

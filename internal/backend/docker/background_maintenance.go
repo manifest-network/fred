@@ -121,7 +121,7 @@ type backgroundLeaseNetworkRemove func(context.Context, leaseNetworkAuthority) (
 
 // backgroundHeldVolumeDeleteRetry retries one held deletion through the
 // storage-mutation bracket. Only the hold executor's pass receives one.
-type backgroundHeldVolumeDeleteRetry func(context.Context, string) error
+type backgroundHeldVolumeDeleteRetry func(context.Context, volumeDeleteHoldView) error
 
 // backgroundTeardownCapability is captured privately by the retention
 // reconciliation closure. It satisfies teardownMutationCapability without

@@ -1746,7 +1746,50 @@ the retained authority before serving again; a persistent fault crash-loops
 closed. The same process does not retry it. The backend never publishes
 recovered stage evidence.
 
-XFS destruction uses a separate typed, parent-synced authority named
+XFS destruction is a rename. `Destroy` reads the project's block quota row,
+renames the volume's directory, in the same parent, to a typed tombstone named
+`.fred-xfs-delete-<project-id>-<bound>m-<managed-volume>`, and syncs the parent.
+That sync commits the deletion: the volume's name is free from then on, and a
+volume created under it again gets a project of its own. The tombstone's name
+is its whole authority, so a restart needs nothing else. It carries the project
+ID, which stays reserved until the tombstone is gone, and the bound in MiB that
+admission counts for it: the project's block hard limit, or its block usage if
+larger, as read before the rename. Cleanup of a tombstone may take any number
+of attempts, each in this order. Take the tombstone's root directory out of the
+project and read the result back: a directory in a project is charged to it,
+so the project's usage could never reach zero otherwise, while the tenant's
+files below keep their project, so a writer that survived the rename stays
+bound by its limit. Remove the content with `internal/fstree`, which bounds
+descriptors, depth and work however the tenant shaped the tree. Prove that
+both block and inode usage of the project are zero; an open-but-unlinked file
+therefore keeps the tombstone. Clear all block and inode limits. Remove the
+empty tombstone and sync the parent again.
+
+A failure confined to that one deletion holds the tombstone instead of
+stopping the backend (ENG-1117). The hold reasons are a closed set, and only a
+cause built for one of them can become a hold; any other error, an authority
+contradiction (a tombstone root in a project that is neither its volume's nor
+none, a tombstone that disappeared before its own removal), or an ambiguous
+outcome (a rename whose parent sync failed) still takes the graceful nonzero
+latch path. A tombstone is counted from its first record, whatever its cleanup
+reached: `Destroy` answers success once the rename is durable, and its caller
+settles only after the publication that follows every destroy has counted the
+tombstone's bound. Every reader that infers completion without a destroy of
+its own (proof listings, the lock-free precheck, the close slots) keeps
+treating the volume as present until a publication acknowledges its tombstone
+(make before break). A close therefore never waits for bytes to be removed.
+`Start` registers every tombstone it finds under its project ID, syncs the
+volume root once, and counts each at the bound in its name before the backend
+serves, without a quota read. One background hold executor, the only runner
+of held work, retries due tombstones in bounded slices under each lease's
+namespace lock, up to two leases at once, and starts its next pass at once
+while they make progress. It addresses a tombstone by its own name: several
+tombstones may have carried one volume's name, beside a live volume that
+carries it now.
+
+A 0.14 backend deleted a volume in place instead. This release makes no such
+deletion, but still finishes one it finds at `Start`, as the rest of this
+passage describes. It used a separate typed, parent-synced authority named
 `.fred-xfs-delete-<project-id>-<managed-volume>`. It is an empty sibling that is
 normalized to project ID zero and synced before the final volume is changed; the
 final name remains in place while its contents are removed with
@@ -2238,6 +2281,9 @@ All docker-backend metrics live under `fred_docker_backend_*`, and that endpoint
 | `fred_docker_backend_volume_projid_audit_total` | counter | `outcome` | Managed XFS volumes audited for project-ID drift, `outcome` ∈ `clean`, `drift`, `too_deep`, `incomplete`, `changed`, `error`, `skipped` (a volume with a registered delete stage). The audit only reads; its first pass runs 10 minutes after start, then one every 24 hours with a 30-minute pass budget |
 | `fred_docker_backend_volumes_with_projid_drift` | gauge | — | Managed XFS volumes with recorded project-ID drift, recomputed after every audit pass. A recorded drift stays until a later audit of that volume finishes clean or the volume leaves the inventory; fred never repairs it |
 | `fred_docker_backend_volume_delete_holds` | gauge | `phase` | XFS volume deletions held per volume and retried by the hold executor. `removal`: tenant bytes may remain and the caller stays pending; `unsized`: the volume is gone, a caller may have settled, and the footprint is not known yet, so disk admission is withheld; `residual`: the volume is durably gone and only its quota project remains (ENG-1117) |
+| `fred_docker_backend_volume_tombstones` | gauge | — | Deleted XFS volumes whose tombstone is held: the cleanup of the renamed directory could not finish and is retried by the hold executor. A tombstone keeps its project ID and limits and costs disk; it keeps no close or operation pending |
+| `fred_docker_backend_volume_tombstone_bytes` | gauge | — | Disk in bytes that admission counts for the held tombstones: the sum of the bounds in their names, each the project's block hard limit when the volume was deleted or its block usage if larger |
+| `fred_docker_backend_volume_tombstone_oldest_timestamp_seconds` | gauge | — | Unix time at which this process first held its oldest tombstone; 0 when it holds none. A restart starts it again |
 | `fred_docker_backend_volume_delete_outcomes_total` | counter | `outcome` | XFS volume deletion attempts, inline or by the hold executor: `completed`, `held_removal`, `held_unsized`, `held_residual`, `latched` (ENG-1117) |
 | `fred_docker_backend_volume_delete_held_residual_mb` | gauge | — | Disk (MiB) that admission counts for residual held deletions, each its project's block hard limit or block usage, whichever is larger; included in the retained-disk projection (ENG-1117) |
 | `fred_docker_backend_close_intents_delete_held` | gauge | — | Pending close intents waiting only on held volume deletions: every remaining volume slot held, the rest done (ENG-1117) |

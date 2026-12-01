@@ -161,17 +161,37 @@ func TestXfsQuotaArgs_TrailingArgIsMountpoint(t *testing.T) {
 // its budget.
 func newXfsManagerForTest(dataPath string) *xfsVolumeManager {
 	mgr := newXFSVolumeManager(dataPath, dataPath, 0, slog.Default())
-	mgr.projectAttributes = fixedXFSProjectAttributeReader{attr: linuxFSXAttr{XFlags: linuxFSXFlagProjInherit}}
+	mgr.projectAttributes = newFixedXFSProjectAttributes(linuxFSXAttr{XFlags: linuxFSXFlagProjInherit})
 	return mgr
 }
 
-// heldForTest returns the hold registered for volume, failing the test when
-// there is none.
-func heldForTest(t *testing.T, mgr *xfsVolumeManager, volume string) volumeDeleteHoldView {
+// heldForTest returns the one held deletion of volume, failing the test when
+// there is none or more than one. A tombstone is held under its own name, so
+// the deletion is found by the volume it deletes.
+func heldForTest(
+	t *testing.T,
+	mgr interface {
+		VolumeDeleteHolds() volumeDeleteHoldSnapshot
+	},
+	volume string,
+) volumeDeleteHoldView {
 	t.Helper()
-	hold, ok := mgr.VolumeDeleteHolds().holds[volume]
-	require.True(t, ok, "volume %s must be held", volume)
-	return hold
+	var found []volumeDeleteHoldView
+	for _, hold := range mgr.VolumeDeleteHolds().holds {
+		if hold.volume.value() == volume {
+			found = append(found, hold)
+		}
+	}
+	require.Len(t, found, 1, "volume %s must have exactly one held deletion", volume)
+	return found[0]
+}
+
+// tombstoneForTest returns the held tombstone of volume and its path on disk.
+func tombstoneForTest(t *testing.T, mgr *xfsVolumeManager, volume string) (volumeDeleteHoldView, string) {
+	t.Helper()
+	hold := heldForTest(t, mgr, volume)
+	require.True(t, hold.tombstone, "the deletion of %s must be a tombstone", volume)
+	return hold, filepath.Join(mgr.dataPath, hold.stage)
 }
 
 func installLoggingXFSQuota(t *testing.T) string {
@@ -641,8 +661,8 @@ func TestProjectIDMarker_RejectsCrossVolumeSymlink(t *testing.T) {
 	assert.Equal(t, uint32(4242), got, "a foreign volume's marker must remain untouched")
 }
 
-// TestDestroy_QuotaClearFailure_RetainsTypedTombstoneAndCounts pins the durable
-// delete protocol's post-content-removal crash window. The tombstone stays
+// TestDestroy_QuotaClearFailure_RetainsTypedTombstoneAndCounts pins the
+// deletion's crash window after its content is gone. The tombstone stays
 // named until its dquot is definitely clear, so an xfs_quota failure is
 // retryable after restart rather than leaking the collision-probed project ID.
 func TestDestroy_QuotaClearFailure_RetainsTypedTombstoneAndCounts(t *testing.T) {
@@ -665,41 +685,42 @@ esac
 	t.Setenv("PATH", binDir)
 
 	before := testutil.ToFloat64(volumeQuotaClearFailedTotal)
-	// The final path is durably gone, so the failed clear is a residual hold
-	// and settles the caller; the stage keeps the project ID reserved.
+	// The rename committed the deletion, so the failed clear settles the
+	// caller; the tombstone keeps the project ID reserved.
 	require.NoError(t, mgr.Destroy(context.Background(), id))
 
 	assert.NoDirExists(t, dir, "tenant bytes must no longer remain under the live volume name")
-	volumeID, parseErr := parseManagedVolumeName(id)
-	require.NoError(t, parseErr)
-	stage, stageErr := newXFSDeleteStageName(4242, volumeID)
-	require.NoError(t, stageErr)
-	assert.DirExists(t, stage.hostPath(dataPath), "failed clear must retain durable delete authority")
-	entries, readErr := os.ReadDir(stage.hostPath(dataPath))
+	hold, tombstone := tombstoneForTest(t, mgr, id)
+	assert.DirExists(t, tombstone, "failed clear must retain durable delete authority")
+	entries, readErr := os.ReadDir(tombstone)
 	require.NoError(t, readErr)
 	assert.Empty(t, entries, "all tenant bytes are gone before quota clear is attempted")
 	assert.Equal(t, before+1, testutil.ToFloat64(volumeQuotaClearFailedTotal),
 		"a clear failure must be recorded on the leak counter")
-	assert.Equal(t, uint32(4242), mgr.volumeToID[id], "the project ID must remain reserved for retry")
-	hold := heldForTest(t, mgr, id)
+	assert.Equal(t, hold.stage, mgr.activeIDs[4242], "the project ID must remain reserved, by the tombstone, for retry")
+	assert.NotContains(t, mgr.volumeToID, id, "the volume's name owns no project any more")
 	assert.True(t, hold.phase == holdPhaseResidual)
 	assert.Equal(t, holdReasonQuotaClearFailed, hold.reason)
 
 	// A crash here loses every in-memory map after the tenant tree is gone but
-	// before quota clear. The sibling must independently rebuild authority and
-	// make the idempotent clear/removal retry possible.
+	// before quota clear. The tombstone must independently rebuild authority
+	// and make the idempotent clear/removal retry possible.
 	restarted := newXfsManagerForTest(dataPath)
 	require.NoError(t, restarted.loadProjectIDs())
 	installLoggingXFSQuota(t)
 	require.NoError(t, restarted.RecoverInterruptedVolumeMutations(t.Context()))
-	require.NoError(t, restarted.RetryHeldVolumeDelete(t.Context(), id))
-	assert.NoDirExists(t, stage.hostPath(dataPath))
+	recovered, _ := tombstoneForTest(t, restarted, id)
+	assert.Equal(t, hold.stage, recovered.stage)
+	require.NoError(t, restarted.RetryHeldVolumeDelete(t.Context(), recovered.stage))
+	assert.NoDirExists(t, tombstone)
+	assert.Empty(t, restarted.activeIDs)
 	assert.Empty(t, restarted.volumeToID)
 }
 
-// A Destroy no longer finishes after its caller stops: the hold makes the
-// partial state safe, and the hold executor's retry finishes it, quota clear
-// included.
+// A Destroy whose caller has already stopped commits nothing: the volume
+// keeps its name. One whose caller stops after the rename leaves a tombstone
+// that is counted and settles its caller, and the hold executor's retry
+// finishes it, quota clear included.
 func TestXFSDestroyStopsWithItsCallerAndTheRetryFinishes(t *testing.T) {
 	dataPath := t.TempDir()
 	mgr := newXfsManagerForTest(dataPath)
@@ -712,19 +733,36 @@ func TestXFSDestroyStopsWithItsCallerAndTheRetryFinishes(t *testing.T) {
 	require.NoError(t, writeProjectIDFile(dirPath, projID))
 	logPath := installLoggingXFSQuota(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := mgr.Destroy(ctx, name)
-	require.ErrorIs(t, err, ErrVolumeDeleteHeld)
+	stopped, cancelStopped := context.WithCancel(context.Background())
+	cancelStopped()
+	err := mgr.Destroy(stopped, name)
 	require.ErrorIs(t, err, context.Canceled)
-	hold := heldForTest(t, mgr, name)
-	assert.Equal(t, holdReasonStopped, hold.reason)
-	assert.False(t, hold.phase == holdPhaseResidual)
-	assert.False(t, time.Now().Before(hold.nextAttempt), "a stopped attempt stays due")
-	assert.DirExists(t, dirPath, "a stopped attempt removes nothing more")
+	require.NotErrorIs(t, err, ErrVolumeMutationRecoveryPending)
+	assert.DirExists(t, dirPath, "a deletion its caller stopped before the rename commits nothing")
+	assert.Empty(t, mgr.VolumeDeleteHolds().holds)
 
-	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), name))
+	// The caller stops while the first attempt runs, right after the rename.
+	attributes := newFixedXFSProjectAttributes(linuxFSXAttr{XFlags: linuxFSXFlagProjInherit})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.projectAttributes = xfsProjectAttributeFuncs{
+		read: attributes.ReadProjectAttributes,
+		set:  attributes.SetProjectID,
+		detachRoot: func(root *os.Root) error {
+			cancel()
+			return attributes.DetachTombstoneRoot(root)
+		},
+	}
+	require.NoError(t, mgr.Destroy(ctx, name), "the rename committed the deletion")
+	hold, tombstone := tombstoneForTest(t, mgr, name)
+	assert.Equal(t, holdReasonStopped, hold.reason)
+	assert.True(t, hold.phase == holdPhaseResidual, "a tombstone is counted from its first record")
+	assert.False(t, time.Now().Before(hold.nextAttempt), "a stopped attempt stays due")
 	assert.NoDirExists(t, dirPath)
+	assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "a stopped attempt removes nothing more")
+
+	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage))
+	assert.NoDirExists(t, tombstone)
 	commands, err := os.ReadFile(logPath)
 	require.NoError(t, err)
 	assert.Contains(t, string(commands), xfsLimitClearCmd(projID))
@@ -780,11 +818,11 @@ func TestDestroy_RejectsTraversalBeforeFilesystemAccess(t *testing.T) {
 	assert.FileExists(t, victim, "an invalid volume ID must not reach recursive deletion")
 }
 
-// TestDestroy_RemoveAllFailure_KeepsQuotaAndReturnsError pins the ordering
-// invariant: the quota limit is cleared only AFTER every child of the durable
-// delete-stage is removed. A partial failure retains the tombstone and project
-// map so a retry/restart never depends on the marker surviving.
-func TestDestroy_RemoveAllFailure_KeepsQuotaAndReturnsError(t *testing.T) {
+// TestDestroy_RemoveAllFailure_KeepsQuotaAndTheTombstone pins the ordering
+// invariant: the quota limit is cleared only AFTER every child of the
+// tombstone is removed. A partial failure retains the tombstone, its bytes,
+// its limit and its project ID, and the deletion stays committed and counted.
+func TestDestroy_RemoveAllFailure_KeepsQuotaAndTheTombstone(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root bypasses directory permissions, so recursive removal would not fail")
 	}
@@ -797,11 +835,9 @@ func TestDestroy_RemoveAllFailure_KeepsQuotaAndReturnsError(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0700))
 	require.NoError(t, writeProjectIDFile(dir, projID))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "data.bin"), []byte("x"), 0600))
-	// Track the projID in-memory too, so we can assert the mapping survives a failed
-	// removal (a retry must still resolve it; the projID must not be reallocated).
 	mgr.activeIDs[projID] = id
 	mgr.volumeToID[id] = projID
-	// Make the volume dir non-writable so its contents cannot be unlinked -> RemoveAll fails.
+	// Make the volume dir non-writable so its contents cannot be unlinked -> the removal fails.
 	require.NoError(t, os.Chmod(dir, 0500))
 	t.Cleanup(func() { _ = os.Chmod(dir, 0700) }) // let t.TempDir cleanup remove the tree
 
@@ -809,38 +845,30 @@ func TestDestroy_RemoveAllFailure_KeepsQuotaAndReturnsError(t *testing.T) {
 	before := testutil.ToFloat64(volumeQuotaClearFailedTotal)
 
 	err := mgr.Destroy(context.Background(), id)
-	require.Error(t, err, "a removal failure must surface (bytes still on disk -> caller retries)")
-	require.ErrorIs(t, err, ErrVolumeDeleteHeld)
-	require.NotErrorIs(t, err, ErrVolumeMutationRecoveryPending, "a per-volume removal failure must never latch")
-	hold := heldForTest(t, mgr, id)
+	require.NoError(t, err, "the rename committed the deletion; what its cleanup could not remove is the executor's")
+	hold, tombstone := tombstoneForTest(t, mgr, id)
+	t.Cleanup(func() { _ = os.Chmod(tombstone, 0700) })
 	assert.Equal(t, holdReasonUndeletable, hold.reason)
-	assert.False(t, hold.phase == holdPhaseResidual)
-	assert.DirExists(t, dir, "a partial recursive removal retains the managed root for an exact retry")
-	volumeID, parseErr := parseManagedVolumeName(id)
-	require.NoError(t, parseErr)
-	deleteStage, stageErr := newXFSDeleteStageName(projID, volumeID)
-	require.NoError(t, stageErr)
-	assert.DirExists(t, deleteStage.hostPath(dataPath), "a partial removal must retain its typed tombstone")
+	assert.True(t, hold.phase == holdPhaseResidual, "a tombstone is counted while its bytes remain")
+	assert.NoDirExists(t, dir, "the volume's name is free")
+	assert.FileExists(t, filepath.Join(tombstone, "data.bin"), "a partial removal retains the tombstone for an exact retry")
 	assert.Equal(t, before, testutil.ToFloat64(volumeQuotaClearFailedTotal),
-		"the quota limit must be left intact (clear not attempted) while the volume survives")
+		"the quota limit must be left intact (clear not attempted) while the bytes survive")
 	commands, readErr := os.ReadFile(logPath)
-	// Descriptor-only stage repair runs no quota command before RemoveAll.
-	// An absent log therefore proves the same no-clear invariant as an empty log.
 	if !errors.Is(readErr, os.ErrNotExist) {
 		require.NoError(t, readErr)
 	}
 	assert.NotContains(t, string(commands), xfsLimitClearCmd(projID),
 		"partial recursive deletion must not reach dquot clear")
 
-	// The in-memory mapping must survive the failed removal: a retry must still
-	// resolve the projID, and it must not be reallocated while the inodes exist.
+	// The project ID must stay reserved, now by the tombstone: it must not be
+	// reallocated while the inodes exist. The volume's name owns none.
 	mgr.mu.Lock()
-	mappedID, stillMapped := mgr.volumeToID[id]
-	_, stillReserved := mgr.activeIDs[projID]
+	_, stillMapped := mgr.volumeToID[id]
+	owner := mgr.activeIDs[projID]
 	mgr.mu.Unlock()
-	assert.True(t, stillMapped, "the volumeToID entry must survive a failed removal (retry-resolvable)")
-	assert.Equal(t, projID, mappedID)
-	assert.True(t, stillReserved, "the projID must stay reserved in activeIDs (no premature reallocation)")
+	assert.False(t, stillMapped, "the volume's name owns no project after its rename")
+	assert.Equal(t, hold.stage, owner, "the projID must stay reserved in activeIDs (no premature reallocation)")
 }
 
 func TestInodeHardLimit(t *testing.T) {

@@ -673,6 +673,87 @@ func TestDeprovisionRetainArmSkipsAVolumeWhoseDeletionFinishedAfterTheListing(t 
 	assert.Nil(t, rec, "no retention record may name a volume that is gone")
 }
 
+// A volume that was renamed to a tombstone stays in the proof listing until
+// admission has counted the tombstone. A retaining close must not read that
+// listed name as a volume: it retains nothing under it and records nothing
+// for it. It destroys the name under the lock, which finds it gone and
+// publishes, and then completes.
+func TestDeprovisionRetainArmNeverRetainsAVolumeRenamedToAnUncountedTombstone(t *testing.T) {
+	server, callbackDone := retainCloseServer(t)
+	rs, err := newBoundRetentionStoreForTest(t, shared.RetentionStoreConfig{
+		DBPath: filepath.Join(t.TempDir(), "retention.db"),
+	})
+	require.NoError(t, err)
+	defer rs.Close()
+
+	items := []backend.LeaseItem{{SKU: "docker-micro", Quantity: 1, ServiceName: "web"}}
+	canonical0 := canonicalVolumeName(durableCallbackTestLeaseUUID, "web", 0)
+	mock := &mockDockerClient{RemoveContainerFn: func(_ context.Context, _ string) error { return nil }}
+	b := newBackendForProvisionTest(t, mock, map[string]*provision{
+		durableCallbackTestLeaseUUID: {ProvisionState: leasesm.ProvisionState{
+			LeaseUUID: durableCallbackTestLeaseUUID, Tenant: "tenant-a", ProviderUUID: nominalDockerProviderUUID,
+			Status:        backend.ProvisionStatusReady,
+			ContainerIDs:  []string{"c1"},
+			CallbackURL:   testOperationCallbackURL(server.URL + "/callbacks/provision"),
+			Items:         items,
+			StackManifest: &manifest.StackManifest{Services: map[string]*manifest.Manifest{"web": {Image: "redis:7"}}},
+		}},
+	})
+	withMicroSKU(b, 512)
+	bindBackendToRetentionFixtureStore(t, b, rs)
+	installReadyRuntimeProofForTest(t, b, durableCallbackTestLeaseUUID)
+	b.cfg.RetainOnClose = true
+	b.cfg.CallbackSecret = "test-secret-that-is-long-enough-32chars"
+	rebuildCallbackSender(b, server.Client())
+	startRetainCloseReplay(t, b)
+	require.NoError(t, b.pool.TryAllocate(durableCallbackTestLeaseUUID+"-web-0", "docker-micro", "tenant-a"))
+
+	// The name is listed and has no directory: an earlier destroy renamed
+	// the volume, and the publication that follows a destroy did not count
+	// its tombstone. The destroy of the name settles it.
+	var settled atomic.Bool
+	var destroyed, renamed []string
+	b.volumes = &mockVolumeManager{
+		ListFn: func() ([]string, error) {
+			if settled.Load() {
+				return nil, nil
+			}
+			return []string{canonical0}, nil
+		},
+		PrecheckDestroyFn: func(name managedVolumeName) (destroyPrecheckVerdict, error) {
+			switch {
+			case name.value() != canonical0:
+				return destroyPrecheckNeedsLock, nil
+			case settled.Load():
+				return destroyPrecheckGone, nil
+			default:
+				return destroyPrecheckUncounted, nil
+			}
+		},
+		DestroyFn: func(_ context.Context, id string) error {
+			destroyed = append(destroyed, id)
+			settled.Store(true)
+			return nil
+		},
+		RenameVolumeFn: func(old, _ string) error {
+			renamed = append(renamed, old)
+			return nil
+		},
+	}
+
+	require.NoError(t, b.Deprovision(context.Background(), durableCallbackTestLeaseUUID))
+	select {
+	case <-callbackDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for deprovisioned callback")
+	}
+	assert.Empty(t, renamed, "a name without a volume must never be retained")
+	assert.Equal(t, []string{canonical0}, destroyed, "the name is destroyed under the lock, which settles it")
+	rec, err := rs.Get(durableCallbackTestLeaseUUID)
+	require.NoError(t, err)
+	assert.Nil(t, rec, "no retention record may name a volume that is gone")
+}
+
 // The production destroy entry point publishes the residual term before its
 // answer reaches the caller: by the reaper's confirmation read, which follows
 // the destroy and precedes dropping the record, the footprint is counted.

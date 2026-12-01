@@ -621,6 +621,37 @@ var (
 		Help:      "Disk (MiB) counted in admission for held volume deletions whose volume is gone but whose quota project may still charge usage",
 	})
 
+	// volumeTombstones is the number of held tombstones: deleted volumes whose
+	// renamed directory could not be cleaned up yet. Each keeps its project ID
+	// and limits, and costs the disk in volumeTombstoneBytes; none keeps a
+	// close or an operation pending.
+	volumeTombstones = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: metricsNamespace,
+		Subsystem: metricsSubsystem,
+		Name:      "volume_tombstones",
+		Help:      "Deleted XFS volumes whose tombstone is held and retried in the background",
+	})
+
+	// volumeTombstoneBytes is what admission counts for the held tombstones:
+	// the sum of the bounds in their names (each the project's block hard
+	// limit when the volume was deleted, or its block usage if larger).
+	volumeTombstoneBytes = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: metricsNamespace,
+		Subsystem: metricsSubsystem,
+		Name:      "volume_tombstone_bytes",
+		Help:      "Disk in bytes that admission counts for held XFS volume tombstones",
+	})
+
+	// volumeTombstoneOldestTimestamp is when this process first held the
+	// oldest of its tombstones, in Unix seconds, and 0 when it holds none. A
+	// restart starts it again: the time a tombstone was made is not recorded.
+	volumeTombstoneOldestTimestamp = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: metricsNamespace,
+		Subsystem: metricsSubsystem,
+		Name:      "volume_tombstone_oldest_timestamp_seconds",
+		Help:      "Unix time at which this process first held its oldest XFS volume tombstone; 0 when it holds none",
+	})
+
 	// volumeDeleteOutcomesTotal counts XFS delete-stage cleanup attempts by
 	// outcome, whether inline, by the hold executor, or at startup (ENG-1117).
 	volumeDeleteOutcomesTotal = promauto.NewCounterVec(prometheus.CounterOpts{

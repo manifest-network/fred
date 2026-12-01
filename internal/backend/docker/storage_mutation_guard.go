@@ -135,10 +135,13 @@ func newBackgroundMaintenanceCoordinator(
 	}
 	// The hold executor's retry: the per-lease namespace lock and the
 	// authorize/complete bracket, never the global recovery gate.
-	retryHeldVolumeDelete := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, id string) error {
-		return backend.afterVolumeDestroy(performVolume(ctx, []string{id}, "retry held volume delete",
+	// The lock is the lease's of the volume the deletion deletes; the manager
+	// is given the name that addresses the deletion, which for a tombstone is
+	// not that volume's.
+	retryHeldVolumeDelete := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, hold volumeDeleteHoldView) error {
+		return backend.afterVolumeDestroy(performVolume(ctx, []string{hold.volume.value()}, "retry held volume delete",
 			func(ctx context.Context) error {
-				return ops.volumes.RetryHeldVolumeDelete(ctx, id)
+				return ops.volumes.RetryHeldVolumeDelete(ctx, hold.id())
 			}))
 	})
 	teardown := backgroundTeardownCapability{

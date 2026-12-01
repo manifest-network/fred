@@ -1592,8 +1592,17 @@ destruction authority from their absence in current projections. See
 [Interrupted managed-volume mutation at startup](OPERATIONS.md#interrupted-managed-volume-mutation-at-startup)
 before taking any manual action.
 
-An XFS delete authority instead names an already-admitted destructive
-operation. It is an empty, parent-synced sibling normalized to project ID zero.
+An XFS tombstone, `.fred-xfs-delete-<project-id>-<bound>m-<managed-volume>`,
+is a deleted volume: its directory, renamed in place, which the backend is
+still cleaning up. Its name reserves the project ID and carries the disk in MiB
+that admission counts until it is gone. `Start` registers each one it finds and
+serves; one background hold executor finishes it. Never edit, rename or delete
+a tombstone manually, and do not roll back to 0.14 while one exists: 0.14
+refuses to start on it. See
+[Held volume deletions](OPERATIONS.md#held-volume-deletions).
+
+An XFS delete authority left by a 0.14 backend instead names a deletion that
+release began in place. It is an empty, parent-synced sibling normalized to project ID zero.
 The exact final volume is removed in place and the final name's absence is
 parent-synced; numeric XFS reports must then prove both block and inode usage
 for the encoded project ID are zero before all quota limits are cleared. The
