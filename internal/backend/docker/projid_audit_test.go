@@ -533,22 +533,14 @@ func mustManagedVolumeName(t *testing.T, value string) managedVolumeName {
 	return name
 }
 
-// The XFS manager refuses to open a volume whose deletion is registered, and
-// reports a missing volume as absent, which the audit classifies as changed.
-// Opening a real volume needs XFS and is covered by the root integration test
+// The XFS manager reports a missing volume as absent, which the audit
+// classifies as changed: a volume deleted since the audit listed it was
+// renamed away, and its name is simply gone. Opening a real volume needs XFS
+// and is covered by the root integration test
 // TestIntegration_XFS_ProjectIDAuditDetectsHistoricalDrift.
-func TestXFSOpenProjectIDAuditRefusesDeletingAndMissingVolumes(t *testing.T) {
+func TestXFSOpenProjectIDAuditReportsAMissingVolumeAsAbsent(t *testing.T) {
 	x := newXfsManagerForTest(t.TempDir())
-	deleting := mustManagedVolumeName(t, auditVolumeName(30))
-	stage, err := newXFSDeleteStageName(auditTestProjectID, deleting)
-	require.NoError(t, err)
-	require.NoError(t, x.rememberDurableDeleteStage(stage))
-	require.True(t, x.VolumeDeleteHolds().deletePending(deleting.value()),
-		"the audit skips a name the manager reports as pending deletion")
-	_, err = x.OpenProjectIDAudit(t.Context(), deleting)
-	require.ErrorIs(t, err, errProjectIDAuditDeletePending)
-
-	_, err = x.OpenProjectIDAudit(t.Context(), mustManagedVolumeName(t, auditVolumeName(31)))
+	_, err := x.OpenProjectIDAudit(t.Context(), mustManagedVolumeName(t, auditVolumeName(31)))
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	require.Equal(t, projidAuditChanged, classifyProjidAuditWalk(projidAuditFindings{}, err))
 }

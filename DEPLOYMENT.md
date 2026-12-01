@@ -1601,19 +1601,11 @@ a tombstone manually, and do not roll back to 0.14 while one exists: 0.14
 refuses to start on it. See
 [Held volume deletions](OPERATIONS.md#held-volume-deletions).
 
-An XFS delete authority left by a 0.14 backend instead names a deletion that
-release began in place. It is an empty, parent-synced sibling normalized to project ID zero.
-The exact final volume is removed in place and the final name's absence is
-parent-synced; numeric XFS reports must then prove both block and inode usage
-for the encoded project ID are zero before all quota limits are cleared. The
-authority is removed and the parent synced only after the quota clear succeeds.
-`Start` registers each authority it finds as a held deletion and serves; one
-background hold executor finishes it. A failure confined to that volume, such
-as an open-but-unlinked tenant file keeping usage nonzero, keeps the deletion
-held and retried while the backend serves; see
-[Held volume deletions](OPERATIONS.md#held-volume-deletions). Never edit or
-delete the authority manually, and never create its final name while it
-remains.
+This release does not finish a volume deletion that a 0.14 backend left
+unfinished: it refuses to start on a volume root that holds a 0.14 delete stage
+(`.fred-xfs-delete-<project-id>-<managed-volume>`). Let 0.14 finish every held
+deletion before upgrading; see
+[Upgrading from 0.14](OPERATIONS.md#upgrading-from-014).
 
 A pre-identity v0.13 callback row never belongs in a sealed callback store. If
 one is restored into it, callback-store startup fails and health stays red until

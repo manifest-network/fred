@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -179,33 +178,6 @@ func TestPrecheckDestroyRefusesAfterTheStorageAuthorityLatch(t *testing.T) {
 	require.True(t, answered, "the refusal is answered without the lock")
 	require.ErrorIs(t, err, backendidentity.ErrIdentityDrift)
 	assert.Equal(t, int32(1), prechecks.Load(), "the manager is not consulted after the latch")
-}
-
-// A Create refused because the name's deletion is pending is an ordinary,
-// per-volume refusal through the same bracket: no latch.
-func TestCreateRefusedForDeletePendingVolumeDoesNotLatch(t *testing.T) {
-	dataPath := t.TempDir()
-	stage := mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)
-	require.NoError(t, os.Mkdir(stage.hostPath(dataPath), 0o700))
-	mgr := newXfsManagerForTest(dataPath)
-	require.NoError(t, mgr.loadProjectIDs())
-	logPath := installLoggingXFSQuota(t)
-
-	stopCtx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	storeAuthorityGate, err := backendidentity.NewStorageAuthorityGate(func(error) { stop() })
-	require.NoError(t, err)
-	b := &Backend{volumes: mgr, stopCtx: stopCtx, stopCancel: stop, storeAuthorityGate: storeAuthorityGate}
-	installMutationTestVerifier(t, b, func(context.Context) error { return nil })
-	installTestStorageMutationAdapters(b)
-
-	_, _, err = b.mutationAdapter().createVolume(context.Background(), stage.volumeID.value(), 100)
-	require.ErrorIs(t, err, ErrVolumeDeleteHeld)
-	require.NotErrorIs(t, err, ErrVolumeMutationRecoveryPending)
-	require.NoError(t, b.terminalStorageAuthorityError())
-	require.NoError(t, b.stopCtx.Err())
-	assert.NoFileExists(t, logPath, "the refusal precedes every quota command")
-	assert.NoDirExists(t, stage.volumeID.hostPath(dataPath))
 }
 
 // The held twin of TestVolumeRecoveryPendingPreventsHiddenDeleteStageReaperBypass.
@@ -404,37 +376,6 @@ func TestReconcileVolumeQuotasCountsDeletePending(t *testing.T) {
 	assert.Equal(t, pendingBefore+1, counter(quotaBackfillDeletePending),
 		"a held deletion's limits belong to its delete authority: its own outcome")
 	assert.Equal(t, appliedBefore+1, counter("applied"), "only an applied limit counts as applied")
-}
-
-// Start's quota reconciliation against the real XFS manager: a recovered held
-// deletion whose final directory already lost its marker, still named by a
-// closing lease's projection, is skipped rather than failing startup
-// (finding G6).
-func TestStartQuotaReconcileSkipsAHeldMarkerlessXFSVolume(t *testing.T) {
-	b, _ := newBackendWithRetention(t)
-	dataPath := t.TempDir()
-	stage := mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)
-	require.NoError(t, os.Mkdir(stage.hostPath(dataPath), 0o700))
-	require.NoError(t, os.Mkdir(stage.volumeID.hostPath(dataPath), 0o700)) // marker-less
-	mgr := newXfsManagerForTest(dataPath)
-	require.NoError(t, mgr.loadProjectIDs())
-	b.volumes = mgr
-	installTestStorageMutationAdapters(b)
-	b.cfg.VolumeDataPath = dataPath
-	leaseUUID := managedVolumeLeaseUUID(stage.volumeID)
-	items := []backend.LeaseItem{{SKU: "docker-small", Quantity: 1, ServiceName: "app"}}
-	b.provisions[leaseUUID] = &provision{ProvisionState: leasesm.ProvisionState{
-		LeaseUUID: leaseUUID, Items: items, ResourceProfiles: testResourceProfiles(t, items),
-		Status: backend.ProvisionStatusDeprovisioning,
-	}}
-	logPath := installLoggingXFSQuota(t)
-	pending := volumeQuotaBackfillTotal.WithLabelValues(quotaBackfillDeletePending)
-	before := testutil.ToFloat64(pending)
-
-	require.NoError(t, b.reconcileVolumeQuotas(t.Context()), "startup quota reconciliation succeeds")
-	assert.Equal(t, before+1, testutil.ToFloat64(pending))
-	assert.NoFileExists(t, logPath, "no limit is touched for a held deletion")
-	assert.True(t, mgr.VolumeDeleteHolds().callerHeld(stage.volumeID.value()))
 }
 
 // The held twin of TestVolumeRecoveryPendingPreservesCloseFinalizersAndRejectsLiveRetry.

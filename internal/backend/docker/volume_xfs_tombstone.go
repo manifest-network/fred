@@ -61,13 +61,14 @@ func (x *xfsVolumeManager) sizeXFSTombstone(ctx context.Context, projID uint32) 
 
 // residualFootprintFromTombstone is what admission counts for a tombstone:
 // the bound in its name, which sizeXFSTombstone read before the rename, or
-// which the startup scan read back from the volume root. It reports false for
-// a 0.14 delete stage, whose name carries none.
-func residualFootprintFromTombstone(stage xfsDeleteStageName) (residualFootprintMB, bool) {
-	if !stage.tombstone {
-		return residualFootprintMB{}, false
+// which the startup scan read back from the volume root. A name that is not
+// a valid tombstone's sizes nothing, so nothing can be held, counted or
+// answered on it.
+func residualFootprintFromTombstone(stage xfsDeleteStageName) residualFootprintMB {
+	if !stage.valid() {
+		return residualFootprintMB{}
 	}
-	return residualFootprintMB{mb: stage.boundMB, fromTombstoneName: true}, true
+	return residualFootprintMB{mb: stage.boundMB, fromTombstoneName: true}
 }
 
 // commitXFSTombstoneRename renames one already-attested managed volume to its
@@ -82,7 +83,7 @@ func commitXFSTombstoneRename(
 	rename func(string, string) error,
 	syncParent func() error,
 ) error {
-	if !tombstone.tombstone || tombstone.volumeID != volume {
+	if !tombstone.valid() || tombstone.volumeID != volume {
 		return fmt.Errorf("refuse to rename xfs volume %q to %q: not its tombstone name", volume.value(), tombstone.value())
 	}
 	return commitXFSDirectoryRename(root, xfsDirectoryRename{
@@ -139,6 +140,9 @@ func inspectXFSTombstone(root *os.Root, stage xfsDeleteStageName) error {
 // whose outcome this process never learned, and a second attempt on top of it
 // could drop that record while the tombstone is on disk.
 func (x *xfsVolumeManager) rememberPendingTombstone(stage xfsDeleteStageName) error {
+	if !stage.valid() {
+		return fmt.Errorf("refuse to record %q as a pending deletion: not a tombstone name", stage.value())
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if existing, ok := x.durableDeleteStages[stage.projID]; ok {
@@ -197,7 +201,6 @@ func (x *xfsVolumeManager) removeTombstoneAuthorityLocked(stage xfsDeleteStageNa
 	if hold, ok := x.deleteHolds[stage.projID]; ok && hold.stage == stage {
 		delete(x.deleteHolds, stage.projID)
 	}
-	delete(x.verifiedDeleteStages, stage)
 	return nil
 }
 
@@ -260,7 +263,7 @@ func (x *xfsVolumeManager) destroyByRename(
 	if moveErr != nil {
 		return fmt.Errorf("%w: %w", ErrVolumeMutationRecoveryPending, moveErr)
 	}
-	return x.firstDeleteAttempt(ctx, volumeID, stage, removeContent)
+	return x.firstDeleteAttempt(ctx, stage, removeContent)
 }
 
 // createEmptyXFSTombstone makes the tombstone of a volume whose directory is
@@ -327,7 +330,7 @@ func (x *xfsVolumeManager) runXFSTombstoneCleanup(
 	if err := stopHold(ctx, stage, "before the usage proof"); err != nil {
 		return err
 	}
-	if err := x.proveZeroUsageAndClearXFSLimits(ctx, stage, nil); err != nil {
+	if err := x.proveZeroUsageAndClearXFSLimits(ctx, tombstone); err != nil {
 		return err
 	}
 
@@ -379,8 +382,8 @@ func (x *xfsVolumeManager) runXFSTombstoneCleanup(
 // project ID, and must be a real directory under its own name. A tombstone
 // that is no longer on disk answers fs.ErrNotExist. The caller closes root.
 func (x *xfsVolumeManager) openXFSTombstone(volumeRoot *os.Root, stage xfsDeleteStageName) (condemnedXFSRoot, error) {
-	if !stage.tombstone {
-		return condemnedXFSRoot{}, fmt.Errorf("refuse to open %q for cleanup: not a tombstone", stage.value())
+	if !stage.valid() {
+		return condemnedXFSRoot{}, fmt.Errorf("refuse to open %q for cleanup: not a tombstone name", stage.value())
 	}
 	x.mu.Lock()
 	durable, isDurable := x.durableDeleteStages[stage.projID]
@@ -415,9 +418,6 @@ func (x *xfsVolumeManager) openXFSTombstone(volumeRoot *os.Root, stage xfsDelete
 // cannot be read, is not this deletion's to judge: the error is unmarked.
 func (x *xfsVolumeManager) detachXFSTombstoneRoot(tombstone condemnedXFSRoot) error {
 	stage, tombstoneRoot := tombstone.stage, tombstone.condemnedDir
-	if !stage.tombstone {
-		return fmt.Errorf("refuse to detach the root of %q: not a tombstone", stage.value())
-	}
 	detached := func(attr linuxFSXAttr) bool {
 		return attr.ProjectID == 0 && attr.XFlags&linuxFSXFlagProjInherit == 0
 	}
@@ -485,23 +485,13 @@ func (x *xfsVolumeManager) commitVanishedTombstone(
 }
 
 // proveZeroUsageAndClearXFSLimits proves that nothing is charged to the
-// stage's project any more and then clears its limits. sized, when not nil,
-// receives the footprint read with the proof: a 0.14 delete stage is sized
-// that way, a tombstone by its name.
-func (x *xfsVolumeManager) proveZeroUsageAndClearXFSLimits(
-	ctx context.Context,
-	stage xfsDeleteStageName,
-	sized *residualFootprintMB,
-) error {
+// opened tombstone's project any more and then clears that project's limits.
+func (x *xfsVolumeManager) proveZeroUsageAndClearXFSLimits(ctx context.Context, tombstone condemnedXFSRoot) error {
+	stage := tombstone.stage
 	// Zero means no linked or open-unlinked project inode remains. The
 	// higher-level teardown gate also requires containers to be stopped; this
 	// is the XFS defense in depth.
 	usage, usageErr := x.waitForZeroProjectQuotaUsage(ctx, stage.projID)
-	if usage.complete && sized != nil {
-		if footprint, ok := residualFootprintFromRow(usage.blockRow); ok {
-			*sized = footprint
-		}
-	}
 	switch {
 	case usage.complete && (usage.blocks != 0 || usage.inodes != 0):
 		// A positive observation of nonzero usage is a refusal even when the

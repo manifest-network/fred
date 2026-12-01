@@ -643,33 +643,12 @@ When provisioning `redis:latest` on this SKU:
 > contradiction of a tombstone's own authority, or an unclassifiable outcome,
 > latches the backend. See OPERATIONS.md, "Held volume deletions".
 >
-> **Delete stages left by 0.14:** a 0.14 backend deleted in place. This release
-> still finishes such a deletion when it finds one at `Start`. There,
-> before removing any final-volume bytes, `Destroy` created an empty,
-> project-zero, parent-synced
-> `.fred-xfs-delete-<project-id>-<managed-volume>` sibling. The final name stays
-> in place while deletion progresses; its tree is removed with
-> `internal/fstree`, which bounds descriptors, depth and work. After its
-> absence is synced, Fred proves both block and inode usage are zero, strictly
-> clears all four limits, then removes and syncs the authority. An
-> open-but-unlinked file therefore blocks completion. A failure confined to
-> that volume holds the deletion instead of stopping the backend: the authority
-> and the project ID are kept, recreation under the same final name is refused,
-> and one background hold executor retries it while the backend serves.
-> `Start` registers every stage it finds as a held deletion. In the removal
-> phase the caller stays pending (a close answers 503 `lifecycle_pending`); in
-> the residual phase the volume is durably gone and admission counts the
-> project's block hard limit (or its block usage, if larger) until the hold
-> completes. The caller settles only once that count has been published, so
-> no close releases its allocation before the pool counts the project
-> instead. A stage found at startup whose volume is
-> gone but whose footprint cannot be read is unsized: the caller stays pending
-> and disk admission is withheld until the footprint is known. Only a
-> contradiction of the stage's own
-> authority, or an unclassifiable outcome, still latches the backend. See
-> OPERATIONS.md, "Held volume deletions". Entries leaked by pre-ENG-459
-> daemons without a typed authority still require the one-time manual operator
-> cleanup.
+> **Delete stages left by 0.14:** a 0.14 backend deleted in place, under an
+> empty `.fred-xfs-delete-<project-id>-<managed-volume>` sibling. This release
+> does not finish such a deletion and refuses to start on a volume root that
+> holds one; see OPERATIONS.md, "Upgrading from 0.14". Entries leaked by
+> pre-ENG-459 daemons without a typed authority still require the one-time
+> manual operator cleanup.
 
 ### SKU Profile Fields
 

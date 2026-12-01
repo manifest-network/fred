@@ -89,7 +89,7 @@ func TestSetHoldPhaseLockedStartsEveryResidualEntryUnacknowledged(t *testing.T) 
 	mgr := newXfsManagerForTest(t.TempDir())
 	residual, ok := residualHoldPhase(residualFootprintMB{mb: 4, fromParsedRow: true})
 	require.True(t, ok)
-	hold := &xfsDeleteHold{stage: mustXFSDeleteStage(t, xfsDeleteTestProjectID, xfsStageTestVolume)}
+	hold := &xfsDeleteHold{stage: mustXFSTombstone(t, xfsDeleteTestProjectID, xfsStageTestVolume)}
 
 	mgr.mu.Lock()
 	mgr.setHoldPhaseLocked(hold, residual)
@@ -106,7 +106,7 @@ func TestSetHoldPhaseLockedStartsEveryResidualEntryUnacknowledged(t *testing.T) 
 	mgr.setHoldPhaseLocked(hold, residual)
 	assert.Equal(t, first, hold.residualSeq, "staying residual keeps the entry")
 	assert.True(t, hold.settlesCaller(), "and its acknowledgment")
-	mgr.setHoldPhaseLocked(hold, removalHoldPhase())
+	mgr.setHoldPhaseLocked(hold, xfsDeleteHoldPhase{})
 	assert.Zero(t, hold.residualSeq)
 	assert.False(t, hold.residualAcknowledged, "leaving the phase drops the acknowledgment")
 	mgr.setHoldPhaseLocked(hold, residual)

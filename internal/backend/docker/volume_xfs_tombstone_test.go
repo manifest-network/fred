@@ -41,6 +41,89 @@ func tombstonedVolumeForTest(t *testing.T, mgr *xfsVolumeManager, volume string,
 	return volumeDeleteHoldView{}, ""
 }
 
+// A name is a tombstone's only as the parser returned it. The zero value, a
+// literal that copies a real name's fields without its bound, and a parsed
+// name changed afterwards are not valid: none is sized, held, recorded, opened
+// for cleanup or answered as a committed deletion. That holds for a parsed
+// name whose changed fields agree with each other too: a copy moved to another
+// project, volume or bound together with the matching entry is still not the
+// name that was parsed. A real tombstone with a bound of zero is valid.
+func TestXFSTombstoneNameIsValidOnlyAsParsed(t *testing.T) {
+	volume, err := parseManagedVolumeName(xfsStageTestVolume)
+	require.NoError(t, err)
+	other, err := parseManagedVolumeName("fred-550e8400-e29b-41d4-a716-446655440000-app-1")
+	require.NoError(t, err)
+	sized, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 64}, volume)
+	require.NoError(t, err)
+	empty, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 0}, volume)
+	require.NoError(t, err)
+
+	for _, stage := range []xfsDeleteStageName{sized, empty} {
+		require.True(t, stage.valid(), stage.value())
+		footprint := residualFootprintFromTombstone(stage)
+		require.True(t, footprint.sized(), "%s: a bound of zero is a bound", stage.value())
+		assert.Equal(t, stage.boundMB, footprint.mb)
+	}
+
+	const otherProject = xfsDeleteTestProjectID + 57
+	otherProjectName, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: otherProject, sizedMB: 64}, volume)
+	require.NoError(t, err)
+	otherVolumeName, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 64}, other)
+	require.NoError(t, err)
+
+	mutated := func(change func(*xfsDeleteStageName)) xfsDeleteStageName {
+		stage := sized
+		change(&stage)
+		return stage
+	}
+	for name, stage := range map[string]xfsDeleteStageName{
+		"the zero value": {},
+		"a literal without its bound, of a 64 MiB tombstone": {
+			entry: sized.entry, projID: sized.projID, volumeID: sized.volumeID,
+		},
+		"a literal without its bound, of a 0 MiB tombstone": {
+			entry: empty.entry, projID: empty.projID, volumeID: empty.volumeID,
+		},
+		"a literal that claims to be parsed, with another bound": {
+			entry: sized.entry, projID: sized.projID, volumeID: sized.volumeID, boundMB: 0, parsedEntry: sized.entry,
+		},
+		"a parsed name whose bound changed":   mutated(func(s *xfsDeleteStageName) { s.boundMB = 0 }),
+		"a parsed name whose project changed": mutated(func(s *xfsDeleteStageName) { s.projID++ }),
+		"a parsed name whose volume changed":  mutated(func(s *xfsDeleteStageName) { s.volumeID = other }),
+		"a parsed name whose entry changed":   mutated(func(s *xfsDeleteStageName) { s.entry = empty.entry }),
+		// The fields below agree with each other: each is what the changed
+		// entry parses to. The bound is still the one read for the original.
+		"a parsed name moved to another project, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+			s.projID, s.entry = otherProject, otherProjectName.entry
+		}),
+		"a parsed name moved to another volume, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+			s.volumeID, s.entry = other, otherVolumeName.entry
+		}),
+		"a parsed name given another bound, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+			s.boundMB, s.entry = 0, empty.entry
+		}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.False(t, stage.valid())
+			assert.False(t, residualFootprintFromTombstone(stage).sized(), "an invalid name sizes nothing")
+
+			outcome := classifyXFSDeleteStageCleanup(stage, nil, holdable(holdReasonDeadline, errors.New("x")))
+			assert.Equal(t, deleteStageLatched, outcome.kind, "and cannot be held")
+			require.ErrorIs(t, outcome.destroyAnswer(), ErrVolumeMutationRecoveryPending,
+				"so no destroy answers success on it")
+
+			mgr := newXfsManagerForTest(t.TempDir())
+			require.ErrorContains(t, mgr.rememberPendingTombstone(stage), "not a tombstone name")
+			assert.Empty(t, mgr.durableDeleteStages)
+			root, err := os.OpenRoot(mgr.dataPath)
+			require.NoError(t, err)
+			defer func() { _ = root.Close() }()
+			_, err = mgr.openXFSTombstone(root, stage)
+			require.ErrorContains(t, err, "not a tombstone name")
+		})
+	}
+}
+
 // The rename that commits a deletion accepts only the tombstone name of the
 // volume it renames, proves that the tombstone is that volume, and reports a
 // rename whose parent sync failed as ambiguous: the volume may be under
@@ -63,10 +146,6 @@ func TestXFSTombstoneRenameProvesItsDestination(t *testing.T) {
 		wantErr   string
 	}{
 		"committed": {target: func() xfsDeleteStageName { return tombstone }, markerID: xfsDeleteTestProjectID, renamed: true},
-		"a 0.14 delete stage is not a tombstone": {
-			target:   func() xfsDeleteStageName { return mustXFSDeleteStage(t, xfsDeleteTestProjectID, volume.value()) },
-			markerID: xfsDeleteTestProjectID, wantErr: "not its tombstone name",
-		},
 		"another volume's tombstone": {
 			target: func() xfsDeleteStageName {
 				stage, stageErr := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 64}, other)
@@ -227,24 +306,14 @@ func TestXFSTombstoneCleanupNeedsARecordedDeletion(t *testing.T) {
 	mgr.activeIDs[xfsDeleteTestProjectID] = unrecorded.value()
 	_, err = mgr.openXFSTombstone(root, unrecorded)
 	require.ErrorContains(t, err, "no pending deletion records it")
-	_, err = mgr.openXFSTombstone(root, mustXFSDeleteStage(t, xfsDeleteTestProjectID, volume.value()))
-	require.ErrorContains(t, err, "not a tombstone")
 
 	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), unrecorded.value()), "a name no hold has needs no work")
-	outcome := mgr.cleanupXFSDeleteStageWith(t.Context(), unrecorded, removeCondemnedXFSEntry, removeFromXFSRoot, removeFromXFSRoot)
-	require.ErrorIs(t, outcome.result(finalPathNotObserved), ErrVolumeMutationRecoveryPending,
+	outcome := mgr.cleanupXFSDeleteStageWith(t.Context(), unrecorded, removeCondemnedXFSEntry, removeFromXFSRoot)
+	require.ErrorIs(t, outcome.result(), ErrVolumeMutationRecoveryPending,
 		"an attempt on an unrecorded tombstone is a storage fault, not a cleanup")
 	assert.FileExists(t, kept, "nothing of it is removed")
 	assert.Empty(t, readQuotaLog(t, logPath), "and no quota command runs")
 
-	// A capability of the 0.14 path is not one for a tombstone's root.
-	stage := mustXFSDeleteStage(t, xfsDeleteTestProjectID+1, "fred-550e8400-e29b-41d4-a716-446655440000-app-1")
-	require.NoError(t, os.Mkdir(stage.volumeID.hostPath(dataPath), 0o700))
-	live, err := root.OpenRoot(stage.volumeID.value())
-	require.NoError(t, err)
-	defer func() { _ = live.Close() }()
-	err = mgr.detachXFSTombstoneRoot(condemnedXFSRoot{stage: stage, name: storagePathComponent(stage.volumeID), condemnedDir: live})
-	require.ErrorContains(t, err, "not a tombstone")
 }
 
 // A tombstone root that is still in its volume's project after the detach is
@@ -330,10 +399,6 @@ func TestXFSNameOfATombstonedVolumeIsFreeAgain(t *testing.T) {
 
 	snapshot := mgr.VolumeDeleteHolds()
 	assert.False(t, snapshot.deletePending(volume), "a tombstone does not hold its volume's name")
-	name, err := parseManagedVolumeName(volume)
-	require.NoError(t, err)
-	_, held := mgr.registeredHoldOutcome(name)
-	assert.False(t, held, "nor answers a destroy of that name")
 
 	volumePath, created, err := mgr.Create(t.Context(), volume, 64)
 	require.NoError(t, err, "the name can be used again while its tombstone remains")
@@ -446,12 +511,18 @@ func TestXFSStartupScanRegistersTombstonesByProjectID(t *testing.T) {
 			},
 			want: "duplicate project ID 11",
 		},
-		"a tombstone and a 0.14 delete stage claim one project ID": {
+		"a delete stage a 0.14 backend left": {
 			plant: func(t *testing.T, dataPath string) {
-				plant(t, dataPath, tombstoneOf(11, 64), 11)
-				plant(t, dataPath, mustXFSDeleteStage(t, 11, volume.value()), 0)
+				require.NoError(t, os.Mkdir(filepath.Join(dataPath, ".fred-xfs-delete-11-"+volume.value()), 0o700))
 			},
-			want: "duplicate project ID 11",
+			want: "a volume deletion a 0.14 backend left unfinished",
+		},
+		"a 0.14 delete stage beside its volume": {
+			plant: func(t *testing.T, dataPath string) {
+				live(t, dataPath, 11)
+				require.NoError(t, os.Mkdir(filepath.Join(dataPath, ".fred-xfs-delete-11-"+volume.value()), 0o700))
+			},
+			want: "start 0.14 again and let it finish every held deletion before upgrading",
 		},
 		"a tombstone's marker names another project": {
 			plant: func(t *testing.T, dataPath string) { plant(t, dataPath, tombstoneOf(11, 64), 12) },
@@ -505,9 +576,9 @@ func TestXFSVanishedTombstoneReleasesItsProjectOnlyAfterItsOwnRemoval(t *testing
 
 		// The removal of the emptied tombstone reports a failure and leaves
 		// it in place; the limits are already cleared.
-		outcome := mgr.cleanupXFSDeleteStageWith(t.Context(), stage, removeCondemnedXFSEntry, removeFromXFSRoot,
+		outcome := mgr.cleanupXFSDeleteStageWith(t.Context(), stage, removeCondemnedXFSEntry,
 			func(*os.Root, string) error { return fmt.Errorf("rmdir: %w", os.ErrPermission) })
-		require.ErrorIs(t, outcome.result(finalPathNotObserved), ErrVolumeDeleteHeld)
+		require.ErrorIs(t, outcome.result(), ErrVolumeDeleteHeld)
 		held, _ := tombstoneForTest(t, mgr, xfsStageTestVolume)
 		require.Equal(t, holdReasonStageRemovalFailed, held.reason)
 		require.Equal(t, 1, strings.Count(readQuotaLog(t, logPath), xfsLimitClearCmd(xfsDeleteTestProjectID)))
