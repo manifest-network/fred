@@ -232,23 +232,30 @@ type xfsDeleteStageName struct {
 	projID   uint32
 	volumeID managedVolumeName
 	boundMB  int64
-	// parsedTombstone is set only by parseXFSDeleteStageName. A name that was
-	// not parsed is not a tombstone's, whatever its other fields say: the
-	// zero value, and a literal that leaves the bound out, would otherwise
-	// read as a tombstone with a bound of zero. A bound of zero is a real
-	// one, so the bound cannot say whether the name is valid.
-	parsedTombstone bool
+	// parsedEntry is the text parseXFSDeleteStageName read the name from. Only
+	// the parser writes it, and valid compares the name with what that text
+	// parses to. A name that was not parsed is not a tombstone's, whatever
+	// its other fields say: the zero value, and a literal that leaves the
+	// bound out, would otherwise read as a tombstone with a bound of zero. A
+	// bound of zero is a real one, so the bound cannot say whether the name
+	// is valid.
+	parsedEntry storagePathComponent
 }
 
 // valid reports whether the name is exactly what parseXFSDeleteStageName
-// reads from its own entry: it was parsed, and no field changed since. Every
-// place that gives a name authority (the record of a deletion, the footprint
-// admission counts, the opening of a tombstone for cleanup) asks it first.
+// returned for the text it was parsed from. A name that was never parsed
+// fails, and so does a parsed name with any other field changed since, even
+// when the changed fields agree with each other: the entry, the project, the
+// volume and the bound must all be the ones that text names. Only the parser
+// writes parsedEntry, which the construction guard enforces; with that, a
+// valid name is unchanged since it was parsed. Every place that gives a name
+// authority (the record of a deletion, the footprint admission counts, the
+// opening of a tombstone for cleanup) asks it first.
 func (stage xfsDeleteStageName) valid() bool {
-	if !stage.parsedTombstone {
+	if stage.parsedEntry == "" {
 		return false
 	}
-	parsed, err := parseXFSDeleteStageName(string(stage.entry))
+	parsed, err := parseXFSDeleteStageName(string(stage.parsedEntry))
 	return err == nil && parsed == stage
 }
 
@@ -309,7 +316,7 @@ func parseXFSDeleteStageName(value string) (xfsDeleteStageName, error) {
 	}
 	stage := xfsDeleteStageName{entry: entry, projID: uint32(parsedID), volumeID: volumeID}
 	stage.boundMB = boundMB
-	stage.parsedTombstone = true
+	stage.parsedEntry = entry
 	return stage, nil
 }
 

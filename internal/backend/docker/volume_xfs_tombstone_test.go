@@ -44,8 +44,10 @@ func tombstonedVolumeForTest(t *testing.T, mgr *xfsVolumeManager, volume string,
 // A name is a tombstone's only as the parser returned it. The zero value, a
 // literal that copies a real name's fields without its bound, and a parsed
 // name changed afterwards are not valid: none is sized, held, recorded, opened
-// for cleanup or answered as a committed deletion. A real tombstone with a
-// bound of zero is.
+// for cleanup or answered as a committed deletion. That holds for a parsed
+// name whose changed fields agree with each other too: a copy moved to another
+// project, volume or bound together with the matching entry is still not the
+// name that was parsed. A real tombstone with a bound of zero is valid.
 func TestXFSTombstoneNameIsValidOnlyAsParsed(t *testing.T) {
 	volume, err := parseManagedVolumeName(xfsStageTestVolume)
 	require.NoError(t, err)
@@ -63,6 +65,12 @@ func TestXFSTombstoneNameIsValidOnlyAsParsed(t *testing.T) {
 		assert.Equal(t, stage.boundMB, footprint.mb)
 	}
 
+	const otherProject = xfsDeleteTestProjectID + 57
+	otherProjectName, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: otherProject, sizedMB: 64}, volume)
+	require.NoError(t, err)
+	otherVolumeName, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 64}, other)
+	require.NoError(t, err)
+
 	mutated := func(change func(*xfsDeleteStageName)) xfsDeleteStageName {
 		stage := sized
 		change(&stage)
@@ -77,12 +85,23 @@ func TestXFSTombstoneNameIsValidOnlyAsParsed(t *testing.T) {
 			entry: empty.entry, projID: empty.projID, volumeID: empty.volumeID,
 		},
 		"a literal that claims to be parsed, with another bound": {
-			entry: sized.entry, projID: sized.projID, volumeID: sized.volumeID, boundMB: 0, parsedTombstone: true,
+			entry: sized.entry, projID: sized.projID, volumeID: sized.volumeID, boundMB: 0, parsedEntry: sized.entry,
 		},
 		"a parsed name whose bound changed":   mutated(func(s *xfsDeleteStageName) { s.boundMB = 0 }),
 		"a parsed name whose project changed": mutated(func(s *xfsDeleteStageName) { s.projID++ }),
 		"a parsed name whose volume changed":  mutated(func(s *xfsDeleteStageName) { s.volumeID = other }),
 		"a parsed name whose entry changed":   mutated(func(s *xfsDeleteStageName) { s.entry = empty.entry }),
+		// The fields below agree with each other: each is what the changed
+		// entry parses to. The bound is still the one read for the original.
+		"a parsed name moved to another project, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+			s.projID, s.entry = otherProject, otherProjectName.entry
+		}),
+		"a parsed name moved to another volume, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+			s.volumeID, s.entry = other, otherVolumeName.entry
+		}),
+		"a parsed name given another bound, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+			s.boundMB, s.entry = 0, empty.entry
+		}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.False(t, stage.valid())
