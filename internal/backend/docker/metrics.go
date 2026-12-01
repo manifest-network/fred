@@ -611,13 +611,13 @@ var (
 	}, []string{"outcome"})
 
 	// treeRemovalsTotal counts fstree removals of tenant-shaped trees by site
-	// (delete_stage: XFS deletion of a condemned volume; writable_path: the
+	// (tombstone: XFS deletion of a condemned volume; writable_path: the
 	// writable-path wipe before reseeding) and outcome (ENG-1117).
 	treeRemovalsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "tree_removals_total",
-		Help:      "Removals of tenant directory trees by site (delete_stage|writable_path) and outcome",
+		Help:      "Removals of tenant directory trees by site (tombstone|writable_path) and outcome",
 	}, []string{"site", "outcome"})
 
 	// treeRemovalCutsTotal counts subtrees fstree moved into the removal's

@@ -574,7 +574,7 @@ func TestXFSVanishedTombstoneReleasesItsProjectOnlyAfterItsOwnRemoval(t *testing
 			func(*os.Root, string) error { return fmt.Errorf("rmdir: %w", os.ErrPermission) })
 		require.ErrorIs(t, outcome.result(), ErrVolumeDeleteHeld)
 		held, _ := tombstoneForTest(t, mgr, xfsStageTestVolume)
-		require.Equal(t, holdReasonStageRemovalFailed, held.reason)
+		require.Equal(t, holdReasonTombstoneRemovalFailed, held.reason)
 		require.Equal(t, 1, strings.Count(readQuotaLog(t, logPath), xfsLimitClearCmd(xfsDeleteTestProjectID)))
 		require.DirExists(t, tombstone)
 

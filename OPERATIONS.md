@@ -1111,7 +1111,7 @@ what is still on disk. The bound is read before the rename and never changes.
 
 **What is kept.** The tombstone with whatever content is not removed yet, the
 project ID (never given to another volume while the tombstone exists), and the
-project's limits. Two reasons are the exception: after `stage_removal_failed`
+project's limits. Two reasons are the exception: after `tombstone_removal_failed`
 the limits are already cleared, and after `quota_clear_failed` they may already
 be partly or fully cleared.
 
@@ -1147,7 +1147,7 @@ from 30 seconds, doubling to at most 30 minutes.
 | `usage_unprovable` | The quota report could not prove the project's usage | Check `xfs_quota` and the `pquota` mount option |
 | `usage_nonzero` | The project still uses blocks or inodes, usually an open but unlinked file | Find the process holding it (`lsof +L1` on the mount) and close it. If none holds one, inodes elsewhere may still be charged to this project. The XFS project-ID audit (ENG-1118) can only point at candidates: its warning `managed volume has inodes outside its project` names a volume that holds another project's inodes, with that volume's own `project_id`, not the drifted inodes' project. Check the volumes it names and `fred_docker_backend_volumes_with_projid_drift`. Until the tombstone is gone, admission keeps counting its bound |
 | `quota_clear_failed` | The limit clear command failed | Check the quota control plane |
-| `stage_removal_failed` | The emptied tombstone itself could not be removed | Check that it is an empty directory without attributes |
+| `tombstone_removal_failed` | The emptied tombstone itself could not be removed | Check that it is an empty directory without attributes |
 
 **Never** delete, rename or move a tombstone, or change its name; clear a
 project's limits by hand while its usage is nonzero; or set a project ID on any

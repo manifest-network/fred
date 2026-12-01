@@ -345,8 +345,8 @@ type treeRemovalSite struct {
 }
 
 var (
-	// treeRemovalSiteDeleteStage is the XFS deletion of a condemned volume.
-	treeRemovalSiteDeleteStage = bindTreeRemovalSite("delete_stage")
+	// treeRemovalSiteTombstone is the XFS deletion of a condemned volume.
+	treeRemovalSiteTombstone = bindTreeRemovalSite("tombstone")
 	// treeRemovalSiteWritablePath is the writable-path wipe before reseeding.
 	treeRemovalSiteWritablePath = bindTreeRemovalSite("writable_path")
 )

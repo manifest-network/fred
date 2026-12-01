@@ -29,7 +29,7 @@ func requireTreeRemovalSupport(dataPath string) error {
 }
 
 // Tenant directory trees are removed in two places, both through fstree
-// (ENG-1117): the XFS deletion of a condemned volume (delete_stage) and the
+// (ENG-1117): the XFS deletion of a condemned volume (tombstone) and the
 // writable-path wipe of a live volume before it is reseeded (writable_path).
 // Each is a treeRemovalSite, declared with its series in series.go.
 

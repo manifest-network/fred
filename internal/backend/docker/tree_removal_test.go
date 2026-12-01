@@ -50,7 +50,7 @@ func TestClassifyTreeRemovalIsTotal(t *testing.T) {
 			t.Parallel()
 			class := classifyTreeRemoval(tc.err)
 			assert.Equal(t, tc.class, class)
-			for _, site := range []treeRemovalSite{treeRemovalSiteDeleteStage, treeRemovalSiteWritablePath} {
+			for _, site := range []treeRemovalSite{treeRemovalSiteTombstone, treeRemovalSiteWritablePath} {
 				assert.Equal(t, treeRemovalsTotal.WithLabelValues(site.String(), tc.outcome), class.counter(site.outcomes),
 					"the class selects its outcome's series at %s", site)
 			}
