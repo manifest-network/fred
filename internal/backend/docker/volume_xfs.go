@@ -2891,14 +2891,17 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	// waits on tenant data itself, the hold executor does. The tombstone and
 	// its project authority are attested above.
 	now := time.Now()
-	candidateHolds := make(map[uint32]*xfsDeleteHold, len(candidateRecoveredDeletes))
-	for projID, recovered := range candidateRecoveredDeletes {
+	candidateHolds := make([]*xfsDeleteHold, 0, len(candidateRecoveredDeletes))
+	for _, recovered := range candidateRecoveredDeletes {
 		hold, ok := recoveredXFSDeleteHold(recovered.stage, now)
 		if !ok {
 			return fmt.Errorf("register recovered xfs delete %q as a hold", recovered.stage.value())
 		}
-		candidateHolds[projID] = hold
+		candidateHolds = append(candidateHolds, hold)
 	}
+	sort.Slice(candidateHolds, func(i, j int) bool {
+		return candidateHolds[i].stage.value() < candidateHolds[j].stage.value()
+	})
 
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -2909,7 +2912,11 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	x.volumeToID = candidateReverse
 	x.recoveredStages = candidateRecovered
 	x.recoveredDeleteStages = candidateRecoveredDeletes
-	x.deleteHolds = candidateHolds
+	// Each recovered tombstone is counted in admission from here on.
+	x.deleteHolds = nil
+	for _, hold := range candidateHolds {
+		x.recordHoldLocked(hold)
+	}
 	return nil
 }
 
@@ -2951,11 +2958,10 @@ func (x *xfsVolumeManager) RequireNoInterruptedVolumeMutations(ctx context.Conte
 // reservations on failure; a failure fails Start, because a create stage holds
 // no tenant data and cannot be reached by one.
 //
-// Tombstones are not cleaned here. Validate registered each as a hold, and
-// the hold executor finishes them after Start. This only makes them durable
-// and counts them (classifyRecoveredDeleteHolds: one sync of the root, no
-// removal, no quota read), so that a deletion whose caller may already have
-// settled is counted in admission before the Backend serves.
+// Tombstones are not cleaned here. Validate registered each as a hold, which
+// counts it in admission, and the hold executor finishes them after Start.
+// This only makes them durable (syncRecoveredTombstones: one sync of the
+// root, no removal, no quota read) before the Backend serves.
 func (x *xfsVolumeManager) RecoverInterruptedVolumeMutations(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2981,7 +2987,7 @@ func (x *xfsVolumeManager) RecoverInterruptedVolumeMutations(ctx context.Context
 			return fmt.Errorf("recover interrupted xfs create %q: %w", stage.value(), err)
 		}
 	}
-	return x.classifyRecoveredDeleteHolds()
+	return x.syncRecoveredTombstones()
 }
 
 func (x *xfsVolumeManager) Validate() error {

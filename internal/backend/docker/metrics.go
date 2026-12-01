@@ -89,8 +89,6 @@ const (
 // cleanup attempt (ENG-1117).
 const (
 	volumeDeleteOutcomeCompleted    = "completed"
-	volumeDeleteOutcomeHeldRemoval  = "held_removal"
-	volumeDeleteOutcomeHeldUnsized  = "held_unsized"
 	volumeDeleteOutcomeHeldResidual = "held_residual"
 	volumeDeleteOutcomeLatched      = "latched"
 )
@@ -422,42 +420,6 @@ var (
 		Help:      "Age in seconds of the oldest pending durable close intent; 0 when none are pending",
 	})
 
-	// oldestUnheldCloseIntentAgeSeconds is oldestCloseIntentAgeSeconds over
-	// the close intents that do NOT wait only on held volume deletions. A held
-	// close is expected to age while the hold executor finishes its deletion;
-	// close-age paging uses this gauge so that an old held close cannot page
-	// beside a young unheld one, nor be masked by it (ENG-1117).
-	oldestUnheldCloseIntentAgeSeconds = promauto.NewGauge(prometheus.GaugeOpts{
-		Namespace: metricsNamespace,
-		Subsystem: metricsSubsystem,
-		Name:      "oldest_unheld_close_intent_age_seconds",
-		Help:      "Age in seconds of the oldest pending durable close intent that is not waiting only on held volume deletions; 0 when none are pending",
-	})
-
-	// closeIntentsDeleteHeld counts pending close intents waiting on nothing
-	// but held volume deletions (every remaining managed volume of the close is
-	// held with its caller pending, and no container remains). The hold executor finishes
-	// those on its own, so close-age alerting can exclude them (ENG-1117).
-	closeIntentsDeleteHeld = promauto.NewGauge(prometheus.GaugeOpts{
-		Namespace: metricsNamespace,
-		Subsystem: metricsSubsystem,
-		Name:      "close_intents_delete_held",
-		Help:      "Pending close intents waiting only on held volume deletions",
-	})
-
-	// volumeDeleteHolds is the number of held volume deletions by phase,
-	// sampled by the Backend from its volume manager (ENG-1117). removal: tenant
-	// bytes may remain and the caller stays pending; unsized: the volume is gone
-	// but its project's footprint is not known yet, so disk admission is
-	// withheld; residual: the volume is gone and only its quota project awaits
-	// the zero-usage proof.
-	volumeDeleteHolds = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: metricsNamespace,
-		Subsystem: metricsSubsystem,
-		Name:      "volume_delete_holds",
-		Help:      "Volume deletions held per volume and retried in the background, by phase (removal|unsized|residual); unsized withholds disk admission",
-	}, []string{"phase"})
-
 	// leaseMutationUUIDSlots is the monotonically increasing number of lease
 	// identities whose callback aggregate has reserved permanent replay/close
 	// authority. It never falls when a lease closes; operators compare it with
@@ -585,14 +547,12 @@ var (
 	// the startup reconcile (reconcileVolumeQuotas), which re-tags + re-limits
 	// existing volumes so leases provisioned before the daemon held CAP_SYS_ADMIN
 	// get their disk_mb enforced without a re-provision. outcome ∈
-	// {applied,failed,delete_pending}; delete_pending is a wanted volume whose
-	// deletion is held and whose limits its delete authority keeps (ENG-454,
-	// ENG-1117).
+	// {applied,failed} (ENG-454).
 	volumeQuotaBackfillTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "volume_quota_backfill_total",
-		Help:      "Startup quota-backfill per-volume re-application attempts by outcome (applied|failed|delete_pending)",
+		Help:      "Startup quota-backfill per-volume re-application attempts by outcome (applied|failed)",
 	}, []string{"outcome"})
 
 	// volumeQuotaClearFailedTotal counts failed XFS quota-clear commands during
@@ -608,17 +568,6 @@ var (
 		Subsystem: metricsSubsystem,
 		Name:      "volume_quota_clear_failed_total",
 		Help:      "Failed XFS quota-clear commands during create compensation or deletion; the delete stage or create stage is kept and retried — see ENG-459/ENG-1117",
-	})
-
-	// volumeDeleteHeldResidualMB is the admission term for held deletions in
-	// their residual phase: the sum of their projects' footprints (each
-	// project's block hard limit, or its used blocks when larger), in MiB,
-	// already counted in the retained-disk projection (ENG-1117).
-	volumeDeleteHeldResidualMB = promauto.NewGauge(prometheus.GaugeOpts{
-		Namespace: metricsNamespace,
-		Subsystem: metricsSubsystem,
-		Name:      "volume_delete_held_residual_mb",
-		Help:      "Disk (MiB) counted in admission for held volume deletions whose volume is gone but whose quota project may still charge usage",
 	})
 
 	// volumeTombstones is the number of held tombstones: deleted volumes whose
@@ -658,7 +607,7 @@ var (
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "volume_delete_outcomes_total",
-		Help:      "XFS volume deletion attempts by outcome (completed|held_removal|held_unsized|held_residual|latched)",
+		Help:      "XFS volume deletion attempts by outcome (completed|held_residual|latched)",
 	}, []string{"outcome"})
 
 	// treeRemovalsTotal counts fstree removals of tenant-shaped trees by site
@@ -1276,10 +1225,6 @@ var (
 	}, []string{"trigger"})
 )
 
-// quotaBackfillDeletePending counts a wanted volume skipped because its
-// deletion is pending: its delete authority owns its limits (ENG-1117).
-const quotaBackfillDeletePending = "delete_pending"
-
 func init() {
 	// Gauges by a closed label set start at 0 so a comparison against them
 	// reads 0, not no-data. Every labeled counter is bound in series.go.
@@ -1291,9 +1236,6 @@ func init() {
 	}
 	for _, receipt := range terminalReceiptKinds {
 		terminalSubstratePendingContainers.WithLabelValues(string(receipt)).Set(0)
-	}
-	for _, phase := range volumeDeleteHoldPhases {
-		volumeDeleteHolds.WithLabelValues(phase).Set(0)
 	}
 }
 

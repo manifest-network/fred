@@ -152,9 +152,8 @@ type volumeMutationSink interface {
 	// cap (durable disk or pinned diskless scratch)
 	// enforced without a re-provision or data move. Unlike Create it NEVER
 	// creates: if the volume is absent it answers volumeQuotaAbsent, so a
-	// concurrently-deprovisioning volume cannot be resurrected, and a name
-	// whose deletion is pending answers volumeQuotaDeletePending without
-	// touching its limits. Only volumeQuotaApplied means limits were applied.
+	// concurrently-deprovisioning volume cannot be resurrected. Only
+	// volumeQuotaApplied means limits were applied.
 	// Idempotent. Used by the startup backfill (reconcileVolumeQuotas) and by
 	// restore rollback.
 	EnsureQuota(ctx context.Context, id string, sizeMB int64) (volumeQuotaOutcome, error)
@@ -208,10 +207,6 @@ const (
 	// volumeQuotaAbsent: no volume at the name; nothing was enforced and
 	// nothing created.
 	volumeQuotaAbsent
-	// volumeQuotaDeletePending: the name's deletion is pending, and its delete
-	// authority owns its limits until the zero-usage proof clears them;
-	// nothing was touched (ENG-1117).
-	volumeQuotaDeletePending
 )
 
 // volumeManager is the concrete construction/test seam. Backend immediately

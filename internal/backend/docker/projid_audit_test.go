@@ -80,40 +80,22 @@ func inodeOf(t *testing.T, path string) uint64 {
 	return info.Sys().(*syscall.Stat_t).Ino
 }
 
-// fakeAuditVolumes serves volume directories from a temporary tree. deleting
-// names the volumes the manager reports as pending deletion; stagedAfterRead
-// names volumes whose deletion is registered only after the audit read the
-// pending deletions, so only the opener sees it.
+// fakeAuditVolumes serves volume directories from a temporary tree.
 type fakeAuditVolumes struct {
-	root            string
-	names           []string
-	deleting        map[string]bool
-	stagedAfterRead map[string]bool
-	unsupported     bool
-	beforeOpen      func(ctx context.Context, name string) error
-	opened          []string
+	root        string
+	names       []string
+	unsupported bool
+	beforeOpen  func(ctx context.Context, name string) error
+	opened      []string
 }
 
 func (f *fakeAuditVolumes) ListForProof(context.Context) ([]string, error) {
 	return slices.Clone(f.names), nil
 }
 
-func (f *fakeAuditVolumes) VolumeDeleteHolds() volumeDeleteHoldSnapshot {
-	snapshot := volumeDeleteHoldSnapshot{pending: make(map[string]struct{})}
-	for name, deleting := range f.deleting {
-		if deleting {
-			snapshot.pending[name] = struct{}{}
-		}
-	}
-	return snapshot
-}
-
 func (f *fakeAuditVolumes) OpenProjectIDAudit(ctx context.Context, name managedVolumeName) (*projidAuditVolume, error) {
 	if f.unsupported {
 		return nil, errProjectIDAuditUnsupported
-	}
-	if f.deleting[name.value()] || f.stagedAfterRead[name.value()] {
-		return nil, errProjectIDAuditDeletePending
 	}
 	f.opened = append(f.opened, name.value())
 	if f.beforeOpen != nil {
@@ -375,7 +357,7 @@ func TestProjidAuditOutcomeLabelsAreClosed(t *testing.T) {
 		require.False(t, seen[label])
 		seen[label] = true
 	}
-	require.Len(t, seen, 7)
+	require.Len(t, seen, 6)
 	require.Empty(t, projidAuditInvalid.label())
 }
 
@@ -427,25 +409,6 @@ func TestProjidAuditPassesRoundRobinAndKeepTheLastOutcome(t *testing.T) {
 	require.Equal(t, []string{names[1], names[2], names[0]}, volumes.opened)
 	requireAuditDeltas(t, before, map[projidAuditOutcome]float64{projidAuditClean: 2, projidAuditDrift: 1})
 	require.Equal(t, 1.0, testutil.ToFloat64(volumesWithProjidDrift))
-
-	// A volume being deleted is skipped without being opened. Its recorded
-	// drift is kept: skipping it observed nothing.
-	volumes.opened = nil
-	volumes.deleting = map[string]bool{names[1]: true}
-	before = auditCounters()
-	auditor.passWithin(t.Context(), time.Minute)
-	requireAuditDeltas(t, before, map[projidAuditOutcome]float64{projidAuditClean: 2, projidAuditSkipped: 1})
-	require.NotContains(t, volumes.opened, names[1])
-	require.Equal(t, 1.0, testutil.ToFloat64(volumesWithProjidDrift))
-
-	// So is one whose stage is registered after the pending deletions were
-	// read: the opener refuses it.
-	volumes.deleting, volumes.stagedAfterRead = nil, map[string]bool{names[1]: true}
-	before = auditCounters()
-	auditor.passWithin(t.Context(), time.Minute)
-	requireAuditDeltas(t, before, map[projidAuditOutcome]float64{projidAuditClean: 2, projidAuditSkipped: 1})
-	require.Equal(t, 1.0, testutil.ToFloat64(volumesWithProjidDrift))
-	volumes.stagedAfterRead = nil
 
 	// Once the drift is gone, a clean walk clears it.
 	attrs.unplant(t, filepath.Join(root, names[1], "data/db"))

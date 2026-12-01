@@ -247,18 +247,9 @@ type Backend struct {
 	// store. Both are guarded by retentionAccountingMu.
 	retentionStoreDiskMB    int64
 	retentionStoreDiskKnown bool
-	// unsizedDeleteDiskHold is the pool's disk exclusion while a held volume
-	// deletion's footprint is unknown (ENG-1117); nil when none is. Guarded by
-	// retentionAccountingMu.
-	unsizedDeleteDiskHold *shared.DiskAccountingHold
-	// holdExecutor is the held-deletion executor's own rotation and owed
-	// close resumes (ENG-1117). Zero-value ready; it guards itself.
+	// holdExecutor is the held-deletion executor's own rotation (ENG-1117).
+	// Zero-value ready; it guards itself.
 	holdExecutor volumeDeleteHoldExecutorState
-	// closeTeardowns records the closes whose container teardown this process
-	// completed, the container evidence closeAwaitsHeldDeletes needs for a
-	// close without a projection (ENG-1117). Zero-value ready; it guards
-	// itself.
-	closeTeardowns closeTeardownFacts
 
 	// callbackStore persists pending callbacks in bbolt
 	callbackStore *shared.CallbackStore

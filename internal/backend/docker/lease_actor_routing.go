@@ -705,8 +705,7 @@ func (b *Backend) sampleActorMetrics() {
 }
 
 // sampleCloseIntentMetrics projects the non-expiring close journal into
-// low-cardinality gauges: the count, the oldest age, how many closes wait only
-// on held volume deletions, and the oldest age among those that do not. A read
+// low-cardinality gauges: the count and the oldest age. A read
 // failure preserves the last known values: zeroing them would falsely report
 // that destructive work completed. The callback-store error counter and health
 // check carry the read failure itself.
@@ -714,8 +713,6 @@ func (b *Backend) sampleCloseIntentMetrics(now time.Time) {
 	if b.callbackStore == nil {
 		pendingCloseIntents.Set(0)
 		oldestCloseIntentAgeSeconds.Set(0)
-		oldestUnheldCloseIntentAgeSeconds.Set(0)
-		closeIntentsDeleteHeld.Set(0)
 		return
 	}
 	claims, err := b.closeSettlement.ListCloseIntents()
@@ -725,25 +722,13 @@ func (b *Backend) sampleCloseIntentMetrics(now time.Time) {
 	}
 
 	pendingCloseIntents.Set(float64(len(claims)))
-	holds := b.volumes.VolumeDeleteHolds()
-	deleteHeld := 0
-	var oldest, oldestUnheld time.Time
+	var oldest time.Time
 	for _, claim := range claims {
-		created := claim.CreatedAt()
-		if oldest.IsZero() || created.Before(oldest) {
+		if created := claim.CreatedAt(); oldest.IsZero() || created.Before(oldest) {
 			oldest = created
 		}
-		if b.closeAwaitsHeldDeletes(claim, holds) {
-			deleteHeld++
-			continue
-		}
-		if oldestUnheld.IsZero() || created.Before(oldestUnheld) {
-			oldestUnheld = created
-		}
 	}
-	closeIntentsDeleteHeld.Set(float64(deleteHeld))
 	oldestCloseIntentAgeSeconds.Set(closeIntentAgeSeconds(now, oldest))
-	oldestUnheldCloseIntentAgeSeconds.Set(closeIntentAgeSeconds(now, oldestUnheld))
 }
 
 // closeIntentAgeSeconds is now - created in seconds, 0 for no close (the zero

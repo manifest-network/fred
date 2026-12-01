@@ -1,6 +1,8 @@
 package docker
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -41,14 +43,11 @@ func TestSampleCloseIntentMetrics_ReportsAggregateCountAndOldestAge(t *testing.T
 	b.sampleCloseIntentMetrics(claim.CreatedAt().Add(2 * time.Minute))
 	assert.Equal(t, float64(1), testutil.ToFloat64(pendingCloseIntents))
 	assert.InDelta(t, 120, testutil.ToFloat64(oldestCloseIntentAgeSeconds), 0.1)
-	assert.InDelta(t, 120, testutil.ToFloat64(oldestUnheldCloseIntentAgeSeconds), 0.1,
-		"a close with no held deletion ages the unheld gauge too")
 
 	completeDestroyedCloseForTest(t, b, stores.close, claim)
 	b.sampleCloseIntentMetrics(time.Now())
 	assert.Equal(t, float64(0), testutil.ToFloat64(pendingCloseIntents))
 	assert.Equal(t, float64(0), testutil.ToFloat64(oldestCloseIntentAgeSeconds))
-	assert.Equal(t, float64(0), testutil.ToFloat64(oldestUnheldCloseIntentAgeSeconds))
 }
 
 func TestSampleLeaseMutationCapacityMetricsIncludesPermanentClosedUUID(t *testing.T) {
@@ -116,4 +115,38 @@ func TestSampleLeaseMutationCapacityMetricsPreservesLastGoodValuesOnReadFailure(
 	assert.Equal(t, errorsBefore+1, testutil.ToFloat64(callbackStoreErrorsTotal))
 	b.stopCancel()
 	require.NoError(t, stores.releases.Close())
+}
+
+// With several pending closes the age gauge is the oldest one's, whichever
+// order the store lists them in.
+func TestSampleCloseIntentMetrics_AgeIsTheOldestOfSeveralCloses(t *testing.T) {
+	dir := t.TempDir()
+	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
+	const olderLease = "550e8400-e29b-41d4-a716-446655440702" // listed second
+	const newerLease = "550e8400-e29b-41d4-a716-446655440701"
+	seedCloseLeaseFixture(t, b, stores, olderLease, "", 1)
+	seedCloseLeaseFixture(t, b, stores, newerLease, "", 1)
+	b.volumes = &mockVolumeManager{
+		ListFn: func() ([]string, error) {
+			return []string{canonicalVolumeName(olderLease, "app", 0), canonicalVolumeName(newerLease, "app", 0)}, nil
+		},
+		DestroyFn: func(context.Context, string) error { return errors.New("injected destroy failure") },
+	}
+	installTestStorageMutationAdapters(b)
+	require.Error(t, b.doDeprovisionForTest(t, t.Context(), olderLease))
+	time.Sleep(20 * time.Millisecond)
+	require.Error(t, b.doDeprovisionForTest(t, t.Context(), newerLease))
+	createdAt := func(lease string) time.Time {
+		claim, found, err := stores.callbacks.GetCloseIntent(lease)
+		require.NoError(t, err)
+		require.True(t, found)
+		return claim.CreatedAt()
+	}
+	require.True(t, createdAt(olderLease).Before(createdAt(newerLease)))
+	now := createdAt(newerLease).Add(time.Hour)
+
+	b.sampleCloseIntentMetrics(now)
+	assert.Equal(t, float64(2), testutil.ToFloat64(pendingCloseIntents))
+	assert.InDelta(t, now.Sub(createdAt(olderLease)).Seconds(), testutil.ToFloat64(oldestCloseIntentAgeSeconds), 0)
+	closeCloseRecoveryBackend(t, b, stores)
 }

@@ -33,7 +33,7 @@ func tombstonedVolumeForTest(t *testing.T, mgr *xfsVolumeManager, volume string,
 	deferral.End()
 	require.NoError(t, err)
 	for _, hold := range mgr.VolumeDeleteHolds().holds {
-		if hold.tombstone && hold.projectID == projID {
+		if hold.projectID == projID {
 			return hold, filepath.Join(mgr.dataPath, hold.stage)
 		}
 	}
@@ -107,7 +107,7 @@ func TestXFSTombstoneNameIsValidOnlyAsParsed(t *testing.T) {
 			require.False(t, stage.valid())
 			assert.False(t, residualFootprintFromTombstone(stage).sized(), "an invalid name sizes nothing")
 
-			outcome := classifyXFSDeleteStageCleanup(stage, nil, holdable(holdReasonDeadline, errors.New("x")))
+			outcome := classifyXFSDeleteStageCleanup(stage, holdable(holdReasonDeadline, errors.New("x")))
 			assert.Equal(t, deleteStageLatched, outcome.kind, "and cannot be held")
 			require.ErrorIs(t, outcome.destroyAnswer(), ErrVolumeMutationRecoveryPending,
 				"so no destroy answers success on it")
@@ -335,7 +335,6 @@ func TestXFSTombstoneRootStillInItsProjectIsHeldAndRetried(t *testing.T) {
 	hold, tombstone := tombstoneForTest(t, mgr, xfsStageTestVolume)
 	assert.Equal(t, holdReasonRootDetachFailed, hold.reason)
 	assert.Equal(t, "root_detach_failed", hold.reason.String())
-	assert.True(t, hold.phase == holdPhaseResidual, "the tombstone is counted all the same")
 	assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "nothing is removed before the root is detached")
 	assert.NotContains(t, readQuotaLog(t, logPath), xfsLimitClearCmd(xfsDeleteTestProjectID))
 	assert.Equal(t, hold.stage, mgr.activeIDs[xfsDeleteTestProjectID])
@@ -396,9 +395,6 @@ func TestXFSNameOfATombstonedVolumeIsFreeAgain(t *testing.T) {
 	const volume = xfsStageTestVolume
 	hashed := crc32.ChecksumIEEE([]byte(volume))
 	first, firstPath := tombstonedVolumeForTest(t, mgr, volume, hashed)
-
-	snapshot := mgr.VolumeDeleteHolds()
-	assert.False(t, snapshot.deletePending(volume), "a tombstone does not hold its volume's name")
 
 	volumePath, created, err := mgr.Create(t.Context(), volume, 64)
 	require.NoError(t, err, "the name can be used again while its tombstone remains")
@@ -489,8 +485,6 @@ func TestXFSStartupScanRegistersTombstonesByProjectID(t *testing.T) {
 		assert.Equal(t, int64(64), snapshot.holds[older.value()].footprintMB)
 		assert.Equal(t, int64(128), snapshot.holds[newer.value()].footprintMB)
 		assert.Equal(t, int64(192), snapshot.admissionAccount().residualMB, "each is counted at the bound in its name")
-		assert.False(t, snapshot.deletePending(volume.value()), "the live volume is not being deleted")
-		assert.Equal(t, closeSlotRemaining, snapshot.slotState(volume.value()))
 	})
 
 	for name, tc := range map[string]struct {
@@ -593,21 +587,21 @@ func TestXFSVanishedTombstoneReleasesItsProjectOnlyAfterItsOwnRemoval(t *testing
 	})
 }
 
-// The tombstone gauges count held tombstones only: how many, the disk
-// admission counts for them in bytes, and when the oldest was first held. A
-// 0.14 delete stage is in none of them.
+// The tombstone gauges report the held tombstones: how many, the disk
+// admission counts for them in bytes, and when the oldest was first held.
 func TestSampleVolumeDeleteHoldMetricsExportsTheTombstones(t *testing.T) {
 	volume, err := parseManagedVolumeName(xfsStageTestVolume)
 	require.NoError(t, err)
 	older := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	newer := older.Add(time.Hour)
-	view := func(stage string, tombstone bool, mb int64, since time.Time) volumeDeleteHoldView {
-		return volumeDeleteHoldView{
-			volume: volume, stage: stage, tombstone: tombstone,
-			phase: holdPhaseResidual, footprintMB: mb, since: since,
-		}
-	}
 	held := map[string]volumeDeleteHoldView{}
+	hold := func(projID uint32, mb int64, since time.Time) {
+		view := volumeDeleteHoldView{
+			volume: volume, stage: fmt.Sprintf(".fred-xfs-delete-%d-%dm-%s", projID, mb, volume.value()),
+			projectID: projID, footprintMB: mb, since: since,
+		}
+		held[view.id()] = view
+	}
 	b := &Backend{volumes: &mockVolumeManager{
 		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return volumeDeleteHoldSnapshot{holds: held} },
 	}}
@@ -617,15 +611,12 @@ func TestSampleVolumeDeleteHoldMetricsExportsTheTombstones(t *testing.T) {
 	assert.Zero(t, testutil.ToFloat64(volumeTombstoneBytes))
 	assert.Zero(t, testutil.ToFloat64(volumeTombstoneOldestTimestamp), "0 while no tombstone is held")
 
-	held["a"] = view(".fred-xfs-delete-11-64m-"+volume.value(), true, 64, newer)
-	held["b"] = view(".fred-xfs-delete-12-128m-"+volume.value(), true, 128, older)
-	held[volume.value()] = view(".fred-xfs-delete-13-"+volume.value(), false, 512, older.Add(-time.Hour))
+	hold(11, 64, newer)
+	hold(12, 128, older)
 	b.sampleVolumeDeleteHoldMetrics()
-	assert.InDelta(t, 2, testutil.ToFloat64(volumeTombstones), 0)
+	assert.InDelta(t, 2, testutil.ToFloat64(volumeTombstones), 0, "two tombstones of one volume name are two")
 	assert.InDelta(t, 192<<20, testutil.ToFloat64(volumeTombstoneBytes), 0)
 	assert.InDelta(t, older.Unix(), testutil.ToFloat64(volumeTombstoneOldestTimestamp), 0)
-	assert.InDelta(t, 3, testutil.ToFloat64(volumeDeleteHolds.WithLabelValues(volumeDeleteHoldPhaseResidual)), 0,
-		"the phase gauge still counts every hold")
 
 	clear(held)
 	b.sampleVolumeDeleteHoldMetrics()

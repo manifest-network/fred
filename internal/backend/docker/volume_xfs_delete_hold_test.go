@@ -54,7 +54,7 @@ func TestClassifyXFSDeleteStageCleanupIsTotalWithLatchDefault(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			outcome := classifyXFSDeleteStageCleanup(stage, nil, tc.err)
+			outcome := classifyXFSDeleteStageCleanup(stage, tc.err)
 			assert.Equal(t, tc.kind, outcome.kind)
 			result := outcome.result()
 			switch tc.kind {
@@ -110,8 +110,9 @@ func TestResidualFootprintIsBuiltOnlyFromAParsedRow(t *testing.T) {
 	footprint, ok := residualFootprintFromRow(xfsProjectQuotaRow{})
 	assert.False(t, ok)
 	assert.False(t, footprint.sized())
-	_, ok = residualHoldPhase(footprint)
-	assert.False(t, ok, "there is no residual phase without a sized footprint")
+	hold, held := newXFSDeleteHold(deleteStageOutcome{kind: deleteStageHeld, footprint: footprint}, time.Now())
+	assert.False(t, held, "there is no hold without a sized footprint")
+	assert.Nil(t, hold)
 	_, readErr := (&xfsVolumeManager{}).readProjectQuotaRow(t.Context(), xfsDeleteTestProjectID, xfsQuotaResource(0))
 	require.Error(t, readErr, "a resource outside the closed set is refused")
 
@@ -152,45 +153,35 @@ func TestVolumeDeleteHoldSnapshotDueOrderRotates(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now()
-	name := func(i int) managedVolumeName {
-		parsed, err := parseManagedVolumeName(canonicalVolumeName("550e8400-e29b-41d4-a716-446655440000", "app", i))
-		require.NoError(t, err)
-		return parsed
+	held := map[string]volumeDeleteHoldView{}
+	hold := func(i int, view volumeDeleteHoldView) string {
+		t.Helper()
+		stage := mustXFSTombstone(t, uint32(40+i), canonicalVolumeName("550e8400-e29b-41d4-a716-446655440000", "app", i))
+		view.volume, view.stage, view.projectID = stage.volumeID, stage.value(), stage.projID
+		held[view.id()] = view
+		return view.id()
 	}
-	snapshot := volumeDeleteHoldSnapshot{holds: map[string]volumeDeleteHoldView{
-		name(0).value(): {volume: name(0), lastAttempt: now.Add(-time.Minute), nextAttempt: now.Add(-time.Second)},
-		name(1).value(): {volume: name(1), nextAttempt: now},
-		name(2).value(): {volume: name(2), lastAttempt: now.Add(-time.Hour), nextAttempt: now.Add(-time.Second)},
-		name(3).value(): {volume: name(3), lastAttempt: now.Add(-time.Hour), nextAttempt: now.Add(time.Minute)},
-		name(4).value(): {volume: name(4), projectID: 44, phase: holdPhaseResidual, footprintMB: 7, residualSeq: 3,
-			nextAttempt: now.Add(time.Hour)},
-		name(5).value(): {volume: name(5), phase: holdPhaseUnsized, lastAttempt: now, nextAttempt: now},
-		name(6).value(): {volume: name(6), phase: holdPhaseResidual, footprintMB: 5, residualSeq: 2,
-			callerSettled: true, nextAttempt: now.Add(time.Hour)},
-	}}
-	due := snapshot.dueInOrder(now)
+	recent := hold(0, volumeDeleteHoldView{lastAttempt: now.Add(-time.Minute), nextAttempt: now.Add(-time.Second)})
+	never := hold(1, volumeDeleteHoldView{nextAttempt: now})
+	stalest := hold(2, volumeDeleteHoldView{lastAttempt: now.Add(-time.Hour), nextAttempt: now.Add(-time.Second)})
+	hold(3, volumeDeleteHoldView{lastAttempt: now.Add(-time.Hour), nextAttempt: now.Add(time.Minute)})
+	hold(4, volumeDeleteHoldView{footprintMB: 7, residualSeq: 3, nextAttempt: now.Add(time.Hour)})
+	hold(6, volumeDeleteHoldView{footprintMB: 5, residualSeq: 2, callerSettled: true, nextAttempt: now.Add(time.Hour)})
+	snapshot := volumeDeleteHoldSnapshot{holds: held}
+
 	var got []string
-	for _, hold := range due {
-		got = append(got, hold.volume.value())
+	for _, due := range snapshot.dueInOrder(now) {
+		got = append(got, due.id())
 	}
-	assert.Equal(t, []string{name(5).value(), name(1).value(), name(2).value(), name(0).value()}, got,
-		"an unsized hold leads, then never-attempted, then least recently attempted; not-yet-due holds wait")
-	assert.Equal(t, map[string]int{
-		volumeDeleteHoldPhaseRemoval: 4, volumeDeleteHoldPhaseUnsized: 1, volumeDeleteHoldPhaseResidual: 2,
-	}, snapshot.phaseCounts())
-	assert.Equal(t, heldDeletionAccount{residualMB: 12, unsized: 1,
-		unacknowledged: []residualAccountingToken{{projectID: 44, seq: 3}}}, snapshot.admissionAccount(),
-		"every residual footprint counts; only the unacknowledged one is named for acknowledgment")
-	assert.True(t, snapshot.callerHeld(name(0).value()))
-	assert.True(t, snapshot.callerHeld(name(5).value()), "an unsized hold keeps its caller pending")
-	assert.True(t, snapshot.callerHeld(name(4).value()),
-		"a residual hold no publication has counted yet keeps its caller pending")
-	assert.False(t, snapshot.settledResidual(name(4).value()))
-	assert.False(t, snapshot.callerHeld(name(6).value()))
-	assert.True(t, snapshot.settledResidual(name(6).value()))
-	assert.Equal(t, map[string]int{
-		volumeDeleteHoldPhaseRemoval: 0, volumeDeleteHoldPhaseUnsized: 0, volumeDeleteHoldPhaseResidual: 0,
-	}, volumeDeleteHoldSnapshot{}.phaseCounts(), "every phase is reported, so a gauge drops to zero")
+	assert.Equal(t, []string{never, stalest, recent}, got,
+		"never-attempted first, then least recently attempted; not-yet-due holds wait")
+	account := snapshot.admissionAccount()
+	assert.Equal(t, int64(12), account.residualMB, "every held tombstone's bound counts")
+	assert.Len(t, account.unacknowledged, 5, "every hold no publication has counted yet is named for acknowledgment")
+	assert.Contains(t, account.unacknowledged, residualAccountingToken{projectID: 44, seq: 3})
+	assert.NotContains(t, account.unacknowledged, residualAccountingToken{projectID: 46, seq: 2},
+		"an acknowledged hold is not named again")
+	assert.Equal(t, tombstoneTotals{}, volumeDeleteHoldSnapshot{}.tombstones(), "no hold reports zero, so a gauge drops to zero")
 }
 
 func failingRemoval(err error) xfsRemoveTree {
@@ -226,7 +217,6 @@ func TestXFSDestroyBeforeTheExecutorRunsIsHeldWithoutAnAttempt(t *testing.T) {
 	hold, tombstone := tombstoneForTest(t, mgr, name)
 	assert.Equal(t, holdReasonDeadline, hold.reason)
 	assert.Zero(t, hold.attempts)
-	assert.True(t, hold.phase == holdPhaseResidual, "a tombstone is counted without an attempt")
 	assert.False(t, time.Now().Before(hold.nextAttempt), "a deferred deletion is due at once")
 	assert.NoDirExists(t, volumePath, "the volume's name is free")
 	assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "nothing is removed")

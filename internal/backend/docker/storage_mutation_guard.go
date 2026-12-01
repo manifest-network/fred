@@ -1461,12 +1461,13 @@ func (m *storageMutations) recoverRestoreNamespaces(ctx context.Context) error {
 			return fmt.Errorf("re-quarantine recovered restore volume %q: %w", volume.canonical, err)
 		}
 	}
-	// A restore-created volume whose deletion is held answers without the
-	// namespace lock, which the hold executor may be holding; one already gone
-	// needs no destroy (ENG-1117). A held answer keeps the rollback pending,
+	// A restore-created volume that is already gone answers without the
+	// namespace lock, which the hold executor may be holding, and needs no
+	// destroy (ENG-1117). Its answer still passes through the publication
+	// that follows every destroy; a failed one keeps the rollback pending,
 	// but only after the locked step below has still returned the interrupted
 	// source's volumes to retention and destroyed every other created volume:
-	// one held scratch volume must not stall either.
+	// one failed answer must not stall either.
 	var deferred []error
 	stillCreated := created[:0]
 	for _, name := range created {

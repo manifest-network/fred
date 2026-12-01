@@ -193,12 +193,11 @@ func bindNetworkReclamationScope(scope seriesLabel) networkReclamationScope {
 }
 
 // quotaBackfillCounters is volume_quota_backfill_total by outcome (ENG-454).
-type quotaBackfillCounters struct{ applied, failed, deletePending prometheus.Counter }
+type quotaBackfillCounters struct{ applied, failed prometheus.Counter }
 
 var quotaBackfills = quotaBackfillCounters{ //exhaustruct:enforce
-	applied:       volumeQuotaBackfillTotal.WithLabelValues("applied"),
-	failed:        volumeQuotaBackfillTotal.WithLabelValues("failed"),
-	deletePending: volumeQuotaBackfillTotal.WithLabelValues(quotaBackfillDeletePending),
+	applied: volumeQuotaBackfillTotal.WithLabelValues("applied"),
+	failed:  volumeQuotaBackfillTotal.WithLabelValues("failed"),
 }
 
 // reapSkipCounters is retention_reap_skips_total by reason (ENG-659).
@@ -373,13 +372,11 @@ func bindTreeRemovalSite(site seriesLabel) treeRemovalSite {
 
 // volumeDeleteCounters is volume_delete_outcomes_total by outcome (ENG-1117).
 type volumeDeleteCounters struct {
-	completed, heldRemoval, heldUnsized, heldResidual, latched prometheus.Counter
+	completed, heldResidual, latched prometheus.Counter
 }
 
 var volumeDeleteOutcomes = volumeDeleteCounters{ //exhaustruct:enforce
 	completed:    volumeDeleteOutcomesTotal.WithLabelValues(volumeDeleteOutcomeCompleted),
-	heldRemoval:  volumeDeleteOutcomesTotal.WithLabelValues(volumeDeleteOutcomeHeldRemoval),
-	heldUnsized:  volumeDeleteOutcomesTotal.WithLabelValues(volumeDeleteOutcomeHeldUnsized),
 	heldResidual: volumeDeleteOutcomesTotal.WithLabelValues(volumeDeleteOutcomeHeldResidual),
 	latched:      volumeDeleteOutcomesTotal.WithLabelValues(volumeDeleteOutcomeLatched),
 }

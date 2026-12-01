@@ -344,23 +344,6 @@ func (b *Backend) resumeRecoveredClose(
 	})
 }
 
-// tryResumeRecoveredClose is resumeRecoveredClose for background work that
-// must not wait on a busy lease: it reports resumed=false when the command
-// fence is held, whose holder observes the same durable state. That holds for
-// an admission retried after a retiring actor did not handle the close, too.
-func (b *Backend) tryResumeRecoveredClose(ctx context.Context, leaseUUID string) (resumed bool, err error) {
-	resumed = true
-	err = b.routeRecoveredClose(ctx, func(context.Context) (shared.CommandFenceHold, bool, error) {
-		fence, acquired := b.commandFence.TryLock(leaseUUID)
-		if !acquired {
-			resumed = false
-			return shared.CommandFenceHold{}, false, nil
-		}
-		return b.admitRecoveredClose(fence)
-	})
-	return resumed, err
-}
-
 // routeRecoveredClose routes a recovered close admitted by admit.
 func (b *Backend) routeRecoveredClose(ctx context.Context, admit closeAdmission) error {
 	if err := b.routeClose(ctx, admit); err != nil {
@@ -2131,17 +2114,7 @@ func (b *Backend) recoverState(ctx context.Context) error {
 	// resumeRecoveredClose preserves the close journal, its durable attempt
 	// count, and actor-owned retry state, so the next level-triggered sweep can
 	// retry without reconstructing authority from survivors.
-	//
-	// A close waiting on nothing but held volume deletions is skipped, answered
-	// from memory with no Docker, disk or store I/O: retrying it would only
-	// advance its durable generation and rewrite its diagnostics on every tick.
-	// The hold executor resumes it once one of its holds leaves the removal
-	// phase (ENG-1117).
-	holds := b.volumes.VolumeDeleteHolds()
 	for _, leaseUUID := range slices.Sorted(maps.Keys(closeIntents)) {
-		if b.closeAwaitsHeldDeletes(closeIntents[leaseUUID], holds) {
-			continue
-		}
 		closeErr := b.resumeRecoveredClose(ctx, closeIntents[leaseUUID])
 		if closeErr != nil {
 			executionGeneration := closeIntents[leaseUUID].ExecutionGeneration().Number()

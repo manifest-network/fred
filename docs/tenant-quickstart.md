@@ -327,8 +327,6 @@ recognize as a generic failure and fall back to displaying `message`. The define
 | `VolumeCleanupExhausted` | Volume cleanup on deprovision failed after exhausting all retries |
 | `CleanupFailed` | Cleanup on deprovision failed (containers or volumes) |
 | `BackendStorageLost` | An operator retired the lease's backend because its storage was irrecoverably lost; the lease is closed (or, if pending, rejected) on chain, and `/provision` answers `410 Gone` |
-| `VolumeDeletePending` | A provision was refused because an earlier deletion of the lease's own volume is still finishing on the provider |
-| `VolumeDeletionInProgress` | The lease is closing and its volume is still being deleted by the provider; the close completes when the deletion does |
 | `Unknown` | The lease is `failed` but no specific reason was recorded |
 
 `message` is a short, human-readable summary and may be empty; it never contains host filesystem

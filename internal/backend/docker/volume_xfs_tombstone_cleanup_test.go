@@ -278,7 +278,6 @@ esac`,
 			require.NotErrorIs(t, err, ErrVolumeMutationRecoveryPending)
 			hold := heldForTest(t, mgr, xfsStageTestVolume)
 			assert.Equal(t, tc.reason, hold.reason)
-			assert.True(t, hold.phase == holdPhaseResidual, "a held tombstone stays counted")
 			assert.DirExists(t, tombstone, "a hold always keeps its tombstone")
 			assert.Equal(t, stage.value(), mgr.activeIDs[projID], "and its project ID")
 		})
@@ -524,8 +523,6 @@ func TestXFSRecoveredTombstonesFailStartOnAnUnreadableRoot(t *testing.T) {
 	require.NoError(t, os.Chmod(dataPath, 0o600))
 	t.Cleanup(func() { _ = os.Chmod(dataPath, 0o700) })
 	require.Error(t, mgr.RecoverInterruptedVolumeMutations(t.Context()))
-	assert.False(t, heldForTest(t, mgr, xfsStageTestVolume).phase == holdPhaseResidual,
-		"a tombstone that was not made durable is not reported as counted")
 }
 
 // Start's gate accepts a tombstone that is held, and only that: an
@@ -679,7 +676,6 @@ func TestXFSRecoveredTombstoneRootIsDetachedByTheRetryNotByStart(t *testing.T) {
 	require.NoError(t, mgr.RecoverInterruptedVolumeMutations(t.Context()))
 	assert.Zero(t, detaches, "Start changes nothing of a tombstone")
 	assert.Empty(t, readQuotaLog(t, logPath), "and reads no quota for it")
-	assert.True(t, heldForTest(t, mgr, xfsStageTestVolume).phase == holdPhaseResidual)
 
 	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), tombstone.value()))
 	assert.Equal(t, 1, detaches)

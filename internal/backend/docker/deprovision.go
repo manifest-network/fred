@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -409,13 +408,6 @@ func (b *Backend) doDeprovisionScoped(
 			if !pending.RetryableNow() {
 				return fmt.Errorf("recovered close remains ambiguous: %w", pending)
 			}
-			if b.closeAwaitsHeldDeletes(claim, b.volumes.VolumeDeleteHolds()) {
-				// Only held volume deletions remain, and the hold executor finishes
-				// them and resumes this close. Answer the observable pending (503
-				// lifecycle_pending) without advancing the durable generation or
-				// rewriting diagnostics (ENG-1117).
-				return pending
-			}
 			execution, retryErr := b.closeSettlement.RetryCloseExecution(pending)
 			if retryErr != nil {
 				return fmt.Errorf("start retryable close generation: %w", retryErr)
@@ -473,7 +465,6 @@ func (b *Backend) completeCloseOutcome(
 		return fmt.Errorf("complete durable close: %w", err)
 	}
 	b.provisionStore.Delete(outcome.LeaseUUID())
-	b.closeTeardowns.forget(outcome.LeaseUUID())
 	b.releaseLeaseAllocations(outcome.LeaseUUID(), outcome.Items())
 	if b.callbackSender != nil {
 		b.callbackSender.NotifyPendingCallbacks()
@@ -481,32 +472,9 @@ func (b *Backend) completeCloseOutcome(
 	return nil
 }
 
-// closeVolumeFailure is the tenant-facing reason, message and log level of a
-// close whose volume step left errors. Each element is one volume name's error
-// (destroyReport.failures) or one non-destroy failure, never a joined batch:
-// errors.Is over a batch is true when any one name was held. Only when every
-// element is a held volume deletion is it a deletion in progress (INFO);
-// anything else is a cleanup failure (WARN).
-func closeVolumeFailure(
-	volumeErrs []error,
-	logger *slog.Logger,
-) (backend.Reason, string, func(string, ...any)) {
-	for _, err := range volumeErrs {
-		if !errors.Is(err, ErrVolumeDeleteHeld) {
-			return backend.ReasonCleanupFailed, backend.MsgCleanupFailed, logger.Warn
-		}
-	}
-	return backend.ReasonVolumeDeletionInProgress, backend.MsgVolumeDeletionInProgress, logger.Info
-}
-
-// markClosePending records a close that remains pending. A close waiting only
-// on held volume deletions (the same predicate as the close-churn skip) is a
-// deletion in progress, not a failed cleanup.
+// markClosePending records a close that remains pending.
 func (b *Backend) markClosePending(claim shared.CloseIntentClaim, cause error) {
 	reason, message := backend.ReasonCleanupFailed, backend.MsgCleanupFailed
-	if b.closeAwaitsHeldDeletes(claim, b.volumes.VolumeDeleteHolds()) {
-		reason, message = backend.ReasonVolumeDeletionInProgress, backend.MsgVolumeDeletionInProgress
-	}
 	var diagSnap shared.DiagnosticEntry
 	now := time.Now()
 	b.provisionStore.UpdateFn(claim.LeaseUUID(), func(p *leasesm.ProvisionState) {
@@ -561,9 +529,6 @@ func (b *Backend) doClosePhysical(
 	if teardownErr != nil {
 		errs = append(errs, teardownErr)
 	}
-	// The container evidence closeAwaitsHeldDeletes needs for a close with
-	// no projection (ENG-1117).
-	b.closeTeardowns.record(closeClaim, teardownErr == nil && len(failedIDs) == 0)
 
 	retaining := closeClaim.RetainOnClose() && b.retentionStore != nil
 	// A teardown that only partially succeeds keeps resources counted for the
@@ -625,11 +590,6 @@ func (b *Backend) doClosePhysical(
 	op := b.volumeOp(leaseUUID, logger)
 	switch {
 	case retaining:
-		// A name with a pending deletion is never retained: its delete stage owns
-		// it, and a retention record naming it would outlive the bytes it names
-		// (ENG-1117). Read the pending set once, BEFORE the listing, so every
-		// listed name whose deletion began earlier is routed to destroy below.
-		deleting := b.volumes.VolumeDeleteHolds()
 		// Enumerate the lease's ACTUAL managed volumes (ground truth — no SKU guess).
 		all, listErr := b.volumes.ListForProof(ctx)
 		if listErr != nil {
@@ -677,43 +637,31 @@ func (b *Backend) doClosePhysical(
 		// never destroyed) and retain the rest. Only the VOLUME NAMES are narrowed
 		// (retainCanonical → RetainedVolumeNames); the record's Items and
 		// StackManifest MUST stay the FULL set (see the record write below).
-		// redriveDeletion finishes a pending deletion instead of retaining the
-		// name. A held deletion answers at once and keeps the close pending.
-		redriveDeletion := func(c string) {
-			if rep := op.destroy(mutations, ctx, destroySiteDeprovisionDestroy, c); rep.leftOnDisk() {
-				if failures := rep.failures(); len(failures) > 0 {
-					for _, err := range failures {
-						volumeErrs = append(volumeErrs, fmt.Errorf("finish pending deletion of volume %s: %w", c, err))
-					}
-				} else {
-					claimedLeftBehind = true
-				}
-			}
-		}
 		retainCanonical := make([]string, 0, len(canonical))
 		for _, c := range canonical {
-			if deleting.deletePending(c) {
-				redriveDeletion(c)
-				continue
-			}
-			// A listed name can be gone by now (a deletion finished after the
-			// listing). Only a positive, identity-bound absence skips it, neither
-			// retained nor an error: an absent name must never reach
-			// retainCanonical through isWritablePathOnly's read-error default.
+			// A listed name can be without a volume by now: it was deleted,
+			// and the listing names it only until admission counts its
+			// tombstone. Only a positive, identity-bound absence takes it
+			// out, neither retained nor an error: an absent name must never
+			// reach retainCanonical through isWritablePathOnly's read-error
+			// default.
 			if name, parseErr := parseManagedVolumeName(c); parseErr == nil {
 				switch verdict, _ := b.volumes.PrecheckDestroy(name); verdict {
 				case destroyPrecheckGone:
 					continue
-				case destroyPrecheckHeld:
-					// Its deletion began after the pending set was read.
-					redriveDeletion(c)
-					continue
 				case destroyPrecheckUncounted:
-					// The listing names it only because admission does not
-					// count its tombstone yet: there is no volume to retain.
-					// The locked destroy finds the name gone and publishes,
-					// which settles it.
-					redriveDeletion(c)
+					// Admission does not count its tombstone yet. The locked
+					// destroy finds the name gone and publishes, which
+					// settles it.
+					if rep := op.destroy(mutations, ctx, destroySiteDeprovisionDestroy, c); rep.leftOnDisk() {
+						if failures := rep.failures(); len(failures) > 0 {
+							for _, err := range failures {
+								volumeErrs = append(volumeErrs, fmt.Errorf("settle the deletion of volume %s: %w", c, err))
+							}
+						} else {
+							claimedLeftBehind = true
+						}
+					}
 					continue
 				}
 			}
@@ -923,8 +871,7 @@ func (b *Backend) doClosePhysical(
 		// adopted under ours by an in-flight restore: reconcileRestoring re-quarantines
 		// it once its rollback can complete, so we leave it (ENG-647). An unprovable
 		// table surfaces through rep.failures() and keeps the lease Failed for
-		// retry. Each name's error stays its own element, so closeVolumeFailure
-		// classifies the names one by one.
+		// retry.
 		rep := op.destroy(mutations, ctx, destroySiteDeprovisionDestroy, names...)
 		volumeErrs = append(volumeErrs, rep.failures()...)
 		claimedLeftBehind = claimedLeftBehind || len(rep.Claimed) > 0
@@ -932,10 +879,7 @@ func (b *Backend) doClosePhysical(
 
 	if len(volumeErrs) > 0 {
 		joinedVolumeErr := errors.Join(volumeErrs...)
-		// A held deletion is a deletion still in progress on the provider, not
-		// a failed cleanup: author that reason here, at its source, and log it
-		// at INFO. Any other volume error is a cleanup failure (ENG-1117).
-		reason, message, log := closeVolumeFailure(volumeErrs, logger)
+		reason, message := backend.ReasonCleanupFailed, backend.MsgCleanupFailed
 		var diagSnap shared.DiagnosticEntry
 		failedAt := time.Now()
 		b.provisionStore.UpdateFn(leaseUUID, func(p *leasesm.ProvisionState) {
@@ -948,7 +892,7 @@ func (b *Backend) doClosePhysical(
 		})
 		// Correlation log so operators can still find the verbose detail (redacted
 		// from the tenant-facing Message) by lease_uuid (ENG-508).
-		log("provision failed (verbose detail retained operator-side)",
+		logger.Warn("provision failed (verbose detail retained operator-side)",
 			"lease_uuid", leaseUUID, "reason", reason, "detail", errors.Join(volumeErrs...))
 		// Persist diagnostics outside the lock so failure state survives
 		// a process restart (no containers remain to recover from).

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -21,11 +22,23 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared"
 )
 
+// dueHold is a held tombstone of the volume name, due at once.
 func dueHold(t *testing.T, name string, lastAttempt time.Time) volumeDeleteHoldView {
 	t.Helper()
-	parsed, err := parseManagedVolumeName(name)
-	require.NoError(t, err)
-	return volumeDeleteHoldView{volume: parsed, reason: holdReasonDeadline, lastAttempt: lastAttempt}
+	stage := mustXFSTombstone(t, 1, name)
+	return volumeDeleteHoldView{
+		volume: stage.volumeID, stage: stage.value(), projectID: stage.projID,
+		reason: holdReasonDeadline, lastAttempt: lastAttempt,
+	}
+}
+
+// heldSnapshot is a snapshot of the given holds, each under its own name.
+func heldSnapshot(views ...volumeDeleteHoldView) volumeDeleteHoldSnapshot {
+	snapshot := volumeDeleteHoldSnapshot{holds: make(map[string]volumeDeleteHoldView, len(views))}
+	for _, view := range views {
+		snapshot.holds[view.id()] = view
+	}
+	return snapshot
 }
 
 // One pass retries the due holds, least recently attempted first, one bounded
@@ -38,7 +51,8 @@ func TestVolumeDeleteHoldPassRetriesDueHoldsInOrderWithinBudget(t *testing.T) {
 		for i := range names {
 			names[i] = canonicalVolumeName("550e8400-e29b-41d4-a716-446655440000", "app", i)
 			// Older holds were attempted longer ago; index 0 is the stalest.
-			holds.holds[names[i]] = dueHold(t, names[i], now.Add(-time.Duration(len(names)-i)*time.Minute))
+			view := dueHold(t, names[i], now.Add(-time.Duration(len(names)-i)*time.Minute))
+			holds.holds[view.id()] = view
 		}
 		b := newBackendForTest(&mockDockerClient{}, nil)
 		b.volumes = &mockVolumeManager{VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return holds }}
@@ -46,7 +60,7 @@ func TestVolumeDeleteHoldPassRetriesDueHoldsInOrderWithinBudget(t *testing.T) {
 		var order []string
 		var sliceBudgets []time.Duration
 		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, held volumeDeleteHoldView) error {
-			name := held.id()
+			name := held.volume.value()
 			deadline, ok := ctx.Deadline()
 			require.True(t, ok, "every attempt runs under a slice deadline")
 			sliceBudgets = append(sliceBudgets, time.Until(deadline))
@@ -75,9 +89,7 @@ func TestVolumeDeleteHoldPassRunsDifferentLeasesInParallel(t *testing.T) {
 	a0, a1 := canonicalVolumeName(leaseA, "app", 0), canonicalVolumeName(leaseA, "app", 1)
 	b0 := canonicalVolumeName(leaseB, "app", 0)
 	base := time.Now().Add(-time.Hour)
-	holds := volumeDeleteHoldSnapshot{holds: map[string]volumeDeleteHoldView{
-		a0: dueHold(t, a0, base), a1: dueHold(t, a1, base.Add(time.Minute)), b0: dueHold(t, b0, base.Add(2*time.Minute)),
-	}}
+	holds := heldSnapshot(dueHold(t, a0, base), dueHold(t, a1, base.Add(time.Minute)), dueHold(t, b0, base.Add(2*time.Minute)))
 	b := newBackendForTest(&mockDockerClient{}, nil)
 	b.volumes = &mockVolumeManager{VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return holds }}
 
@@ -87,10 +99,7 @@ func TestVolumeDeleteHoldPassRunsDifferentLeasesInParallel(t *testing.T) {
 	sameLeaseOverlap := false
 	proceed := make(chan struct{})
 	retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, held volumeDeleteHoldView) error {
-		name := held.id()
-		parsed, err := parseManagedVolumeName(name)
-		require.NoError(t, err)
-		lease := managedVolumeLeaseUUID(parsed)
+		lease := managedVolumeLeaseUUID(held.volume)
 		mu.Lock()
 		active[lease]++
 		sameLeaseOverlap = sameLeaseOverlap || active[lease] > 1
@@ -154,14 +163,15 @@ func TestVolumeDeleteHoldPassRotatesHoldsThatNeverReachTheManager(t *testing.T) 
 		names := make([]string, 10)
 		for i := range names {
 			names[i] = canonicalVolumeName(fmt.Sprintf("550e8400-e29b-41d4-a716-4466554%05d", 41000+i), "app", 0)
-			holds.holds[names[i]] = dueHold(t, names[i], time.Time{})
+			view := dueHold(t, names[i], time.Time{})
+			holds.holds[view.id()] = view
 		}
 		b := newBackendForTest(&mockDockerClient{}, nil)
 		b.volumes = &mockVolumeManager{VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return holds }}
 		var mu sync.Mutex
 		var order []string
 		retry := backgroundHeldVolumeDeleteRetry(func(ctx context.Context, held volumeDeleteHoldView) error {
-			name := held.id()
+			name := held.volume.value()
 			mu.Lock()
 			order = append(order, name)
 			mu.Unlock()
@@ -204,7 +214,7 @@ func TestClassifyHeldDeleteAttempt(t *testing.T) {
 		stillHeld bool
 		want      heldDeleteAttempt
 	}{
-		{"completed", volumeDeleteHoldView{}, false, heldDeleteAttempt{progressed: true, releasedCaller: true}},
+		{"completed", volumeDeleteHoldView{}, false, heldDeleteAttempt{progressed: true}},
 		{"never reached the manager", before, true, heldDeleteAttempt{}},
 		{"slice ran out after removing content", with(func(v *volumeDeleteHoldView) {
 			v.reason, v.nextAttempt, v.contentRemoved = holdReasonDeadline, now, true
@@ -220,18 +230,11 @@ func TestClassifyHeldDeleteAttempt(t *testing.T) {
 		{"refused and backing off", with(func(v *volumeDeleteHoldView) {
 			v.reason, v.nextAttempt = holdReasonUndeletable, now.Add(time.Minute)
 		}), true, heldDeleteAttempt{}},
-		{"phase changed", with(func(v *volumeDeleteHoldView) {
-			v.phase, v.reason, v.nextAttempt = holdPhaseUnsized, holdReasonUsageUnprovable, now
-		}), true, heldDeleteAttempt{progressed: true}},
-		{"left the removal phase, counted", with(func(v *volumeDeleteHoldView) {
-			v.phase, v.reason, v.nextAttempt = holdPhaseResidual, holdReasonUsageNonzero, now.Add(time.Minute)
-			v.callerSettled = true
-		}), true, heldDeleteAttempt{progressed: true, releasedCaller: true}},
-		// Residual but not yet counted by an admission publication: the
-		// caller must not settle until the footprint is in the pool.
-		{"left the removal phase, not yet counted", with(func(v *volumeDeleteHoldView) {
-			v.phase, v.reason, v.nextAttempt = holdPhaseResidual, holdReasonUsageNonzero, now.Add(time.Minute)
-		}), true, heldDeleteAttempt{progressed: true}},
+		// A refusal is no progress even when it is due at once, so a broken
+		// quota report cannot spin the executor.
+		{"refused and due at once", with(func(v *volumeDeleteHoldView) {
+			v.reason, v.nextAttempt = holdReasonUsageUnprovable, now
+		}), true, heldDeleteAttempt{}},
 		{"a different stage", with(func(v *volumeDeleteHoldView) { v.stage = "other" }), true, heldDeleteAttempt{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,12 +242,6 @@ func TestClassifyHeldDeleteAttempt(t *testing.T) {
 			assert.Equal(t, tc.want, classifyHeldDeleteAttempt(before, tc.after, tc.stillHeld, now))
 		})
 	}
-	unsized := before
-	unsized.phase = holdPhaseUnsized
-	stillUnsized := unsized
-	stillUnsized.attempts, stillUnsized.reason, stillUnsized.nextAttempt = 2, holdReasonUsageUnprovable, now
-	assert.Equal(t, heldDeleteAttempt{}, classifyHeldDeleteAttempt(unsized, stillUnsized, true, now),
-		"an unsized hold that stays unsized is no progress, so a broken quota report cannot spin the executor")
 }
 
 // The executor's retry takes only its own lease's namespace, exclusively, and
@@ -260,10 +257,10 @@ func TestVolumeDeleteHoldPassTakesOnlyTheLeaseNamespace(t *testing.T) {
 	release := make(chan struct{})
 	b.volumes = &mockVolumeManager{
 		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot {
-			return volumeDeleteHoldSnapshot{holds: map[string]volumeDeleteHoldView{held: dueHold(t, held, time.Time{})}}
+			return heldSnapshot(dueHold(t, held, time.Time{}))
 		},
 		RetryHeldVolumeDeleteFn: func(ctx context.Context, name string) error {
-			assert.Equal(t, held, name)
+			assert.Equal(t, dueHold(t, held, time.Time{}).id(), name, "the manager is given the tombstone's own name")
 			close(entered)
 			select {
 			case <-release:
@@ -355,75 +352,40 @@ func TestVolumeDeleteHoldIterationCountsPanics(t *testing.T) {
 	assert.Equal(t, before+1, testutil.ToFloat64(panics))
 }
 
-// A residual hold settles its close only after an admission publication
-// counted its footprint (#250 review, P1). While a concurrent refresh holds
-// the accounting lock, the executor has finished a deletion's removal (its
-// project still charges 64 MiB) but cannot publish the footprint yet. A
-// Deprovision in that window must leave the close pending: settling it would
-// release the lease's live allocation while the pool counts the project
-// nowhere. Once the publication counts it, the executor resumes the close.
-// The volume mock follows the manager's contract: an uncounted residual hold
-// stays listed and answers held, like the removal phase.
-func TestCloseSettlesOnAResidualHoldOnlyAfterItsFootprintIsCounted(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	seedCloseDeprovisionLease(t, b, stores)
-	name := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	const footprintMB = 64
+// The executor's retry goes through the same publication as a destroy. A
+// tombstone that a retry leaves held is counted and acknowledged by that
+// retry's publication, and one that a retry finishes leaves the pool at once,
+// without waiting for a periodic refresh.
+func TestExecutorRetryPublishesWhatItChanged(t *testing.T) {
+	const boundMB = 64
+	name := canonicalVolumeName("550e8400-e29b-41d4-a716-446655440351", "app", 0)
+	b := newBackendForTest(&mockDockerClient{}, nil)
+	attachRetentionStore(t, b)
 	const (
-		removal = iota
-		residualUncounted
-		residualCounted
+		none = iota
+		held
+		finished
 	)
 	var state atomic.Int32
 	var retainedAtAcknowledgment atomic.Int64
-	settles := func() bool { return state.Load() == residualCounted }
+	var acknowledged atomic.Int32
 	b.volumes = &mockVolumeManager{
-		ListFn: func() ([]string, error) {
-			if settles() {
-				return nil, nil
-			}
-			return []string{name}, nil
-		},
 		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot {
-			var snapshot volumeDeleteHoldSnapshot
-			switch state.Load() {
-			case removal:
-				return pendingDeletes(name)
-			case residualUncounted:
-				snapshot = uncountedResidualDeletes(footprintMB, name)
-			default:
-				snapshot = residualDeletes(footprintMB, name)
+			if state.Load() != held {
+				return volumeDeleteHoldSnapshot{}
 			}
-			hold := snapshot.holds[name]
-			hold.attempts = 1 // the executor's attempt made it residual
-			snapshot.holds[name] = hold
-			return snapshot
-		},
-		PrecheckDestroyFn: func(managedVolumeName) (destroyPrecheckVerdict, error) {
-			if settles() {
-				return destroyPrecheckGone, nil
-			}
-			return destroyPrecheckHeld, heldDeleteErr(name)
-		},
-		// Destroy's own answer is not gated: it reaches its caller only after
-		// afterVolumeDestroy published, and so acknowledged, the footprint.
-		DestroyFn: func(context.Context, string) error {
-			if state.Load() == removal {
-				return heldDeleteErr(name)
-			}
-			return nil
+			return uncountedTombstones(boundMB, name)
 		},
 		RetryHeldVolumeDeleteFn: func(context.Context, string) error {
-			state.CompareAndSwap(removal, residualUncounted) // only the project remains
+			if state.Load() == finished {
+				return nil
+			}
 			return heldDeleteErr(name)
 		},
 		AcknowledgeResidualAccountingFn: func(tokens []residualAccountingToken) []managedVolumeName {
-			if len(tokens) == 1 && tokens[0].projectID == 1 && state.CompareAndSwap(residualUncounted, residualCounted) {
+			if len(tokens) != 0 {
+				acknowledged.Add(int32(len(tokens)))
 				retainedAtAcknowledgment.Store(b.pool.Stats().RetainedDiskMB)
-				parsed, err := parseManagedVolumeName(name)
-				require.NoError(t, err)
-				return []managedVolumeName{parsed}
 			}
 			return nil
 		},
@@ -431,158 +393,48 @@ func TestCloseSettlesOnAResidualHoldOnlyAfterItsFootprintIsCounted(t *testing.T)
 	installTestStorageMutationAdapters(b)
 	require.NoError(t, b.refreshRetentionAccountingChecked())
 	base := b.pool.Stats().RetainedDiskMB
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID))
-	closePending := func() bool {
-		_, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-		require.NoError(t, err)
-		return found
-	}
-	require.True(t, closePending(), "the close is pending on the removal-phase hold")
 
-	b.retentionAccountingMu.Lock() // a concurrent refresh
-	executorDone := make(chan struct{})
-	go func() {
-		defer close(executorDone)
-		b.runVolumeDeleteHoldIteration()
-	}()
-	require.Eventually(t, func() bool { return state.Load() == residualUncounted }, 5*time.Second, time.Millisecond)
-
-	deprovisioned := make(chan error, 1)
-	go func() { deprovisioned <- b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID) }()
-	select {
-	case err := <-deprovisioned:
-		require.Error(t, err, "an uncounted residual hold keeps the close pending")
-	case <-time.After(5 * time.Second):
-		t.Fatal("Deprovision of a close waiting only on a held deletion must answer without the accounting lock")
+	pass := func() {
+		ctx, cancel := context.WithTimeout(t.Context(), volumeDeleteHoldPassBudget)
+		defer cancel()
+		b.backgroundMaintenance.retryHeldVolumeDeletes(ctx)
 	}
-	require.True(t, closePending(), "the close must not settle before the residual footprint is counted")
-	require.Equal(t, int32(residualUncounted), state.Load())
+	state.Store(held)
+	pass()
+	assert.Equal(t, base+boundMB, b.pool.Stats().RetainedDiskMB, "a tombstone a retry leaves held is counted")
+	assert.Equal(t, int32(1), acknowledged.Load(), "and acknowledged")
+	assert.Equal(t, base+boundMB, retainedAtAcknowledgment.Load(),
+		"only once the published total counted its bound")
 
-	b.retentionAccountingMu.Unlock()
-	select {
-	case <-executorDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the executor's pass did not finish")
+	// The next retry finishes the tombstone: the manager no longer holds it.
+	retry := b.volumes.(*mockVolumeManager).RetryHeldVolumeDeleteFn
+	b.volumes.(*mockVolumeManager).RetryHeldVolumeDeleteFn = func(ctx context.Context, id string) error {
+		state.Store(finished)
+		return retry(ctx, id)
 	}
-	assert.Equal(t, int32(residualCounted), state.Load(), "the executor's publication acknowledged the hold")
-	assert.Equal(t, base+footprintMB, retainedAtAcknowledgment.Load(),
-		"the hold was acknowledged only once the published total counted its footprint")
-	assert.False(t, closePending(), "the executor resumed the close once the hold was counted")
-	assert.Equal(t, base+footprintMB, b.pool.Stats().RetainedDiskMB)
-	closeCloseRecoveryBackend(t, b, stores)
+	pass()
+	assert.Equal(t, base, b.pool.Stats().RetainedDiskMB, "a tombstone a retry finishes leaves the pool at once")
+	require.NoError(t, b.terminalStorageAuthorityError())
 }
 
-// When a hold leaves the removal phase, the executor resumes its lease's close
-// at once, without waiting for the next reconcile.
-func TestVolumeDeleteHoldExecutorResumesTheCloseWhenAHoldLeavesRemoval(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	seedCloseDeprovisionLease(t, b, stores)
-	name := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	var held atomic.Bool
-	held.Store(true)
-	snapshot := func() volumeDeleteHoldSnapshot {
-		if held.Load() {
-			return pendingDeletes(name)
-		}
-		return volumeDeleteHoldSnapshot{}
-	}
-	b.volumes = &mockVolumeManager{
-		ListFn: func() ([]string, error) {
-			if held.Load() {
-				return []string{name}, nil
-			}
-			return nil, nil
-		},
-		VolumeDeleteHoldsFn: snapshot,
-		DestroyFn: func(context.Context, string) error {
-			if held.Load() {
-				return heldDeleteErr(name)
-			}
-			return nil
-		},
-		RetryHeldVolumeDeleteFn: func(context.Context, string) error {
-			held.Store(false) // the deletion completes
-			return nil
-		},
-	}
-	installTestStorageMutationAdapters(b)
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID))
-	_, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found, "the close is pending on the held deletion")
-
-	b.runVolumeDeleteHoldIteration()
-	_, found, err = stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	assert.False(t, found, "the executor resumed and completed the close")
-	closeCloseRecoveryBackend(t, b, stores)
-}
-
-// A close resume that finds its lease's command fence busy is owed, not
-// dropped: the command holding the fence may have answered from the state
-// before the hold ended, so the next pass resumes the close.
-func TestVolumeDeleteHoldExecutorRetriesACloseResumeItFoundBusy(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	seedCloseDeprovisionLease(t, b, stores)
-	name := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	var held atomic.Bool
-	held.Store(true)
-	b.volumes = &mockVolumeManager{
-		ListFn: func() ([]string, error) {
-			if held.Load() {
-				return []string{name}, nil
-			}
-			return nil, nil
-		},
-		DestroyFn: func(context.Context, string) error {
-			if held.Load() {
-				return heldDeleteErr(name)
-			}
-			return nil
-		},
-	}
-	installTestStorageMutationAdapters(b)
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID))
-	parsed, err := parseManagedVolumeName(name)
-	require.NoError(t, err)
-
-	held.Store(false) // the hold executor finished the deletion
-	unlock := b.commandFence.Lock(closeDeprovisionLeaseUUID).Release
-	b.resumeClosesAfterHeldDeletes([]managedVolumeName{parsed})
-	unlock()
-	_, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found, "a busy lease is not resumed")
-
-	b.resumeClosesAfterHeldDeletes(nil) // the next pass
-	_, found, err = stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	assert.False(t, found, "the owed resume completed the close on the next pass")
-	assert.Empty(t, b.holdExecutor.takeResumes(), "a completed resume is no longer owed")
-	closeCloseRecoveryBackend(t, b, stores)
-}
-
-// A close retry and an HTTP Deprovision of a two-volume lease (one volume held,
-// one already destroyed) answer within budget while the hold executor holds the
-// lease's namespace: neither name needs the lock, and the answer is the
-// observable 503 lifecycle_pending, never a breaker-counted failure.
-func TestHeldLeaseDeprovisionAnswersWithinBudgetWhileTheExecutorHoldsItsNamespace(t *testing.T) {
+// A close of a lease whose volumes are already gone answers within budget
+// while the hold executor's slice holds the lease's namespace, as it does
+// while it cleans a tombstone of that lease: neither name needs the lock, no
+// Destroy runs, and the close completes.
+func TestCloseOfGoneVolumesCompletesWhileTheExecutorHoldsTheLeasesNamespace(t *testing.T) {
 	dir := t.TempDir()
 	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
 	seedCloseLeaseFixture(t, b, stores, closeDeprovisionLeaseUUID, "", 2)
-	heldName := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	goneName := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 1)
+	first := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
+	second := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 1)
 	var destroys atomic.Int32
 	b.volumes = &mockVolumeManager{
-		ListFn:              func() ([]string, error) { return []string{heldName}, nil },
-		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return pendingDeletes(heldName) },
+		ListFn: func() ([]string, error) { return nil, nil },
+		// Both volumes were renamed to tombstones that admission counts.
+		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return countedTombstones(8, first, second) },
 		PrecheckDestroyFn: func(name managedVolumeName) (destroyPrecheckVerdict, error) {
 			switch name.value() {
-			case heldName:
-				return destroyPrecheckHeld, heldDeleteErr(heldName)
-			case goneName:
+			case first, second:
 				return destroyPrecheckGone, nil
 			}
 			return destroyPrecheckNeedsLock, nil
@@ -595,7 +447,7 @@ func TestHeldLeaseDeprovisionAnswersWithinBudgetWhileTheExecutorHoldsItsNamespac
 	installTestStorageMutationAdapters(b)
 
 	// The executor's slice holds the lease's namespace for the whole test.
-	parsed, err := parseManagedVolumeName(heldName)
+	parsed, err := parseManagedVolumeName(first)
 	require.NoError(t, err)
 	holding := make(chan struct{})
 	release := make(chan struct{})
@@ -611,100 +463,16 @@ func TestHeldLeaseDeprovisionAnswersWithinBudgetWhileTheExecutorHoldsItsNamespac
 	<-holding
 	defer func() { close(release); wg.Wait() }()
 
-	for _, caller := range []string{"close retry", "HTTP deprovision"} {
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		started := time.Now()
-		var err error
-		if caller == "close retry" {
-			err = b.doDeprovisionForTest(t, ctx, closeDeprovisionLeaseUUID)
-		} else {
-			err = b.Deprovision(ctx, closeDeprovisionLeaseUUID)
-		}
-		cancel()
-		elapsed := time.Since(started)
-		require.Error(t, err, caller)
-		assert.True(t, shared.IsLifecyclePending(err), "%s answers 503 lifecycle_pending: %v", caller, err)
-		assert.Less(t, elapsed, 5*time.Second, "%s must not wait behind the executor's slice", caller)
-	}
-	assert.Zero(t, destroys.Load(), "neither name needed the locked Destroy")
-	require.NoError(t, b.terminalStorageAuthorityError())
-	closeCloseRecoveryBackend(t, b, stores)
-}
-
-// A periodic reconcile skips, from memory, every close that waits only on held
-// deletions: no Docker, disk or store I/O for them, so the tick's later
-// stages keep their budget however many such closes pile up. Half the closes
-// are mixed: one held volume plus a slot whose volume is already destroyed or
-// never existed (a stateless service), which counts as done.
-func TestReconcileTickSkipsClosesWaitingOnlyOnHeldDeletes(t *testing.T) {
-	dir := t.TempDir()
-	mock := &mockDockerClient{}
-	b, stores := openCloseRecoveryBackend(t, dir, mock, &mockVolumeManager{})
-	const closes = 50
-	leases := make([]string, closes)
-	names := make([]string, closes)
-	for i := range closes {
-		leases[i] = fmt.Sprintf("550e8400-e29b-41d4-a716-4466554%05d", 40000+i)
-		names[i] = canonicalVolumeName(leases[i], "app", 0)
-		seedCloseLeaseFixture(t, b, stores, leases[i], "", 1+i%2)
-	}
-	var destroys atomic.Int32
-	b.volumes = &mockVolumeManager{
-		ListFn:              func() ([]string, error) { return names, nil },
-		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return pendingDeletes(names...) },
-		PrecheckDestroyFn: func(name managedVolumeName) (destroyPrecheckVerdict, error) {
-			return destroyPrecheckHeld, heldDeleteErr(name.value())
-		},
-		DestroyFn: func(context.Context, string) error {
-			destroys.Add(1)
-			return nil
-		},
-	}
-	installTestStorageMutationAdapters(b)
-	for _, lease := range leases {
-		require.Error(t, b.doDeprovisionForTest(t, t.Context(), lease))
-	}
-	generations := make(map[string]int, closes)
-	for _, lease := range leases {
-		claim, found, err := stores.callbacks.GetCloseIntent(lease)
-		require.NoError(t, err)
-		require.True(t, found)
-		generations[lease] = claim.ExecutionGeneration().Number()
-	}
-	var downs atomic.Int32
-	b.compose = &mockComposeExecutor{DownFn: func(context.Context, string, time.Duration) error {
-		downs.Add(1)
-		return nil
-	}}
-	var volumeLists, proofLists, dockerLists atomic.Int32
-	volumes := b.volumes.(*mockVolumeManager)
-	volumes.ListFn = func() ([]string, error) { volumeLists.Add(1); return names, nil }
-	volumes.ListForProofFn = func(context.Context) ([]string, error) { proofLists.Add(1); return names, nil }
-	mock.ListManagedContainersFn = func(context.Context) ([]ContainerInfo, error) {
-		dockerLists.Add(1)
-		return nil, nil
-	}
-
-	ctx, cancel := b.periodicReconcileContext()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	started := time.Now()
-	require.NoError(t, b.reconcileStateAndOperations(ctx), "every stage of the tick ran")
-	elapsed := time.Since(started)
-	assert.Less(t, elapsed, periodicReconcileTimeout/2, "the tick keeps its budget for later stages")
-	require.NoError(t, ctx.Err(), "the tick finished within its budget")
-	// A resumed close would classify its previous generation from a Docker
-	// and a volume inventory read; a skipped one reads nothing.
-	assert.Zero(t, proofLists.Load()+volumeLists.Load(), "no volume inventory read for a held close")
-	assert.Less(t, dockerLists.Load(), int32(closes), "Docker reads do not scale with the held closes")
-	assert.Zero(t, downs.Load(), "no held close was retried")
-	for _, lease := range leases {
-		claim, found, err := stores.callbacks.GetCloseIntent(lease)
-		require.NoError(t, err)
-		require.True(t, found)
-		assert.Equal(t, generations[lease], claim.ExecutionGeneration().Number(),
-			"a skipped close keeps its durable generation")
-	}
-	assert.Zero(t, destroys.Load())
+	require.NoError(t, b.doDeprovisionForTest(t, ctx, closeDeprovisionLeaseUUID))
+	assert.Less(t, time.Since(started), 5*time.Second, "the close must not wait behind the executor's slice")
+	assert.Zero(t, destroys.Load(), "neither name needed the locked Destroy")
+	_, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
+	require.NoError(t, err)
+	assert.False(t, found, "the close completed")
+	require.NoError(t, b.terminalStorageAuthorityError())
 	closeCloseRecoveryBackend(t, b, stores)
 }
 
@@ -821,8 +589,7 @@ func TestStartDefersFirstTimeDeletesToTheExecutor(t *testing.T) {
 		assert.DirExists(t, filepath.Join(tombstone, writablePathSubdir), "nothing is removed during Start")
 	}
 	assert.Less(t, time.Since(started), liveXFSDeleteBudget, "three deferrals take no removal time")
-	counted := mgr.VolumeDeleteHolds().phaseCounts()[volumeDeleteHoldPhaseResidual]
-	assert.Equal(t, 3, counted, "each tombstone is counted without an attempt")
+	assert.Equal(t, 3, mgr.VolumeDeleteHolds().tombstones().count, "each tombstone is held and counted without an attempt")
 }
 
 // Start's deferral lasts only while Start runs: it is open from Start's entry,
@@ -860,298 +627,42 @@ func TestStartEndsItsDeleteDeferralWhenItFails(t *testing.T) {
 	assert.Empty(t, mgr.VolumeDeleteHolds().holds)
 }
 
-// HTTP Deprovision of a close waiting only on held deletions answers the
-// observable pending without starting a new close generation or touching the
-// substrate again.
-func TestDeprovisionOfADeleteHeldCloseAnswersPendingWithoutRetrying(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	seedCloseDeprovisionLease(t, b, stores)
-	name := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	var destroys atomic.Int32
-	b.volumes = &mockVolumeManager{
-		ListFn:              func() ([]string, error) { return []string{name}, nil },
-		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return pendingDeletes(name) },
-		DestroyFn: func(context.Context, string) error {
-			destroys.Add(1)
-			return heldDeleteErr(name)
-		},
-	}
-	installTestStorageMutationAdapters(b)
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID))
-	before, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, int32(1), destroys.Load())
-	var downs atomic.Int32
-	b.compose = &mockComposeExecutor{DownFn: func(context.Context, string, time.Duration) error {
-		downs.Add(1)
-		return nil
-	}}
-
-	err = b.Deprovision(t.Context(), closeDeprovisionLeaseUUID)
-	require.Error(t, err)
-	assert.True(t, shared.IsLifecyclePending(err), "the answer is the observable pending: %v", err)
-	after, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, before.ExecutionGeneration().Number(), after.ExecutionGeneration().Number(),
-		"no new close generation is started")
-	assert.Equal(t, int32(1), destroys.Load(), "the held volume is not destroyed again")
-	assert.Zero(t, downs.Load(), "the substrate is not touched again")
-	closeCloseRecoveryBackend(t, b, stores)
+// unpublishableTombstones is a snapshot whose bound no publication can add to
+// a store-derived total above zero: every publication fails while it is held.
+func unpublishableTombstones() volumeDeleteHoldSnapshot {
+	return uncountedTombstones(math.MaxInt64, canonicalVolumeName("550e8400-e29b-41d4-a716-446655440399", "app", 0))
 }
 
-// A close mixing one held volume with a slot that has no volume left (already
-// destroyed, or a stateless service that never had one) waits only on the
-// hold: HTTP Deprovision answers the observable pending without a new close
-// generation or any substrate call, and the close-age gauges exclude it.
-func TestDeprovisionOfAMixedDeleteHeldCloseAnswersPendingWithoutRetrying(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	seedCloseLeaseFixture(t, b, stores, closeDeprovisionLeaseUUID, "", 2)
-	held := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	var destroys atomic.Int32
-	b.volumes = &mockVolumeManager{
-		ListFn:              func() ([]string, error) { return []string{held}, nil },
-		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return pendingDeletes(held) },
-		DestroyFn: func(_ context.Context, name string) error {
-			destroys.Add(1)
-			if name == held {
-				return heldDeleteErr(name)
-			}
-			return nil
-		},
+// failPublications makes every publication after a destroy fail until the
+// returned function is called.
+func failPublications(t *testing.T, b *Backend, volumes *mockVolumeManager) (recovered func()) {
+	t.Helper()
+	var failing atomic.Bool
+	failing.Store(true)
+	volumes.VolumeDeleteHoldsFn = func() volumeDeleteHoldSnapshot {
+		if failing.Load() {
+			return unpublishableTombstones()
+		}
+		return volumeDeleteHoldSnapshot{}
 	}
-	installTestStorageMutationAdapters(b)
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID))
-	before, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found)
-	destroysBefore := destroys.Load()
-	var downs atomic.Int32
-	b.compose = &mockComposeExecutor{DownFn: func(context.Context, string, time.Duration) error {
-		downs.Add(1)
-		return nil
-	}}
-
-	err = b.Deprovision(t.Context(), closeDeprovisionLeaseUUID)
-	require.Error(t, err)
-	assert.True(t, shared.IsLifecyclePending(err), "the answer is the observable pending: %v", err)
-	after, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, before.ExecutionGeneration().Number(), after.ExecutionGeneration().Number(),
-		"no new close generation is started")
-	assert.Equal(t, destroysBefore, destroys.Load(), "nothing is destroyed again")
-	assert.Zero(t, downs.Load(), "the substrate is not touched again")
-
-	b.sampleCloseIntentMetrics(time.Now())
-	assert.Equal(t, float64(1), testutil.ToFloat64(closeIntentsDeleteHeld), "the mixed close counts as delete-held")
-	closeCloseRecoveryBackend(t, b, stores)
-}
-
-// The close predicate answers from memory: every remaining volume slot must be
-// held with its caller pending, at least one must be, and a projection must
-// vouch that no container remains.
-func TestCloseAwaitsHeldDeletesPredicate(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	seedCloseLeaseFixture(t, b, stores, closeDeprovisionLeaseUUID, "", 2)
-	first := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	second := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 1)
-	b.volumes = &mockVolumeManager{
-		ListFn:    func() ([]string, error) { return []string{first, second}, nil },
-		DestroyFn: func(_ context.Context, name string) error { return heldDeleteErr(name) },
-	}
-	installTestStorageMutationAdapters(b)
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID))
-	claim, found, err := stores.callbacks.GetCloseIntent(closeDeprovisionLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found)
-
-	inFlight := volumeDeleteHoldSnapshot{
-		pending: map[string]struct{}{second: {}}, staged: map[string]struct{}{second: {}},
-		mapped: map[string]struct{}{second: {}},
-	}
-	for _, tc := range []struct {
-		name  string
-		holds volumeDeleteHoldSnapshot
-		want  bool
-	}{
-		{"every slot held", pendingDeletes(first, second), true},
-		{"a slot held under its retained name counts", pendingDeletes(retainedName(first), second), true},
-		{"an unsized hold keeps its caller pending", unsizedDeletes(first, second), true},
-		{"held plus already destroyed", pendingDeletes(first), true},
-		{"held plus a slot that never had a volume (a stateless service)", pendingDeletes(second), true},
-		{"held plus residual: the residual slot is settled", pendingDeletes(first).merge(residualDeletes(10, second)), true},
-		{"held plus a retained volume", pendingDeletes(first).withMapped(retainedName(second)), true},
-		{"held plus an existing unheld volume", pendingDeletes(first).withMapped(second), false},
-		{"held plus a deletion still in flight", pendingDeletes(first).merge(inFlight), false},
-		{"every slot residual: nothing is held, the close can finish", residualDeletes(10, first, second), false},
-		{"nothing held and nothing left: the close must run to finish", volumeDeleteHoldSnapshot{}, false},
-	} {
-		assert.Equal(t, tc.want, b.closeAwaitsHeldDeletes(claim, tc.holds), tc.name)
-	}
-
-	b.provisionsMu.Lock()
-	projection := b.provisions[closeDeprovisionLeaseUUID]
-	require.NotNil(t, projection)
-	projection.ContainerIDs = []string{"remaining"}
-	b.provisionsMu.Unlock()
-	assert.False(t, b.closeAwaitsHeldDeletes(claim, pendingDeletes(first, second)),
-		"a remaining container keeps the close running")
-
-	b.provisionsMu.Lock()
-	delete(b.provisions, closeDeprovisionLeaseUUID)
-	b.provisionsMu.Unlock()
-	assert.False(t, b.closeAwaitsHeldDeletes(claim, pendingDeletes(first, second)),
-		"without a projection nothing vouches that no container remains")
-	closeCloseRecoveryBackend(t, b, stores)
-}
-
-// A cleanup-only close has no projection to vouch for its containers. Once
-// this process's attempt of the close completed its container teardown and
-// left only held deletions, periodic recovery skips it and close-age paging
-// leaves it out, as for a projected close; before that, and after a failed
-// teardown, it runs.
-func TestCleanupOnlyCloseAwaitsHeldDeletesAfterItsTeardown(t *testing.T) {
-	dir := t.TempDir()
-	name := canonicalVolumeName(closeRecoveryLeaseUUID, "app", 0)
-	var destroyCalls atomic.Int32
-	volumes := &mockVolumeManager{
-		ListFn:              func() ([]string, error) { return []string{name}, nil },
-		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return pendingDeletes(name) },
-		DestroyFn: func(context.Context, string) error {
-			destroyCalls.Add(1)
-			return heldDeleteErr(name)
-		},
-	}
-	docker := &mockDockerClient{
-		ListManagedContainersFn: func(context.Context) ([]ContainerInfo, error) { return nil, nil },
-	}
-	b, stores := openCloseRecoveryBackend(t, dir, docker, volumes)
-	begun := beginCloseRecoveryIntent(t, b, stores, true, "")
-	require.True(t, begun.CleanupOnly())
-	require.False(t, b.closeAwaitsHeldDeletes(begun, pendingDeletes(name)),
-		"no attempt of this close has torn its containers down yet")
-
-	require.NoError(t, b.recoverState(t.Context()))
-	claim, found, err := stores.callbacks.GetCloseIntent(closeRecoveryLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found, "the held deletion keeps the close pending")
-	require.Equal(t, 1, claim.ExecutionGeneration().Number())
-	require.Equal(t, int32(1), destroyCalls.Load())
-	assert.True(t, b.closeAwaitsHeldDeletes(claim, pendingDeletes(name)))
-
-	require.NoError(t, b.recoverState(t.Context()))
-	claim, found, err = stores.callbacks.GetCloseIntent(closeRecoveryLeaseUUID)
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, 1, claim.ExecutionGeneration().Number(), "the skipped close advances no generation")
-	assert.Equal(t, int32(1), destroyCalls.Load(), "the skipped close does no volume work")
-
-	b.sampleCloseIntentMetrics(time.Now())
-	assert.Equal(t, float64(1), testutil.ToFloat64(closeIntentsDeleteHeld))
-	assert.Zero(t, testutil.ToFloat64(oldestUnheldCloseIntentAgeSeconds), "a held close does not page")
-
-	b.closeTeardowns.record(claim, false)
-	assert.False(t, b.closeAwaitsHeldDeletes(claim, pendingDeletes(name)),
-		"a failed teardown forgets the evidence, so the close runs again")
-	closeCloseRecoveryBackend(t, b, stores)
-}
-
-// The close-intent gauge counts closes waiting only on held deletions, so
-// close-age alerting can exclude them.
-func TestCloseIntentsDeleteHeldGauge(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	seedCloseDeprovisionLease(t, b, stores)
-	name := canonicalVolumeName(closeDeprovisionLeaseUUID, "app", 0)
-	b.volumes = &mockVolumeManager{
-		ListFn:              func() ([]string, error) { return []string{name}, nil },
-		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return pendingDeletes(name) },
-		DestroyFn:           func(context.Context, string) error { return heldDeleteErr(name) },
-	}
-	installTestStorageMutationAdapters(b)
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), closeDeprovisionLeaseUUID))
-	b.sampleCloseIntentMetrics(time.Now())
-	assert.Equal(t, float64(1), testutil.ToFloat64(closeIntentsDeleteHeld))
-	assert.Equal(t, float64(1), testutil.ToFloat64(pendingCloseIntents))
-
-	b.volumes = &mockVolumeManager{ListFn: func() ([]string, error) { return []string{name}, nil }}
-	b.sampleCloseIntentMetrics(time.Now())
-	assert.Equal(t, float64(0), testutil.ToFloat64(closeIntentsDeleteHeld),
-		"a close with an unheld volume is not excluded from close-age alerting")
-	closeCloseRecoveryBackend(t, b, stores)
-}
-
-// The unheld close-age gauge ages only the closes that do not wait on held
-// deletions, so a paging rule on it neither fires for an old held close beside
-// a young unheld one, nor is masked by it.
-func TestOldestUnheldCloseIntentAgeExcludesHeldCloses(t *testing.T) {
-	dir := t.TempDir()
-	b, stores := openCloseRecoveryBackend(t, dir, &mockDockerClient{}, &mockVolumeManager{})
-	const heldLease = "550e8400-e29b-41d4-a716-446655440701"
-	const unheldLease = "550e8400-e29b-41d4-a716-446655440702"
-	seedCloseLeaseFixture(t, b, stores, heldLease, "", 1)
-	seedCloseLeaseFixture(t, b, stores, unheldLease, "", 1)
-	heldName := canonicalVolumeName(heldLease, "app", 0)
-	unheldName := canonicalVolumeName(unheldLease, "app", 0)
-	var holds atomic.Value
-	holds.Store(pendingDeletes(heldName).withMapped(unheldName))
-	b.volumes = &mockVolumeManager{
-		ListFn:              func() ([]string, error) { return []string{heldName, unheldName}, nil },
-		VolumeDeleteHoldsFn: func() volumeDeleteHoldSnapshot { return holds.Load().(volumeDeleteHoldSnapshot) },
-		DestroyFn: func(_ context.Context, name string) error {
-			if name == heldName {
-				return heldDeleteErr(name)
-			}
-			return errors.New("injected unheld destroy failure")
-		},
-	}
-	installTestStorageMutationAdapters(b)
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), heldLease))
-	time.Sleep(20 * time.Millisecond) // the held close is the older one
-	require.Error(t, b.doDeprovisionForTest(t, t.Context(), unheldLease))
-	createdAt := func(lease string) time.Time {
-		claim, found, err := stores.callbacks.GetCloseIntent(lease)
-		require.NoError(t, err)
-		require.True(t, found)
-		return claim.CreatedAt()
-	}
-	now := createdAt(unheldLease).Add(time.Hour)
-
-	b.sampleCloseIntentMetrics(now)
-	assert.Equal(t, float64(2), testutil.ToFloat64(pendingCloseIntents))
-	assert.Equal(t, float64(1), testutil.ToFloat64(closeIntentsDeleteHeld))
-	assert.Equal(t, now.Sub(createdAt(heldLease)).Seconds(), testutil.ToFloat64(oldestCloseIntentAgeSeconds))
-	assert.Equal(t, now.Sub(createdAt(unheldLease)).Seconds(), testutil.ToFloat64(oldestUnheldCloseIntentAgeSeconds),
-		"the older held close does not age the unheld gauge")
-
-	holds.Store(pendingDeletes(heldName, unheldName))
-	b.sampleCloseIntentMetrics(now)
-	assert.Equal(t, float64(2), testutil.ToFloat64(closeIntentsDeleteHeld))
-	assert.Zero(t, testutil.ToFloat64(oldestUnheldCloseIntentAgeSeconds), "no unheld close: nothing to page on")
-
-	holds.Store(volumeDeleteHoldSnapshot{}.withMapped(heldName, unheldName))
-	b.sampleCloseIntentMetrics(now)
-	assert.Zero(t, testutil.ToFloat64(closeIntentsDeleteHeld))
-	assert.Equal(t, now.Sub(createdAt(heldLease)).Seconds(), testutil.ToFloat64(oldestUnheldCloseIntentAgeSeconds),
-		"a close whose hold is gone ages like any other")
-	closeCloseRecoveryBackend(t, b, stores)
+	b.retentionAccountingMu.Lock()
+	b.retentionStoreDiskMB, b.retentionStoreDiskKnown = 1, true
+	b.retentionAccountingMu.Unlock()
+	require.Error(t, b.refreshHeldResidualAccounting(), "the fixture's publication fails")
+	return func() { failing.Store(false) }
 }
 
 // A failed restore's rollback routes its destroy of a restore-created volume
-// through the same pre-lock check: a held deletion answers at once, with no
-// destroy and no lock wait, even while the executor holds the lease's
-// namespace, and the rollback stays pending until the deletion finishes.
-// While it is pending the rollback keeps every authority it holds: the
-// operation intent (the destination's recovery fence), the source record in
-// Restoring under this destination and generation, which the restoring
-// finalizer cannot overtake, and the destination's reservations; no terminal
-// callback is published.
-func TestRestoreRollbackAnswersAHeldCreatedVolumeWithoutTheLock(t *testing.T) {
+// through the same pre-lock check and the same publication as every destroy.
+// A created volume that is already gone answers at once, with no destroy and
+// no lock wait, even while the executor holds the lease's namespace; when the
+// publication after that answer fails, the rollback stays pending. While it
+// is pending the rollback keeps every authority it holds: the operation
+// intent (the destination's recovery fence), the source record in Restoring
+// under this destination and generation, which the restoring finalizer cannot
+// overtake, and the destination's reservations; no terminal callback is
+// published.
+func TestRestoreRollbackStaysPendingWhileThePublicationForAGoneCreatedVolumeFails(t *testing.T) {
 	f := newInterruptedRestoreRecoveryFixture(
 		t, 2, []string{"exited"}, backend.ProvisionStatusFailed, true,
 	)
@@ -1184,48 +695,46 @@ func TestRestoreRollbackAnswersAHeldCreatedVolumeWithoutTheLock(t *testing.T) {
 	volumes, ok := f.b.volumes.(*mockVolumeManager)
 	require.True(t, ok)
 	created := canonicalVolumeName(f.spec.LeaseUUID, f.spec.Items[0].ServiceName, 1)
-	var held atomic.Bool
-	held.Store(true)
+	// A pass's listing still names the created volume; by the time the
+	// rollback asks about the name it is gone, and no later listing of that
+	// pass names it. Only the rollback's own failed answer then keeps the
+	// rollback pending.
+	var listedStill, answeredThisPass atomic.Bool
+	listedStill.Store(true)
 	listed := volumes.ListForProofFn
 	volumes.ListForProofFn = func(ctx context.Context) ([]string, error) {
 		names, err := listed(ctx)
-		if held.Load() {
+		if listedStill.Load() && !answeredThisPass.Load() {
 			names = append(names, created)
 		}
 		return names, err
-	}
-	volumes.VolumeDeleteHoldsFn = func() volumeDeleteHoldSnapshot {
-		if held.Load() {
-			return pendingDeletes(created)
-		}
-		return volumeDeleteHoldSnapshot{}
 	}
 	volumes.PrecheckDestroyFn = func(name managedVolumeName) (destroyPrecheckVerdict, error) {
 		if name.value() != created {
 			return destroyPrecheckNeedsLock, nil
 		}
-		if held.Load() {
-			return destroyPrecheckHeld, heldDeleteErr(created)
-		}
+		answeredThisPass.Store(true)
 		return destroyPrecheckGone, nil
 	}
 	volumes.DestroyFn = func(_ context.Context, name string) error {
 		f.record("destroy:" + name)
 		return nil
 	}
+	publicationsRecover := failPublications(t, f.b, volumes)
 
-	// First pass: the adopted source volume is re-quarantined, and the held
-	// restore-created volume keeps the rollback pending.
+	// First pass: the adopted source volume is re-quarantined, and the failed
+	// publication for the restore-created volume keeps the rollback pending.
 	retries := operationIntentRecoveryCleanupRetriesTotal.WithLabelValues("restore")
 	before := testutil.ToFloat64(retries)
 	require.NoError(t, f.b.recoverOperationIntents(t.Context()))
 	assert.Equal(t, before+1, testutil.ToFloat64(retries), "the rollback remains pending for the next pass")
 	assert.Equal(t, []string{"remove:restore-container-0", "re-quarantine"}, f.snapshotEvents())
-	require.NoError(t, f.b.terminalStorageAuthorityError(), "a held deletion never latches")
+	require.NoError(t, f.b.terminalStorageAuthorityError(), "a failed publication never latches")
 	requirePending()
+	answeredThisPass.Store(false)
 
-	// Second pass while the executor holds the lease's namespace: the held
-	// name answers without waiting for the lock.
+	// Second pass while the executor holds the lease's namespace: the name
+	// answers without waiting for the lock.
 	parsed, err := parseManagedVolumeName(created)
 	require.NoError(t, err)
 	holding := make(chan struct{})
@@ -1246,26 +755,27 @@ func TestRestoreRollbackAnswersAHeldCreatedVolumeWithoutTheLock(t *testing.T) {
 	cancel()
 	assert.Less(t, time.Since(started), 5*time.Second, "the rollback must not wait behind the executor's slice")
 	require.NoError(t, err)
-	assert.Equal(t, before+2, testutil.ToFloat64(retries), "the second pass reaches the held answer too")
+	assert.Equal(t, before+2, testutil.ToFloat64(retries), "the second pass reaches the same answer")
 	close(release)
 	wg.Wait()
 	requirePending()
 
-	// The deletion finishes: the rollback completes without destroying anything.
-	held.Store(false)
+	// The publication succeeds: the rollback completes without destroying anything.
+	publicationsRecover()
+	listedStill.Store(false)
 	require.NoError(t, f.b.recoverOperationIntents(t.Context()))
 	require.NoError(t, f.b.reconcileRestoringWithAuthority(t.Context(), *f.source))
 	assertInterruptedRestoreSettled(t, f)
 	for _, event := range f.snapshotEvents() {
-		assert.NotContains(t, event, "destroy:", "the held name was never destroyed by the rollback")
+		assert.NotContains(t, event, "destroy:", "the rollback never destroyed the name that was gone")
 	}
 }
 
-// A held restore-created volume no longer stalls the rollback's locked step:
-// that step still runs (it also returns an interrupted source's volumes to
-// retention) and destroys the other created volume, and only then does the
-// held answer keep the rollback pending.
-func TestRestoreRollbackHeldCreatedVolumeDoesNotStallTheLockedStep(t *testing.T) {
+// A restore-created volume whose pre-lock answer fails does not stall the
+// rollback's locked step: that step still runs (it also returns an
+// interrupted source's volumes to retention) and destroys the other created
+// volume, and only then does the failed answer keep the rollback pending.
+func TestRestoreRollbackFailedPreLockAnswerDoesNotStallTheLockedStep(t *testing.T) {
 	f := newInterruptedRestoreRecoveryFixture(
 		t, 3, []string{"exited"}, backend.ProvisionStatusFailed, true,
 	)
@@ -1274,40 +784,40 @@ func TestRestoreRollbackHeldCreatedVolumeDoesNotStallTheLockedStep(t *testing.T)
 	dockerMock, ok := f.b.docker.(*mockDockerClient)
 	require.True(t, ok)
 	dockerMock.ListVolumeWritersFn = func(context.Context) ([]ContainerInfo, error) { return nil, nil }
-	held := canonicalVolumeName(f.spec.LeaseUUID, f.spec.Items[0].ServiceName, 1)
-	unheld := canonicalVolumeName(f.spec.LeaseUUID, f.spec.Items[0].ServiceName, 2)
-	var unheldGone atomic.Bool
+	gone := canonicalVolumeName(f.spec.LeaseUUID, f.spec.Items[0].ServiceName, 1)
+	present := canonicalVolumeName(f.spec.LeaseUUID, f.spec.Items[0].ServiceName, 2)
+	var presentGone atomic.Bool
 	listed := volumes.ListForProofFn
 	volumes.ListForProofFn = func(ctx context.Context) ([]string, error) {
 		names, err := listed(ctx)
-		names = append(names, held)
-		if !unheldGone.Load() {
-			names = append(names, unheld)
+		names = append(names, gone)
+		if !presentGone.Load() {
+			names = append(names, present)
 		}
 		return names, err
 	}
-	volumes.VolumeDeleteHoldsFn = func() volumeDeleteHoldSnapshot { return pendingDeletes(held) }
 	volumes.PrecheckDestroyFn = func(name managedVolumeName) (destroyPrecheckVerdict, error) {
-		if name.value() == held {
-			return destroyPrecheckHeld, heldDeleteErr(held)
+		if name.value() == gone {
+			return destroyPrecheckGone, nil
 		}
 		return destroyPrecheckNeedsLock, nil
 	}
 	volumes.DestroyFn = func(_ context.Context, name string) error {
 		f.record("destroy:" + name)
-		if name == unheld {
-			unheldGone.Store(true)
+		if name == present {
+			presentGone.Store(true)
 		}
 		return nil
 	}
+	failPublications(t, f.b, volumes)
 
 	retries := operationIntentRecoveryCleanupRetriesTotal.WithLabelValues("restore")
 	before := testutil.ToFloat64(retries)
 	require.NoError(t, f.b.recoverOperationIntents(t.Context()))
-	assert.Contains(t, f.snapshotEvents(), "destroy:"+unheld,
-		"the locked step ran despite the held created volume")
-	assert.NotContains(t, f.snapshotEvents(), "destroy:"+held, "the held volume is answered, never destroyed")
-	assert.Equal(t, before+1, testutil.ToFloat64(retries), "the held answer keeps the rollback pending")
+	assert.Contains(t, f.snapshotEvents(), "destroy:"+present,
+		"the locked step ran despite the failed pre-lock answer")
+	assert.NotContains(t, f.snapshotEvents(), "destroy:"+gone, "the name that is gone is answered, never destroyed")
+	assert.Equal(t, before+1, testutil.ToFloat64(retries), "the failed answer keeps the rollback pending")
 	intents, err := f.b.operationSettlement.ListOperationIntents()
 	require.NoError(t, err)
 	require.Len(t, intents, 1)
