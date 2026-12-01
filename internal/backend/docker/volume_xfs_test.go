@@ -190,7 +190,7 @@ func heldForTest(
 func tombstoneForTest(t *testing.T, mgr *xfsVolumeManager, volume string) (volumeDeleteHoldView, string) {
 	t.Helper()
 	hold := heldForTest(t, mgr, volume)
-	return hold, filepath.Join(mgr.dataPath, hold.stage)
+	return hold, filepath.Join(mgr.dataPath, hold.tombstone)
 }
 
 func installLoggingXFSQuota(t *testing.T) string {
@@ -696,7 +696,7 @@ esac
 	assert.Empty(t, entries, "all tenant bytes are gone before quota clear is attempted")
 	assert.Equal(t, before+1, testutil.ToFloat64(volumeQuotaClearFailedTotal),
 		"a clear failure must be recorded on the leak counter")
-	assert.Equal(t, hold.stage, mgr.activeIDs[4242], "the project ID must remain reserved, by the tombstone, for retry")
+	assert.Equal(t, hold.tombstone, mgr.activeIDs[4242], "the project ID must remain reserved, by the tombstone, for retry")
 	assert.NotContains(t, mgr.volumeToID, id, "the volume's name owns no project any more")
 	assert.Equal(t, holdReasonQuotaClearFailed, hold.reason)
 
@@ -708,8 +708,8 @@ esac
 	installLoggingXFSQuota(t)
 	require.NoError(t, restarted.RecoverInterruptedVolumeMutations(t.Context()))
 	recovered, _ := tombstoneForTest(t, restarted, id)
-	assert.Equal(t, hold.stage, recovered.stage)
-	require.NoError(t, restarted.RetryHeldVolumeDelete(t.Context(), recovered.stage))
+	assert.Equal(t, hold.tombstone, recovered.tombstone)
+	require.NoError(t, restarted.RetryHeldVolumeDelete(t.Context(), recovered.tombstone))
 	assert.NoDirExists(t, tombstone)
 	assert.Empty(t, restarted.activeIDs)
 	assert.Empty(t, restarted.volumeToID)
@@ -758,7 +758,7 @@ func TestXFSDestroyStopsWithItsCallerAndTheRetryFinishes(t *testing.T) {
 	assert.NoDirExists(t, dirPath)
 	assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "a stopped attempt removes nothing more")
 
-	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage))
+	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone))
 	assert.NoDirExists(t, tombstone)
 	commands, err := os.ReadFile(logPath)
 	require.NoError(t, err)
@@ -864,7 +864,7 @@ func TestDestroy_RemoveAllFailure_KeepsQuotaAndTheTombstone(t *testing.T) {
 	owner := mgr.activeIDs[projID]
 	mgr.mu.Unlock()
 	assert.False(t, stillMapped, "the volume's name owns no project after its rename")
-	assert.Equal(t, hold.stage, owner, "the projID must stay reserved in activeIDs (no premature reallocation)")
+	assert.Equal(t, hold.tombstone, owner, "the projID must stay reserved in activeIDs (no premature reallocation)")
 }
 
 func TestInodeHardLimit(t *testing.T) {

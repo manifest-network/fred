@@ -22,13 +22,13 @@ import (
 const xfsDeleteTestProjectID = uint32(4242)
 
 // mustXFSTombstone names a tombstone of volume with a bound of zero.
-func mustXFSTombstone(t *testing.T, projectID uint32, volume string) xfsDeleteStageName {
+func mustXFSTombstone(t *testing.T, projectID uint32, volume string) xfsTombstoneName {
 	t.Helper()
 	managed, err := parseManagedVolumeName(volume)
 	require.NoError(t, err)
-	stage, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: projectID, sizedMB: 0}, managed)
+	tombstone, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: projectID, sizedMB: 0}, managed)
 	require.NoError(t, err)
-	return stage
+	return tombstone
 }
 
 func installXFSQuotaFixture(t *testing.T, body string) string {
@@ -144,11 +144,11 @@ func TestXFSTombstoneNameCarriesItsProjectItsBoundAndItsVolume(t *testing.T) {
 	assert.Equal(t, uint32(42), tombstone.projID)
 	assert.Equal(t, int64(64), tombstone.boundMB)
 	assert.Equal(t, volume, tombstone.volumeID)
-	parsed, err := parseXFSDeleteStageName(tombstone.value())
+	parsed, err := parseXFSTombstoneName(tombstone.value())
 	require.NoError(t, err)
 	assert.Equal(t, tombstone, parsed)
 
-	_, err = parseXFSDeleteStageName(".fred-xfs-delete-42-" + xfsStageTestVolume)
+	_, err = parseXFSTombstoneName(".fred-xfs-delete-42-" + xfsStageTestVolume)
 	require.ErrorIs(t, err, errXFSLegacyDeleteStage, "a name without a bound is a delete stage of a 0.14 backend")
 
 	unlimited, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: 42, sizedMB: 0}, volume)
@@ -177,12 +177,12 @@ func TestXFSTombstoneNameCarriesItsProjectItsBoundAndItsVolume(t *testing.T) {
 		"6.4m",                  // not an integer
 	} {
 		name := ".fred-xfs-delete-42-" + bound + "-" + xfsStageTestVolume
-		_, err := parseXFSDeleteStageName(name)
+		_, err := parseXFSTombstoneName(name)
 		require.Error(t, err, name)
 	}
-	_, err = parseXFSDeleteStageName(".fred-xfs-delete-42-64m")
+	_, err = parseXFSTombstoneName(".fred-xfs-delete-42-64m")
 	require.Error(t, err, "a bound without a volume")
-	_, err = parseXFSDeleteStageName(".fred-xfs-delete-42-64m-not-a-volume")
+	_, err = parseXFSTombstoneName(".fred-xfs-delete-42-64m-not-a-volume")
 	require.Error(t, err)
 }
 
@@ -229,7 +229,7 @@ func TestXFSDestroyMarkerFirstPartialDeleteRecoversAfterRestart(t *testing.T) {
 	assert.FileExists(t, survivor)
 	assert.NoFileExists(t, filepath.Join(tombstone, projectIDFile),
 		"the fault must reproduce marker-first partial recursive deletion")
-	assert.Equal(t, hold.stage, mgr.activeIDs[projID])
+	assert.Equal(t, hold.tombstone, mgr.activeIDs[projID])
 	assert.NotContains(t, mgr.volumeToID, volume)
 
 	// Simulate a process crash: all volatile maps disappear. Validate's scan and
@@ -237,15 +237,15 @@ func TestXFSDestroyMarkerFirstPartialDeleteRecoversAfterRestart(t *testing.T) {
 	// accept the marker-missing tombstone: its name is its authority.
 	restarted := newXfsManagerForTest(dataPath)
 	require.NoError(t, restarted.loadProjectIDs())
-	assert.Equal(t, hold.stage, restarted.activeIDs[projID], "the tombstone's name reserves its project ID")
+	assert.Equal(t, hold.tombstone, restarted.activeIDs[projID], "the tombstone's name reserves its project ID")
 	assert.Empty(t, restarted.volumeToID, "the volume's name owns no project")
-	_, recovered := restarted.recoveredDeleteStages[projID]
+	_, recovered := restarted.recoveredTombstones[projID]
 	require.True(t, recovered)
 	recoveredHold, _ := tombstoneForTest(t, restarted, volume)
 	assert.Equal(t, holdReasonRecovered, recoveredHold.reason, "startup registers every recovered tombstone as a hold")
 	_, err = attestManagedVolumeInventory(t.Context(), restarted)
 	require.NoError(t, err, "existing-identity construction must reach startup")
-	require.ErrorContains(t, restarted.RequireNoInterruptedVolumeMutations(t.Context()), hold.stage,
+	require.ErrorContains(t, restarted.RequireNoInterruptedVolumeMutations(t.Context()), hold.tombstone,
 		"new/adopt/preflight must still reject cleanup-owned evidence")
 	require.NoError(t, restarted.RequireNoUnheldVolumeMutations(t.Context()),
 		"Start's gate accepts a held deletion")
@@ -257,7 +257,7 @@ func TestXFSDestroyMarkerFirstPartialDeleteRecoversAfterRestart(t *testing.T) {
 	assert.Equal(t, int64(0), restarted.VolumeDeleteHolds().admissionAccount().residualMB,
 		"a recovered tombstone is counted at the bound in its name, here zero")
 	assert.Empty(t, readQuotaLog(t, logPath), "and needs no quota read for it")
-	require.NoError(t, restarted.RetryHeldVolumeDelete(t.Context(), hold.stage))
+	require.NoError(t, restarted.RetryHeldVolumeDelete(t.Context(), hold.tombstone))
 	assert.NoDirExists(t, tombstone)
 	assert.Empty(t, restarted.volumeToID)
 	assert.Empty(t, restarted.activeIDs)
@@ -306,12 +306,12 @@ esac`, projID, projID, projID, projID))
 	hold, tombstone := tombstoneForTest(t, mgr, volume)
 	assert.Equal(t, holdReasonUsageNonzero, hold.reason)
 	assert.Equal(t, int64(20), hold.footprintMB, "the footprint is the project's block hard limit")
-	assert.Contains(t, hold.stage, "-20m-", "and the tombstone's name carries it")
+	assert.Contains(t, hold.tombstone, "-20m-", "and the tombstone's name carries it")
 	assert.Equal(t, int64(20), mgr.VolumeDeleteHolds().admissionAccount().residualMB)
 	assert.DirExists(t, tombstone,
 		"usage must be proven under durable typed authority even when the final name was already absent")
 	assert.NotContains(t, mgr.volumeToID, volume, "the volume's name owns no project")
-	assert.Equal(t, hold.stage, mgr.activeIDs[projID])
+	assert.Equal(t, hold.tombstone, mgr.activeIDs[projID])
 	assert.NotContains(t, readQuotaLog(t, logPath), xfsLimitClearCmd(projID),
 		"limits stay while the project still charges usage")
 
@@ -328,7 +328,7 @@ esac`, projID, projID, projID, projID))
 
 	require.NoError(t, os.WriteFile(usageGone, []byte("gone"), 0o600))
 	completedBefore := outcomes(volumeDeleteOutcomeCompleted)
-	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage))
+	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone))
 	assert.Equal(t, completedBefore+1, outcomes(volumeDeleteOutcomeCompleted))
 	assert.Equal(t, 1, strings.Count(readQuotaLog(t, logPath), xfsLimitClearCmd(projID)),
 		"the limits are cleared exactly once")

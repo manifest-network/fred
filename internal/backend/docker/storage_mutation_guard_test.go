@@ -369,7 +369,7 @@ func TestStorageMutationGuard_ManagerAmbiguityLatchesBackendAfterSuccessfulPostc
 func TestStorageMutationGuard_VolumeRecoveryPendingLatchesBackendAfterSuccessfulPostcheck(t *testing.T) {
 	t.Parallel()
 
-	mutationCause := errors.New("xfs delete-stage project-ID authority conflicts with the active map")
+	mutationCause := errors.New("xfs tombstone project-ID authority conflicts with the active map")
 	managerErr := fmt.Errorf("%w: %w", ErrVolumeMutationRecoveryPending, mutationCause)
 	stopCtx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)

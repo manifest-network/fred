@@ -44,7 +44,7 @@ func uncountedTombstones(boundMB int64, names ...string) volumeDeleteHoldSnapsho
 			panic(err)
 		}
 		view := volumeDeleteHoldView{
-			volume: parsed, stage: fmt.Sprintf("%s%d-%dm-%s", xfsDeleteStagePrefix, i+1, boundMB, name),
+			volume: parsed, tombstone: fmt.Sprintf("%s%d-%dm-%s", xfsTombstonePrefix, i+1, boundMB, name),
 			projectID: uint32(i + 1), footprintMB: boundMB, reason: holdReasonUsageNonzero, residualSeq: sequence[name],
 		}
 		snapshot.holds[view.id()] = view

@@ -34,7 +34,7 @@ func tombstonedVolumeForTest(t *testing.T, mgr *xfsVolumeManager, volume string,
 	require.NoError(t, err)
 	for _, hold := range mgr.VolumeDeleteHolds().holds {
 		if hold.projectID == projID {
-			return hold, filepath.Join(mgr.dataPath, hold.stage)
+			return hold, filepath.Join(mgr.dataPath, hold.tombstone)
 		}
 	}
 	require.FailNow(t, "no tombstone", "volume %s (project %d) must leave a held tombstone", volume, projID)
@@ -58,11 +58,11 @@ func TestXFSTombstoneNameIsValidOnlyAsParsed(t *testing.T) {
 	empty, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 0}, volume)
 	require.NoError(t, err)
 
-	for _, stage := range []xfsDeleteStageName{sized, empty} {
-		require.True(t, stage.valid(), stage.value())
-		footprint := residualFootprintFromTombstone(stage)
-		require.True(t, footprint.sized(), "%s: a bound of zero is a bound", stage.value())
-		assert.Equal(t, stage.boundMB, footprint.mb)
+	for _, tombstone := range []xfsTombstoneName{sized, empty} {
+		require.True(t, tombstone.valid(), tombstone.value())
+		footprint := residualFootprintFromTombstone(tombstone)
+		require.True(t, footprint.sized(), "%s: a bound of zero is a bound", tombstone.value())
+		assert.Equal(t, tombstone.boundMB, footprint.mb)
 	}
 
 	const otherProject = xfsDeleteTestProjectID + 57
@@ -71,12 +71,12 @@ func TestXFSTombstoneNameIsValidOnlyAsParsed(t *testing.T) {
 	otherVolumeName, err := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 64}, other)
 	require.NoError(t, err)
 
-	mutated := func(change func(*xfsDeleteStageName)) xfsDeleteStageName {
-		stage := sized
-		change(&stage)
-		return stage
+	mutated := func(change func(*xfsTombstoneName)) xfsTombstoneName {
+		tombstone := sized
+		change(&tombstone)
+		return tombstone
 	}
-	for name, stage := range map[string]xfsDeleteStageName{
+	for name, tombstone := range map[string]xfsTombstoneName{
 		"the zero value": {},
 		"a literal without its bound, of a 64 MiB tombstone": {
 			entry: sized.entry, projID: sized.projID, volumeID: sized.volumeID,
@@ -87,38 +87,38 @@ func TestXFSTombstoneNameIsValidOnlyAsParsed(t *testing.T) {
 		"a literal that claims to be parsed, with another bound": {
 			entry: sized.entry, projID: sized.projID, volumeID: sized.volumeID, boundMB: 0, parsedEntry: sized.entry,
 		},
-		"a parsed name whose bound changed":   mutated(func(s *xfsDeleteStageName) { s.boundMB = 0 }),
-		"a parsed name whose project changed": mutated(func(s *xfsDeleteStageName) { s.projID++ }),
-		"a parsed name whose volume changed":  mutated(func(s *xfsDeleteStageName) { s.volumeID = other }),
-		"a parsed name whose entry changed":   mutated(func(s *xfsDeleteStageName) { s.entry = empty.entry }),
+		"a parsed name whose bound changed":   mutated(func(s *xfsTombstoneName) { s.boundMB = 0 }),
+		"a parsed name whose project changed": mutated(func(s *xfsTombstoneName) { s.projID++ }),
+		"a parsed name whose volume changed":  mutated(func(s *xfsTombstoneName) { s.volumeID = other }),
+		"a parsed name whose entry changed":   mutated(func(s *xfsTombstoneName) { s.entry = empty.entry }),
 		// The fields below agree with each other: each is what the changed
 		// entry parses to. The bound is still the one read for the original.
-		"a parsed name moved to another project, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+		"a parsed name moved to another project, with the matching entry": mutated(func(s *xfsTombstoneName) {
 			s.projID, s.entry = otherProject, otherProjectName.entry
 		}),
-		"a parsed name moved to another volume, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+		"a parsed name moved to another volume, with the matching entry": mutated(func(s *xfsTombstoneName) {
 			s.volumeID, s.entry = other, otherVolumeName.entry
 		}),
-		"a parsed name given another bound, with the matching entry": mutated(func(s *xfsDeleteStageName) {
+		"a parsed name given another bound, with the matching entry": mutated(func(s *xfsTombstoneName) {
 			s.boundMB, s.entry = 0, empty.entry
 		}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.False(t, stage.valid())
-			assert.False(t, residualFootprintFromTombstone(stage).sized(), "an invalid name sizes nothing")
+			require.False(t, tombstone.valid())
+			assert.False(t, residualFootprintFromTombstone(tombstone).sized(), "an invalid name sizes nothing")
 
-			outcome := classifyXFSDeleteStageCleanup(stage, holdable(holdReasonDeadline, errors.New("x")))
-			assert.Equal(t, deleteStageLatched, outcome.kind, "and cannot be held")
+			outcome := classifyXFSTombstoneCleanup(tombstone, holdable(holdReasonDeadline, errors.New("x")))
+			assert.Equal(t, cleanupLatched, outcome.kind, "and cannot be held")
 			require.ErrorIs(t, outcome.destroyAnswer(), ErrVolumeMutationRecoveryPending,
 				"so no destroy answers success on it")
 
 			mgr := newXfsManagerForTest(t.TempDir())
-			require.ErrorContains(t, mgr.rememberPendingTombstone(stage), "not a tombstone name")
-			assert.Empty(t, mgr.durableDeleteStages)
+			require.ErrorContains(t, mgr.rememberPendingTombstone(tombstone), "not a tombstone name")
+			assert.Empty(t, mgr.durableTombstones)
 			root, err := os.OpenRoot(mgr.dataPath)
 			require.NoError(t, err)
 			defer func() { _ = root.Close() }()
-			_, err = mgr.openXFSTombstone(root, stage)
+			_, err = mgr.openXFSTombstone(root, tombstone)
 			require.ErrorContains(t, err, "not a tombstone name")
 		})
 	}
@@ -138,28 +138,28 @@ func TestXFSTombstoneRenameProvesItsDestination(t *testing.T) {
 	synced := errors.New("the parent cannot be synced")
 
 	for name, tc := range map[string]struct {
-		target    func() xfsDeleteStageName
+		target    func() xfsTombstoneName
 		markerID  uint32
 		syncErr   error
 		renamed   bool
 		ambiguous bool
 		wantErr   string
 	}{
-		"committed": {target: func() xfsDeleteStageName { return tombstone }, markerID: xfsDeleteTestProjectID, renamed: true},
+		"committed": {target: func() xfsTombstoneName { return tombstone }, markerID: xfsDeleteTestProjectID, renamed: true},
 		"another volume's tombstone": {
-			target: func() xfsDeleteStageName {
-				stage, stageErr := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 64}, other)
+			target: func() xfsTombstoneName {
+				name, stageErr := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: xfsDeleteTestProjectID, sizedMB: 64}, other)
 				require.NoError(t, stageErr)
-				return stage
+				return name
 			},
 			markerID: xfsDeleteTestProjectID, wantErr: "not its tombstone name",
 		},
 		"the marker names another project": {
-			target:   func() xfsDeleteStageName { return tombstone },
+			target:   func() xfsTombstoneName { return tombstone },
 			markerID: xfsDeleteTestProjectID + 1, renamed: true, ambiguous: true, wantErr: "marker names project ID",
 		},
 		"the parent sync fails": {
-			target:   func() xfsDeleteStageName { return tombstone },
+			target:   func() xfsTombstoneName { return tombstone },
 			markerID: xfsDeleteTestProjectID, syncErr: synced, renamed: true, ambiguous: true, wantErr: synced.Error(),
 		},
 	} {
@@ -217,7 +217,7 @@ func TestXFSDestroyThatCannotSizeItsVolumeCommitsNothing(t *testing.T) {
 			require.NotErrorIs(t, err, ErrVolumeDeleteHeld)
 			assert.FileExists(t, filepath.Join(volumePath, projectIDFile), "the volume is untouched")
 			assert.Empty(t, mgr.VolumeDeleteHolds().holds)
-			assert.Empty(t, mgr.durableDeleteStages)
+			assert.Empty(t, mgr.durableTombstones)
 			assert.Equal(t, xfsDeleteTestProjectID, mgr.volumeToID[xfsStageTestVolume], "and keeps its project")
 			left, err := os.ReadDir(dataPath)
 			require.NoError(t, err)
@@ -249,7 +249,7 @@ func TestXFSDestroyOverAnUnresolvedRenameIsRefused(t *testing.T) {
 
 	err = mgr.Destroy(t.Context(), volume.value())
 	require.ErrorIs(t, err, ErrVolumeMutationRecoveryPending)
-	assert.Equal(t, tombstone, mgr.durableDeleteStages[xfsDeleteTestProjectID], "the first rename's record is kept")
+	assert.Equal(t, tombstone, mgr.durableTombstones[xfsDeleteTestProjectID], "the first rename's record is kept")
 	assert.FileExists(t, filepath.Join(tombstone.hostPath(dataPath), projectIDFile), "and its tombstone is untouched")
 }
 
@@ -278,7 +278,7 @@ func TestXFSDestroySizeReadIsBoundedByItsInlineBudget(t *testing.T) {
 	assert.Less(t, time.Since(started), 10*time.Second, "the destroy returns when its budget ends, not when its caller stops")
 	assert.FileExists(t, filepath.Join(volumePath, projectIDFile), "the volume is untouched")
 	assert.Empty(t, mgr.VolumeDeleteHolds().holds)
-	assert.Empty(t, mgr.durableDeleteStages)
+	assert.Empty(t, mgr.durableTombstones)
 }
 
 // The steps that destroy are reached only with a tombstone this manager
@@ -308,7 +308,7 @@ func TestXFSTombstoneCleanupNeedsARecordedDeletion(t *testing.T) {
 	require.ErrorContains(t, err, "no pending deletion records it")
 
 	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), unrecorded.value()), "a name no hold has needs no work")
-	outcome := mgr.cleanupXFSDeleteStageWith(t.Context(), unrecorded, removeCondemnedXFSEntry, removeFromXFSRoot)
+	outcome := mgr.cleanupXFSTombstoneWith(t.Context(), unrecorded, removeCondemnedXFSEntry, removeFromXFSRoot)
 	require.ErrorIs(t, outcome.result(), ErrVolumeMutationRecoveryPending,
 		"an attempt on an unrecorded tombstone is a storage fault, not a cleanup")
 	assert.FileExists(t, kept, "nothing of it is removed")
@@ -337,13 +337,13 @@ func TestXFSTombstoneRootStillInItsProjectIsHeldAndRetried(t *testing.T) {
 	assert.Equal(t, "root_detach_failed", hold.reason.String())
 	assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "nothing is removed before the root is detached")
 	assert.NotContains(t, readQuotaLog(t, logPath), xfsLimitClearCmd(xfsDeleteTestProjectID))
-	assert.Equal(t, hold.stage, mgr.activeIDs[xfsDeleteTestProjectID])
+	assert.Equal(t, hold.tombstone, mgr.activeIDs[xfsDeleteTestProjectID])
 
-	require.ErrorIs(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage), ErrVolumeDeleteHeld)
-	require.ErrorIs(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage), refused)
+	require.ErrorIs(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone), ErrVolumeDeleteHeld)
+	require.ErrorIs(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone), refused)
 
 	mgr.projectAttributes = newFixedXFSProjectAttributes(linuxFSXAttr{XFlags: linuxFSXFlagProjInherit})
-	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage))
+	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone))
 	assert.NoDirExists(t, tombstone)
 	assert.Empty(t, mgr.activeIDs)
 	assert.Empty(t, mgr.VolumeDeleteHolds().holds)
@@ -368,7 +368,7 @@ func TestXFSTombstoneRootInAnotherProjectIsAStorageFault(t *testing.T) {
 			attributes := newFixedXFSProjectAttributes(attr)
 			attributes.detachRootErr = errors.New("left as it is")
 			mgr.projectAttributes = attributes
-			err := mgr.RetryHeldVolumeDelete(t.Context(), hold.stage)
+			err := mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone)
 			if attr.ProjectID == xfsDeleteTestProjectID {
 				require.ErrorIs(t, err, ErrVolumeDeleteHeld)
 				require.NotErrorIs(t, err, ErrVolumeMutationRecoveryPending)
@@ -378,7 +378,7 @@ func TestXFSTombstoneRootInAnotherProjectIsAStorageFault(t *testing.T) {
 			}
 			assert.FileExists(t, filepath.Join(tombstone, projectIDFile), "nothing is removed")
 			assert.Equal(t, sized, readQuotaLog(t, logPath), "and no quota command runs")
-			assert.Equal(t, hold.stage, mgr.activeIDs[xfsDeleteTestProjectID], "the project ID stays reserved")
+			assert.Equal(t, hold.tombstone, mgr.activeIDs[xfsDeleteTestProjectID], "the project ID stays reserved")
 		})
 	}
 }
@@ -403,7 +403,7 @@ func TestXFSNameOfATombstonedVolumeIsFreeAgain(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, hashed, againID, "the new volume must not be given the project its tombstone reserves")
 	assert.Equal(t, againID, mgr.volumeToID[volume])
-	assert.Equal(t, first.stage, mgr.activeIDs[hashed])
+	assert.Equal(t, first.tombstone, mgr.activeIDs[hashed])
 	assert.FileExists(t, filepath.Join(firstPath, writablePathSubdir, "tenant-data"), "the tombstone is untouched")
 
 	deferral := mgr.DeferDeletesUntilExecutorRuns()
@@ -414,27 +414,27 @@ func TestXFSNameOfATombstonedVolumeIsFreeAgain(t *testing.T) {
 	require.Len(t, holds, 2, "two tombstones of one volume name")
 	var second volumeDeleteHoldView
 	for id, hold := range holds {
-		assert.Equal(t, hold.stage, id, "a tombstone is held under its own name")
+		assert.Equal(t, hold.tombstone, id, "a tombstone is held under its own name")
 		assert.Equal(t, volume, hold.volume.value())
 		if hold.projectID == againID {
 			second = hold
 		}
 	}
-	require.NotEmpty(t, second.stage)
-	require.NotEqual(t, first.stage, second.stage)
+	require.NotEmpty(t, second.tombstone)
+	require.NotEqual(t, first.tombstone, second.tombstone)
 
 	require.NoError(t, mgr.Destroy(t.Context(), volume), "the name is gone: nothing to delete")
 	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), volume), "a volume name addresses no tombstone")
 	require.Len(t, mgr.VolumeDeleteHolds().holds, 2)
 
-	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), second.stage))
+	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), second.tombstone))
 	holds = mgr.VolumeDeleteHolds().holds
 	require.Len(t, holds, 1, "finishing one tombstone leaves the other")
-	assert.Contains(t, holds, first.stage)
+	assert.Contains(t, holds, first.tombstone)
 	assert.DirExists(t, firstPath)
 	assert.NotContains(t, mgr.activeIDs, againID)
 
-	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), first.stage))
+	require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), first.tombstone))
 	assert.Empty(t, mgr.VolumeDeleteHolds().holds)
 	assert.Empty(t, mgr.activeIDs)
 	left, err := os.ReadDir(dataPath)
@@ -449,17 +449,17 @@ func TestXFSNameOfATombstonedVolumeIsFreeAgain(t *testing.T) {
 func TestXFSStartupScanRegistersTombstonesByProjectID(t *testing.T) {
 	volume, err := parseManagedVolumeName(xfsStageTestVolume)
 	require.NoError(t, err)
-	tombstoneOf := func(projID uint32, boundMB int64) xfsDeleteStageName {
+	tombstoneOf := func(projID uint32, boundMB int64) xfsTombstoneName {
 		t.Helper()
-		stage, stageErr := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: projID, sizedMB: boundMB}, volume)
+		tombstone, stageErr := newXFSTombstoneName(xfsTombstoneBound{sizedProjID: projID, sizedMB: boundMB}, volume)
 		require.NoError(t, stageErr)
-		return stage
+		return tombstone
 	}
-	plant := func(t *testing.T, dataPath string, stage xfsDeleteStageName, markerID uint32) {
+	plant := func(t *testing.T, dataPath string, tombstone xfsTombstoneName, markerID uint32) {
 		t.Helper()
-		require.NoError(t, os.Mkdir(stage.hostPath(dataPath), 0o700))
+		require.NoError(t, os.Mkdir(tombstone.hostPath(dataPath), 0o700))
 		if markerID != 0 {
-			require.NoError(t, writeProjectIDFile(stage.hostPath(dataPath), markerID))
+			require.NoError(t, writeProjectIDFile(tombstone.hostPath(dataPath), markerID))
 		}
 	}
 	live := func(t *testing.T, dataPath string, projID uint32) {
@@ -553,10 +553,10 @@ func TestXFSVanishedTombstoneReleasesItsProjectOnlyAfterItsOwnRemoval(t *testing
 		sized := readQuotaLog(t, logPath)
 		require.NoError(t, os.RemoveAll(tombstone))
 
-		err := mgr.RetryHeldVolumeDelete(t.Context(), hold.stage)
+		err := mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone)
 		require.ErrorIs(t, err, ErrVolumeMutationRecoveryPending)
 		require.ErrorContains(t, err, "disappeared before its cleanup reached its removal")
-		assert.Equal(t, hold.stage, mgr.activeIDs[xfsDeleteTestProjectID], "the project ID stays reserved")
+		assert.Equal(t, hold.tombstone, mgr.activeIDs[xfsDeleteTestProjectID], "the project ID stays reserved")
 		assert.Equal(t, sized, readQuotaLog(t, logPath), "and its limit is not cleared")
 	})
 
@@ -565,12 +565,12 @@ func TestXFSVanishedTombstoneReleasesItsProjectOnlyAfterItsOwnRemoval(t *testing
 		mgr := newXfsManagerForTest(dataPath)
 		logPath := installXFSQuotaFixture(t, "")
 		hold, tombstone := tombstonedVolumeForTest(t, mgr, xfsStageTestVolume, xfsDeleteTestProjectID)
-		stage, err := parseXFSDeleteStageName(hold.stage)
+		name, err := parseXFSTombstoneName(hold.tombstone)
 		require.NoError(t, err)
 
 		// The removal of the emptied tombstone reports a failure and leaves
 		// it in place; the limits are already cleared.
-		outcome := mgr.cleanupXFSDeleteStageWith(t.Context(), stage, removeCondemnedXFSEntry,
+		outcome := mgr.cleanupXFSTombstoneWith(t.Context(), name, removeCondemnedXFSEntry,
 			func(*os.Root, string) error { return fmt.Errorf("rmdir: %w", os.ErrPermission) })
 		require.ErrorIs(t, outcome.result(), ErrVolumeDeleteHeld)
 		held, _ := tombstoneForTest(t, mgr, xfsStageTestVolume)
@@ -579,7 +579,7 @@ func TestXFSVanishedTombstoneReleasesItsProjectOnlyAfterItsOwnRemoval(t *testing
 		require.DirExists(t, tombstone)
 
 		require.NoError(t, os.Remove(tombstone))
-		require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.stage))
+		require.NoError(t, mgr.RetryHeldVolumeDelete(t.Context(), hold.tombstone))
 		assert.Empty(t, mgr.activeIDs, "the project ID is released")
 		assert.Empty(t, mgr.VolumeDeleteHolds().holds)
 		assert.Equal(t, 1, strings.Count(readQuotaLog(t, logPath), xfsLimitClearCmd(xfsDeleteTestProjectID)),
@@ -597,7 +597,7 @@ func TestSampleVolumeDeleteHoldMetricsExportsTheTombstones(t *testing.T) {
 	held := map[string]volumeDeleteHoldView{}
 	hold := func(projID uint32, mb int64, since time.Time) {
 		view := volumeDeleteHoldView{
-			volume: volume, stage: fmt.Sprintf(".fred-xfs-delete-%d-%dm-%s", projID, mb, volume.value()),
+			volume: volume, tombstone: fmt.Sprintf(".fred-xfs-delete-%d-%dm-%s", projID, mb, volume.value()),
 			projectID: projID, footprintMB: mb, since: since,
 		}
 		held[view.id()] = view

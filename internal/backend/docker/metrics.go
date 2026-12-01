@@ -85,7 +85,7 @@ const (
 	capCheckRefuseGet = "refuse_get" // the existing-record Get read error (shouldRefuseRetention)
 )
 
-// Outcome labels for volumeDeleteOutcomesTotal, one per XFS delete-stage
+// Outcome labels for volumeDeleteOutcomesTotal, one per XFS tombstone
 // cleanup attempt (ENG-1117).
 const (
 	volumeDeleteOutcomeCompleted    = "completed"
@@ -567,7 +567,7 @@ var (
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "volume_quota_clear_failed_total",
-		Help:      "Failed XFS quota-clear commands during create compensation or deletion; the delete stage or create stage is kept and retried — see ENG-459/ENG-1117",
+		Help:      "Failed XFS quota-clear commands during create compensation or deletion; the tombstone or create stage is kept and retried — see ENG-459/ENG-1117",
 	})
 
 	// volumeTombstones is the number of held tombstones: deleted volumes whose
@@ -601,7 +601,7 @@ var (
 		Help:      "Unix time at which this process first held its oldest XFS volume tombstone; 0 when it holds none",
 	})
 
-	// volumeDeleteOutcomesTotal counts XFS delete-stage cleanup attempts by
+	// volumeDeleteOutcomesTotal counts XFS tombstone cleanup attempts by
 	// outcome, whether inline, by the hold executor, or at startup (ENG-1117).
 	volumeDeleteOutcomesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metricsNamespace,

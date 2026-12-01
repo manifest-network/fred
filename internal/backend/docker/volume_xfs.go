@@ -34,9 +34,9 @@ import (
 // to be rebuilt after a restart and avoids re-deriving via CRC32 (which
 // could silently collide with another volume).
 const (
-	projectIDFile        = ".fred-project-id"
-	xfsStagePrefix       = ".fred-xfs-stage-"
-	xfsDeleteStagePrefix = ".fred-xfs-delete-"
+	projectIDFile      = ".fred-project-id"
+	xfsStagePrefix     = ".fred-xfs-stage-"
+	xfsTombstonePrefix = ".fred-xfs-delete-"
 )
 
 // inodeHardFloor is the minimum XFS inode hard limit applied to any volume,
@@ -112,31 +112,30 @@ type xfsVolumeManager struct {
 	// consumed only by pinned-root startup cleanup; adoption/preflight sees the
 	// non-empty set and refuses without mutating it.
 	recoveredStages map[string]recoveredXFSStage
-	// durableDeleteStages records empty, parent-synced teardown-authority
-	// directories created before recursive removal. Their typed basename remains
-	// authoritative even when a partial RemoveAll has already unlinked the marker
-	// inside the separately named managed volume. Like the two maps below, it
-	// is keyed by the project ID the deletion retires; see
-	// durableDeleteStageOfLocked for the lookup by volume name.
-	durableDeleteStages map[uint32]xfsDeleteStageName
-	// recoveredDeleteStages is rebuilt only from strictly parsed, real deletion
+	// durableTombstones holds the tombstones this process recorded before
+	// their rename (rememberPendingTombstone), until the rename positively did
+	// not happen or the tombstone is gone. Like the two maps below, it is
+	// keyed by the project ID the deletion retires; see
+	// uncountedTombstonesOfLocked for a lookup by volume name.
+	durableTombstones map[uint32]xfsTombstoneName
+	// recoveredTombstones is rebuilt only from strictly parsed, real tombstone
 	// directories at startup. It lets recovery finish a marker-first partial
 	// recursive delete without guessing or recomputing the collision-probed ID.
-	recoveredDeleteStages map[uint32]recoveredXFSDeleteStage
+	recoveredTombstones map[uint32]recoveredXFSTombstone
 	// deleteHolds holds the deletions this process could not finish, by the
-	// project ID each one retires (ENG-1117). It is memory only: the delete
-	// stage is the durable record, and loadProjectIDs re-registers every stage
-	// it finds as a hold.
+	// project ID each one retires (ENG-1117). It is memory only: the
+	// tombstone is the durable record, and loadProjectIDs re-registers every
+	// tombstone it finds as a hold.
 	deleteHolds map[uint32]*xfsDeleteHold
-	// lastResidualSeq numbers each entry of a hold into the residual phase, so
-	// an admission publication acknowledges exactly the residual holds it
-	// counted (AcknowledgeResidualAccounting). Guarded by mu.
+	// lastResidualSeq numbers each new hold (recordHoldLocked), so an
+	// admission publication acknowledges exactly the holds it counted
+	// (AcknowledgeResidualAccounting). Guarded by mu.
 	lastResidualSeq uint64
 	// openDeleteDeferrals counts the open deferrals of
 	// DeferDeletesUntilExecutorRuns: Backend.Start holds one from its entry
 	// until its hold executor runs. While one is open, a first-time Destroy
-	// mints its stage and hands the deletion to the executor without
-	// attempting it, so Start never waits on a tenant tree. Its zero value,
+	// renames the volume to its tombstone and hands the cleanup to the
+	// executor without attempting it, so Start never waits on a tenant tree. Its zero value,
 	// in which every manager is constructed, deletes inline: a manager that
 	// no Backend is starting (an offline tool, a test) never depends on an
 	// executor it does not have.
@@ -209,7 +208,7 @@ func (stage xfsStageName) hostPath(rootPath string) string {
 	return filepath.Join(rootPath, stage.value())
 }
 
-// xfsDeleteStageName is the name of a tombstone: a deleted volume's own
+// xfsTombstoneName is the name of a tombstone: a deleted volume's own
 // directory, renamed in the volume root.
 //
 //	.fred-xfs-delete-<project ID>-<bound>m-<volume name>
@@ -225,14 +224,14 @@ func (stage xfsStageName) hostPath(rootPath string) string {
 // A 0.14 backend deleted a volume under its own name, beside an empty sibling
 // named .fred-xfs-delete-<project ID>-<volume name>. A volume name starts with
 // "fred-" and a bound never does, so no name reads as both. This release does
-// not finish such a deletion: parseXFSDeleteStageName reports it as
+// not finish such a deletion: parseXFSTombstoneName reports it as
 // errXFSLegacyDeleteStage, and the startup scan refuses the volume root.
-type xfsDeleteStageName struct {
+type xfsTombstoneName struct {
 	entry    storagePathComponent
 	projID   uint32
 	volumeID managedVolumeName
 	boundMB  int64
-	// parsedEntry is the text parseXFSDeleteStageName read the name from. Only
+	// parsedEntry is the text parseXFSTombstoneName read the name from. Only
 	// the parser writes it, and valid compares the name with what that text
 	// parses to. A name that was not parsed is not a tombstone's, whatever
 	// its other fields say: the zero value, and a literal that leaves the
@@ -242,7 +241,7 @@ type xfsDeleteStageName struct {
 	parsedEntry storagePathComponent
 }
 
-// valid reports whether the name is exactly what parseXFSDeleteStageName
+// valid reports whether the name is exactly what parseXFSTombstoneName
 // returned for the text it was parsed from. A name that was never parsed
 // fails, and so does a parsed name with any other field changed since, even
 // when the changed fields agree with each other: the entry, the project, the
@@ -251,12 +250,12 @@ type xfsDeleteStageName struct {
 // valid name is unchanged since it was parsed. Every place that gives a name
 // authority (the record of a deletion, the footprint admission counts, the
 // opening of a tombstone for cleanup) asks it first.
-func (stage xfsDeleteStageName) valid() bool {
-	if stage.parsedEntry == "" {
+func (tombstone xfsTombstoneName) valid() bool {
+	if tombstone.parsedEntry == "" {
 		return false
 	}
-	parsed, err := parseXFSDeleteStageName(string(stage.parsedEntry))
-	return err == nil && parsed == stage
+	parsed, err := parseXFSTombstoneName(string(tombstone.parsedEntry))
+	return err == nil && parsed == tombstone
 }
 
 // errXFSLegacyDeleteStage marks the name of a delete stage a 0.14 backend
@@ -267,63 +266,63 @@ var errXFSLegacyDeleteStage = errors.New("delete stage of a 0.14 backend")
 // project was sized at. The project ID and the bound are taken together from
 // that one reading, so a new tombstone cannot name a project with a bound read
 // for another, or with one nothing read.
-func newXFSTombstoneName(bound xfsTombstoneBound, volumeID managedVolumeName) (xfsDeleteStageName, error) {
+func newXFSTombstoneName(bound xfsTombstoneBound, volumeID managedVolumeName) (xfsTombstoneName, error) {
 	if bound.sizedProjID == 0 {
-		return xfsDeleteStageName{}, errors.New("xfs tombstone project ID 0 is reserved")
+		return xfsTombstoneName{}, errors.New("xfs tombstone project ID 0 is reserved")
 	}
 	if bound.sizedMB < 0 {
-		return xfsDeleteStageName{}, fmt.Errorf("xfs tombstone bound %d MiB is negative", bound.sizedMB)
+		return xfsTombstoneName{}, fmt.Errorf("xfs tombstone bound %d MiB is negative", bound.sizedMB)
 	}
-	return parseXFSDeleteStageName(fmt.Sprintf("%s%d-%dm-%s", xfsDeleteStagePrefix, bound.sizedProjID, bound.sizedMB, volumeID.value()))
+	return parseXFSTombstoneName(fmt.Sprintf("%s%d-%dm-%s", xfsTombstonePrefix, bound.sizedProjID, bound.sizedMB, volumeID.value()))
 }
 
-// parseXFSDeleteStageName reads a name of the reserved namespace, and is the
+// parseXFSTombstoneName reads a name of the reserved namespace, and is the
 // only place that builds a valid one. A new name is built by the constructor
 // above. An existing one is read only by the
 // startup scan, from an entry of the volume root that it then attests
 // (pinned by TestDeleteHoldTypesHaveSingleConstructors): a tombstone's bound
 // is trusted because it is on disk under that name, never because some code
 // wrote the same text.
-func parseXFSDeleteStageName(value string) (xfsDeleteStageName, error) {
+func parseXFSTombstoneName(value string) (xfsTombstoneName, error) {
 	entry, err := parseStoragePathComponent(value)
 	if err != nil {
-		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name: %w", err)
+		return xfsTombstoneName{}, fmt.Errorf("xfs tombstone name: %w", err)
 	}
-	if !strings.HasPrefix(value, xfsDeleteStagePrefix) {
-		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name %q is outside the reserved namespace", value)
+	if !strings.HasPrefix(value, xfsTombstonePrefix) {
+		return xfsTombstoneName{}, fmt.Errorf("xfs tombstone name %q is outside the reserved namespace", value)
 	}
-	idText, rest, found := strings.Cut(strings.TrimPrefix(value, xfsDeleteStagePrefix), "-")
+	idText, rest, found := strings.Cut(strings.TrimPrefix(value, xfsTombstonePrefix), "-")
 	if !found || idText == "" || rest == "" {
-		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name %q has no project ID and final volume", value)
+		return xfsTombstoneName{}, fmt.Errorf("xfs tombstone name %q has no project ID and final volume", value)
 	}
 	parsedID, err := strconv.ParseUint(idText, 10, 32)
 	if err != nil || parsedID == 0 || strconv.FormatUint(parsedID, 10) != idText {
-		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name %q has invalid canonical project ID %q", value, idText)
+		return xfsTombstoneName{}, fmt.Errorf("xfs tombstone name %q has invalid canonical project ID %q", value, idText)
 	}
 	if strings.HasPrefix(rest, volumePrefix) {
-		return xfsDeleteStageName{}, fmt.Errorf("xfs delete-stage name %q: %w", value, errXFSLegacyDeleteStage)
+		return xfsTombstoneName{}, fmt.Errorf("xfs tombstone name %q: %w", value, errXFSLegacyDeleteStage)
 	}
 	boundText, volumeName, hasBound := strings.Cut(rest, "-")
 	digits, isMiB := strings.CutSuffix(boundText, "m")
 	boundMB, boundErr := strconv.ParseInt(digits, 10, 64)
 	if !hasBound || !isMiB || boundErr != nil || boundMB < 0 || strconv.FormatInt(boundMB, 10) != digits {
-		return xfsDeleteStageName{}, fmt.Errorf(
+		return xfsTombstoneName{}, fmt.Errorf(
 			"xfs tombstone name %q has no canonical bound after its project ID", value)
 	}
 	volumeID, err := parseManagedVolumeName(volumeName)
 	if err != nil {
-		return xfsDeleteStageName{}, fmt.Errorf("xfs tombstone name %q has invalid volume: %w", value, err)
+		return xfsTombstoneName{}, fmt.Errorf("xfs tombstone name %q has invalid volume: %w", value, err)
 	}
-	stage := xfsDeleteStageName{entry: entry, projID: uint32(parsedID), volumeID: volumeID}
-	stage.boundMB = boundMB
-	stage.parsedEntry = entry
-	return stage, nil
+	tombstone := xfsTombstoneName{entry: entry, projID: uint32(parsedID), volumeID: volumeID}
+	tombstone.boundMB = boundMB
+	tombstone.parsedEntry = entry
+	return tombstone, nil
 }
 
-func (stage xfsDeleteStageName) value() string { return string(stage.entry) }
+func (tombstone xfsTombstoneName) value() string { return string(tombstone.entry) }
 
-func (stage xfsDeleteStageName) hostPath(rootPath string) string {
-	return filepath.Join(rootPath, stage.value())
+func (tombstone xfsTombstoneName) hostPath(rootPath string) string {
+	return filepath.Join(rootPath, tombstone.value())
 }
 
 // recoveredXFSStage is minted only by the strict startup scanner. It grants
@@ -333,11 +332,11 @@ type recoveredXFSStage struct {
 	stage xfsStageName
 }
 
-// recoveredXFSDeleteStage is minted only by the strict startup scanner. The
+// recoveredXFSTombstone is minted only by the strict startup scanner. The
 // typed, parent-durable basename authorizes continuing deletion of its one exact
 // managed volume; it cannot name any path outside the typed managed namespace.
-type recoveredXFSDeleteStage struct {
-	stage xfsDeleteStageName
+type recoveredXFSTombstone struct {
+	tombstone xfsTombstoneName
 }
 
 // createdXFSStageDirectory is minted only by a successful atomic stage mkdir.
@@ -810,15 +809,15 @@ func openAttestedXFSStageRoot(root *os.Root, stage xfsStageName) (*os.Root, erro
 	return stageRoot, nil
 }
 
-func openAttestedXFSDeleteStageRoot(root *os.Root, stage xfsDeleteStageName) (*os.Root, error) {
-	before, err := root.Lstat(stage.value())
+func openAttestedXFSTombstoneRoot(root *os.Root, tombstone xfsTombstoneName) (*os.Root, error) {
+	before, err := root.Lstat(tombstone.value())
 	if err != nil {
 		return nil, err
 	}
 	if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("xfs delete-stage entry %q is not a real directory", stage.value())
+		return nil, fmt.Errorf("xfs tombstone entry %q is not a real directory", tombstone.value())
 	}
-	stageRoot, err := root.OpenRoot(stage.value())
+	stageRoot, err := root.OpenRoot(tombstone.value())
 	if err != nil {
 		return nil, err
 	}
@@ -829,7 +828,7 @@ func openAttestedXFSDeleteStageRoot(root *os.Root, stage xfsDeleteStageName) (*o
 	}
 	if !os.SameFile(before, after) {
 		_ = stageRoot.Close()
-		return nil, fmt.Errorf("xfs delete-stage entry %q changed while opening it", stage.value())
+		return nil, fmt.Errorf("xfs tombstone entry %q changed while opening it", tombstone.value())
 	}
 	return stageRoot, nil
 }
@@ -1430,12 +1429,12 @@ func (x *xfsVolumeManager) publishXFSStageWith(
 
 // condemnedXFSVolume is the opened directory of one tombstone, as the tree
 // removal sees it. emptyCondemnedXFSDirectory, reached only through
-// cleanupXFSDeleteStageWith, is the only code that mints one, from a
+// cleanupXFSTombstoneWith, is the only code that mints one, from a
 // condemnedXFSRoot. Nothing that holds a live volume can therefore obtain one,
 // nor the anchor detach that only it can build (pinned by
 // TestDeleteHoldTypesHaveSingleConstructors).
 type condemnedXFSVolume struct {
-	stage      xfsDeleteStageName
+	tombstone  xfsTombstoneName
 	dir        *os.File
 	device     uint64
 	attributes xfsProjectAttributes
@@ -1476,14 +1475,14 @@ type xfsRemove func(root *os.Root, name string) error
 // step, or nil while it may continue. Every step that starts new work checks
 // it first. Its context joins the caller, the Backend's lifetime and the
 // attempt's budget, so an attempt stops at whichever ends first; a stopped
-// attempt is held, never latched, because the stage keeps its authority and
+// attempt is held, never latched, because the tombstone keeps its authority and
 // the next attempt continues from what is on disk.
-func stopHold(ctx context.Context, stage xfsDeleteStageName, step string) error {
+func stopHold(ctx context.Context, tombstone xfsTombstoneName, step string) error {
 	err := ctx.Err()
 	if err == nil {
 		return nil
 	}
-	return holdable(holdReasonForContext(err), fmt.Errorf("xfs delete-stage %q stopped %s: %w", stage.value(), step, err))
+	return holdable(holdReasonForContext(err), fmt.Errorf("xfs tombstone %q stopped %s: %w", tombstone.value(), step, err))
 }
 
 // usageFailureReason is the reason for a zero-usage proof that ended without
@@ -1511,22 +1510,21 @@ func removeFromXFSRoot(root *os.Root, name string) error {
 	return root.Remove(name)
 }
 
-// cleanupXFSDeleteStageWith runs one cleanup attempt of stage and settles its
-// outcome: completed, held (the hold table now records it), or latched. Tenant
-// data remains under the final managed name; the separately named empty stage
-// keeps project/name authority intact on every partial or ambiguous failure.
+// cleanupXFSTombstoneWith runs one cleanup attempt of tombstone and settles
+// its outcome: completed, held (the hold table now records it), or latched.
+// The tombstone keeps its project ID on every partial or ambiguous failure.
 // The attempt stops at ctx's end; callers bound it (the inline budget, or one
 // executor slice). Its only callers are firstDeleteAttempt and
 // RetryHeldVolumeDelete (pinned by TestDeleteHoldTypesHaveSingleConstructors).
-func (x *xfsVolumeManager) cleanupXFSDeleteStageWith(
+func (x *xfsVolumeManager) cleanupXFSTombstoneWith(
 	ctx context.Context,
-	stage xfsDeleteStageName,
+	tombstone xfsTombstoneName,
 	removeContent xfsRemoveTree,
 	removeTombstone xfsRemove,
-) deleteStageOutcome {
+) tombstoneCleanupOutcome {
 	var attempt xfsDeleteAttempt
-	err := x.runXFSTombstoneCleanup(ctx, stage, removeContent, removeTombstone, &attempt)
-	return x.settleXFSDeleteStageCleanup(stage, attempt, err)
+	err := x.runXFSTombstoneCleanup(ctx, tombstone, removeContent, removeTombstone, &attempt)
+	return x.settleXFSTombstoneCleanup(tombstone, attempt, err)
 }
 
 // condemnedXFSRoot is one tombstone opened for cleanup. It binds the
@@ -1537,7 +1535,7 @@ func (x *xfsVolumeManager) cleanupXFSDeleteStageWith(
 // recorded and attested the directory (pinned by
 // TestDeleteHoldTypesHaveSingleConstructors).
 type condemnedXFSRoot struct {
-	stage xfsDeleteStageName
+	tombstone xfsTombstoneName
 	// name is the directory's entry in the volume root.
 	name storagePathComponent
 	// condemnedDir is the opened directory and condemnedInfo its identity.
@@ -1558,13 +1556,13 @@ func (x *xfsVolumeManager) emptyCondemnedXFSDirectory(
 	removeContent xfsRemoveTree,
 	attempt *xfsDeleteAttempt,
 ) error {
-	stage, dirRoot, dirInfo := condemned.stage, condemned.condemnedDir, condemned.condemnedInfo
+	tombstone, dirRoot, dirInfo := condemned.tombstone, condemned.condemnedDir, condemned.condemnedInfo
 	label := string(condemned.name)
 	markerID, markerErr := readProjectIDFileInVolumeRoot(dirRoot)
 	switch {
-	case markerErr == nil && markerID != stage.projID:
-		return fmt.Errorf("xfs delete-stage %q encodes project ID %d but volume marker names %d",
-			stage.value(), stage.projID, markerID)
+	case markerErr == nil && markerID != tombstone.projID:
+		return fmt.Errorf("xfs tombstone %q encodes project ID %d but volume marker names %d",
+			tombstone.value(), tombstone.projID, markerID)
 	case markerErr == nil:
 	case errors.Is(markerErr, fs.ErrNotExist):
 		// A prior attempt may have removed the marker before another entry
@@ -1587,13 +1585,13 @@ func (x *xfsVolumeManager) emptyCondemnedXFSDirectory(
 		return fmt.Errorf("open xfs volume %q directory under delete authority: %w", label, err)
 	}
 	volume := condemnedXFSVolume{
-		stage:      stage,
+		tombstone:  tombstone,
 		dir:        dir,
 		device:     dirStat.Dev,
 		attributes: x.projectAttributes,
 	}
 	for _, entry := range entries {
-		if err := stopHold(ctx, stage, "before removing an entry"); err != nil {
+		if err := stopHold(ctx, tombstone, "before removing an entry"); err != nil {
 			_ = dir.Close()
 			return err
 		}
@@ -1610,14 +1608,14 @@ func (x *xfsVolumeManager) emptyCondemnedXFSDirectory(
 		if err != nil {
 			_ = dir.Close()
 			return holdable(holdReasonForTreeRemoval(classifyTreeRemoval(err)), fmt.Errorf(
-				"remove content of xfs volume %q under delete-stage %q: %w",
-				label, stage.value(), err))
+				"remove content of xfs volume %q under tombstone %q: %w",
+				label, tombstone.value(), err))
 		}
 	}
 	if err := dir.Close(); err != nil {
 		return fmt.Errorf("close xfs volume %q directory after removal: %w", label, err)
 	}
-	if err := stopHold(ctx, stage, "after removing the volume content"); err != nil {
+	if err := stopHold(ctx, tombstone, "after removing the volume content"); err != nil {
 		return err
 	}
 	if err := syncOSRoot(dirRoot); err != nil {
@@ -2134,22 +2132,22 @@ func (x *xfsVolumeManager) destroyWithin(
 }
 
 // firstDeleteAttempt runs the first cleanup attempt of a freshly durable
-// stage inline under liveXFSDeleteBudget, or, while a starting Backend defers
+// tombstone inline under liveXFSDeleteBudget, or, while a starting Backend defers
 // deletions, holds it at once without attempting it so that Start never waits
 // on a tenant tree.
 func (x *xfsVolumeManager) firstDeleteAttempt(
 	ctx context.Context,
-	stage xfsDeleteStageName,
+	tombstone xfsTombstoneName,
 	removeContent xfsRemoveTree,
 ) error {
 	if x.deletesDeferred() {
-		outcome := x.recordXFSDeleteStageOutcome(stage, xfsDeleteAttempt{},
+		outcome := x.recordXFSTombstoneOutcome(tombstone, xfsDeleteAttempt{},
 			holdable(holdReasonDeadline, errInlineDeleteDeferred), false)
 		return outcome.destroyAnswer()
 	}
 	budget, cancel := context.WithTimeout(ctx, liveXFSDeleteBudget)
 	defer cancel()
-	return x.cleanupXFSDeleteStageWith(budget, stage, removeContent, removeFromXFSRoot).destroyAnswer()
+	return x.cleanupXFSTombstoneWith(budget, tombstone, removeContent, removeFromXFSRoot).destroyAnswer()
 }
 
 // List is the raw on-disk listing. Only the startup scan uses it.
@@ -2788,7 +2786,7 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	candidateActive := make(map[uint32]string)
 	candidateReverse := make(map[string]uint32)
 	candidateRecovered := make(map[string]recoveredXFSStage)
-	candidateRecoveredDeletes := make(map[uint32]recoveredXFSDeleteStage)
+	candidateRecoveredDeletes := make(map[uint32]recoveredXFSTombstone)
 	registerCandidate := func(volumeID string, projID uint32) error {
 		if projID == 0 {
 			return errors.New("xfs project ID 0 is reserved for the default project")
@@ -2812,29 +2810,29 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	// RemoveAll may have unlinked the inner project marker, and the exact typed
 	// sibling is the only reason that otherwise-invalid volume is safe to resume.
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), xfsDeleteStagePrefix) {
+		if !strings.HasPrefix(entry.Name(), xfsTombstonePrefix) {
 			continue
 		}
-		stage, parseErr := parseXFSDeleteStageName(entry.Name())
+		tombstone, parseErr := parseXFSTombstoneName(entry.Name())
 		if errors.Is(parseErr, errXFSLegacyDeleteStage) {
 			return fmt.Errorf("xfs volume root holds %q, a volume deletion a 0.14 backend left unfinished; "+
 				"this release cannot finish it: start 0.14 again and let it finish every held deletion before upgrading",
 				entry.Name())
 		}
 		if parseErr != nil {
-			return fmt.Errorf("reject malformed entry in reserved xfs delete-stage namespace: %w", parseErr)
+			return fmt.Errorf("reject malformed entry in reserved xfs tombstone namespace: %w", parseErr)
 		}
 		// A tombstone reserves its project ID under its own name and nothing
 		// else: its volume's name is free, so a volume, a create stage or
 		// other tombstones may carry that name too.
-		if inspectErr := inspectXFSTombstone(root, stage); inspectErr != nil {
-			return fmt.Errorf("attest xfs tombstone %q: %w", stage.value(), inspectErr)
+		if inspectErr := inspectXFSTombstone(root, tombstone); inspectErr != nil {
+			return fmt.Errorf("attest xfs tombstone %q: %w", tombstone.value(), inspectErr)
 		}
-		if owner, taken := candidateActive[stage.projID]; taken {
-			return fmt.Errorf("duplicate project ID %d: %q and xfs tombstone %q", stage.projID, owner, stage.value())
+		if owner, taken := candidateActive[tombstone.projID]; taken {
+			return fmt.Errorf("duplicate project ID %d: %q and xfs tombstone %q", tombstone.projID, owner, tombstone.value())
 		}
-		candidateActive[stage.projID] = stage.value()
-		candidateRecoveredDeletes[stage.projID] = recoveredXFSDeleteStage{stage: stage}
+		candidateActive[tombstone.projID] = tombstone.value()
+		candidateRecoveredDeletes[tombstone.projID] = recoveredXFSTombstone{tombstone: tombstone}
 	}
 
 	sort.Strings(ids)
@@ -2893,25 +2891,25 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	now := time.Now()
 	candidateHolds := make([]*xfsDeleteHold, 0, len(candidateRecoveredDeletes))
 	for _, recovered := range candidateRecoveredDeletes {
-		hold, ok := recoveredXFSDeleteHold(recovered.stage, now)
+		hold, ok := recoveredXFSDeleteHold(recovered.tombstone, now)
 		if !ok {
-			return fmt.Errorf("register recovered xfs delete %q as a hold", recovered.stage.value())
+			return fmt.Errorf("register recovered xfs delete %q as a hold", recovered.tombstone.value())
 		}
 		candidateHolds = append(candidateHolds, hold)
 	}
 	sort.Slice(candidateHolds, func(i, j int) bool {
-		return candidateHolds[i].stage.value() < candidateHolds[j].stage.value()
+		return candidateHolds[i].tombstone.value() < candidateHolds[j].tombstone.value()
 	})
 
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if len(x.durableStages) != 0 || len(x.durableDeleteStages) != 0 {
+	if len(x.durableStages) != 0 || len(x.durableTombstones) != 0 {
 		return errors.New("refuse startup xfs scan while live durable stages are registered")
 	}
 	x.activeIDs = candidateActive
 	x.volumeToID = candidateReverse
 	x.recoveredStages = candidateRecovered
-	x.recoveredDeleteStages = candidateRecoveredDeletes
+	x.recoveredTombstones = candidateRecoveredDeletes
 	// Each recovered tombstone is counted in admission from here on.
 	x.deleteHolds = nil
 	for _, hold := range candidateHolds {
@@ -2930,18 +2928,18 @@ func (x *xfsVolumeManager) RequireNoInterruptedVolumeMutations(ctx context.Conte
 	}
 	x.mu.Lock()
 	names := make([]string, 0,
-		len(x.recoveredStages)+len(x.durableStages)+len(x.recoveredDeleteStages)+len(x.durableDeleteStages))
+		len(x.recoveredStages)+len(x.durableStages)+len(x.recoveredTombstones)+len(x.durableTombstones))
 	for _, recovered := range x.recoveredStages {
 		names = append(names, recovered.stage.value())
 	}
 	for _, stage := range x.durableStages {
 		names = append(names, stage.value())
 	}
-	for _, recovered := range x.recoveredDeleteStages {
-		names = append(names, recovered.stage.value())
+	for _, recovered := range x.recoveredTombstones {
+		names = append(names, recovered.tombstone.value())
 	}
-	for _, stage := range x.durableDeleteStages {
-		names = append(names, stage.value())
+	for _, tombstone := range x.durableTombstones {
+		names = append(names, tombstone.value())
 	}
 	x.mu.Unlock()
 	if len(names) == 0 {

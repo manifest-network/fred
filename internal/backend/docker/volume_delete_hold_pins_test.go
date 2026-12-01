@@ -148,7 +148,7 @@ func callOf(name string) func(ast.Node) bool {
 
 var deleteHoldPins = []deleteHoldPin{
 	{"hold cause literal", typedLiteral("xfsDeleteHoldCause"), []string{"holdable"}},
-	{"cleanup outcome literal", typedLiteral("deleteStageOutcome"), []string{"classifyXFSDeleteStageCleanup"}},
+	{"cleanup outcome literal", typedLiteral("tombstoneCleanupOutcome"), []string{"classifyXFSTombstoneCleanup"}},
 	{"hold record literal", typedLiteral("xfsDeleteHold"), []string{"newXFSDeleteHold"}},
 	// A footprint is sized from a parsed quota row, or from the bound in a
 	// tombstone's name. That bound has a source of its own: a new tombstone's
@@ -169,9 +169,9 @@ var deleteHoldPins = []deleteHoldPin{
 	{"tombstone bound project assigned", assignedField("sizedProjID"), nil},
 	{"tombstone bound size assigned", assignedField("sizedMB"), nil},
 	{"tombstone name bound set", keyedField("boundMB"), nil},
-	{"tombstone name bound assigned", assignedField("boundMB"), []string{"parseXFSDeleteStageName"}},
-	{"tombstone name read from text", callOf("parseXFSDeleteStageName"),
-		[]string{"newXFSTombstoneName", "xfsVolumeManager.loadProjectIDs", "xfsDeleteStageName.valid"}},
+	{"tombstone name bound assigned", assignedField("boundMB"), []string{"parseXFSTombstoneName"}},
+	{"tombstone name read from text", callOf("parseXFSTombstoneName"),
+		[]string{"newXFSTombstoneName", "xfsVolumeManager.loadProjectIDs", "xfsTombstoneName.valid"}},
 	// A name is a tombstone's only as the parser returned it. Only the parser
 	// builds one and records the text it parsed, and valid() compares every
 	// field with a fresh parse of that text. A zero value, a literal without
@@ -179,16 +179,16 @@ var deleteHoldPins = []deleteHoldPin{
 	// when the entry was changed to agree with the other changed fields:
 	// passing would take a write to the recorded text, which these rules
 	// allow only in the parser.
-	{"tombstone name literal", typedLiteral("xfsDeleteStageName"), []string{"parseXFSDeleteStageName"}},
+	{"tombstone name literal", typedLiteral("xfsTombstoneName"), []string{"parseXFSTombstoneName"}},
 	{"tombstone name witness set", keyedField("parsedEntry"), nil},
-	{"tombstone name witness assigned", assignedField("parsedEntry"), []string{"parseXFSDeleteStageName"}},
+	{"tombstone name witness assigned", assignedField("parsedEntry"), []string{"parseXFSTombstoneName"}},
 	{"quota row literal", typedLiteral("xfsProjectQuotaRow"), []string{"parseXfsReportRow"}},
 	{"quota row parsed bit set", keyedField("parsedFromReport"), []string{"parseXfsReportRow"}},
 	{"quota row parsed bit assigned", assignedField("parsedFromReport"), nil},
 	{"quota row resource set", keyedField("quotaResource"), []string{"parseXfsReportRow"}},
 	{"quota row resource assigned", assignedField("quotaResource"), nil},
 	{"live subtree removal", callOf("removeManagedVolumeSubtree"), []string{"launchVolume.removeWritablePaths"}},
-	{"hold footprint set", keyedField("footprint"), []string{"newXFSDeleteHold", "classifyXFSDeleteStageCleanup"}},
+	{"hold footprint set", keyedField("footprint"), []string{"newXFSDeleteHold", "classifyXFSTombstoneCleanup"}},
 	{"hold footprint assigned", assignedField("footprint"), nil},
 	{"condemned volume literal", typedLiteral("condemnedXFSVolume"),
 		[]string{"xfsVolumeManager.emptyCondemnedXFSDirectory"}},
@@ -218,7 +218,7 @@ var deleteHoldPins = []deleteHoldPin{
 	{"anchor detach lent", selectorNamed("detachAnchor"), []string{"condemnedXFSVolume.removeOptions"}},
 	{"cut options built", selectorNamed("removeOptions"), []string{"condemnedXFSVolume.removeEntry"}},
 	{"condemned removal", selectorNamed("removeEntry"), []string{"removeCondemnedXFSEntry"}},
-	{"cleanup attempt", selectorNamed("cleanupXFSDeleteStageWith"),
+	{"cleanup attempt", selectorNamed("cleanupXFSTombstoneWith"),
 		[]string{"xfsVolumeManager.RetryHeldVolumeDelete", "xfsVolumeManager.firstDeleteAttempt"}},
 	{"holdable site", callOf("holdable"), []string{
 		"stopHold", "recoveredXFSDeleteHold", "xfsVolumeManager.firstDeleteAttempt",
@@ -245,7 +245,7 @@ var deleteHoldPins = []deleteHoldPin{
 	// function that numbers it and starts it unacknowledged, and only the
 	// publication may acknowledge one.
 	{"hold recorded", selectorNamed("recordHoldLocked"),
-		[]string{"xfsVolumeManager.recordXFSDeleteStageOutcome", "xfsVolumeManager.loadProjectIDs"}},
+		[]string{"xfsVolumeManager.recordXFSTombstoneOutcome", "xfsVolumeManager.loadProjectIDs"}},
 	{"residual sequence assigned", assignedField("residualSeq"), []string{"xfsVolumeManager.recordHoldLocked"}},
 	{"residual acknowledgment assigned", assignedField("residualAcknowledged"),
 		[]string{"xfsVolumeManager.recordHoldLocked", "xfsVolumeManager.AcknowledgeResidualAccounting"}},
@@ -347,7 +347,7 @@ const deleteHoldPinFixture = `package docker
 var packageLevel = residualFootprintMB{mb: 1, fromParsedRow: true}
 func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f residualFootprintMB) {
 	_ = xfsDeleteHoldCause{reason: holdReasonDeadline}
-	_ = deleteStageOutcome{kind: deleteStageHeld}
+	_ = tombstoneCleanupOutcome{kind: cleanupHeld}
 	_ = xfsDeleteHold{reason: holdReasonDeadline}
 	_ = []residualFootprintMB{{mb: 1, fromParsedRow: true}}
 	f.fromParsedRow = true
@@ -355,7 +355,7 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	row.parsedFromReport = true
 	row.quotaResource = xfsQuotaBlocks
 	_ = removeManagedVolumeSubtree(nil, "", "", "")
-	_ = deleteStageOutcome{footprint: f}
+	_ = tombstoneCleanupOutcome{footprint: f}
 	view := volumeDeleteHoldView{}
 	_ = condemnedXFSVolume{device: 1}
 	_ = v.attributes.DetachCondemnedAnchor(0, 0)
@@ -364,10 +364,10 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = residualFootprintMB{mb: 1, fromTombstoneName: true}
 	bound := xfsTombstoneBound{sizedProjID: 1, sizedMB: 1}
 	bound.sizedProjID, bound.sizedMB = 2, 2
-	name := xfsDeleteStageName{boundMB: 1, parsedEntry: "a"}
+	name := xfsTombstoneName{boundMB: 1, parsedEntry: "a"}
 	name.boundMB = 2
 	name.parsedEntry = "b"
-	_, _ = parseXFSDeleteStageName(".fred-xfs-delete-1-0m-fred-a")
+	_, _ = parseXFSTombstoneName(".fred-xfs-delete-1-0m-fred-a")
 	root := condemnedXFSRoot{name: "a", condemnedDir: nil, condemnedInfo: nil}
 	root.condemnedDir, root.condemnedInfo = nil, nil
 	_, _ = x.openXFSTombstone(nil, name)
@@ -380,7 +380,7 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = v.detachAnchor(0)
 	_ = v.removeOptions()
 	_, _ = v.removeEntry(nil, fstree.Name{})
-	_ = x.cleanupXFSDeleteStageWith(nil, xfsDeleteStageName{}, nil, nil)
+	_ = x.cleanupXFSTombstoneWith(nil, xfsTombstoneName{}, nil, nil)
 	_ = holdable(holdReasonDeadline, nil)
 	_ = x.deferVolumeDeletesUntilExecutorRuns()
 	_ = x.DeferDeletesUntilExecutorRuns()
@@ -408,9 +408,9 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 const deleteHoldElidedLiteralFixture = `package docker
 func elided(volume managedVolumeName) {
 	bounds := []xfsTombstoneBound{{sizedProjID: 42, sizedMB: 0}}
-	stage, _ := newXFSTombstoneName(bounds[0], volume)
-	_, _ = residualFootprintFromTombstone(stage)
-	_ = map[string]xfsDeleteStageName{"a": {boundMB: 0, parsedEntry: "a"}}
+	tombstone, _ := newXFSTombstoneName(bounds[0], volume)
+	_, _ = residualFootprintFromTombstone(tombstone)
+	_ = map[string]xfsTombstoneName{"a": {boundMB: 0, parsedEntry: "a"}}
 	_ = []residualFootprintMB{{mb: 0, fromTombstoneName: true}}
 	_ = []condemnedXFSRoot{{condemnedDir: nil, condemnedInfo: nil}}
 }
@@ -422,7 +422,7 @@ func TestDeleteHoldPinsFireOnAFieldWrittenThroughItsAddress(t *testing.T) {
 	t.Parallel()
 
 	const fixture = `package docker
-func throughAPointer(name xfsDeleteStageName, other xfsDeleteStageName) xfsDeleteStageName {
+func throughAPointer(name xfsTombstoneName, other xfsTombstoneName) xfsTombstoneName {
 	witness := &name.parsedEntry
 	*witness = other.parsedEntry
 	return name
