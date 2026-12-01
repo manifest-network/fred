@@ -307,7 +307,7 @@ func (x *xfsVolumeManager) runXFSTombstoneCleanup(
 	if err != nil {
 		return err
 	}
-	tombstoneRoot := tombstone.root
+	tombstoneRoot := tombstone.condemnedDir
 	tombstoneRootOpen := true
 	defer func() {
 		if tombstoneRootOpen {
@@ -404,7 +404,7 @@ func (x *xfsVolumeManager) openXFSTombstone(volumeRoot *os.Root, stage xfsDelete
 		_ = tombstoneRoot.Close()
 		return condemnedXFSRoot{}, fmt.Errorf("stat opened xfs tombstone %q: %w", stage.value(), err)
 	}
-	return condemnedXFSRoot{stage: stage, name: stage.entry, root: tombstoneRoot, info: info}, nil
+	return condemnedXFSRoot{stage: stage, name: stage.entry, condemnedDir: tombstoneRoot, condemnedInfo: info}, nil
 }
 
 // detachXFSTombstoneRoot takes the tombstone's root out of the volume's
@@ -414,7 +414,7 @@ func (x *xfsVolumeManager) openXFSTombstone(volumeRoot *os.Root, stage xfsDelete
 // attempt tries again. A root in any other project, or one whose attributes
 // cannot be read, is not this deletion's to judge: the error is unmarked.
 func (x *xfsVolumeManager) detachXFSTombstoneRoot(tombstone condemnedXFSRoot) error {
-	stage, tombstoneRoot := tombstone.stage, tombstone.root
+	stage, tombstoneRoot := tombstone.stage, tombstone.condemnedDir
 	if !stage.tombstone {
 		return fmt.Errorf("refuse to detach the root of %q: not a tombstone", stage.value())
 	}

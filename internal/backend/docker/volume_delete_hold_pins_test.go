@@ -158,6 +158,8 @@ var deleteHoldPins = []deleteHoldPin{
 		[]string{"residualFootprintFromTombstone"}},
 	{"footprint tombstone-name bit assigned", assignedField("fromTombstoneName"), nil},
 	{"tombstone bound literal", typedLiteral("xfsTombstoneBound"), []string{"xfsVolumeManager.sizeXFSTombstone"}},
+	{"tombstone bound project set", keyedField("sizedProjID"), []string{"xfsVolumeManager.sizeXFSTombstone"}},
+	{"tombstone bound size set", keyedField("sizedMB"), []string{"xfsVolumeManager.sizeXFSTombstone"}},
 	{"tombstone bound project assigned", assignedField("sizedProjID"), nil},
 	{"tombstone bound size assigned", assignedField("sizedMB"), nil},
 	{"tombstone name bound set", keyedField("boundMB"), nil},
@@ -186,6 +188,12 @@ var deleteHoldPins = []deleteHoldPin{
 	// only from them too.
 	{"condemned root literal", typedLiteral("condemnedXFSRoot"),
 		[]string{"xfsVolumeManager.openXFSTombstone", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume"}},
+	{"condemned root directory set", keyedField("condemnedDir"),
+		[]string{"xfsVolumeManager.openXFSTombstone", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume"}},
+	{"condemned root identity set", keyedField("condemnedInfo"),
+		[]string{"xfsVolumeManager.openXFSTombstone", "xfsVolumeManager.emptyAndRemoveCondemnedXFSVolume"}},
+	{"condemned root directory assigned", assignedField("condemnedDir"), nil},
+	{"condemned root identity assigned", assignedField("condemnedInfo"), nil},
 	{"tombstone opened", selectorNamed("openXFSTombstone"), []string{"xfsVolumeManager.runXFSTombstoneCleanup"}},
 	{"tombstone root detached", selectorNamed("detachXFSTombstoneRoot"),
 		[]string{"xfsVolumeManager.runXFSTombstoneCleanup"}},
@@ -350,7 +358,8 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	name := xfsDeleteStageName{tombstone: true, boundMB: 1}
 	name.tombstone, name.boundMB = true, 2
 	_, _ = parseXFSDeleteStageName(".fred-xfs-delete-1-0m-fred-a")
-	root := condemnedXFSRoot{name: "a"}
+	root := condemnedXFSRoot{name: "a", condemnedDir: nil, condemnedInfo: nil}
+	root.condemnedDir, root.condemnedInfo = nil, nil
 	_, _ = x.openXFSTombstone(nil, name)
 	_ = x.detachXFSTombstoneRoot(root)
 	_ = x.emptyCondemnedXFSDirectory(nil, nil, root, nil, nil)
@@ -381,6 +390,41 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = settled
 }
 `
+
+// deleteHoldElidedLiteralFixture builds each proof-carrying value of a
+// tombstone in a literal whose type Go infers, which no rule on the type's
+// name can see. The rules on their field names must flag every one.
+const deleteHoldElidedLiteralFixture = `package docker
+func elided(volume managedVolumeName) {
+	bounds := []xfsTombstoneBound{{sizedProjID: 42, sizedMB: 0}}
+	stage, _ := newXFSTombstoneName(bounds[0], volume)
+	_, _ = residualFootprintFromTombstone(stage)
+	_ = map[string]xfsDeleteStageName{"a": {tombstone: true, boundMB: 0}}
+	_ = []residualFootprintMB{{mb: 0, fromTombstoneName: true}}
+	_ = []condemnedXFSRoot{{condemnedDir: nil, condemnedInfo: nil}}
+}
+`
+
+// A literal whose type is elided is caught by the rules on its field names.
+func TestDeleteHoldPinsFireOnElidedLiterals(t *testing.T) {
+	t.Parallel()
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "fixture.go", deleteHoldElidedLiteralFixture, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	violations, _ := deleteHoldPinFindings(fset, []*ast.File{file})
+	for _, pin := range []string{
+		"tombstone bound project set", "tombstone bound size set",
+		"tombstone name mark set", "tombstone name bound set",
+		"footprint tombstone-name bit set",
+		"condemned root directory set", "condemned root identity set",
+	} {
+		assert.NotEmpty(t, violations[pin], "%s: the elided literal was not flagged", pin)
+	}
+	for _, pin := range []string{"tombstone bound literal", "condemned root literal"} {
+		assert.Empty(t, violations[pin], "%s: a rule on the type's name cannot see an elided literal", pin)
+	}
+}
 
 func TestDeleteHoldPinsFireOnViolations(t *testing.T) {
 	t.Parallel()

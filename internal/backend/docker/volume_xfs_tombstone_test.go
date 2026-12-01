@@ -243,7 +243,7 @@ func TestXFSTombstoneCleanupNeedsARecordedDeletion(t *testing.T) {
 	live, err := root.OpenRoot(stage.volumeID.value())
 	require.NoError(t, err)
 	defer func() { _ = live.Close() }()
-	err = mgr.detachXFSTombstoneRoot(condemnedXFSRoot{stage: stage, name: storagePathComponent(stage.volumeID), root: live})
+	err = mgr.detachXFSTombstoneRoot(condemnedXFSRoot{stage: stage, name: storagePathComponent(stage.volumeID), condemnedDir: live})
 	require.ErrorContains(t, err, "not a tombstone")
 }
 

@@ -2047,8 +2047,11 @@ type condemnedXFSRoot struct {
 	stage xfsDeleteStageName
 	// name is the directory's entry in the volume root.
 	name storagePathComponent
-	root *os.Root
-	info os.FileInfo
+	// condemnedDir is the opened directory and condemnedInfo its identity.
+	// Their names are unique in the package so that the guard can pin who
+	// writes them, also in a literal whose type is elided.
+	condemnedDir  *os.Root
+	condemnedInfo os.FileInfo
 }
 
 // emptyCondemnedXFSDirectory empties one condemned directory with fstree and
@@ -2062,7 +2065,7 @@ func (x *xfsVolumeManager) emptyCondemnedXFSDirectory(
 	removeContent xfsRemoveTree,
 	attempt *xfsDeleteAttempt,
 ) error {
-	stage, dirRoot, dirInfo := condemned.stage, condemned.root, condemned.info
+	stage, dirRoot, dirInfo := condemned.stage, condemned.condemnedDir, condemned.condemnedInfo
 	label := string(condemned.name)
 	markerID, markerErr := readProjectIDFileInVolumeRoot(dirRoot)
 	switch {
@@ -2175,7 +2178,8 @@ func (x *xfsVolumeManager) emptyAndRemoveCondemnedXFSVolume(
 	// The caller attested this 0.14 stage and its project-ID authority, and
 	// volumeRoot is the volume it condemns, opened and attested above.
 	condemned := condemnedXFSRoot{
-		stage: stage, name: storagePathComponent(stage.volumeID), root: volumeRoot, info: volumeInfo,
+		stage: stage, name: storagePathComponent(stage.volumeID),
+		condemnedDir: volumeRoot, condemnedInfo: volumeInfo,
 	}
 	if err := x.emptyCondemnedXFSDirectory(ctx, root, condemned, removeContent, attempt); err != nil {
 		return err
