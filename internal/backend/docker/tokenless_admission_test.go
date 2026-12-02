@@ -30,13 +30,9 @@ func TestNewOperationRejectsTokenlessCallbackBeforeAdmission(t *testing.T) {
 					return assert.AnError
 				}
 				mock := &mockDockerClient{
-					PullImageFn: func(context.Context, string, time.Duration) error { return refuseMutation() },
-					CreateContainerFn: func(context.Context, CreateContainerParams, time.Duration) (string, error) {
-						return "", refuseMutation()
-					},
+					PullImageFn:       func(context.Context, string, time.Duration) error { return refuseMutation() },
 					StartContainerFn:  func(context.Context, string, time.Duration) error { return refuseMutation() },
 					StopContainerFn:   func(context.Context, string, time.Duration) error { return refuseMutation() },
-					RenameContainerFn: func(context.Context, string, string) error { return refuseMutation() },
 					RemoveContainerFn: func(context.Context, string) error { return refuseMutation() },
 				}
 				b := newBackendForProvisionTest(t, mock, nil)

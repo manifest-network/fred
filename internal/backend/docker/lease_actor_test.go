@@ -838,9 +838,6 @@ func TestConcurrentProvisionDeprovision_Stress(t *testing.T) {
 		PullImageFn: func(ctx context.Context, imageName string, timeout time.Duration) error {
 			return nil
 		},
-		CreateContainerFn: func(ctx context.Context, params CreateContainerParams, timeout time.Duration) (string, error) {
-			return "c-" + params.LeaseUUID + "-" + fmt.Sprint(params.InstanceIndex), nil
-		},
 		StartContainerFn: func(ctx context.Context, containerID string, timeout time.Duration) error {
 			return nil
 		},

@@ -11,11 +11,8 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	dockerclient "github.com/docker/docker/client"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 )
 
 // newTestDockerClient returns a DockerClient wired to the real daemon and
@@ -32,30 +29,6 @@ func newTestDockerClient(t *testing.T) *DockerClient {
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	return d
-}
-
-// baseCreateParams returns a minimal CreateContainerParams suitable for the
-// real Docker daemon. BackendName is taken from the DockerClient so that
-// backend-scoped filters on the client match the containers we create here.
-// Caller typically overrides LeaseUUID/Manifest.Image.
-func baseCreateParams(t *testing.T, ctx context.Context, d *DockerClient, leaseUUID, image string) CreateContainerParams {
-	t.Helper()
-	admitted, err := d.AdmitImage(ctx, image)
-	require.NoError(t, err)
-	return CreateContainerParams{
-		Image:         admitted,
-		LeaseUUID:     leaseUUID,
-		Tenant:        "test-tenant",
-		ProviderUUID:  testProviderUUID,
-		SKU:           "docker-micro",
-		ServiceName:   manifest.DefaultServiceName,
-		Manifest:      &manifest.Manifest{Image: image, Command: []string{"sleep", "3600"}},
-		Profile:       SKUProfile{CPUCores: 0.1, MemoryMB: 32, DiskMB: 0},
-		InstanceIndex: 0,
-		FailCount:     0,
-		BackendName:   d.backendName,
-		Quantity:      1,
-	}
 }
 
 // forceRemove best-effort cleans up a raw container ID.
@@ -85,9 +58,14 @@ func TestIntegration_Docker_RemoveContainer_Concurrent(t *testing.T) {
 	// Pull a small image we can create and destroy quickly.
 	require.NoError(t, pullImageForTest(t, d, ctx, "busybox:latest", 60*time.Second))
 
-	params := baseCreateParams(t, ctx, d, newIntegrationLeaseUUID(), "busybox:latest")
-	containerID, err := d.CreateContainer(ctx, params, 30*time.Second)
+	// The container is only what gets removed: the raw SDK creates it, as in
+	// TestIntegration_Docker_RemoveContainer_RemovesAnonymousVolumes.
+	created, err := newImageSecurityFixtureClient(t).ContainerCreate(ctx,
+		&container.Config{Image: "busybox:latest", Cmd: []string{"sleep", "3600"}},
+		&container.HostConfig{}, nil, nil,
+		fmt.Sprintf("fred-remove-concurrent-%d", time.Now().UnixNano()))
 	require.NoError(t, err)
+	containerID := created.ID
 	defer forceRemove(t, d, containerID)
 
 	require.NoError(t, d.StartContainer(ctx, containerID, 30*time.Second))
@@ -115,55 +93,4 @@ func TestIntegration_Docker_RemoveContainer_Concurrent(t *testing.T) {
 	_, inspectErr := d.client.ContainerInspect(ctx, containerID)
 	require.Error(t, inspectErr)
 	assert.True(t, dockerclient.IsErrNotFound(inspectErr), "container should be fully gone, got: %v", inspectErr)
-}
-
-// TestIntegration_Docker_CreateContainer_AdoptOnReplay verifies the
-// validateAdoption-based recovery path: if a prior crashed attempt left a
-// container matching the caller's params, a replayed CreateContainer returns
-// the existing ID instead of failing with "name already in use".
-func TestIntegration_Docker_CreateContainer_AdoptOnReplay(t *testing.T) {
-	d := newTestDockerClient(t)
-	ctx := context.Background()
-
-	require.NoError(t, pullImageForTest(t, d, ctx, "busybox:latest", 60*time.Second))
-
-	params := baseCreateParams(t, ctx, d, newIntegrationLeaseUUID(), "busybox:latest")
-
-	before := testutil.ToFloat64(idempotentOpsTotal.WithLabelValues("create", "already_exists"))
-
-	firstID, err := d.CreateContainer(ctx, params, 30*time.Second)
-	require.NoError(t, err)
-	defer forceRemove(t, d, firstID)
-
-	secondID, err := d.CreateContainer(ctx, params, 30*time.Second)
-	require.NoError(t, err, "replay with identical params should adopt, not fail")
-	assert.Equal(t, firstID, secondID, "replay should return the existing container ID")
-
-	after := testutil.ToFloat64(idempotentOpsTotal.WithLabelValues("create", "already_exists"))
-	assert.InDelta(t, 1.0, after-before, 0.001, "idempotentOpsTotal{create,already_exists} should increment by 1")
-}
-
-// TestIntegration_Docker_CreateContainer_RejectsImageMismatch verifies the
-// adopt predicate refuses to take over a container whose image differs from
-// the caller's params — even if the lease matches. This is the guard against
-// silently running stale config after a mutated-payload re-provision.
-func TestIntegration_Docker_CreateContainer_RejectsImageMismatch(t *testing.T) {
-	d := newTestDockerClient(t)
-	ctx := context.Background()
-
-	require.NoError(t, pullImageForTest(t, d, ctx, "busybox:latest", 60*time.Second))
-	require.NoError(t, pullImageForTest(t, d, ctx, "alpine:latest", 60*time.Second))
-
-	leaseUUID := newIntegrationLeaseUUID()
-	firstParams := baseCreateParams(t, ctx, d, leaseUUID, "busybox:latest")
-	firstID, err := d.CreateContainer(ctx, firstParams, 30*time.Second)
-	require.NoError(t, err)
-	defer forceRemove(t, d, firstID)
-
-	// Replay with same lease/instance but a different image — must NOT adopt.
-	mismatchParams := baseCreateParams(t, ctx, d, leaseUUID, "alpine:latest")
-	_, err = d.CreateContainer(ctx, mismatchParams, 30*time.Second)
-	require.Error(t, err, "create with mismatched image must not silently adopt")
-	assert.Contains(t, err.Error(), "alpine:latest")
-	assert.Contains(t, err.Error(), "busybox:latest")
 }

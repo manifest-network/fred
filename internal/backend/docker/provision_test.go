@@ -1149,11 +1149,6 @@ func TestProvision_MultiItem_PartialResourceRollback(t *testing.T) {
 	assert.Equal(t, 0, stats.AllocationCount)
 }
 
-// TestDoProvision_MultiItem_QuantityPassesTotalNotPerItem verifies that
-// CreateContainerParams.Quantity receives the lease-wide totalQuantity, not
-// the per-item quantity. This is critical for ComputeSubdomain/RouterName
-// consistency between provision and restart/update paths.
-
 // --- doProvision (async) tests ---
 
 func TestDoProvision_ContextCanceled(t *testing.T) {
@@ -1273,17 +1268,12 @@ func TestDoProvision_VolumeCreateFailurePreservesRecoveryAuthority(t *testing.T)
 		},
 	}
 
-	createCalled := false
 	mock := &mockDockerClient{
 		PullImageFn: func(ctx context.Context, imageName string, timeout time.Duration) error {
 			return nil
 		},
 		InspectImageFn: func(ctx context.Context, imageName string) (*ImageInfo, error) {
 			return &ImageInfo{Volumes: map[string]struct{}{"/data": {}}}, nil
-		},
-		CreateContainerFn: func(ctx context.Context, params CreateContainerParams, timeout time.Duration) (string, error) {
-			createCalled = true
-			return "container-1", nil
 		},
 		RemoveContainerFn: func(ctx context.Context, containerID string) error {
 			return nil
@@ -1296,6 +1286,13 @@ func TestDoProvision_VolumeCreateFailurePreservesRecoveryAuthority(t *testing.T)
 			Quantity: 1},
 		},
 	})
+	var launched atomic.Bool
+	compose := b.compose.(*mockComposeExecutor)
+	nominalUp := compose.UpFn
+	compose.UpFn = func(ctx context.Context, project *composetypes.Project, opts composeUpOpts) error {
+		launched.Store(true)
+		return nominalUp(ctx, project, opts)
+	}
 	b.volumes = vm
 	b.provisions[durableCallbackTestLeaseUUID].CallbackURL = callbackServer.URL
 	_ = b.pool.TryAllocate("lease-1-0", "docker-small", "tenant-a")
@@ -1326,8 +1323,8 @@ func TestDoProvision_VolumeCreateFailurePreservesRecoveryAuthority(t *testing.T)
 	default:
 	}
 
-	// No containers should have been created
-	assert.False(t, createCalled, "no containers should be created when volume creation fails")
+	// No workload may have been launched.
+	assert.False(t, launched.Load(), "no workload should be launched when volume creation fails")
 }
 
 func TestDoProvision_StatefulSKUNoImageVolumes(t *testing.T) {
@@ -1351,11 +1348,6 @@ func TestDoProvision_StatefulSKUNoImageVolumes(t *testing.T) {
 		InspectImageFn: func(ctx context.Context, imageName string) (*ImageInfo, error) {
 			// Image has NO VOLUME declarations
 			return &ImageInfo{Volumes: map[string]struct{}{}}, nil
-		},
-		CreateContainerFn: func(ctx context.Context, params CreateContainerParams, timeout time.Duration) (string, error) {
-			// VolumeBinds should be nil for images without VOLUMEs
-			assert.Nil(t, params.VolumeBinds)
-			return "container-1", nil
 		},
 		StartContainerFn: func(ctx context.Context, containerID string, timeout time.Duration) error {
 			return nil
@@ -1426,9 +1418,6 @@ func TestProvision_ReProvisionKeepsVolumes(t *testing.T) {
 			return &ImageInfo{Volumes: map[string]struct{}{"/data": {}}}, nil
 		},
 		DetectVolumeOwnerFn: ownedByTestProcess,
-		CreateContainerFn: func(ctx context.Context, params CreateContainerParams, timeout time.Duration) (string, error) {
-			return "new-container", nil
-		},
 		StartContainerFn: func(ctx context.Context, containerID string, timeout time.Duration) error {
 			return nil
 		},
@@ -2833,9 +2822,6 @@ func TestDoProvision_LastError_ClearedOnSuccess(t *testing.T) {
 		PullImageFn: func(ctx context.Context, imageName string, timeout time.Duration) error {
 			return nil
 		},
-		CreateContainerFn: func(ctx context.Context, params CreateContainerParams, timeout time.Duration) (string, error) {
-			return "container-1", nil
-		},
 		StartContainerFn: func(ctx context.Context, containerID string, timeout time.Duration) error {
 			return nil
 		},
@@ -3035,25 +3021,6 @@ func TestGetLogs_EmptyContainerIDs(t *testing.T) {
 	logs, err := b.GetLogs(context.Background(), durableCallbackTestLeaseUUID, 100)
 	require.NoError(t, err)
 	assert.Empty(t, logs)
-}
-
-// Fix 5: Explicit (non-ephemeral) port conflict returns error immediately without retry.
-func TestCreateContainer_ExplicitPortConflict_NoRetry(t *testing.T) {
-	// Verify the decision logic: explicit ports should NOT trigger retry
-	assert.False(t, hasEphemeralPorts(map[string]manifest.PortConfig{
-		"80/tcp": {HostPort: 8080},
-	}), "explicit ports should not be ephemeral")
-	assert.True(t, isPortBindingError(fmt.Errorf("port is already allocated")))
-
-	// Mixed ports (one explicit, one ephemeral) DO trigger retry
-	assert.True(t, hasEphemeralPorts(map[string]manifest.PortConfig{
-		"80/tcp":  {HostPort: 8080}, // explicit
-		"443/tcp": {HostPort: 0},    // ephemeral
-	}), "mixed ports with an ephemeral should be ephemeral")
-
-	// No ports means no ephemeral
-	assert.False(t, hasEphemeralPorts(nil))
-	assert.False(t, hasEphemeralPorts(map[string]manifest.PortConfig{}))
 }
 
 // Fix 1: Deprovision on a provisioning lease still removes containers.
@@ -3735,10 +3702,7 @@ func TestInspectImageForSetup_WritablePathsErrorNotCached(t *testing.T) {
 
 func TestInspectImageForSetup_WritablePathsBinds(t *testing.T) {
 	// End-to-end: detected writable paths flow through to the compose
-	// ServiceConfig as bind-mount Volumes. Post-Task-15 every provision
-	// goes through compose.Up; the CreateContainerParams.WritablePathBinds
-	// field is no longer the integration boundary — the binds are
-	// applied to ServiceConfig.Volumes via applyVolumeBinds in
+	// ServiceConfig as bind-mount Volumes, applied by applyVolumeBinds in
 	// compose_project.go.
 	var capturedProject *composetypes.Project
 
@@ -4328,9 +4292,6 @@ func TestDoProvision_WritablePaths_EphemeralCreatesVolume(t *testing.T) {
 				}
 			}
 			return failures
-		},
-		CreateContainerFn: func(ctx context.Context, params CreateContainerParams, timeout time.Duration) (string, error) {
-			return "container-1", nil
 		},
 		StartContainerFn: func(ctx context.Context, containerID string, timeout time.Duration) error {
 			return nil

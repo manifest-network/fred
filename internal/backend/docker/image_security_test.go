@@ -9,10 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	composetypes "github.com/compose-spec/compose-go/v2/types"
-	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/assert"
@@ -21,7 +19,6 @@ import (
 	"github.com/manifest-network/fred/internal/backend/docker/imageexec"
 	"github.com/manifest-network/fred/internal/backend/docker/tenantseccomp"
 	"github.com/manifest-network/fred/internal/backend/shared"
-	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 )
 
 const testImageID = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -79,10 +76,6 @@ func TestInspectImageRejectsReservedMetadata(t *testing.T) {
 
 func TestImageCreationBoundariesRequireAdmittedImage(t *testing.T) {
 	actions := map[string]func(*DockerClient) error{
-		"workload": func(cli *DockerClient) error {
-			_, err := cli.CreateContainer(t.Context(), CreateContainerParams{Manifest: &manifest.Manifest{Image: "tenant/app:latest"}, ServiceName: "app"}, time.Second)
-			return err
-		},
 		"passwd helper": func(cli *DockerClient) error {
 			_, err := cli.readFileFromImage(t.Context(), imageexec.Image{}, "/etc/passwd", shared.ImageInspectionOrigin{})
 			return err
@@ -117,35 +110,6 @@ func TestImageCreationBoundariesRequireAdmittedImage(t *testing.T) {
 			assert.Zero(t, creates, "reject before any container can inherit the image's router")
 		})
 	}
-}
-
-func TestCreateContainerPinsInspectedImageAfterTagMoves(t *testing.T) {
-	var created container.Config
-	inspections := 0
-	cli := newImageSecurityDockerClient(t, func(req *http.Request) (*http.Response, error) {
-		switch {
-		case strings.Contains(req.URL.Path, "/images/"):
-			inspections++
-			// The tag can move immediately after this response; only this ID was checked.
-			return imageSecurityResponse(http.StatusOK, fmt.Sprintf(`{"Id":%q,"Os":"linux","Architecture":"amd64","Config":{"Labels":{"app.owner":"tenant"}}}`, testImageID)), nil
-		case strings.HasSuffix(req.URL.Path, "/containers/create"):
-			require.NoError(t, json.NewDecoder(req.Body).Decode(&created))
-			return imageSecurityResponse(http.StatusCreated, `{"Id":"created-container"}`), nil
-		default:
-			return nil, fmt.Errorf("unexpected Docker request: %s", req.URL.Path)
-		}
-	})
-	m := &manifest.Manifest{Image: "tenant/app:latest"}
-	admitted, err := cli.AdmitImage(t.Context(), m.Image)
-	require.NoError(t, err)
-	id, err := cli.CreateContainer(t.Context(), CreateContainerParams{Image: admitted, Manifest: m, LeaseUUID: "lease", ServiceName: "web", BackendName: "image-security"}, time.Second)
-	require.NoError(t, err)
-	assert.Equal(t, "created-container", id)
-	assert.Equal(t, 1, inspections)
-	assert.Equal(t, testImageID, created.Image)
-	assert.Equal(t, testImageID, created.Labels[LabelImageID])
-	assert.Equal(t, m.Image, created.Labels[LabelImageReference])
-	assert.Equal(t, "tenant/app:latest", m.Image)
 }
 
 func TestImageInspectionHelperPinsInspectedImage(t *testing.T) {
@@ -185,28 +149,6 @@ func TestPreparedComposeProjectPreservesIntentAndPreventsRepull(t *testing.T) {
 	after, err := json.Marshal(project)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(before), string(after))
-}
-
-func TestValidateAdoptionRequiresExactImageID(t *testing.T) {
-	params := CreateContainerParams{Manifest: &manifest.Manifest{Image: "tenant/app:latest"}, LeaseUUID: "lease", BackendName: "backend"}
-	labels := map[string]string{LabelManaged: "true", LabelLeaseUUID: "lease", LabelBackendName: "backend", LabelFailCount: "0"}
-	existing := container.InspectResponse{
-		ContainerJSONBase: &container.ContainerJSONBase{ID: "existing", Image: otherTestImageID},
-		Config:            &container.Config{Image: params.Manifest.Image, Labels: labels},
-	}
-	_, err := validateAdoption(existing, params, "name", testImageID)
-	require.ErrorContains(t, err, "image ID")
-	existing.Image = testImageID
-	_, err = validateAdoption(existing, params, "name", testImageID)
-	require.NoError(t, err, "legacy tag-created containers remain adoptable only when their actual image matches")
-	existing.Config.Image = testImageID
-	labels[LabelImageReference] = params.Manifest.Image
-	labels[LabelImageID] = testImageID
-	_, err = validateAdoption(existing, params, "name", testImageID)
-	require.NoError(t, err)
-	labels[LabelImageReference] = "tenant/different:latest"
-	_, err = validateAdoption(existing, params, "name", testImageID)
-	require.ErrorContains(t, err, "with image")
 }
 
 func TestInspectImageForSetupPinsUserAndFilesystemDiscovery(t *testing.T) {

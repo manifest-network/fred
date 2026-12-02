@@ -147,13 +147,12 @@ var imageGCDecisions = imageGCCounters{ //exhaustruct:enforce
 // idempotentOpCounters is idempotent_ops_total by Docker operation and the
 // reason the daemon reported it already done.
 type idempotentOpCounters struct {
-	createAlreadyExists, removeNotFound, removeInProgress prometheus.Counter
+	removeNotFound, removeInProgress prometheus.Counter
 }
 
 var idempotentOps = idempotentOpCounters{ //exhaustruct:enforce
-	createAlreadyExists: idempotentOpsTotal.WithLabelValues("create", "already_exists"),
-	removeNotFound:      idempotentOpsTotal.WithLabelValues("remove", "not_found"),
-	removeInProgress:    idempotentOpsTotal.WithLabelValues("remove", "in_progress"),
+	removeNotFound:   idempotentOpsTotal.WithLabelValues("remove", "not_found"),
+	removeInProgress: idempotentOpsTotal.WithLabelValues("remove", "in_progress"),
 }
 
 // networkReclamationCounters is network_reclamation_total for outcomes that do

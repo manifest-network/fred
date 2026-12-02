@@ -50,7 +50,7 @@ func TestCounterSeriesExistAtStartup(t *testing.T) {
 		"seccomp profile refusals":                 {tenantSeccompProfileRefusalsTotal, len(tenantSeccompSinks)},
 		"retention sweeps":                         {retentionSweepTotal, 2},
 		"image GC decisions":                       {imageGCTotal, 7},
-		"idempotent operations":                    {idempotentOpsTotal, 3},
+		"idempotent operations":                    {idempotentOpsTotal, 2},
 		"network reclamation":                      {networkReclamationTotal, 6 + 2*2},
 		"quota backfill":                           {volumeQuotaBackfillTotal, 2},
 		"reap skips":                               {retentionReapSkipsTotal, 2},
