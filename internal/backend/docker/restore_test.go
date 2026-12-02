@@ -1068,7 +1068,7 @@ func TestReconcileRestoring_RollsBackOrphan(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, entry, "retention record for 11111111-1111-4111-8111-111111111111 must still exist after rollback")
 	assert.Equal(t, shared.RetentionStatusActive, entry.Status)
-	assert.Equal(t, e.Generation+1, entry.Generation, "generation must be bumped by RevertToActiveWithResourceProfiles")
+	assert.Equal(t, e.Generation+1, entry.Generation, "generation must be bumped by RollbackRestoring")
 	assert.Empty(t, entry.NewLeaseUUID, "NewLeaseUUID must be cleared after rollback")
 
 	// The orphaned provision for 22222222-2222-4222-8222-222222222222 must be removed.
@@ -1081,9 +1081,9 @@ func TestReconcileRestoring_RollsBackOrphan(t *testing.T) {
 // TestReconcileRestoring_RenameFailureLeavesRestoring is the data-safety arm: an
 // orphaned restoring record whose re-quarantine rename FAILS must NOT advance.
 // Because a real rename failure means the volume may still carry the new canonical
-// name, advancing the record (RevertToActiveWithResourceProfiles) or dropping the provision would discard
+// name, advancing the record (RollbackRestoring) or dropping the provision would discard
 // the exact authority that identifies still-live data. The reconcile must leave the
-// record restoring (Generation unchanged = RevertToActiveWithResourceProfiles' CAS bump did NOT fire)
+// record restoring (Generation unchanged = RollbackRestoring's generation bump did NOT fire)
 // and keep the provision (removeProvision skipped) so the next startup retries.
 func TestReconcileRestoring_RenameFailureLeavesRestoring(t *testing.T) {
 	mock := &mockDockerClient{}
@@ -1122,14 +1122,14 @@ func TestReconcileRestoring_RenameFailureLeavesRestoring(t *testing.T) {
 	b.reconcileRestoring(context.Background(), e)
 
 	// The record must STILL be restoring with Generation UNCHANGED: a successful
-	// RevertToActiveWithResourceProfiles would have flipped it to active and bumped Generation to 4.
+	// RollbackRestoring would have flipped it to active and bumped Generation to 4.
 	entry, err := rs.Get("11111111-1111-4111-8111-111111111111")
 	require.NoError(t, err)
 	require.NotNil(t, entry, "record must still exist")
 	assert.Equal(t, shared.RetentionStatusRestoring, entry.Status,
 		"a failed re-quarantine must leave the record restoring")
 	assert.Equal(t, e.Generation, entry.Generation,
-		"generation must be unchanged (RevertToActiveWithResourceProfiles' CAS bump must NOT have fired)")
+		"generation must be unchanged (RollbackRestoring's generation bump must NOT have fired)")
 	assert.Equal(t, "22222222-2222-4222-8222-222222222222", entry.NewLeaseUUID, "NewLeaseUUID must be retained for the retry")
 
 	// The provision must STILL be present (removeProvision was skipped) so its
@@ -1237,7 +1237,7 @@ func TestReconcileRestoring_DefersToInFlightProvisioning(t *testing.T) {
 	assert.False(t, downCalled, "compose Down must NOT be called for an in-flight (Provisioning) restore")
 	assert.False(t, renameCalled, "RenameVolume must NOT be called for an in-flight (Provisioning) restore")
 
-	// Record must remain restoring with Generation unchanged (orphaned arm / RevertToActiveWithResourceProfiles must NOT fire).
+	// Record must remain restoring with Generation unchanged (orphaned arm / RollbackRestoring must NOT fire).
 	entry, err := rs.Get("11111111-1111-4111-8111-111111111111")
 	require.NoError(t, err)
 	require.NotNil(t, entry)
@@ -1331,7 +1331,7 @@ func TestRollbackRestoreAdoption_RenameFailureLeavesRecordRestoring(t *testing.T
 
 		b.rollbackRestoreAdoption(context.Background(), "22222222-2222-4222-8222-222222222222", nil, &rec, false, slog.Default())
 
-		// Record must STILL be restoring (RevertToActiveWithResourceProfiles NOT applied).
+		// Record must STILL be restoring (RollbackRestoring NOT applied).
 		got, err := rs.Get("11111111-1111-4111-8111-111111111111")
 		require.NoError(t, err)
 		require.NotNil(t, got)
@@ -3633,7 +3633,7 @@ func TestReconcileRestoring_MixedLease_RollsBackWithoutWedging(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, entry, "retention record for 11111111-1111-4111-8111-111111111111 must still exist after rollback")
 	assert.Equal(t, shared.RetentionStatusActive, entry.Status, "record must revert to active, NOT stay wedged in restoring")
-	assert.Equal(t, e.Generation+1, entry.Generation, "generation must be bumped by RevertToActiveWithResourceProfiles")
+	assert.Equal(t, e.Generation+1, entry.Generation, "generation must be bumped by RollbackRestoring")
 	assert.Empty(t, entry.NewLeaseUUID, "NewLeaseUUID must be cleared after rollback")
 }
 
@@ -3963,7 +3963,7 @@ func TestRestore_MultiVolumePromoteThatFits_Admitted(t *testing.T) {
 }
 
 // TestRollback_RevertStoreError_KeepsLiveCounted verifies make-before-break: when
-// RevertToActiveWithResourceProfiles returns a STORE ERROR during rollback, the live allocation is NOT
+// RollbackRestoring returns a STORE ERROR during rollback, the live allocation is NOT
 // released (F stays counted as live, no under-count), the leak counter increments,
 // and reconcileRestoring later releases it after a successful revert. ENG-376 site 4.
 func TestRollback_RevertStoreError_KeepsLiveCounted(t *testing.T) {
@@ -3999,7 +3999,7 @@ func TestRollback_RevertStoreError_KeepsLiveCounted(t *testing.T) {
 	// from its own SKU profiles, which differ from b.cfg.GetSKUProfile's withMicroSKU view.)
 	allocBefore := b.pool.Stats().AllocatedDiskMB
 	require.Greater(t, allocBefore, int64(0), "sanity: live allocation is counted")
-	require.NoError(t, rs.Close()) // force RevertToActiveWithResourceProfiles to ERROR
+	require.NoError(t, rs.Close()) // force RollbackRestoring to ERROR
 
 	allocated := []string{allocationID}
 	recCopy := rec
@@ -4367,7 +4367,7 @@ func TestReconcileRestoring_TeardownFails_LeavesRecordRestoring(t *testing.T) {
 	require.NotNil(t, entry)
 	assert.Equal(t, shared.RetentionStatusRestoring, entry.Status,
 		"the record must stay restoring so a later sweep retries the rollback")
-	assert.Equal(t, e.Generation, entry.Generation, "RevertToActiveWithResourceProfiles' CAS bump must NOT have fired")
+	assert.Equal(t, e.Generation, entry.Generation, "RollbackRestoring's generation bump must NOT have fired")
 
 	b.provisionsMu.RLock()
 	_, hasU2 := b.provisions["22222222-2222-4222-8222-222222222222"]
@@ -4519,8 +4519,8 @@ func TestReconcileRestoring_TeardownFails_ThenSucceeds_RestoreStaysClaimable(t *
 }
 
 // TestReconcileRestoring_TeardownFails_RecordNotReapable pins what makes the wait
-// safe: the expiry reaper cannot touch a parked record. ListExpired and
-// MarkReapingIfExpired both require Status==Active, so an aged-out restoring record
+// safe: the expiry reaper cannot touch a parked record. ListExpiredCandidates and
+// BeginExpiredReaping both require Status==Active, so an aged-out restoring record
 // is skipped rather than destroyed. Asserted rather than assumed, because the whole
 // posture rests on it.
 func TestReconcileRestoring_TeardownFails_RecordNotReapable(t *testing.T) {

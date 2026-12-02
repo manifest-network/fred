@@ -1,70 +1,26 @@
 package shared
 
 import (
+	"slices"
 	"time"
 
 	"github.com/manifest-network/fred/internal/backend"
 )
 
-// The retention store's raw writers are deliberately unavailable to
-// production callers. Focused storage tests retain a package-local shim so
-// they can construct malformed and historical rows without reopening a public
-// mutation surface.
+// The retention store has no raw writer in production. Storage tests keep
+// these package-local helpers to write malformed and historical rows, and to
+// claim on a store that has no storage identity.
 func (s *RetentionStore) putForTest(entry RetentionEntry) error { return s.putUnsafe(entry) }
 
 func (s *RetentionStore) putActiveMergedForTest(entry RetentionEntry) (bool, error) {
 	return s.putActiveMerged(entry, nil)
 }
 
-func (s *RetentionStore) putReapingForTest(entry RetentionEntry) (bool, error) {
-	_, ok, err := s.putReaping(entry, nil)
-	return ok, err
-}
-
 func (s *RetentionStore) deleteForTest(orig string) error { return s.deleteUnsafe(orig) }
 
-func (s *RetentionStore) deleteIfRestoringForTest(
-	orig, destination string,
-	generation int,
-) (bool, error) {
-	return s.deleteIfRestoringUnsafe(orig, destination, generation)
-}
-
-func (s *RetentionStore) deleteIfActiveForTest(orig string) ([]string, bool, error) {
-	return s.deleteIfActiveUnsafe(orig)
-}
-
-func (s *RetentionStore) updateRestoringDestinationCallbacksForTest(
-	orig, destination string,
-	generation int,
-	callbackURL, lifecycleCallbackURL string,
-) (bool, error) {
-	return s.updateRestoringDestinationCallbacksUnsafe(
-		orig, destination, generation, callbackURL, lifecycleCallbackURL,
-	)
-}
-
-func (s *RetentionStore) markReapingIfActiveForTest(orig string) ([]string, bool, error) {
-	return s.markReapingIfActiveUnsafe(orig)
-}
-
-func (s *RetentionStore) markReapingIfExpiredForTest(
-	orig string,
-	maxAge time.Duration,
-) ([]string, bool, error) {
-	return s.markReapingIfExpiredUnsafe(orig, maxAge)
-}
-
-func (s *RetentionStore) revertToActiveWithResourceProfilesForTest(
-	orig, destination string,
-	generation int,
-	profiles []SKUResourceSnapshot,
-) (bool, error) {
-	return s.revertToActiveWithResourceProfilesUnsafe(
-		orig, destination, generation, profiles,
-	)
-}
-
+// claimForRestoreWithAuthorityForTest runs the claim transaction production
+// runs, with the destination authority given by hand where production takes
+// it from a sealed operation claim.
 func (s *RetentionStore) claimForRestoreWithAuthorityForTest(
 	orig, destination string,
 	maxAge time.Duration,
@@ -73,23 +29,14 @@ func (s *RetentionStore) claimForRestoreWithAuthorityForTest(
 	operationID OperationID,
 	callbackURL, lifecycleCallbackURL string,
 ) (*RetentionEntry, error) {
-	return s.claimForRestoreWithAuthorityUnsafe(
-		orig, destination, maxAge, destinationItems, destinationProfiles,
-		operationID, callbackURL, lifecycleCallbackURL,
+	proof, err := s.claimForRestoreWithAuthority(
+		orig, destination, maxAge,
+		slices.Clone(destinationItems), CloneSKUResourceSnapshot(destinationProfiles),
+		operationID, callbackURL, lifecycleCallbackURL, time.Now(), 0,
 	)
-}
-
-func (s *RetentionStore) claimForRestoreWithAuthorityAtForTest(
-	orig, destination string,
-	maxAge time.Duration,
-	destinationItems []backend.LeaseItem,
-	destinationProfiles []SKUResourceSnapshot,
-	operationID OperationID,
-	callbackURL, lifecycleCallbackURL string,
-	createdAt time.Time,
-) (*RetentionEntry, error) {
-	return s.claimForRestoreWithAuthorityAtUnsafe(
-		orig, destination, maxAge, destinationItems, destinationProfiles,
-		operationID, callbackURL, lifecycleCallbackURL, createdAt,
-	)
+	if err != nil {
+		return nil, err
+	}
+	entry := proof.Entry()
+	return &entry, nil
 }

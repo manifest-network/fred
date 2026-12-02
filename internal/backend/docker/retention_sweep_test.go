@@ -17,8 +17,8 @@ import (
 
 // TestRunRetentionSweep_ClosedStore_ReachesEveryStage is the headline.
 //
-// runRetentionSweep used to bare-return on the first store error. List, ListExpired,
-// ListReaping and ListRestoring are all one filter() over one bucket, so they fail on
+// runRetentionSweep used to bare-return on the first store error. List, ListReaping
+// and ListRestoring are all one filter() over one bucket, so they fail on
 // exactly the same inputs — which meant the sweep always died at the FIRST of them and
 // reconcileOrphanedRetentions was never reached. Its store_error arm was therefore dead
 // code under precisely the condition it was written to report, while
