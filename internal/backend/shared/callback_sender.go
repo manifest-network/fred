@@ -248,18 +248,6 @@ func NewCallbackSender(cfg CallbackSenderConfig) (*CallbackSender, error) {
 	return newCallbackSender(cfg, storeIdentity)
 }
 
-// MustNewCallbackSender is the explicit panic-on-programmer-error form. It is
-// convenient in tests and static composition where the configuration is a
-// literal; runtime backend constructors should use NewCallbackSender and
-// propagate its error.
-func MustNewCallbackSender(cfg CallbackSenderConfig) *CallbackSender {
-	sender, err := NewCallbackSender(cfg)
-	if err != nil {
-		panic(err)
-	}
-	return sender
-}
-
 func newCallbackSender(
 	cfg CallbackSenderConfig,
 	storageIdentity backendidentity.ID,

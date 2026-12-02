@@ -76,8 +76,10 @@ func TestCurrentAuthorityDecodersRejectCaseAliases(t *testing.T) {
 		},
 		{
 			name: "closed lease",
+			// A closed-lease tombstone is stored only inside a mutation head.
 			decode: func(value []byte) error {
-				_, err := decodeClosedLeaseTombstone([]byte(schemaTestLeaseUUID), value)
+				_, err := decodeLeaseMutationHead([]byte(schemaTestLeaseUUID),
+					[]byte(`{"version":1,"kind":"closed","closed":`+string(value)+`}`))
 				return err
 			},
 			alias: `{"LeaseUUID":"` + schemaTestLeaseUUID + `"}`,

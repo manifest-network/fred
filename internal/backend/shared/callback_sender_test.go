@@ -531,7 +531,9 @@ func mustNewDurableCallbackSender(
 			t, cfg.Store, stopCtx, func(context.Context) error { return nil }, 0,
 		)
 	}
-	return MustNewCallbackSender(cfg)
+	sender, err := NewCallbackSender(cfg)
+	require.NoError(t, err)
+	return sender
 }
 
 // callbackSenderTestAuthority keeps synthetic test-only transport fixtures
@@ -719,9 +721,6 @@ func TestNewCallbackSender_RequiresDurableAuthority(t *testing.T) {
 	missingStorageAuthority.StorageAttestor = nil
 	_, err = NewCallbackSender(missingStorageAuthority)
 	require.ErrorContains(t, err, "storage attestor")
-
-	assert.Panics(t, func() { MustNewCallbackSender(missingStore) },
-		"only the explicitly named Must constructor may panic on invalid wiring")
 }
 
 func TestCallbackStorageAttestorRejectsCrossWiredBackendGateWithCopiedIdentity(t *testing.T) {

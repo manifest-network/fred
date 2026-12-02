@@ -12,11 +12,12 @@ func TestParseEndpointPreservesRequestURIBytes(t *testing.T) {
 	const raw = "https://fred.example/api/callbacks/provision?trace=a%20b&opaque=%ff&operation_id=550e8400-e29b-41d4-a716-446655440000"
 	endpoint, err := ParseEndpoint(raw)
 	require.NoError(t, err)
-	assert.Equal(t, raw, endpoint.String())
-	assert.Equal(t, "/api/callbacks/provision", endpoint.EscapedPath())
 	assert.Equal(t, "trace=a%20b&opaque=%ff&operation_id=550e8400-e29b-41d4-a716-446655440000", endpoint.RawQuery())
+	unchanged, err := endpoint.WithRawQuery(endpoint.RawQuery())
+	require.NoError(t, err)
+	assert.Equal(t, raw, unchanged, "scheme, host and path bytes are carried as given")
 
-	req, err := http.NewRequest(http.MethodPost, endpoint.String(), nil)
+	req, err := http.NewRequest(http.MethodPost, unchanged, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "/api/callbacks/provision?"+endpoint.RawQuery(), req.URL.RequestURI())
 
@@ -29,8 +30,13 @@ func TestParseEndpointAcceptsCanonicalEscapedUnicodePrefix(t *testing.T) {
 	const raw = "https://fred.example/%C3%A5/callbacks/provision?operation_id=550e8400-e29b-41d4-a716-446655440000"
 	endpoint, err := ParseEndpoint(raw)
 	require.NoError(t, err)
-	assert.Equal(t, raw, endpoint.String())
-	assert.Equal(t, "/%C3%A5/callbacks/provision", endpoint.EscapedPath())
+	unchanged, err := endpoint.WithRawQuery(endpoint.RawQuery())
+	require.NoError(t, err)
+	assert.Equal(t, raw, unchanged)
+
+	req, err := http.NewRequest(http.MethodPost, unchanged, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "/%C3%A5/callbacks/provision", req.URL.EscapedPath())
 }
 
 func TestParseEndpointRejectsAmbiguousOrUnstableDestinations(t *testing.T) {
@@ -67,15 +73,13 @@ func TestParseEndpointRejectsAmbiguousOrUnstableDestinations(t *testing.T) {
 		t.Run(raw, func(t *testing.T) {
 			endpoint, err := ParseEndpoint(raw)
 			assert.Error(t, err)
-			assert.Empty(t, endpoint.String())
+			assert.Equal(t, Endpoint{}, endpoint, "a refused destination yields the invalid zero value")
 		})
 	}
 }
 
 func TestEndpointZeroValueIsInvalid(t *testing.T) {
 	var endpoint Endpoint
-	assert.Empty(t, endpoint.String())
-	assert.Empty(t, endpoint.EscapedPath())
 	assert.Empty(t, endpoint.RawQuery())
 	assert.Empty(t, endpoint.Hostname())
 	_, err := endpoint.WithRawQuery("trace=1")

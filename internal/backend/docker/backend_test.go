@@ -40,7 +40,7 @@ func TestParseManifest(t *testing.T) {
 			}
 		}`
 
-		m, err := manifest.ParseManifest([]byte(data))
+		m, err := parseFlatManifest([]byte(data))
 		require.NoError(t, err)
 
 		assert.Equal(t, "nginx:1.25-alpine", m.Image)
@@ -55,42 +55,42 @@ func TestParseManifest(t *testing.T) {
 	t.Run("minimal manifest", func(t *testing.T) {
 		data := `{"image": "nginx"}`
 
-		m, err := manifest.ParseManifest([]byte(data))
+		m, err := parseFlatManifest([]byte(data))
 		require.NoError(t, err)
 
 		assert.Equal(t, "nginx", m.Image)
 	})
 
 	t.Run("empty manifest", func(t *testing.T) {
-		_, err := manifest.ParseManifest([]byte{})
+		_, err := parseFlatManifest([]byte{})
 		assert.Error(t, err)
 	})
 
 	t.Run("missing image", func(t *testing.T) {
 		data := `{"ports": {"80/tcp": {}}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.Error(t, err)
 	})
 
 	t.Run("invalid port spec", func(t *testing.T) {
 		data := `{"image": "nginx", "ports": {"invalid": {}}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.Error(t, err)
 	})
 
 	t.Run("reserved label prefix", func(t *testing.T) {
 		data := `{"image": "nginx", "labels": {"fred.custom": "value"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.Error(t, err)
 	})
 
 	t.Run("invalid host_port", func(t *testing.T) {
 		data := `{"image": "nginx", "ports": {"80/tcp": {"host_port": 99999}}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.Error(t, err)
 	})
 }
@@ -107,7 +107,7 @@ func TestParseManifest_Env(t *testing.T) {
 	t.Run("safe env allowed", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"APP_PORT": "8080", "DATABASE_URL": "postgres://localhost/db"}}`
 
-		m, err := manifest.ParseManifest([]byte(data))
+		m, err := parseFlatManifest([]byte(data))
 		require.NoError(t, err)
 		assert.Equal(t, "8080", m.Env["APP_PORT"])
 	})
@@ -115,77 +115,77 @@ func TestParseManifest_Env(t *testing.T) {
 	t.Run("PATH blocked", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"PATH": "/usr/local/bin:/usr/bin"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "not allowed")
 	})
 
 	t.Run("PATH case insensitive", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"Path": "/usr/local/bin"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "not allowed")
 	})
 
 	t.Run("LD_PRELOAD blocked", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"LD_PRELOAD": "/tmp/malicious.so"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "not allowed")
 	})
 
 	t.Run("LD_LIBRARY_PATH blocked", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"LD_LIBRARY_PATH": "/tmp"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "prefix")
 	})
 
 	t.Run("LD_AUDIT blocked", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"LD_AUDIT": "/tmp/audit.so"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "prefix")
 	})
 
 	t.Run("ld_preload case insensitive", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"ld_preload": "/tmp/lib.so"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "not allowed")
 	})
 
 	t.Run("DOCKER_ prefix blocked", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"DOCKER_HOST": "tcp://attacker:2375"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "prefix")
 	})
 
 	t.Run("FRED_ prefix blocked", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"FRED_INTERNAL": "value"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "prefix")
 	})
 
 	t.Run("empty name rejected", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"": "value"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "empty")
 	})
 
 	t.Run("name with equals rejected", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"FOO=BAR": "value"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.ErrorContains(t, err, "invalid character")
 	})
 
 	t.Run("mixed safe and blocked rejects all", func(t *testing.T) {
 		data := `{"image": "nginx", "env": {"APP_PORT": "8080", "LD_PRELOAD": "/tmp/lib.so"}}`
 
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		assert.Error(t, err)
 	})
 }
@@ -465,9 +465,9 @@ func TestPortIngressHintValidation(t *testing.T) {
 		assert.Contains(t, err.Error(), "ingress hint requires TCP")
 	})
 
-	t.Run("ingress hint roundtrip via manifest.ParseManifest", func(t *testing.T) {
+	t.Run("ingress hint roundtrip via manifest.ParsePayload", func(t *testing.T) {
 		data := []byte(`{"image":"nginx","ports":{"18789/tcp":{"ingress":true}}}`)
-		m, err := manifest.ParseManifest(data)
+		m, err := parseFlatManifest(data)
 		require.NoError(t, err)
 		assert.True(t, m.Ports["18789/tcp"].Ingress)
 	})
@@ -703,84 +703,84 @@ func TestParseManifest_Tmpfs(t *testing.T) {
 			"ports": {"80/tcp": {}},
 			"tmpfs": ["/var/cache/nginx", "/var/log/nginx"]
 		}`
-		m, err := manifest.ParseManifest([]byte(data))
+		m, err := parseFlatManifest([]byte(data))
 		require.NoError(t, err)
 		assert.Equal(t, []string{"/var/cache/nginx", "/var/log/nginx"}, m.Tmpfs)
 	})
 
 	t.Run("empty tmpfs is valid", func(t *testing.T) {
 		data := `{"image": "nginx:latest", "tmpfs": []}`
-		m, err := manifest.ParseManifest([]byte(data))
+		m, err := parseFlatManifest([]byte(data))
 		require.NoError(t, err)
 		assert.Empty(t, m.Tmpfs)
 	})
 
 	t.Run("no tmpfs field is valid", func(t *testing.T) {
 		data := `{"image": "nginx:latest"}`
-		m, err := manifest.ParseManifest([]byte(data))
+		m, err := parseFlatManifest([]byte(data))
 		require.NoError(t, err)
 		assert.Nil(t, m.Tmpfs)
 	})
 
 	t.Run("relative path rejected", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["var/cache"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "must be absolute")
 	})
 
 	t.Run("root path rejected", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "root filesystem")
 	})
 
 	t.Run("/tmp rejected (managed by backend)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/tmp"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "managed by the backend")
 	})
 
 	t.Run("/run rejected (managed by backend)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/run"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "managed by the backend")
 	})
 
 	t.Run("/proc rejected (sensitive)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/proc"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "sensitive path")
 	})
 
 	t.Run("/sys rejected (sensitive)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/sys"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "sensitive path")
 	})
 
 	t.Run("/dev rejected (sensitive)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/dev"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "sensitive path")
 	})
 
 	t.Run("duplicate paths rejected", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/var/log", "/var/log"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "duplicate")
 	})
 
 	t.Run("paths are cleaned before duplicate check", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/var/log/", "/var/log"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "duplicate")
 	})
@@ -792,14 +792,14 @@ func TestParseManifest_Tmpfs(t *testing.T) {
 			paths[i] = fmt.Sprintf("/mnt/vol%d", i)
 		}
 		data, _ := json.Marshal(manifest.Manifest{Image: "nginx", Tmpfs: paths})
-		_, err := manifest.ParseManifest(data)
+		_, err := parseFlatManifest(data)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "too many mounts")
 	})
 
 	t.Run("path with .. rejected after cleaning to blocked path", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/tmp/../proc"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		// After path.Clean, "/tmp/../proc" becomes "/proc" which is blocked
 		assert.Contains(t, err.Error(), "sensitive path")
@@ -807,35 +807,35 @@ func TestParseManifest_Tmpfs(t *testing.T) {
 
 	t.Run("/proc/self rejected (subdirectory of sensitive path)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/proc/self"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "under sensitive path")
 	})
 
 	t.Run("/sys/fs/cgroup rejected (subdirectory of sensitive path)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/sys/fs/cgroup"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "under sensitive path")
 	})
 
 	t.Run("/dev/shm rejected (subdirectory of sensitive path)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/dev/shm"]}`
-		_, err := manifest.ParseManifest([]byte(data))
+		_, err := parseFlatManifest([]byte(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "under sensitive path")
 	})
 
 	t.Run("/run/mysqld allowed (subdirectory of backend-managed tmpfs)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/run/mysqld"]}`
-		m, err := manifest.ParseManifest([]byte(data))
+		m, err := parseFlatManifest([]byte(data))
 		require.NoError(t, err)
 		assert.Equal(t, []string{"/run/mysqld"}, m.Tmpfs)
 	})
 
 	t.Run("/tmp/cache allowed (subdirectory of backend-managed tmpfs)", func(t *testing.T) {
 		data := `{"image": "nginx", "tmpfs": ["/tmp/cache"]}`
-		m, err := manifest.ParseManifest([]byte(data))
+		m, err := parseFlatManifest([]byte(data))
 		require.NoError(t, err)
 		assert.Equal(t, []string{"/tmp/cache"}, m.Tmpfs)
 	})

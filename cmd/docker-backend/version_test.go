@@ -8,16 +8,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestParseFlags_Version is the ENG-254 test: docker-backend must answer
+// TestParseStartupFlags_Version is the ENG-254 test: docker-backend must answer
 // `--version` by printing the build-injected version and signalling the
 // caller to exit BEFORE any config is loaded — matching providerd, which
 // already exposes `--version` via cobra. The whole point is that an operator
 // can query the version without a valid config file present.
-func TestParseFlags_Version(t *testing.T) {
+func TestParseStartupFlags_Version(t *testing.T) {
 	t.Run("--version prints version and signals exit", func(t *testing.T) {
 		var out bytes.Buffer
 
-		_, showVersion, err := parseFlags([]string{"--version"}, &out)
+		startup, err := parseStartupFlags([]string{"--version"}, &out)
+		showVersion := startup.showVersion
 
 		require.NoError(t, err)
 		assert.True(t, showVersion, "--version must signal the caller to exit before startup")
@@ -27,7 +28,8 @@ func TestParseFlags_Version(t *testing.T) {
 	t.Run("-version single-dash form is also accepted", func(t *testing.T) {
 		var out bytes.Buffer
 
-		_, showVersion, err := parseFlags([]string{"-version"}, &out)
+		startup, err := parseStartupFlags([]string{"-version"}, &out)
+		showVersion := startup.showVersion
 
 		require.NoError(t, err)
 		assert.True(t, showVersion)
@@ -36,7 +38,8 @@ func TestParseFlags_Version(t *testing.T) {
 	t.Run("without --version, config path resolves and nothing is printed", func(t *testing.T) {
 		var out bytes.Buffer
 
-		cfgPath, showVersion, err := parseFlags([]string{"--config", "/etc/custom.yaml"}, &out)
+		startup, err := parseStartupFlags([]string{"--config", "/etc/custom.yaml"}, &out)
+		cfgPath, showVersion := startup.configPath, startup.showVersion
 
 		require.NoError(t, err)
 		assert.False(t, showVersion)
@@ -47,7 +50,8 @@ func TestParseFlags_Version(t *testing.T) {
 	t.Run("default config path is preserved when no flags are passed", func(t *testing.T) {
 		var out bytes.Buffer
 
-		cfgPath, showVersion, err := parseFlags(nil, &out)
+		startup, err := parseStartupFlags(nil, &out)
+		cfgPath, showVersion := startup.configPath, startup.showVersion
 
 		require.NoError(t, err)
 		assert.False(t, showVersion)

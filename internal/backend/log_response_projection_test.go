@@ -21,11 +21,6 @@ func TestLogsHandlerWireProjectionsKeepTimeoutDistinctFromCapacity(t *testing.T)
 			capacity: `{"error":"log response capacity exhausted","code":"insufficient_resources"}`,
 			timeout:  `{"error":"request timeout"}`,
 		},
-		{
-			name: "tenant", constructor: NewTenantLogsHandler,
-			capacity: `{"error":"log response capacity exhausted","code":503}`,
-			timeout:  `{"error":"request timeout","code":503}`,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			finish := make(chan struct{})

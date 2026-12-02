@@ -472,30 +472,6 @@ func (s *Server) handlePayloadUpload(w http.ResponseWriter, r *http.Request) {
 	s.payloadHandler.HandlePayloadUpload(w, r)
 }
 
-// Start begins serving HTTP requests and blocks until context is canceled or error.
-// When the context is canceled, the server is gracefully shut down before returning.
-func (s *Server) Start(ctx context.Context) error {
-	errChan, err := s.StartBackground()
-	if err != nil {
-		return err
-	}
-
-	select {
-	case <-ctx.Done():
-		// Context canceled - initiate graceful shutdown.
-		// Use Shutdown() for full cleanup (HTTP server + token tracker).
-		if err := s.Shutdown(context.Background()); err != nil {
-			slog.Error("error during server shutdown", "error", err)
-		}
-
-		// Wait for serve goroutine to exit
-		<-errChan
-		return ctx.Err()
-	case err := <-errChan:
-		return err
-	}
-}
-
 // StartBackground starts the server in the background and returns immediately once
 // the server is listening. Returns an error channel that will receive any server
 // errors. This is useful when you need to ensure the server is ready before

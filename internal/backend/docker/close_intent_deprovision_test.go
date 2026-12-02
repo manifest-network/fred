@@ -216,7 +216,7 @@ func TestDoDeprovision_CloseSettlementDoesNotPerformCallbackIOInline(t *testing.
 	require.NoError(t, err)
 	require.NotEmpty(t, lifecycleURL)
 	var requests atomic.Int32
-	b.callbackSender = shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	b.callbackSender = mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store: stores.callbacks,
 		StorageAttestor: callbackStorageAttestorForTest(
 			t, stores.callbacks, b.stopCtx, allowTestCallbackDelivery,

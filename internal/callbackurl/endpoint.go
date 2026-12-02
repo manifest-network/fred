@@ -95,23 +95,6 @@ func validateEndpointPath(parsed *url.URL) error {
 	return nil
 }
 
-// String returns the exact validated destination, or the empty string for an
-// invalid zero value.
-func (endpoint Endpoint) String() string {
-	if !endpoint.valid {
-		return ""
-	}
-	return endpoint.value.String()
-}
-
-// EscapedPath returns the exact path bytes carried by RequestURI.
-func (endpoint Endpoint) EscapedPath() string {
-	if !endpoint.valid {
-		return ""
-	}
-	return endpoint.value.EscapedPath()
-}
-
 // RawQuery returns the exact query bytes carried by RequestURI.
 func (endpoint Endpoint) RawQuery() string {
 	if !endpoint.valid {

@@ -76,20 +76,6 @@ func NewCallbackStorageAttestor(
 	}, nil
 }
 
-// MustNewCallbackStorageAttestor is the panic-on-programmer-error form for
-// static backend composition and tests.
-func MustNewCallbackStorageAttestor(
-	store *CallbackStore,
-	verifier CallbackStorageVerifier,
-	stopCtx context.Context,
-) *CallbackStorageAttestor {
-	attestor, err := NewCallbackStorageAttestor(store, verifier, stopCtx)
-	if err != nil {
-		panic(err)
-	}
-	return attestor
-}
-
 func (a *CallbackStorageAttestor) validFor(store *CallbackStore) bool {
 	return a != nil && store != nil && a.store == store && a.base != nil &&
 		store.boltStore == a.base && store.binding == a.binding &&

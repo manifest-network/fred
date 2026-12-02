@@ -6802,3 +6802,12 @@ func TestRestoreLease_UnrecognizedBackendCodeCannotMintTenantVerdict(t *testing.
 		"fred must not assert that no retained data exists when the code says otherwise")
 	assert.JSONEq(t, `{"error":"internal server error","code":500}`, body)
 }
+
+// GetLeaseLogs runs the two steps of GET /v1/leases/{lease_uuid}/logs back to
+// back. The route itself runs them under backend.NewPreparedTenantLogsHandler,
+// which bounds how many requests may prepare and materialize logs at once.
+func (h *Handlers) GetLeaseLogs(w http.ResponseWriter, r *http.Request) {
+	if read := h.prepareLeaseLogs(w, r); read != nil {
+		read.ServeHTTP(w, r)
+	}
+}

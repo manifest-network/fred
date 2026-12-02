@@ -17,7 +17,6 @@ func TestLogsHandlerHTTP2ExtendsDeadlineBeforeRetrieval(t *testing.T) {
 		new  func(http.Handler, time.Duration, time.Duration) http.Handler
 	}{
 		{name: "backend", new: NewLogsHandler},
-		{name: "tenant", new: NewTenantLogsHandler},
 		{name: "prepared_tenant", new: preparedLogsTestHandler},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
