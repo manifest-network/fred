@@ -68,7 +68,7 @@ func TestRestoreRecoverySourcePlacement(t *testing.T) {
 			if test.prepare != nil {
 				test.prepare(t, store)
 			}
-			coordinator, err := NewOperationCoordinator(store, operation.NewRegistry())
+			coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 			require.NoError(t, err)
 			runtime := executionRuntime("backend-a", "backend-b")
 			execution := bindExecutionForTest(t, coordinator, runtime)

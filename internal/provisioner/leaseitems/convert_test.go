@@ -27,3 +27,17 @@ func TestFromLeaseCopiesCompleteBackendShape(t *testing.T) {
 		assert.Equal(t, "api.example.test", items[0].CustomDomain)
 	}
 }
+
+func TestFromLeaseKeepsItemOrderAndAnEmptyServiceName(t *testing.T) {
+	items := FromLease(&billingtypes.Lease{Items: []billingtypes.LeaseItem{
+		{SkuUuid: "sku-1", Quantity: 1, ServiceName: "web"},
+		{SkuUuid: "sku-2", Quantity: 2, ServiceName: "db"},
+		{SkuUuid: "sku-3", Quantity: 3},
+	}})
+	if assert.Len(t, items, 3) {
+		assert.Equal(t, []string{"sku-1", "sku-2", "sku-3"}, []string{items[0].SKU, items[1].SKU, items[2].SKU})
+		assert.Equal(t, []int{1, 2, 3}, []int{items[0].Quantity, items[1].Quantity, items[2].Quantity})
+		assert.Equal(t, []string{"web", "db", ""},
+			[]string{items[0].ServiceName, items[1].ServiceName, items[2].ServiceName})
+	}
+}

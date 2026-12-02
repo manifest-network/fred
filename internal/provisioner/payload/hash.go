@@ -44,17 +44,6 @@ func VerifyHash(payload, expectedHash []byte) error {
 	return nil
 }
 
-// VerifyHashHex computes the SHA-256 hash of payload and compares it against expectedHashHex
-// (a hex-encoded hash string) using constant-time comparison.
-// Returns nil if the hash matches, otherwise returns an error.
-func VerifyHashHex(payload []byte, expectedHashHex string) error {
-	expectedHash, err := hex.DecodeString(expectedHashHex)
-	if err != nil {
-		return fmt.Errorf("invalid expected hash hex: %w", err)
-	}
-	return VerifyHash(payload, expectedHash)
-}
-
 // HashMismatchError is returned when a payload hash doesn't match the expected hash.
 type HashMismatchError struct {
 	Expected []byte

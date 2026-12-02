@@ -32,7 +32,7 @@ func TestRecoveredCallbackDoesNotDoubleCountOperationMetrics(t *testing.T) {
 	id, err := operation.ParseID("2b0fb1e9-b9ad-4f52-a93d-69e8eb72830a")
 	require.NoError(t, err)
 	requireTypedAttempt(t, store, leaseUUID, "backend-a", id)
-	coordinator, err := NewOperationCoordinator(store, operation.NewRegistry())
+	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, coordinator, executionRuntime("backend-a"))
 	setProviderControlPlaneForTest(t, execution, callbackApplyControlPlane{})
@@ -337,7 +337,7 @@ func TestLifecycleCallbackIsRetriedWhileRuntimeAuthorityIsWithdrawn(t *testing.T
 	id := lifecycleIDFromOperation(t, operationID)
 	requireLifecycleVerdict(t, store, leaseUUID, id, LifecycleVerdictAuthorized)
 
-	coordinator, err := NewOperationCoordinator(store, operation.NewRegistry())
+	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, coordinator, executionRuntime("backend-a"))
 	setProviderControlPlaneForTest(t, execution, callbackApplyControlPlane{})

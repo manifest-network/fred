@@ -162,7 +162,7 @@ func TestCollectChainInventoryPanicFailsTheWholeInventory(t *testing.T) {
 	}
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, configureBackendTopologyForTest(store, []string{"backend-a"}))
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, base, newExecutionTestRuntime(&executionTestBackend{name: "backend-a"}))
 	reader := panickingPendingInventory{&reconciliationSweepReader{active: []billingtypes.Lease{active}}}

@@ -5313,7 +5313,7 @@ func newRestoreServiceForTest(
 		providerUUID: providerUUID,
 		tenant:       tenant,
 	}
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	_, execution := newRestoreAuthorityForTest(
 		t, providerUUID, sourcePlacements, router, registry, leases, policies...,
 	)

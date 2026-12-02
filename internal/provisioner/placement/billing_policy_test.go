@@ -120,7 +120,7 @@ func TestBindBackendRuntime_RequiresBillingPolicy(t *testing.T) {
 	require.NoError(t, store.ConfigureBackendTopologyWithStorageIdentities(
 		[]string{"backend-a"}, testBackendStorageIDs("backend-a"),
 	))
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	runtime := newExecutionTestRuntime(&executionTestBackend{name: "backend-a"})
 	control := &testProviderControlPlane{provider: store.providerUUID}
@@ -213,7 +213,7 @@ func newBillingOnlyTestExecution(
 	require.NoError(t, err)
 	store := newTestStore(t, WithCallbackRouteFactory(routes))
 	requireAdmissionBaseline(t, store, "backend-a")
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	base, err := newOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	var mu sync.Mutex
@@ -331,7 +331,7 @@ func TestRestoreApplication_RefusesBillingOnlyTarget(t *testing.T) {
 			projectInventoryForTest(t, store, InventoryProjection{
 				Placements: map[string]string{sourceLease: "backend-a"},
 			})
-			base, err := newOperationCoordinator(store, operation.NewRegistry())
+			base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 			require.NoError(t, err)
 			var calls atomic.Int32
 			// The backend would accept the restore: the billing-only refusal is
@@ -382,7 +382,7 @@ func TestBillingPolicy_PermitsRequestItems(t *testing.T) {
 // is judged by the policy bound now, whatever policy minted its snapshot.
 func TestAttestation_RefusesRequestsTheCurrentPolicyMakesBillingOnly(t *testing.T) {
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	billingOnly := []backend.LeaseItem{{SKU: testBillingOnlySKU, Quantity: 1}}
 	deployable := []backend.LeaseItem{{SKU: "sku-deployable", Quantity: 1}}
@@ -408,7 +408,7 @@ func TestAttestation_RefusesRequestsTheCurrentPolicyMakesBillingOnly(t *testing.
 // every placement rejection and close goes through.
 func TestProviderControlPlane_NeverEndsABillingOnlyLease(t *testing.T) {
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	execution := bindExecutionWithPolicyForTest(t, base,
 		newExecutionTestRuntime(&executionTestBackend{name: "backend-a"}), testBillingOnlyPolicy(t))

@@ -708,18 +708,6 @@ func (s *Store) VerifyProviderUUID(providerUUID string) error {
 	return nil
 }
 
-// configureBackendTopologyWithStorageIdentities atomically verifies and pins
-// every proposed active name to the storage UUID observed before a topology
-// change. It remains package-private because identity-only input is not
-// sufficient production authority for topology changes; production callers
-// must submit complete provision and retention observations.
-func (s *Store) configureBackendTopologyWithStorageIdentities(
-	names []string,
-	identities map[string]backendidentity.ID,
-) error {
-	return s.configureBackendTopology(names, identities, nil, false)
-}
-
 // ConfigureBackendTopologyWithCompleteObservations atomically binds a proposed
 // topology to the identities returned by one complete fleet probe and records
 // which backends returned two concrete empty inventories. The latter is

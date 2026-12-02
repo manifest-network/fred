@@ -55,7 +55,7 @@ func TestRestoreFromAFencedBackendIsRefusedBeforeAdmission(t *testing.T) {
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{sourceLease: "backend-a"},
 	})
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, base, newExecutionTestRuntime(fencedClientForTest(t, "backend-a")))
 	setProviderControlPlaneForTest(t, execution, executionLeaseReaderFunc(
@@ -87,7 +87,7 @@ func TestReprovisionOnAFencedOwnerFindsNoRoute(t *testing.T) {
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{lease: "backend-a"},
 	})
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, base, newExecutionTestRuntime(fencedClientForTest(t, "backend-a")))
 	setProviderControlPlaneForTest(t, execution, executionLeaseReaderFunc(
@@ -107,7 +107,7 @@ func TestReconciliationReprovisionOnAFencedOwnerFindsNoRoute(t *testing.T) {
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{lease: "backend-a"},
 	})
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, base, newExecutionTestRuntime(fencedClientForTest(t, "backend-a")))
 	authority, err := reconciliationCoordinatorWithReaderForTest(t, execution, &reconciliationSweepReader{})

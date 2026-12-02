@@ -666,7 +666,7 @@ func TestReconciler_ChainCollectionFailurePreservesDurableTopologyBaseline(t *te
 	configureTestPlacementTopology(t, store, backendTopologyNames(router))
 	runtime := &typedTestReconcilerRuntime{
 		mockInFlightTracker: newMockInFlightTracker(nil),
-		operations:          operation.NewRegistry(),
+		operations:          operation.NewRegistryWithCountObserver(nil),
 	}
 
 	var pendingErr error
@@ -3463,7 +3463,7 @@ func TestReconciler_CompleteSweepArmsPreconfiguredTopologyBaseline(t *testing.T)
 	require.NoError(t, err)
 	runtime := &typedTestReconcilerRuntime{
 		mockInFlightTracker: newMockInFlightTracker(nil),
-		operations:          operation.NewRegistry(),
+		operations:          operation.NewRegistryWithCountObserver(nil),
 	}
 	r, err := newTestReconciler(t, ReconcilerConfig{}, &chaintest.MockClient{}, noopAck, router, runtime, store)
 	require.NoError(t, err)
@@ -3509,7 +3509,7 @@ func TestReconciler_DegradedAdmissionRechecksPendingStateUnderLeaseClaim(t *test
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	armTestPlacementTopology(t, store, []string{"backend-a", "backend-b"})
 	runtime := &typedTestReconcilerRuntime{
-		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistry(),
+		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistryWithCountObserver(nil),
 	}
 	reconciler, err := newTestReconciler(t,
 		ReconcilerConfig{},
@@ -3574,7 +3574,7 @@ func TestReconciler_DegradedAdmissionRejectsRouterEscapeBeforeAttempt(t *testing
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	configureTestPlacementTopology(t, store, backendTopologyNames(router))
 	runtime := &typedTestReconcilerRuntime{
-		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistry(),
+		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistryWithCountObserver(nil),
 	}
 	reconciler, err := newTestReconciler(t,
 		ReconcilerConfig{},
@@ -3641,7 +3641,7 @@ func TestReconciler_DegradedPositiveRetentionDefersOnlyThatLiveLease(t *testing.
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	configureTestPlacementTopology(t, store, backendTopologyNames(router))
 	runtime := &typedTestReconcilerRuntime{
-		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistry(),
+		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistryWithCountObserver(nil),
 	}
 	reconciler, err := newTestReconciler(t,
 		ReconcilerConfig{},
@@ -3709,7 +3709,7 @@ func TestReconciler_RejectedPositiveInventoryCannotAuthorizeDuplicateProvision(t
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	configureTestPlacementTopology(t, store, backendTopologyNames(router))
 	runtime := &typedTestReconcilerRuntime{
-		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistry(),
+		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistryWithCountObserver(nil),
 	}
 	reconciler, err := newTestReconciler(t,
 		ReconcilerConfig{},
@@ -3762,7 +3762,7 @@ func TestReconciler_RejectedPositiveInventoryCannotAuthorizeDuplicateProvision(t
 	require.NoError(t, err)
 	configureTestPlacementTopology(t, store, backendTopologyNames(router))
 	restartedRuntime := &typedTestReconcilerRuntime{
-		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistry(),
+		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistryWithCountObserver(nil),
 	}
 	restarted, err := newTestReconciler(t,
 		ReconcilerConfig{},
@@ -3852,7 +3852,7 @@ func TestReconciler_DegradedConfirmedOwnerNeedsRetentionEvidenceBeforeReprovisio
 			t.Cleanup(func() { require.NoError(t, store.Close()) })
 			configureTestPlacementTopology(t, store, backendTopologyNames(router))
 			runtime := &typedTestReconcilerRuntime{
-				mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistry(),
+				mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistryWithCountObserver(nil),
 			}
 			reconciler, err := newTestReconciler(t,
 				ReconcilerConfig{},
@@ -3933,7 +3933,7 @@ func TestReconciler_DegradedAdmissionRequiresOneBackendToAnswerBothInventories(t
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	configureTestPlacementTopology(t, store, backendTopologyNames(router))
 	runtime := &typedTestReconcilerRuntime{
-		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistry(),
+		mockInFlightTracker: newMockInFlightTracker(nil), operations: operation.NewRegistryWithCountObserver(nil),
 	}
 	reconciler, err := newTestReconciler(t,
 		ReconcilerConfig{},
@@ -4049,7 +4049,7 @@ func TestReconciler_EmptyPlacementProjectsOnlyObservedLifecycleAuthority(t *test
 	configureTestPlacementTopology(t, store, backendTopologyNames(router))
 	runtime := &typedTestReconcilerRuntime{
 		mockInFlightTracker: newMockInFlightTracker(nil),
-		operations:          operation.NewRegistry(),
+		operations:          operation.NewRegistryWithCountObserver(nil),
 	}
 	r, err := newTestReconciler(t, ReconcilerConfig{}, chainClient, noopAck, router, runtime, store)
 	require.NoError(t, err)
@@ -4348,7 +4348,7 @@ func TestReconciler_ContradictoryPositiveQuarantinesAttemptAcrossRecovery(t *tes
 	}})
 	require.NoError(t, err)
 	armTestPlacementTopology(t, store, []string{attemptedBackend.Name(), actualOwner.Name()})
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	_ = persistAmbiguousProvisionOnStore(
 		t, store, registry, router, attemptedBackend,
 		billingtypes.Lease{
@@ -6131,7 +6131,7 @@ func TestReconciler_PositiveDifferentBackendQuarantinesStickyAttempt(t *testing.
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, placements.Close()) })
 	armTestPlacementTopology(t, placements, []string{"backend-a", "backend-b", "backend-c"})
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	_ = persistAmbiguousProvisionOnStore(
 		t, placements, registry, router, backendA,
 		billingtypes.Lease{
@@ -6474,7 +6474,7 @@ func TestReconciler_UnusablePlacementBlocksDestructiveOrphanCleanup(t *testing.T
 	require.NoError(t, err)
 	runtime := &typedTestReconcilerRuntime{
 		mockInFlightTracker: newMockInFlightTracker(nil),
-		operations:          operation.NewRegistry(),
+		operations:          operation.NewRegistryWithCountObserver(nil),
 	}
 	r, err := newTestReconciler(t, ReconcilerConfig{
 		Interval: time.Nanosecond,
@@ -6594,7 +6594,7 @@ func TestReconciler_RefreshFailureCannotClearAttemptOrEraseBaseline(t *testing.T
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, placements.Close()) })
 	armTestPlacementTopology(t, placements, []string{"backend-a"})
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	_ = persistAmbiguousProvisionOnStore(
 		t, placements, registry, router, mockBackend,
 		billingtypes.Lease{
@@ -6878,7 +6878,7 @@ func TestReconciler_CapacityRefusalProofControlsAttemptRecovery(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, store.Close()) })
 			configureTestPlacementTopology(t, store, backendTopologyNames(router))
-			registry := operation.NewRegistry()
+			registry := operation.NewRegistryWithCountObserver(nil)
 			runtime := &typedTestReconcilerRuntime{
 				mockInFlightTracker: newMockInFlightTracker(nil), operations: registry,
 			}
@@ -7581,7 +7581,7 @@ func newCleanupTestReconciler(
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: entries})
 	require.NoError(t, err)
 	if operations == nil {
-		operations = operation.NewRegistry()
+		operations = operation.NewRegistryWithCountObserver(nil)
 	}
 	runtime := &typedTestReconcilerRuntime{
 		mockInFlightTracker: newMockInFlightTracker(nil),

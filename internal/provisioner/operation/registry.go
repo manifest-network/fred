@@ -309,16 +309,12 @@ type Registry struct {
 	mu                   sync.RWMutex
 }
 
-// NewRegistry constructs an empty operation registry with an unforgeable,
-// process-local capability identity.
-func NewRegistry() *Registry {
-	return newRandomRegistryWithObserver(nil)
-}
-
-// NewRegistryWithCountObserver constructs a registry that synchronously calls
-// observer after each operation-count mutation. The observer must not call back
-// into the registry. This hook keeps metrics outside the coordination package
-// while ensuring every typed lifecycle path reports the same count.
+// NewRegistryWithCountObserver constructs an empty operation registry with an
+// unforgeable, process-local capability identity. It synchronously calls
+// observer, when one is given, after each operation-count mutation. The observer
+// must not call back into the registry. This hook keeps metrics outside the
+// coordination package while ensuring every typed lifecycle path reports the
+// same count.
 func NewRegistryWithCountObserver(observer func(int)) *Registry {
 	return newRandomRegistryWithObserver(observer)
 }
@@ -581,19 +577,11 @@ func (registry *Registry) callbackOwnsDispatch(initiation Initiation) bool {
 		(tracked.record.Settlement == SettlementTerminal || tracked.successAuthenticated))
 }
 
-// snapshot returns a causal operation boundary. Even a new registry with
-// revision zero returns an explicitly valid snapshot.
-func (registry *Registry) snapshot() TrackerSnapshot {
-	registry.mu.Lock()
-	defer registry.mu.Unlock()
-	registry.pruneMutationsLocked()
-	return newTrackerSnapshot(registry.identity, registry.mutationRevision)
-}
-
 // captureReconciliationBoundary snapshots the mutation clock and active lease
-// set under one Registry lock. Taking Snapshot and LeaseUUIDs separately would
-// allow an operation to cross the gap and leave inventory projection with two
-// facts from different causal instants.
+// set under one Registry lock. Taking the two separately would allow an
+// operation to cross the gap and leave inventory projection with two facts
+// from different causal instants. Even a new registry with revision zero
+// returns an explicitly valid snapshot.
 func (registry *Registry) captureReconciliationBoundary() ReconciliationBoundary {
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
@@ -727,25 +715,6 @@ func (registry *Registry) beginDrain() {
 	registry.mu.Lock()
 	registry.draining = true
 	registry.mu.Unlock()
-}
-
-// tryClaimCallback acquires terminal callback ownership for the exact
-// operation ID. A callback may settle while the backend call is executing, but
-// not while its callback URL and durable intent are still being prepared.
-func (registry *Registry) tryClaimCallback(leaseUUID string, id OperationID) SettlementResult {
-	return registry.tryClaimSettlement(leaseUUID, id, SettlementTerminal, settlementCallback)
-}
-
-// tryClaimTimeout acquires timeout ownership only after the synchronous
-// backend call has returned accepted and the operation is active.
-func (registry *Registry) tryClaimTimeout(leaseUUID string, id OperationID) SettlementResult {
-	return registry.tryClaimSettlement(leaseUUID, id, SettlementTerminal, settlementTimeout)
-}
-
-// tryClaimDeprovision acquires deprovision ownership for the exact operation
-// ID.
-func (registry *Registry) tryClaimDeprovision(leaseUUID string, id OperationID) SettlementResult {
-	return registry.tryClaimSettlement(leaseUUID, id, SettlementDeprovision, settlementDeprovision)
 }
 
 type settlementActor uint8
@@ -981,13 +950,6 @@ func (registry *Registry) countsByBackend() map[string]int {
 		counts[tracked.record.Backend]++
 	}
 	return counts
-}
-
-// leaseUUIDs returns a detached snapshot of tracked lease UUIDs.
-func (registry *Registry) leaseUUIDs() []string {
-	registry.mu.RLock()
-	defer registry.mu.RUnlock()
-	return slices.Collect(maps.Keys(registry.operations))
 }
 
 // timedOut returns detached snapshots of operations older than timeout.

@@ -289,7 +289,7 @@ func newReconciliationSweepFixture(
 	t.Helper()
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, configureBackendTopologyForTest(store, []string{"backend-a"}))
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	base, err := newOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, base, newExecutionTestRuntime(client))
@@ -2215,7 +2215,7 @@ func TestReconciliationSweepCarriesExcludedPositiveAcrossPartialOutage(t *testin
 	}}
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, configureBackendTopologyForTest(store, []string{"backend-a", "backend-b"}))
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	base, err := newOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, base, executionRuntime("backend-a", "backend-b"))

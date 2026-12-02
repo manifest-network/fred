@@ -12,6 +12,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
+	"github.com/manifest-network/fred/internal/provisioner/leaseitems"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
 	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
@@ -89,7 +90,7 @@ func TestReconcilerQuarantinedInflightOperationsRecoverAndCleanTerminalLeases(t 
 		require.True(t, found)
 		owner.provisions = append(owner.provisions, backend.ProvisionInfo{
 			LeaseUUID: id, ProviderUUID: lease.ProviderUuid, Tenant: lease.Tenant,
-			Status: backend.ProvisionStatusReady, Items: ExtractLeaseItems(&lease),
+			Status: backend.ProvisionStatusReady, Items: leaseitems.FromLease(&lease),
 			LifecycleGeneration: &backend.LifecycleGenerationObservation{
 				Kind: backend.LifecycleGenerationTyped, ID: metadata.OperationID.String(),
 			},

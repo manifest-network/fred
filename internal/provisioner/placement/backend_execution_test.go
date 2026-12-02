@@ -238,7 +238,7 @@ func TestProvisionApplicationOwnsAuthorizationRoutesCallAndSettlement(t *testing
 	require.NoError(t, err)
 	store := newTestStore(t, WithCallbackRouteFactory(routes))
 	requireAdmissionBaseline(t, store, "backend-a")
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	base, err := newOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	entered := make(chan struct{})
@@ -358,7 +358,7 @@ func TestRestoreApplicationInvokesBackendOnceAcrossConcurrentCopies(t *testing.T
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{sourceLease: "backend-a"},
 	})
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	base, err := newOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	entered := make(chan struct{})
@@ -409,7 +409,7 @@ func TestBackendRuntimeBindingIsOneShotAndPurposeFacetsHideBackendClients(t *tes
 	require.NoError(t, store.ConfigureBackendTopologyWithStorageIdentities(
 		[]string{"backend-a"}, testBackendStorageIDs("backend-a"),
 	))
-	base, err := NewOperationCoordinator(store, operation.NewRegistry())
+	base, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	first := executionRuntime("backend-a")
 	var typedNilRuntime *executionTestRuntime
@@ -489,7 +489,7 @@ func TestBackendRuntimeBindingRejectsStoreTopologyMismatchBeforePublication(t *t
 	require.NoError(t, store.ConfigureBackendTopologyWithStorageIdentities(
 		[]string{"backend-a"}, testBackendStorageIDs("backend-a"),
 	))
-	base, err := NewOperationCoordinator(store, operation.NewRegistry())
+	base, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	control := &testProviderControlPlane{provider: freshTestProviderUUID}
 
