@@ -272,6 +272,10 @@ func TestBackend_RefusesToStartOnAReleaseTheFirst014StartNeverCompleted(t *testi
 			require.NoError(t, b.Client.Apply(t.Context(), lease))
 			requireStatus(t, b, lease.LeaseUUID, statusReady)
 			running := requireOneRunningContainer(t, b, lease.LeaseUUID)
+			// A lease reads ready before its deploy is settled, and a start
+			// that finds the deploy unsettled completes it instead of
+			// checking the release's items and authority.
+			b.AwaitCompletionCallback(t, lease.LeaseUUID)
 			b.Stop()
 			releases := journals(b)[1]
 			original, stripped := rewriteJournalRow(t, releases, "releases", lease.LeaseUUID, func(row map[string]any) {
