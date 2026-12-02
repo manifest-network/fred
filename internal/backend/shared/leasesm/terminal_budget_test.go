@@ -1460,33 +1460,3 @@ func TestLiveContainerDiedObservationIsBoundToItsProvenance(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, failurecause.Provenance{}, sweptDeath.provenance, "a swept death carries no provenance")
 }
-
-// Recovery re-application of a maintenance outcome must not record the
-// failure twice: the entry action records it once, a retry only re-asserts it.
-func TestMaintenanceRecoveredFailureRecordsOnce(t *testing.T) {
-	claim := newTestMaintenanceClaim(t, testActorLeaseUUID, shared.MaintenanceIntentUpdate)
-	active := activeMaintenanceForRecovery(t, claim)
-	actor, store, _ := maintenanceRecoveryActor(t, backend.ProvisionStatusUpdating, claim)
-	metrics := &countingMetrics{}
-	actor.cfg.Metrics = metrics
-	store.UpdateFn(testActorLeaseUUID, func(state *ProvisionState) {
-		state.TerminalBudget = TerminalBudget{
-			leaseUUID: testActorLeaseUUID, consecutive: 2, standing: countedWithinBudget,
-		}
-	})
-	projection := MaintenanceRecoveryProjection{
-		ContainerIDs:      []string{"target-1"},
-		ServiceContainers: map[string][]string{"app": {"target-1"}},
-	}
-	for range 2 {
-		msg, reply, err := NewMaintenanceRecoveredRuntimeFailureMsg(active, projection)
-		require.NoError(t, err)
-		handleRecoveryCommand(t, actor, msg)
-		require.NoError(t, reply.Wait(t.Context()))
-	}
-	assert.Equal(t, []string{"platform"}, metrics.recordedFailures())
-	state, ok := store.Get(testActorLeaseUUID)
-	require.True(t, ok)
-	assert.Equal(t, backend.TerminalVerdictRetry, state.ObserveTerminalBudget().Verdict)
-	assert.Equal(t, 2, state.ObserveTerminalBudget().ConsecutiveFailures, "an uncounted failure keeps the streak")
-}

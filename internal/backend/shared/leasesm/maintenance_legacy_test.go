@@ -15,7 +15,7 @@ import (
 	"github.com/manifest-network/fred/internal/maintenanceid"
 )
 
-func TestMaintenanceRecoveryProjectionAcceptsLegacyRuntimeAuthority(t *testing.T) {
+func TestMaintenanceTargetOfALegacySourceCarriesRuntimeAuthority(t *testing.T) {
 	const (
 		leaseUUID    = "550e8400-e29b-41d4-a716-446655440000"
 		providerUUID = "22222222-2222-4222-8222-222222222222"
@@ -103,23 +103,26 @@ func TestMaintenanceRecoveryProjectionAcceptsLegacyRuntimeAuthority(t *testing.T
 	committed, err := settlement.ActivateMaintenance(success)
 	require.NoError(t, err)
 
-	message, _, err := NewMaintenanceRecoveredSuccessMsg(
-		committed,
-		MaintenanceRecoveryProjection{
-			ContainerIDs:      []string{"container-a"},
-			ServiceContainers: map[string][]string{"app": {"container-a"}},
-		},
-	)
-	require.NoError(t, err)
-	recovered, ok := message.envelope.message.(maintenanceRecoveredMsg)
+	// The committed target of a maintenance on a legacy source carries full
+	// runtime authority, on the new callback route.
+	target, ok = committed.TargetRelease()
 	require.True(t, ok)
-	assert.True(t, recovered.success.applyRecoveredRuntimeAuthority)
-	assert.Equal(t, newURL, recovered.success.recoveredCallbackURL)
-	assert.Equal(t, newURL, recovered.success.recoveredLifecycleCallbackURL)
+	authority, ok := target.RuntimeIdentity()
+	require.True(t, ok)
+	assert.Equal(t, newURL, authority.CallbackURL())
+	assert.Equal(t, newURL, authority.LifecycleCallbackURL())
 
+	containers := []string{"container-a"}
+	services := map[string][]string{"app": {"container-a"}}
+	stack, err := validateCompleteReleaseProjection(target, containers, services)
+	require.NoError(t, err)
+	result := newReplaceSuccessProjection(ReplaceSuccessProjection{
+		ContainerIDs: containers, ServiceContainers: services,
+	})
+	result.release = &target
+	result.stackManifest = stack
 	state := &ProvisionState{}
-	require.NotNil(t, recovered.success.release)
-	applyReplaceReleaseAuthority(state, recovered.success)
+	applyReplaceReleaseAuthority(state, result)
 	assert.Equal(t, "tenant-a", state.Tenant)
 	assert.Equal(t, providerUUID, state.ProviderUUID)
 	assert.Equal(t, items, state.Items)

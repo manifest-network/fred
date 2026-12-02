@@ -17,7 +17,7 @@ import (
 
 func TestActorBoundaryDoesNotExportWritableMessageOrResultShapes(t *testing.T) {
 	for _, value := range []any{
-		ActorCloseScope{}, ActorReply{}, ActorCommand{}, ActorObservation{}, RecoveryCommand{}, ProvisionSuccessResult{},
+		ActorCloseScope{}, ActorReply{}, ActorCommand{}, ActorObservation{}, ProvisionSuccessResult{},
 		ReplaceSuccessResult{}, ReplaceFailureInfo{}, ReplaceResult{},
 		// Only the actor may advance the terminal budget (ENG-799).
 		TerminalBudget{},
@@ -28,21 +28,6 @@ func TestActorBoundaryDoesNotExportWritableMessageOrResultShapes(t *testing.T) {
 		for index := range typeOf.NumField() {
 			assert.Falsef(t, typeOf.Field(index).IsExported(), "%s.%s must not be caller-writable", typeOf, typeOf.Field(index).Name)
 		}
-	}
-
-	actorReplyType := reflect.TypeFor[ActorReply]()
-	for _, constructor := range []any{
-		NewMaintenanceRecoveredSuccessMsg,
-		NewMaintenanceRecoveredFailureReadyMsg,
-		NewMaintenanceRecoveredFailureFailedMsg,
-		NewMaintenanceRecoveredRuntimeFailureMsg,
-	} {
-		typeOf := reflect.TypeOf(constructor)
-		for index := range typeOf.NumIn() {
-			assert.NotEqualf(t, reflect.Chan, typeOf.In(index).Kind(), "%s must mint its own reply channel", typeOf)
-		}
-		require.GreaterOrEqual(t, typeOf.NumOut(), 2)
-		assert.Equal(t, actorReplyType, typeOf.Out(1), "recovery constructor must return the receive-only reply capability")
 	}
 }
 
@@ -80,10 +65,6 @@ func TestActorCommandConstructorsRejectMissingOrWrongCapabilities(t *testing.T) 
 		shared.MaintenanceIntentClaim{}, ReplaceFailureDetails{},
 	)
 	require.Error(t, err)
-	_, _, err = NewMaintenanceRecoveredFailureReadyMsg(
-		maintenance, MaintenanceRecoveryProjection{}, ReplaceFailureInfo{},
-	)
-	require.Error(t, err, "zero recovery details must not cross the actor boundary")
 }
 
 func TestSuccessProjectionConstructorsRejectInvalidShape(t *testing.T) {
@@ -284,5 +265,4 @@ func TestOpaqueMessageCapabilitiesAreCopySafeAndAcceptedOnce(t *testing.T) {
 	requireAccepted(t, func() bool { return actor.TryEnqueueObservation(observation) })
 	assert.False(t, actor.TryEnqueueObservation(copyOfObservation), "a copied observation must share one-shot admission")
 	assert.False(t, actor.TryEnqueueObservation(ActorObservation{}), "zero observation must fail closed")
-	assert.False(t, actor.TryEnqueueRecovery(RecoveryCommand{}), "zero recovery command must fail closed")
 }

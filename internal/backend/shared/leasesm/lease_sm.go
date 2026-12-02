@@ -62,13 +62,6 @@ const (
 	evReplaceCompleted
 	evReplaceRecovered
 	evReplaceFailed
-	// Recovery-only equivalents are reachable solely through the opaque
-	// MaintenanceRecovered message constructors. Keeping distinct triggers
-	// prevents an old worker terminal message from correcting a later state.
-	evMaintenanceRecoveredSuccess
-	evMaintenanceRecoveredFailureReady
-	evMaintenanceRecoveredFailureFailed
-	evMaintenanceRecoveredSuccessRuntimeFailed
 )
 
 func (e leaseEvent) String() string {
@@ -99,14 +92,6 @@ func (e leaseEvent) String() string {
 		return "ReplaceRecovered"
 	case evReplaceFailed:
 		return "ReplaceFailed"
-	case evMaintenanceRecoveredSuccess:
-		return "MaintenanceRecoveredSuccess"
-	case evMaintenanceRecoveredFailureReady:
-		return "MaintenanceRecoveredFailureReady"
-	case evMaintenanceRecoveredFailureFailed:
-		return "MaintenanceRecoveredFailureFailed"
-	case evMaintenanceRecoveredSuccessRuntimeFailed:
-		return "MaintenanceRecoveredSuccessRuntimeFailed"
 	}
 	return fmt.Sprintf("leaseEvent(%d)", int(e))
 }
@@ -166,10 +151,6 @@ func newLeaseSM(actor *LeaseActor) *leaseSM {
 	sm.SetTriggerParameters(evReplaceCompleted, reflect.TypeFor[ReplaceSuccessResult]())
 	sm.SetTriggerParameters(evReplaceRecovered, reflect.TypeFor[ReplaceFailureInfo]())
 	sm.SetTriggerParameters(evReplaceFailed, reflect.TypeFor[ReplaceFailureInfo]())
-	sm.SetTriggerParameters(evMaintenanceRecoveredSuccess, reflect.TypeFor[ReplaceSuccessResult]())
-	sm.SetTriggerParameters(evMaintenanceRecoveredFailureReady, reflect.TypeFor[maintenanceRecoveryFailureArgs]())
-	sm.SetTriggerParameters(evMaintenanceRecoveredFailureFailed, reflect.TypeFor[maintenanceRecoveryFailureArgs]())
-	sm.SetTriggerParameters(evMaintenanceRecoveredSuccessRuntimeFailed, reflect.TypeFor[maintenanceRecoveryFailureArgs]())
 
 	// Configure all existing states so Fire never hits an unconfigured state.
 	for _, s := range []stateless.State{
@@ -291,18 +272,14 @@ func newLeaseSM(actor *LeaseActor) *leaseSM {
 	sm.Configure(backend.ProvisionStatusReady).
 		OnEntryFrom(evProvisionCompleted, lsm.onEnterReadyFromProvision).
 		OnEntryFrom(evReplaceCompleted, lsm.onEnterReadyFromReplaceCompleted).
-		OnEntryFrom(evReplaceRecovered, lsm.onEnterReadyFromReplaceRecovered).
-		OnEntryFrom(evMaintenanceRecoveredSuccess, lsm.onEnterReadyFromMaintenanceRecoverySuccess).
-		OnEntryFrom(evMaintenanceRecoveredFailureReady, lsm.onEnterReadyFromMaintenanceRecoveryFailure)
+		OnEntryFrom(evReplaceRecovered, lsm.onEnterReadyFromReplaceRecovered)
 
 	// Failed entry actions: emit Failed from a Provision error or Replace
 	// failure.
 	sm.Configure(backend.ProvisionStatusFailed).
 		OnEntryFrom(evProvisionErrored, lsm.onEnterFailedFromProvision).
 		OnEntryFrom(evCohortDiverged, lsm.onEnterFailedFromCohortDivergence).
-		OnEntryFrom(evReplaceFailed, lsm.onEnterFailedFromReplace).
-		OnEntryFrom(evMaintenanceRecoveredFailureFailed, lsm.onEnterFailedFromMaintenanceRecoveryFailure).
-		OnEntryFrom(evMaintenanceRecoveredSuccessRuntimeFailed, lsm.onEnterFailedFromMaintenanceRuntimeFailure)
+		OnEntryFrom(evReplaceFailed, lsm.onEnterFailedFromReplace)
 
 	// Deprovisioning ignores stale provision/replace-completion events that
 	// might fire from an async goroutine that already started but hadn't
@@ -455,43 +432,6 @@ func (lsm *leaseSM) replaceFailed(ctx context.Context, info ReplaceFailureInfo) 
 	}
 	return lsm.fireRaw(ctx, evReplaceFailed, info)
 }
-func (lsm *leaseSM) maintenanceRecoveredSuccess(ctx context.Context, result ReplaceSuccessResult) error {
-	if result.release == nil || result.release.Version <= 0 || result.stackManifest == nil {
-		return errors.New("maintenance recovery requires an exact active release projection")
-	}
-	if _, ok := result.release.RuntimeIdentity(); !ok || result.leaseUUID() != lsm.actor.leaseUUID {
-		return errors.New("maintenance recovery release belongs to another lease")
-	}
-	if err := lsm.requireProjection(evMaintenanceRecoveredSuccess); err != nil {
-		return err
-	}
-	return lsm.fireAndExpect(ctx, evMaintenanceRecoveredSuccess, backend.ProvisionStatusReady, result)
-}
-func (lsm *leaseSM) maintenanceRecoveredFailureReady(ctx context.Context, args maintenanceRecoveryFailureArgs) error {
-	if err := lsm.requireProjection(evMaintenanceRecoveredFailureReady); err != nil {
-		return err
-	}
-	return lsm.fireAndExpect(ctx, evMaintenanceRecoveredFailureReady, backend.ProvisionStatusReady, args)
-}
-func (lsm *leaseSM) maintenanceRecoveredFailureFailed(ctx context.Context, args maintenanceRecoveryFailureArgs) error {
-	if err := lsm.requireProjection(evMaintenanceRecoveredFailureFailed); err != nil {
-		return err
-	}
-	return lsm.fireAndExpect(ctx, evMaintenanceRecoveredFailureFailed, backend.ProvisionStatusFailed, args)
-}
-func (lsm *leaseSM) maintenanceRecoveredRuntimeFailed(ctx context.Context, args maintenanceRecoveryFailureArgs) error {
-	if args.projection.release == nil || args.projection.release.Version <= 0 || args.projection.stackManifest == nil {
-		return errors.New("maintenance runtime failure requires an exact active release projection")
-	}
-	if _, ok := args.projection.release.RuntimeIdentity(); !ok || args.projection.leaseUUID() != lsm.actor.leaseUUID {
-		return errors.New("maintenance runtime failure release belongs to another lease")
-	}
-	if err := lsm.requireProjection(evMaintenanceRecoveredSuccessRuntimeFailed); err != nil {
-		return err
-	}
-	return lsm.fireAndExpect(ctx, evMaintenanceRecoveredSuccessRuntimeFailed, backend.ProvisionStatusFailed, args)
-}
-
 func (lsm *leaseSM) State() backend.ProvisionStatus {
 	s, err := lsm.sm.State(context.Background())
 	if err != nil {
@@ -754,61 +694,6 @@ func (lsm *leaseSM) clearPendingReplaceRoute() {
 	lsm.actor.pendingMaintenance = shared.MaintenanceIntentClaim{}
 }
 
-// maintenanceRecoveryFailureArgs carries one exact Release projection and its
-// terminal failure surface through a dedicated recovery-only transition.
-// Ordinary replacement entry actions are intentionally not reused: they own
-// non-idempotent gauges, diagnostics and callbacks that WAL retries must never
-// replay.
-type maintenanceRecoveryFailureArgs struct {
-	projection ReplaceSuccessResult
-	failure    ReplaceFailureInfo
-}
-
-// recoveredFailureRecord is the failure a maintenance-recovery entry action
-// records, exactly once, in the same critical section as the status change it
-// caused. Its zero value is an idempotent re-application, which records
-// nothing: a settlement retry must never record or emit a metric twice.
-type recoveredFailureRecord struct {
-	cause  failurecause.Cause
-	record bool
-}
-
-func recordRecoveredFailure(cause failurecause.Cause) recoveredFailureRecord {
-	return recoveredFailureRecord{cause: cause, record: true}
-}
-
-func (lsm *leaseSM) applyMaintenanceRecoveredProjection(
-	result ReplaceSuccessResult,
-	status backend.ProvisionStatus,
-	failure recoveredFailureRecord,
-) error {
-	now := time.Now()
-	var outcome budgetOutcome
-	applied := lsm.actor.cfg.ProvisionStore.UpdateFn(lsm.actor.leaseUUID, func(p *ProvisionState) {
-		applyReplaceReleaseAuthority(p, result)
-		p.ContainerIDs = result.containerIDs
-		if result.serviceContainers != nil {
-			p.ServiceContainers = result.serviceContainers
-		}
-		if failure.record {
-			outcome = p.recordFailure(status, failure.cause, now)
-		} else {
-			p.SetStatus(status, now)
-		}
-		if result.applyRecoveredRuntimeAuthority {
-			p.CallbackURL = result.recoveredCallbackURL
-			p.LifecycleCallbackURL = result.recoveredLifecycleCallbackURL
-		}
-	})
-	if !applied {
-		return errors.New("maintenance recovery provision no longer exists")
-	}
-	if failure.record {
-		lsm.observeBudgetOutcome(outcome, nil, failurecause.Provenance{})
-	}
-	return nil
-}
-
 func applyReplaceReleaseAuthority(state *ProvisionState, result ReplaceSuccessResult) {
 	if result.release == nil || result.stackManifest == nil {
 		return
@@ -824,109 +709,6 @@ func applyReplaceReleaseAuthority(state *ProvisionState, result ReplaceSuccessRe
 	state.Items = slices.Clone(result.release.Items)
 	state.ResourceProfiles = shared.CloneSKUResourceSnapshot(result.release.ResourceProfiles)
 	state.StackManifest = result.stackManifest
-}
-
-// applyMaintenanceRecoveredSuccess refreshes an actor from the exact committed
-// target without replaying entry-action side effects. It is also used when the
-// FSM already reached Ready but its ProvisionStore entry is stale because an
-// earlier entry action panicked.
-func (lsm *leaseSM) applyMaintenanceRecoveredSuccess(result ReplaceSuccessResult) error {
-	if err := lsm.applyMaintenanceRecoveredProjection(
-		result, backend.ProvisionStatusReady, recoveredFailureRecord{},
-	); err != nil {
-		return err
-	}
-	lsm.actor.cfg.ProvisionStore.UpdateFn(lsm.actor.leaseUUID, func(p *ProvisionState) {
-		p.LastError = ""
-		p.Reason = ""
-		p.Message = ""
-	})
-	return nil
-}
-
-// applyMaintenanceRecoveredFailure reapplies an exact durable projection. It is
-// shared by the entry actions and by idempotent recovery re-application: only
-// an entry action passes a failure to record, once, together with the status
-// change; a re-application records nothing new in the terminal budget.
-func (lsm *leaseSM) applyMaintenanceRecoveredFailure(
-	projection ReplaceSuccessResult,
-	info ReplaceFailureInfo,
-	status backend.ProvisionStatus,
-	failure recoveredFailureRecord,
-) error {
-	if err := lsm.applyMaintenanceRecoveredProjection(projection, status, failure); err != nil {
-		return err
-	}
-	lsm.actor.cfg.ProvisionStore.UpdateFn(lsm.actor.leaseUUID, func(p *ProvisionState) {
-		p.LastError = info.lastError
-		p.Reason = info.reason
-		p.Message = info.callbackErr
-	})
-	return nil
-}
-
-func (lsm *leaseSM) applyMaintenanceRecoveredRuntimeFailure(
-	projection ReplaceSuccessResult,
-	info ReplaceFailureInfo,
-	failure recoveredFailureRecord,
-) error {
-	return lsm.applyMaintenanceRecoveredFailure(
-		projection, info, backend.ProvisionStatusFailed, failure,
-	)
-}
-
-func (lsm *leaseSM) onEnterReadyFromMaintenanceRecoverySuccess(
-	_ context.Context,
-	args ...any,
-) error {
-	projection := args[0].(ReplaceSuccessResult)
-	// maintenanceRecoveredSuccess proves the projection exists and validates the
-	// exact release before Fire. Actor serialization makes failure unreachable.
-	_ = lsm.applyMaintenanceRecoveredSuccess(projection)
-	return nil
-}
-
-func (lsm *leaseSM) onEnterReadyFromMaintenanceRecoveryFailure(
-	_ context.Context,
-	args ...any,
-) error {
-	return lsm.applyMaintenanceRecoveryFailureArgs(
-		args, backend.ProvisionStatusReady, failurecause.Maintenance(),
-	)
-}
-
-func (lsm *leaseSM) onEnterFailedFromMaintenanceRecoveryFailure(
-	_ context.Context,
-	args ...any,
-) error {
-	return lsm.applyMaintenanceRecoveryFailureArgs(
-		args, backend.ProvisionStatusFailed, failurecause.Maintenance(),
-	)
-}
-
-// onEnterFailedFromMaintenanceRuntimeFailure: the committed maintenance target's
-// running cohort diverged from its durable release, a platform failure.
-func (lsm *leaseSM) onEnterFailedFromMaintenanceRuntimeFailure(
-	_ context.Context,
-	args ...any,
-) error {
-	recovery := args[0].(maintenanceRecoveryFailureArgs)
-	_ = lsm.applyMaintenanceRecoveredRuntimeFailure(
-		recovery.projection, recovery.failure, recordRecoveredFailure(failurecause.Platform()),
-	)
-	return nil
-}
-
-func (lsm *leaseSM) applyMaintenanceRecoveryFailureArgs(
-	args []any,
-	status backend.ProvisionStatus,
-	cause failurecause.Cause,
-) error {
-	recovery := args[0].(maintenanceRecoveryFailureArgs)
-	_ = lsm.applyMaintenanceRecoveredFailure(
-		recovery.projection, recovery.failure, status, recordRecoveredFailure(cause),
-	)
-	return nil
 }
 
 // operationFailureIsDurable makes a definitive operation failure durable before
@@ -1084,20 +866,15 @@ func (lsm *leaseSM) onEnterReadyFromReplaceCompleted(ctx context.Context, args .
 		// it is healthy again. ProvisionState persists across transitions.
 		p.Reason = ""
 		p.Message = ""
-		if result.suppressMaintenanceSettlement {
-			p.CallbackURL = result.recoveredCallbackURL
-			p.LifecycleCallbackURL = result.recoveredLifecycleCallbackURL
-		} else if lsm.actor.replaceCallbackKind == replaceCallbackLifecycle {
+		if lsm.actor.replaceCallbackKind == replaceCallbackLifecycle {
 			p.CallbackURL = lsm.actor.pendingReplaceCallbackURL
 			p.LifecycleCallbackURL = lsm.actor.pendingReplaceLifecycleCallbackURL
 		}
 		applyReplaceReleaseAuthority(p, result)
 	})
-	if !result.suppressMaintenanceSettlement {
-		lsm.sendReplaceSuccessCallback(
-			result.operationRelease, result.maintenanceRelease,
-		)
-	}
+	lsm.sendReplaceSuccessCallback(
+		result.operationRelease, result.maintenanceRelease,
+	)
 	lsm.clearPendingReplaceRoute()
 	return nil
 }
@@ -1142,12 +919,10 @@ func (lsm *leaseSM) onEnterReadyFromReplaceRecovered(ctx context.Context, args .
 		lsm.observeBudgetOutcome(outcome, nil, failurecause.Provenance{})
 	}
 
-	if !info.preserveMaintenance {
-		lsm.sendReplaceFailureCallback(
-			info.callbackErr, info.maintenanceRelease, info.operationRelease,
-		)
-		lsm.clearPendingReplaceRoute()
-	}
+	lsm.sendReplaceFailureCallback(
+		info.callbackErr, info.maintenanceRelease, info.operationRelease,
+	)
+	lsm.clearPendingReplaceRoute()
 	return nil
 }
 
@@ -1158,7 +933,7 @@ func (lsm *leaseSM) onEnterFailedFromReplace(ctx context.Context, args ...any) e
 	cfg := &lsm.actor.cfg
 	leaseUUID := lsm.actor.leaseUUID
 
-	if !info.preserveMaintenance && lsm.actor.replaceCallbackKind != replaceCallbackLifecycle &&
+	if lsm.actor.replaceCallbackKind != replaceCallbackLifecycle &&
 		!lsm.operationFailureIsDurable(info.operationRelease, info.callbackErr) {
 		return nil
 	}
@@ -1179,12 +954,10 @@ func (lsm *leaseSM) onEnterFailedFromReplace(ctx context.Context, args ...any) e
 		lsm.observeBudgetOutcome(outcome, nil, failurecause.Provenance{})
 	}
 
-	if !info.preserveMaintenance {
-		lsm.sendReplaceFailureCallback(
-			info.callbackErr, info.maintenanceRelease, info.operationRelease,
-		)
-		lsm.clearPendingReplaceRoute()
-	}
+	lsm.sendReplaceFailureCallback(
+		info.callbackErr, info.maintenanceRelease, info.operationRelease,
+	)
+	lsm.clearPendingReplaceRoute()
 	return nil
 }
 
@@ -1610,16 +1383,11 @@ type ReplaceSuccessResult struct {
 	// MaintenanceRelease is present only for a successful restart/update.
 	// The actor can settle success only by forwarding this exact active-release
 	// proof; a caller-selected success enum is not representable.
-	maintenanceRelease shared.MaintenanceReleaseActive
-	authorityKind      replaceAuthorityKind
-	maintenance        shared.MaintenanceIntentClaim
-	// suppressMaintenanceSettlement is set only by the typed recovery
-	// constructor after an exact terminal Release is observed. Recovery owns
-	// the later intent -> outbox transaction and must not enqueue a duplicate.
-	suppressMaintenanceSettlement  bool
-	applyRecoveredRuntimeAuthority bool
-	recoveredCallbackURL           string
-	recoveredLifecycleCallbackURL  string
+	maintenanceRelease            shared.MaintenanceReleaseActive
+	authorityKind                 replaceAuthorityKind
+	maintenance                   shared.MaintenanceIntentClaim
+	recoveredCallbackURL          string
+	recoveredLifecycleCallbackURL string
 }
 
 func (r ReplaceSuccessResult) leaseUUID() string {
@@ -1667,9 +1435,6 @@ type ReplaceFailureInfo struct {
 	callbackErr string
 	reason      backend.Reason // ENG-508: category code; message is CallbackErr
 	lastError   string
-	// PreserveMaintenance suppresses callback settlement when the exact
-	// release terminal write was ambiguous. Periodic recovery owns resolution.
-	preserveMaintenance bool
 	// MaintenanceRelease is present only after the exact restart/update target
 	// committed failed. The actor can settle failure only by forwarding this
 	// proof; ambiguous terminal writes deliberately leave it invalid and keep
@@ -1806,10 +1571,6 @@ func (r ReplaceResult) FailureInfo() ReplaceFailureInfo { return r.failure }
 func (r ReplaceResult) SuccessContainerIDs() []string {
 	return slices.Clone(r.success.containerIDs)
 }
-
-// PreservesMaintenance reports whether recovery, rather than this worker,
-// owns exact terminal settlement.
-func (i ReplaceFailureInfo) PreservesMaintenance() bool { return i.preserveMaintenance }
 
 func (r ReplaceResult) validForMaintenance(intent shared.MaintenanceIntentClaim) bool {
 	if !intent.Valid() {
