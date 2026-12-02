@@ -55,7 +55,7 @@ func TestGetLeaseLogsBackendCapacityPreservesTenantRetryAndSharedCircuit(t *test
 		}},
 		backendRouter: router, providerUUID: providerUUID, bech32Prefix: "manifest",
 	}
-	route := backend.NewTenantLogsHandler(http.HandlerFunc(h.GetLeaseLogs), 10*time.Second, 10*time.Second)
+	route := backend.NewPreparedTenantLogsHandler(h.prepareLeaseLogs, 10*time.Second, 10*time.Second)
 	for range 3 {
 		req := httptest.NewRequest(http.MethodGet, "/v1/leases/"+leaseUUID+"/logs", nil)
 		req.Header.Set("Authorization", "Bearer "+testutil.CreateTestToken(kp, leaseUUID, time.Now()))

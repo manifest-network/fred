@@ -156,17 +156,6 @@ func closedLeaseTombstoneMatchesProbe(
 		entry.BackendStorageID == probe.storageID.String()
 }
 
-func decodeClosedLeaseTombstone(key, value []byte) (closedLeaseTombstone, error) {
-	var entry closedLeaseTombstone
-	if err := decodeStrictAuthoritativeObject(value, maxCloseIntentEntryBytes, &entry); err != nil {
-		return closedLeaseTombstone{}, fmt.Errorf("decode closed callback lease %q: %w", key, err)
-	}
-	if err := validateClosedLeaseTombstone(entry, string(key)); err != nil {
-		return closedLeaseTombstone{}, fmt.Errorf("invalid closed callback lease %q: %w", key, err)
-	}
-	return entry, nil
-}
-
 func marshalClosedLeaseTombstone(entry closedLeaseTombstone) ([]byte, error) {
 	if err := validateClosedLeaseTombstone(entry, entry.LeaseUUID); err != nil {
 		return nil, err

@@ -292,8 +292,9 @@ func shutdownExitCode(startupErr, backendShutdownErr, storageAuthorityErr error)
 	return 0
 }
 
-// parseFlags parses docker-backend's command-line arguments using a private
-// FlagSet (never the global flag.CommandLine). When -version is set it writes
+// startupFlags is what parseStartupFlags reads from docker-backend's
+// command-line arguments, using a private FlagSet (never the global
+// flag.CommandLine). When -version is set it writes
 // the build-injected version to out and returns showVersion=true so main can
 // exit 0 before doing any startup work — config load, Docker connection, etc.
 // This mirrors providerd's `--version` (wired automatically by cobra) so an
@@ -412,14 +413,6 @@ func validateStartupConfig(path string) (docker.Config, error) {
 		return cfg, fmt.Errorf("invalid config: %w", err)
 	}
 	return cfg, nil
-}
-
-// parseFlags retains the small version/config parsing seam used by existing
-// tests and tooling. Startup uses parseStartupFlags so the one-shot identity
-// initializer cannot be mistaken for a normal server mode.
-func parseFlags(args []string, out io.Writer) (configPath string, showVersion bool, err error) {
-	startup, err := parseStartupFlags(args, out)
-	return startup.configPath, startup.showVersion, err
 }
 
 func loadConfig(path string) (docker.Config, error) {

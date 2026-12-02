@@ -32,15 +32,6 @@ func NewLogsHandler(next http.Handler, timeout, writeTimeout time.Duration) http
 	})
 }
 
-// NewTenantLogsHandler applies the same response ownership to the provider's
-// tenant route, whose error envelopes carry numeric HTTP status codes.
-func NewTenantLogsHandler(next http.Handler, timeout, writeTimeout time.Duration) http.Handler {
-	return newLogsHandler(next, timeout, writeTimeout, logResponseProjection{
-		capacity: `{"error":"log response capacity exhausted","code":503}`,
-		timeout:  `{"error":"request timeout","code":503}`,
-	})
-}
-
 type logResponseProjection struct {
 	capacity string
 	timeout  string

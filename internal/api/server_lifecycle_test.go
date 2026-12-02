@@ -428,3 +428,28 @@ func TestServer_StartBackground(t *testing.T) {
 		}
 	})
 }
+
+// Start serves until ctx is canceled, then shuts the server down and waits for
+// the serve goroutine. providerd calls StartBackground and Shutdown itself;
+// this blocking form of the same two calls is for the tests in this package.
+func (s *Server) Start(ctx context.Context) error {
+	errChan, err := s.StartBackground()
+	if err != nil {
+		return err
+	}
+
+	select {
+	case <-ctx.Done():
+		// Context canceled - initiate graceful shutdown.
+		// Use Shutdown() for full cleanup (HTTP server + token tracker).
+		if err := s.Shutdown(context.Background()); err != nil {
+			return err
+		}
+
+		// Wait for serve goroutine to exit
+		<-errChan
+		return ctx.Err()
+	case err := <-errChan:
+		return err
+	}
+}

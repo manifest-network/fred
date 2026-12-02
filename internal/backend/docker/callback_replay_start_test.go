@@ -43,7 +43,7 @@ func TestStart_PendingCallbackReplayDoesNotWaitForDelivery(t *testing.T) {
 	attestor := callbackStorageAttestorForTest(
 		t, store, b.stopCtx, b.VerifyStorageIdentity,
 	)
-	b.callbackSender = shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	b.callbackSender = mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store:           store,
 		StorageAttestor: attestor,
 		HTTPClient:      client,

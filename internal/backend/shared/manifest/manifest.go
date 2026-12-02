@@ -323,28 +323,6 @@ func (d Duration) Duration() time.Duration {
 	return time.Duration(d)
 }
 
-// ParseManifest parses and validates a flatManifest from JSON.
-// Unknown fields are rejected to catch accidental misuse (e.g., passing
-// a stack manifest where a single-container manifest is expected).
-func ParseManifest(data []byte) (*flatManifest, error) {
-	if len(data) == 0 {
-		return nil, fmt.Errorf("manifest is empty")
-	}
-
-	var m flatManifest
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
-		return nil, fmt.Errorf("invalid manifest JSON: %w", err)
-	}
-
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-
-	return &m, nil
-}
-
 // Validate checks that the manifest is valid for single-container use.
 // It rejects stack-only fields like depends_on.
 func (m *flatManifest) Validate() error {

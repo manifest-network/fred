@@ -272,19 +272,6 @@ func (c *RecoveryCoordinator) BoundTo(
 	return c != nil && c.operations == operations && c.maintenance == maintenance && c.close == close
 }
 
-func (scope LeaseRecoveryScope) validFor(
-	coordinator *RecoveryCoordinator,
-	leaseUUID string,
-) bool {
-	state := scope.state
-	if state == nil || state.coordinator != coordinator || state.leaseUUID != leaseUUID {
-		return false
-	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.active
-}
-
 // enter pins the callback-lifetime exclusion for one complete authority
 // consumer call. Validation and refcount acquisition are one mutex operation;
 // revocation either observes this use and joins it or makes the copied scope

@@ -86,7 +86,7 @@ func TestSiblingAuthoritativeStoreFailureBlocksCallbackSettlement(t *testing.T) 
 			attestor := callbackStorageAttestorForTest(
 				t, b.callbackStore, b.stopCtx, b.VerifyStorageIdentity,
 			)
-			b.callbackSender = shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+			b.callbackSender = mustNewCallbackSender(shared.CallbackSenderConfig{
 				Store:           b.callbackStore,
 				StorageAttestor: attestor,
 				HTTPClient: &http.Client{Transport: dockerReplayRoundTripFunc(func(*http.Request) (*http.Response, error) {

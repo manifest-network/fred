@@ -2227,7 +2227,7 @@ func TestProvisionReleaseAppendFailureRetainsIntentUntilRestartRecovery(t *testi
 			return b.terminalStorageAuthorityError()
 		},
 	)
-	b.callbackSender = shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	b.callbackSender = mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store:           callbackStore,
 		StorageAttestor: attestor,
 		HTTPClient:      &http.Client{},
@@ -2772,7 +2772,7 @@ func TestFailedReplacementProvisionRetainsIntentAndAccountingForRecovery(t *test
 	attestor := callbackStorageAttestorForTest(
 		t, store, b.stopCtx, func(context.Context) error { return b.terminalStorageAuthorityError() },
 	)
-	b.callbackSender = shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	b.callbackSender = mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store:           store,
 		StorageAttestor: attestor,
 		HTTPClient:      testCallbackClient,
@@ -2974,7 +2974,7 @@ func TestMutationPostcheckAmbiguityRetainsIntentUntilRestartRecovery(t *testing.
 	attestor := callbackStorageAttestorForTest(
 		t, store, b.stopCtx, b.VerifyStorageIdentity,
 	)
-	b.callbackSender = shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	b.callbackSender = mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store:           store,
 		StorageAttestor: attestor,
 		HTTPClient: &http.Client{Transport: dockerReplayRoundTripFunc(func(*http.Request) (*http.Response, error) {

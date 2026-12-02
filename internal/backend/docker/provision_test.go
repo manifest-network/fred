@@ -313,7 +313,7 @@ func rebuildCallbackSender(b *Backend, hc *http.Client) {
 	}
 	cfg := shared.CallbackSenderConfig{
 		Store: b.callbackStore,
-		StorageAttestor: shared.MustNewCallbackStorageAttestor(
+		StorageAttestor: mustNewCallbackStorageAttestor(
 			b.callbackStore,
 			dockerCallbackStorageVerifier{verifier: b.storageVerifier, gate: b.storeAuthorityGate},
 			b.stopCtx,
@@ -333,7 +333,7 @@ func rebuildCallbackSender(b *Backend, hc *http.Client) {
 	if !ok || b.maintenanceSettlement == nil {
 		panic("durable callback sender test requires paired settlement services")
 	}
-	b.callbackSender = shared.MustNewCallbackSender(cfg)
+	b.callbackSender = mustNewCallbackSender(cfg)
 	publisher, err := shared.NewCallbackPublisher(shared.CallbackPublisherConfig{
 		OperationSettlement:   operations,
 		MaintenanceSettlement: b.maintenanceSettlement,
@@ -1169,7 +1169,7 @@ func TestDoProvision_ContextCanceled(t *testing.T) {
 	b.provisions[durableCallbackTestLeaseUUID].CallbackURL = callbackServer.URL
 	_ = b.pool.TryAllocate("lease-1-0", "docker-small", "tenant-a")
 
-	manifest, _ := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	manifest, _ := parseFlatManifest(validManifestJSON("nginx:latest"))
 	profiles := map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 1024}}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1229,7 +1229,7 @@ func TestDoProvision_NetworkIsolation(t *testing.T) {
 		return nominalUp(ctx, project, opts)
 	}
 
-	manifest, _ := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	manifest, _ := parseFlatManifest(validManifestJSON("nginx:latest"))
 	profiles := map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 1024}}
 
 	req := newProvisionRequest(durableCallbackTestLeaseUUID, "tenant-a", "docker-small", 1, validManifestJSON("nginx:latest"))
@@ -1297,7 +1297,7 @@ func TestDoProvision_VolumeCreateFailurePreservesRecoveryAuthority(t *testing.T)
 	b.provisions[durableCallbackTestLeaseUUID].CallbackURL = callbackServer.URL
 	_ = b.pool.TryAllocate("lease-1-0", "docker-small", "tenant-a")
 
-	manifest, _ := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	manifest, _ := parseFlatManifest(validManifestJSON("nginx:latest"))
 	profiles := map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 1024}}
 
 	req := newProvisionRequest(durableCallbackTestLeaseUUID, "tenant-a", "docker-small", 1, validManifestJSON("nginx:latest"))
@@ -1368,7 +1368,7 @@ func TestDoProvision_StatefulSKUNoImageVolumes(t *testing.T) {
 	_ = b.pool.TryAllocate("lease-1-0", "docker-small", "tenant-a")
 	b.cfg.StartupVerifyDuration = 10 * time.Millisecond
 
-	manifest, _ := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	manifest, _ := parseFlatManifest(validManifestJSON("nginx:latest"))
 	profiles := map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 1024}}
 
 	req := newProvisionRequest(durableCallbackTestLeaseUUID, "tenant-a", "docker-small", 1, validManifestJSON("nginx:latest"))
@@ -2486,7 +2486,7 @@ func TestSendCallback_ShutdownAbortsRetry(t *testing.T) {
 	}
 	senderCfg := shared.CallbackSenderConfig{
 		Store: b.callbackStore,
-		StorageAttestor: shared.MustNewCallbackStorageAttestor(
+		StorageAttestor: mustNewCallbackStorageAttestor(
 			b.callbackStore,
 			dockerCallbackStorageVerifier{verifier: b.storageVerifier, gate: b.storeAuthorityGate},
 			b.stopCtx,
@@ -2494,7 +2494,7 @@ func TestSendCallback_ShutdownAbortsRetry(t *testing.T) {
 		HTTPClient: server.Client(), Secret: secret, Logger: b.logger,
 		Backoff: &longBackoff,
 	}
-	b.callbackSender = shared.MustNewCallbackSender(senderCfg)
+	b.callbackSender = mustNewCallbackSender(senderCfg)
 	operations, ok := concreteOperationSettlementForTest(b.operationSettlement)
 	require.True(t, ok)
 	b.callbackPublisher = mustNewCallbackPublisherForTest(t, shared.CallbackPublisherConfig{
@@ -2788,7 +2788,7 @@ func TestDoProvision_LastError_ContextCanceled(t *testing.T) {
 	})
 	_ = b.pool.TryAllocate("lease-1-0", "docker-small", "tenant-a")
 
-	manifest, _ := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	manifest, _ := parseFlatManifest(validManifestJSON("nginx:latest"))
 	profiles := map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 1024}}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2842,7 +2842,7 @@ func TestDoProvision_LastError_ClearedOnSuccess(t *testing.T) {
 	b.cfg.StartupVerifyDuration = 10 * time.Millisecond
 	_ = b.pool.TryAllocate("lease-1-0", "docker-small", "tenant-a")
 
-	manifest, _ := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	manifest, _ := parseFlatManifest(validManifestJSON("nginx:latest"))
 	profiles := map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 1024}}
 
 	req := newProvisionRequest(durableCallbackTestLeaseUUID, "tenant-a", "docker-small", 1, validManifestJSON("nginx:latest"))
@@ -3182,7 +3182,7 @@ func TestDoProvision_CallbackSanitized_PullFailure(t *testing.T) {
 	})
 	_ = b.pool.TryAllocate("lease-1-0", "docker-small", "tenant-a")
 
-	manifest, _ := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	manifest, _ := parseFlatManifest(validManifestJSON("nginx:latest"))
 	profiles := map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 1024}}
 
 	req := newProvisionRequest(durableCallbackTestLeaseUUID, "tenant-a", "docker-small", 1, validManifestJSON("nginx:latest"))
@@ -4326,7 +4326,7 @@ func TestDoProvision_WritablePaths_EphemeralCreatesVolume(t *testing.T) {
 	_ = b.pool.TryAllocate("lease-1-0", "docker-small", "tenant-a")
 	b.cfg.StartupVerifyDuration = 10 * time.Millisecond
 
-	manifest, _ := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	manifest, _ := parseFlatManifest(validManifestJSON("nginx:latest"))
 	profiles := map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 0}} // ephemeral
 
 	req := newProvisionRequest(durableCallbackTestLeaseUUID, "tenant-a", "docker-small", 1, validManifestJSON("nginx:latest"))

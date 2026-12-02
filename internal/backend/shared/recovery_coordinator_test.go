@@ -411,3 +411,13 @@ func TestRecoveryCoordinatorRejectsPreCloseSettlementAfterRetentionClose(t *test
 	})
 	require.ErrorContains(t, err, "open close settlement")
 }
+
+// validFor reports whether a consumer could enter the scope now. It enters and
+// leaves at once, so it runs the check every production consumer runs.
+func (scope LeaseRecoveryScope) validFor(coordinator *RecoveryCoordinator, leaseUUID string) bool {
+	leave, ok := scope.enter(coordinator, leaseUUID)
+	if ok {
+		leave()
+	}
+	return ok
+}

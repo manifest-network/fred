@@ -130,7 +130,7 @@ func newAPICallbackPublisher(
 	zeroBackoff := [shared.CallbackMaxAttempts]time.Duration{}
 	attestor := newAPICallbackStorageAttestor(t, journals, stopCtx)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	sender := shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	sender := mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store:           journals.callbacks,
 		StorageAttestor: attestor,
 		HTTPClient:      httpClient,
@@ -845,7 +845,7 @@ func TestCallbackOutboxReplay_SettlesDurableAttemptAcrossBothProcessRestarts(t *
 	zeroBackoff := [shared.CallbackMaxAttempts]time.Duration{}
 	wrongKeyResults := make(chan callbackHTTPObservation, shared.CallbackMaxAttempts)
 	wrongKeyCtx, cancelWrongKey := context.WithCancel(context.Background())
-	wrongKeySender := shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	wrongKeySender := mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store: outboxB2, StorageAttestor: newAPICallbackStorageAttestor(t, journalsB2, wrongKeyCtx),
 		HTTPClient: &http.Client{Transport: &callbackObservingRoundTripper{
 			base: http.DefaultTransport, observations: wrongKeyResults,
@@ -884,7 +884,7 @@ func TestCallbackOutboxReplay_SettlesDurableAttemptAcrossBothProcessRestarts(t *
 	require.Equal(t, storageIDA, journalsA2.storageID)
 	t.Cleanup(func() { require.NoError(t, journalsA2.Close()) })
 	senderACtx, cancelSenderA := context.WithCancel(context.Background())
-	senderA := shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	senderA := mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store: outboxA2, StorageAttestor: newAPICallbackStorageAttestor(t, journalsA2, senderACtx),
 		HTTPClient: &http.Client{}, Secret: secretA,
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -964,7 +964,7 @@ func TestCallbackOrdering_ProviderDeadlineKeepsDurableHead(t *testing.T) {
 	senderCtx, cancelSender := context.WithCancel(context.Background())
 	attestor := newAPICallbackStorageAttestor(t, journals, senderCtx)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	sender := shared.MustNewCallbackSender(shared.CallbackSenderConfig{
+	sender := mustNewCallbackSender(shared.CallbackSenderConfig{
 		Store: store, StorageAttestor: attestor,
 		HTTPClient: &http.Client{Transport: &callbackObservingRoundTripper{
 			base:         http.DefaultTransport,
@@ -1036,4 +1036,14 @@ func TestCallbackOrdering_ProviderDeadlineKeepsDurableHead(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	assert.Equal(t, leaseUUID, pending[0].LeaseUUID)
+}
+
+// mustNewCallbackSender builds a sender from a literal test configuration and
+// panics on the wiring error the backend's own constructor would return.
+func mustNewCallbackSender(cfg shared.CallbackSenderConfig) *shared.CallbackSender {
+	sender, err := shared.NewCallbackSender(cfg)
+	if err != nil {
+		panic(err)
+	}
+	return sender
 }

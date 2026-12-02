@@ -1033,13 +1033,6 @@ func (h *Handlers) GetLeaseProvision(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, response, http.StatusOK)
 }
 
-// GetLeaseLogs handles GET /v1/leases/{lease_uuid}/logs
-func (h *Handlers) GetLeaseLogs(w http.ResponseWriter, r *http.Request) {
-	if read := h.prepareLeaseLogs(w, r); read != nil {
-		read.ServeHTTP(w, r)
-	}
-}
-
 // preparedLeaseLogs binds authentication, the placement-selected backend and
 // validated read parameters before the response owner permits materialization.
 // No chain lookup or routing decision runs while holding the large-response slot.

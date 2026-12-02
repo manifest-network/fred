@@ -22,7 +22,6 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/docker/tenantseccomp"
 	"github.com/manifest-network/fred/internal/backend/shared/leasesm"
-	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 )
 
 const (
@@ -716,7 +715,7 @@ func TestProvisionOwnershipConflictIsABackendFailure(t *testing.T) {
 	}
 	req := newProvisionRequest(durableCallbackTestLeaseUUID, "tenant-a", "docker-small", 1, validManifestJSON("nginx:latest"))
 	req.CallbackURL = testOperationCallbackURL(callbackServer.URL)
-	stack, err := manifest.ParseManifest(validManifestJSON("nginx:latest"))
+	stack, err := parseFlatManifest(validManifestJSON("nginx:latest"))
 	require.NoError(t, err)
 	b.doProvisionAndFire(t, t.Context(), req, stack, map[string]SKUProfile{"docker-small": {CPUCores: 0.5, MemoryMB: 512, DiskMB: 1024}}, b.logger)
 
