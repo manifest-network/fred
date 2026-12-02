@@ -220,9 +220,7 @@ func TestCallbackPublisherLifecycleProofRejectsStaleRelease(t *testing.T) {
 	proof, err := fixture.stores.releases.ProveRuntimeGeneration(spec.LeaseUUID)
 	require.NoError(t, err)
 	permit := authorizeRuntimeObservationForTest(t, fixture.publisher, proof)
-	require.NoError(t, fixture.stores.releases.updateLatestStatus(
-		spec.LeaseUUID, "failed", backend.ReasonInternal, "runtime replaced",
-	))
+	require.NoError(t, fixture.stores.releases.rewriteLatestStatus(spec.LeaseUUID, "failed"))
 	require.Error(t, fixture.publisher.PublishLifecycleFailureContext(
 		context.Background(), permit, "late observation",
 	))

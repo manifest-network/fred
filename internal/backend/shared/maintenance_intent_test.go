@@ -1181,20 +1181,25 @@ func TestMaintenanceReleaseExactMutationNeverTargetsLatest(t *testing.T) {
 	assert.Equal(t, secondTarget.MaintenanceID(), list[2].MaintenanceID)
 }
 
-func TestMaintenanceReleaseRejectsRawMutationBypasses(t *testing.T) {
-	t.Run("append APIs require typed admission", func(t *testing.T) {
+// An ordinary append cannot author or overtake a maintenance generation: a
+// release carrying a maintenance ID is refused by the append validation, and
+// any append over an unresolved maintenance target is refused by the planner
+// every operation commit goes through.
+func TestOrdinaryAppendCannotAuthorOrOvertakeAMaintenanceTarget(t *testing.T) {
+	t.Run("a release carrying a maintenance ID", func(t *testing.T) {
 		releases, _, intent, _ := beginMaintenanceFixture(t, "raw-append")
 		target := intent.TargetRelease()
-		require.ErrorIs(t, releases.append(intent.LeaseUUID(), target), ErrMaintenanceReleaseClaimRequired)
+		require.ErrorContains(t, releases.append(intent.LeaseUUID(), target),
+			"maintenance releases require AppendMaintenance")
 		target.Status = "active"
-		require.ErrorIs(t, releases.checkAppendActiveCapacity(intent.LeaseUUID(), target), ErrMaintenanceReleaseClaimRequired)
-		require.ErrorIs(t, releases.appendActive(intent.LeaseUUID(), target), ErrMaintenanceReleaseClaimRequired)
+		require.ErrorContains(t, releases.appendActive(intent.LeaseUUID(), target),
+			"maintenance releases require AppendMaintenance")
 		history, err := releases.List(intent.LeaseUUID())
 		require.NoError(t, err)
 		require.Len(t, history, 1)
 	})
 
-	t.Run("latest and raw delete APIs cannot mutate a typed target", func(t *testing.T) {
+	t.Run("an append over an unresolved target", func(t *testing.T) {
 		releases, callbacks, intent, appendClaim := beginMaintenanceFixture(t, "raw-terminal")
 		target, err := appendClaim.settlement.AppendMaintenance(appendClaim)
 		require.NoError(t, err)
@@ -1206,17 +1211,7 @@ func TestMaintenanceReleaseRejectsRawMutationBypasses(t *testing.T) {
 		raw.CreatedAt = time.Now().Add(time.Second)
 		require.ErrorIs(t, releases.append(intent.LeaseUUID(), raw), ErrMaintenanceReleaseClaimRequired)
 		raw.Status = "active"
-		require.ErrorIs(t,
-			releases.checkAppendActiveCapacity(intent.LeaseUUID(), raw),
-			ErrMaintenanceReleaseClaimRequired,
-		)
 		require.ErrorIs(t, releases.appendActive(intent.LeaseUUID(), raw), ErrMaintenanceReleaseClaimRequired)
-		require.ErrorIs(t,
-			releases.updateLatestStatus(intent.LeaseUUID(), "failed", backend.ReasonUpdateFailed, "bypass"),
-			ErrMaintenanceReleaseClaimRequired,
-		)
-		require.ErrorIs(t, releases.activateLatest(intent.LeaseUUID()), ErrMaintenanceReleaseClaimRequired)
-		require.ErrorIs(t, releases.delete(intent.LeaseUUID()), ErrMaintenanceReleaseClaimRequired)
 
 		release, _, found, err := maintenancePairForTest(t, callbacks, releases).FindMaintenanceRelease(
 			intent.LeaseUUID(), intent.MaintenanceID(),
@@ -1248,7 +1243,6 @@ func TestMaintenanceReleaseTerminalHistoryDoesNotBlockLaterGeneration(t *testing
 
 			next := validRuntimeAuthorityRelease()
 			next.CreatedAt = time.Now().Add(time.Second)
-			require.NoError(t, releases.checkAppendActiveCapacity(intent.LeaseUUID(), next))
 			require.NoError(t, releases.appendActive(intent.LeaseUUID(), next))
 
 			latest, err := releases.LatestActive(intent.LeaseUUID())

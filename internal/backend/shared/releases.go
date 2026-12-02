@@ -1029,134 +1029,11 @@ func compactAndEncodeReleaseHistory(
 	return encoded, nil
 }
 
-func validReleaseStatus(status string) bool {
-	switch status {
-	case "deploying", "active", "failed", "superseded":
-		return true
-	default:
-		return false
-	}
-}
-
 func (s *ReleaseStore) requireCanonicalLeaseUUID(leaseUUID string) error {
 	if s != nil && s.binding != nil && !backend.IsCanonicalLeaseUUID(leaseUUID) {
 		return errors.New("identity-bound release journal requires a canonical lease UUID")
 	}
 	return nil
-}
-
-// append adds a raw release for package-local storage and schema tests. Runtime
-// writers must cross a typed operation or maintenance settlement.
-func (s *ReleaseStore) append(leaseUUID string, r Release) error {
-	if !r.MaintenanceID.IsZero() {
-		return ErrMaintenanceReleaseClaimRequired
-	}
-	return s.appendRelease(leaseUUID, r, false)
-}
-
-// appendActive atomically supersedes every prior active release and appends a
-// new active release with the next version. Package-local tests use it to seed
-// exact histories that are not the result of a runtime transition.
-// An empty Status is accepted because the method itself supplies the state;
-// any other explicit status must agree with that authority.
-func (s *ReleaseStore) appendActive(leaseUUID string, r Release) error {
-	if !r.MaintenanceID.IsZero() {
-		return ErrMaintenanceReleaseClaimRequired
-	}
-	if r.Status != "" && r.Status != "active" {
-		return errors.New("active release append requires active or empty status")
-	}
-	r.Status = "active"
-	return s.appendRelease(leaseUUID, r, true)
-}
-
-// checkAppendActiveCapacity proves, without writing, that appendActive can
-// retain every load-bearing record after deterministic capacity compaction.
-// Production operation admission uses CheckOperationReleaseCapacity with a
-// store-issued OperationReleaseCandidate instead.
-func (s *ReleaseStore) checkAppendActiveCapacity(leaseUUID string, r Release) error {
-	if !r.MaintenanceID.IsZero() {
-		return ErrMaintenanceReleaseClaimRequired
-	}
-	if r.Status != "" && r.Status != "active" {
-		return errors.New("active release capacity check requires active or empty status")
-	}
-	r.Status = "active"
-	return s.checkAppendCapacityWithinLimit(
-		leaseUUID,
-		r,
-		true,
-		backend.MaxStoredReleaseHistoryBytes,
-	)
-}
-
-func (s *ReleaseStore) appendRelease(leaseUUID string, r Release, supersedeActive bool) error {
-	return s.appendWithinLimit(
-		leaseUUID,
-		r,
-		supersedeActive,
-		backend.MaxStoredReleaseHistoryBytes,
-	)
-}
-
-func (s *ReleaseStore) checkAppendCapacityWithinLimit(
-	leaseUUID string,
-	r Release,
-	supersedeActive bool,
-	limitBytes int,
-) error {
-	if err := s.requireCanonicalLeaseUUID(leaseUUID); err != nil {
-		return err
-	}
-	if err := validateAppendRelease(r); err != nil {
-		return err
-	}
-	r = cloneRelease(r)
-	return s.view(func(tx *bolt.Tx) error {
-		_, _, err := planAppendedReleaseHistory(
-			tx.Bucket(releasesBucketName).Get([]byte(leaseUUID)),
-			leaseUUID,
-			r,
-			supersedeActive,
-			releaseHistoryCapacityCutoff(s.maxAge, time.Now()),
-			limitBytes,
-		)
-		return err
-	})
-}
-
-func (s *ReleaseStore) appendWithinLimit(
-	leaseUUID string,
-	r Release,
-	supersedeActive bool,
-	limitBytes int,
-) error {
-	if err := s.requireCanonicalLeaseUUID(leaseUUID); err != nil {
-		return err
-	}
-	if err := validateAppendRelease(r); err != nil {
-		return err
-	}
-	r = cloneRelease(r)
-	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(releasesBucketName)
-		releases, _, err := planAppendedReleaseHistory(
-			b.Get([]byte(leaseUUID)),
-			leaseUUID,
-			r,
-			supersedeActive,
-			releaseHistoryCapacityCutoff(s.maxAge, time.Now()),
-			limitBytes,
-		)
-		if err != nil {
-			return err
-		}
-		encoded, err := encodeReleaseHistoryWithinLimit(releases, limitBytes)
-		if err != nil {
-			return fmt.Errorf("failed to marshal releases: %w", err)
-		}
-		return b.Put([]byte(leaseUUID), encoded)
-	})
 }
 
 func validateAppendRelease(r Release) error {
@@ -1221,9 +1098,7 @@ func planAppendedReleaseHistoryWithPolicy(
 			// Appending a new generation may legitimately supersede an older
 			// terminal maintenance generation (for example, reprovision after a
 			// later runtime failure). Only an unresolved deploying target remains
-			// exclusively owned by MaintenanceReleaseClaim. Other raw mutators
-			// below retain the stricter all-history fence because they can alter or
-			// erase a maintenance row without authoring a new generation.
+			// exclusively owned by MaintenanceReleaseClaim.
 			if err := rejectUnresolvedMaintenanceHistoryMutation(releases); err != nil {
 				return nil, 0, err
 			}
@@ -1263,7 +1138,7 @@ func planAppendedReleaseHistoryWithPolicy(
 // migration authority; proving that terminal shape now prevents an otherwise
 // deterministic post-Compose write failure. The failure terminal is smaller
 // once optional reason/message metadata is omitted, and
-// updateLatestStatusWithinLimit has that exact fallback.
+// transitionMaintenance has that exact fallback.
 func checkDeployingReleaseTerminalCapacity(
 	releases []Release,
 	cutoff time.Time,
@@ -1313,15 +1188,6 @@ func (s *ReleaseStore) List(leaseUUID string) ([]Release, error) {
 	return releases, err
 }
 
-// Latest returns the most recent release for a lease. Returns nil, nil when not found.
-func (s *ReleaseStore) Latest(leaseUUID string) (*Release, error) {
-	releases, err := s.List(leaseUUID)
-	if err != nil || len(releases) == 0 {
-		return nil, err
-	}
-	return &releases[len(releases)-1], nil
-}
-
 // LatestActive returns the most recent release with "active" status for a lease.
 // Returns nil, nil when no active release is found.
 func (s *ReleaseStore) LatestActive(leaseUUID string) (*Release, error) {
@@ -1359,186 +1225,6 @@ func (s *ReleaseStore) LeaseUUIDs() ([]string, error) {
 		})
 	})
 	return leaseUUIDs, err
-}
-
-// updateLatestStatus updates the status and curated (reason, message) of the
-// most recent release for package-local transition tests. Runtime transitions
-// use proof-specific settlement APIs.
-func (s *ReleaseStore) updateLatestStatus(leaseUUID, status string, reason backend.Reason, message string) error {
-	return s.updateLatestStatusWithinLimit(
-		leaseUUID,
-		status,
-		reason,
-		message,
-		backend.MaxStoredReleaseHistoryBytes,
-	)
-}
-
-func (s *ReleaseStore) updateLatestStatusWithinLimit(
-	leaseUUID, status string,
-	reason backend.Reason,
-	message string,
-	limitBytes int,
-) error {
-	if err := s.requireCanonicalLeaseUUID(leaseUUID); err != nil {
-		return err
-	}
-	if !validReleaseStatus(status) {
-		return fmt.Errorf("unsupported release status")
-	}
-	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(releasesBucketName)
-		data := b.Get([]byte(leaseUUID))
-		if data == nil {
-			return nil
-		}
-
-		var releases []Release
-		var err error
-		releases, err = decodeReleaseHistory(data)
-		if err != nil {
-			return fmt.Errorf("failed to unmarshal releases: %w", err)
-		}
-		if err := validateReleaseHistory(releases); err != nil {
-			return fmt.Errorf("invalid release data for %s: %w", leaseUUID, err)
-		}
-		if len(releases) == 0 {
-			return nil
-		}
-		if err := rejectRawMaintenanceHistoryMutation(releases); err != nil {
-			return err
-		}
-
-		releases[len(releases)-1].Status = status
-		releases[len(releases)-1].Reason = reason
-		releases[len(releases)-1].Message = message
-		// Clear any legacy verbose Error so a status update never leaves stale
-		// verbose text in the store (ENG-508); the curated pair supersedes it.
-		releases[len(releases)-1].Error = ""
-		if err := validateReleaseHistory(releases); err != nil {
-			return fmt.Errorf("invalid updated release history: %w", err)
-		}
-
-		cutoff := releaseHistoryCapacityCutoff(s.maxAge, time.Now())
-		encoded, err := compactAndEncodeReleaseHistory(
-			releases,
-			cutoff,
-			limitBytes,
-		)
-		if err != nil && status == "failed" && errors.Is(err, ErrReleaseHistoryCapacity) &&
-			(releases[len(releases)-1].Reason != "" || releases[len(releases)-1].Message != "") {
-			// Reason and Message are observational metadata. Failed without an
-			// explicit reason projects as ReasonUnknown, so dropping them under
-			// hard capacity pressure is safer than losing the terminal state
-			// transition after the failed substrate operation has completed.
-			releases[len(releases)-1].Reason = ""
-			releases[len(releases)-1].Message = ""
-			encoded, err = compactAndEncodeReleaseHistory(releases, cutoff, limitBytes)
-		}
-		if err != nil {
-			return fmt.Errorf("failed to marshal releases: %w", err)
-		}
-		return b.Put([]byte(leaseUUID), encoded)
-	})
-}
-
-// activateLatest marks the most recent release as "active" and all previous
-// "active" releases as "superseded" for package-local history tests.
-func (s *ReleaseStore) activateLatest(leaseUUID string) error {
-	return s.activateLatestWithinLimit(leaseUUID, backend.MaxStoredReleaseHistoryBytes)
-}
-
-func (s *ReleaseStore) activateLatestWithinLimit(leaseUUID string, limitBytes int) error {
-	if err := s.requireCanonicalLeaseUUID(leaseUUID); err != nil {
-		return err
-	}
-	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(releasesBucketName)
-		data := b.Get([]byte(leaseUUID))
-		if data == nil {
-			return nil
-		}
-
-		var releases []Release
-		var err error
-		releases, err = decodeReleaseHistory(data)
-		if err != nil {
-			return fmt.Errorf("failed to unmarshal releases: %w", err)
-		}
-		if err := validateReleaseHistory(releases); err != nil {
-			return fmt.Errorf("invalid release data for %s: %w", leaseUUID, err)
-		}
-		if len(releases) == 0 {
-			return nil
-		}
-		if err := rejectRawMaintenanceHistoryMutation(releases); err != nil {
-			return err
-		}
-		latest := &releases[len(releases)-1]
-		if len(latest.Items) > 0 {
-			if err := ValidateSKUResourceSnapshot(latest.Items, latest.ResourceProfiles); err != nil {
-				return fmt.Errorf("cannot activate latest release without exact resource profiles: %w", err)
-			}
-		}
-
-		for i := range len(releases) - 1 {
-			if releases[i].Status == "active" {
-				releases[i].Status = "superseded"
-			}
-		}
-		releases[len(releases)-1].Status = "active"
-		releases[len(releases)-1].Error = ""
-		releases[len(releases)-1].Reason = ""
-		releases[len(releases)-1].Message = ""
-
-		encoded, err := compactAndEncodeReleaseHistory(
-			releases,
-			releaseHistoryCapacityCutoff(s.maxAge, time.Now()),
-			limitBytes,
-		)
-		if err != nil {
-			return fmt.Errorf("failed to marshal releases: %w", err)
-		}
-		return b.Put([]byte(leaseUUID), encoded)
-	})
-}
-
-// delete is retained only for package-local schema and corruption tests. A
-// production close retires release history through CloseSettlement's exact
-// fenced transition; sibling packages cannot delete authority directly.
-func (s *ReleaseStore) delete(leaseUUID string) error {
-	if err := s.requireCanonicalLeaseUUID(leaseUUID); err != nil {
-		return err
-	}
-	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(releasesBucketName)
-		data := b.Get([]byte(leaseUUID))
-		if data == nil {
-			return nil
-		}
-		var releases []Release
-		var err error
-		releases, err = decodeReleaseHistory(data)
-		if err != nil {
-			return fmt.Errorf("failed to unmarshal releases: %w", err)
-		}
-		if err := validateReleaseHistory(releases); err != nil {
-			return fmt.Errorf("invalid release data for %s: %w", leaseUUID, err)
-		}
-		if err := rejectRawMaintenanceHistoryMutation(releases); err != nil {
-			return err
-		}
-		return b.Delete([]byte(leaseUUID))
-	})
-}
-
-func rejectRawMaintenanceHistoryMutation(releases []Release) error {
-	if slices.ContainsFunc(releases, func(release Release) bool {
-		return !release.MaintenanceID.IsZero()
-	}) {
-		return ErrMaintenanceReleaseClaimRequired
-	}
-	return nil
 }
 
 func rejectUnresolvedMaintenanceHistoryMutation(releases []Release) error {

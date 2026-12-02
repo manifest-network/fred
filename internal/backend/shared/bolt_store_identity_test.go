@@ -710,7 +710,6 @@ func TestIdentityBoundReleaseStoreRejectsNonCanonicalRuntimeKeysWithoutMutation(
 
 	_, err = store.List(invalidLeaseUUID)
 	require.ErrorContains(t, err, "canonical lease UUID")
-	require.ErrorContains(t, store.delete(invalidLeaseUUID), "canonical lease UUID")
 	_, err = store.LeaseUUIDs()
 	require.ErrorContains(t, err, "not canonical")
 	_, err = store.removeOlderThan(time.Minute)
