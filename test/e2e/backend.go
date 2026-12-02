@@ -420,7 +420,10 @@ func (s *callbackSink) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the last Apply or Restore it accepted for the lease. A 0.14 backend reports
 // a lease failed before it has settled the operation that failed, and refuses
 // the lease's next command until it has: a test that applies a failed lease
-// again waits here first. The callback is sent once the operation is settled.
+// again waits here first. It also reports a lease ready before it has settled
+// the deploy, and a backend stopped in between starts with the deploy still
+// pending: a test that stops the backend to edit a ready lease's journal rows
+// waits here first too. The callback is sent once the operation is settled.
 func (b *Backend) AwaitCompletionCallback(t *testing.T, leaseUUID string) {
 	t.Helper()
 	operationURL := b.Client.lastAccepted(leaseUUID)
