@@ -372,10 +372,8 @@ typed startup failure: systemd may restart the backend, and the next launch
 resumes from the same operation, maintenance, and close intents and substrate
 evidence.
 
-For Go embedders, `docker.New` installs the finite 30-second construction bound;
-`docker.NewWithContext` adds no fallback, so pass a finite caller deadline. It
-does not retain that context after construction. Internal zero-valued recovery budgets
-select the production defaults. In YAML, `container_stop_timeout` uses zero as
+`docker.New` installs the finite 30-second construction bound. Internal
+zero-valued recovery budgets select the production defaults. In YAML, `container_stop_timeout` uses zero as
 its documented default sentinel and rejects negative values; other required
 operation durations keep their existing positive-only validation. Go duration
 syntax has no `d` or `w` unit.

@@ -462,35 +462,16 @@ func (b *Backend) containerFailureDiagnostics(ctx context.Context, containerID s
 	return s
 }
 
-// captureContainerLogs fetches logs from the given containerIDs for
+// captureContainerLogsContext fetches logs from the given containerIDs for
 // diagnostics persistence. Must be called WHILE the containers still
-// exist — failure-path workers (doProvision, doReplace*) must call this
-// BEFORE their cleanup defer removes the containers, otherwise Docker
-// returns "no such container" and the logs are lost. Optional
-// containerKeys map overrides the default index-based log key (e.g.,
-// "web/0" for stack services).
+// exist: a failure path captures BEFORE its cleanup removes the
+// containers, otherwise Docker returns "no such container" and the logs
+// are lost. Optional containerKeys map overrides the default index-based
+// log key (e.g., "web/0" for stack services).
 //
-// Uses context.Background() with a 30s timeout rather than deriving
-// from stopCtx, so log capture still succeeds during shutdown (the
-// whole point is diagnostic durability). Consequence: shutdown can be
-// delayed up to 30s per worker in the pathological case of a wedged
-// Docker log endpoint. Combined with the sequential 30s cleanup budget
-// that follows in the failure defer, this fits within the actor's
-// workExitWaitTimeout so actors still exit cleanly — but operators
-// should be aware the budget exists.
-func (b *Backend) captureContainerLogs(containerIDs []string, containerKeys map[string]string) map[string]string {
-	if len(containerIDs) == 0 {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return b.captureContainerLogsContext(ctx, containerIDs, containerKeys)
-}
-
-// captureContainerLogsContext is the caller-budgeted form used by fleet
-// recovery. Unlike captureContainerLogs, it never manufactures a fresh timeout:
-// every lease in one recovery pass must share the same aggregate Docker-read
-// budget rather than multiplying 30 seconds by the number of failed leases.
+// It never manufactures a timeout of its own: every lease in one recovery
+// pass must share the same aggregate Docker-read budget rather than
+// multiplying 30 seconds by the number of failed leases.
 func (b *Backend) captureContainerLogsContext(
 	ctx context.Context,
 	containerIDs []string,
@@ -630,12 +611,6 @@ func New(cfg Config, logger *slog.Logger) (*Backend, error) {
 		cfg.storageAttestationBudget(),
 		existingDockerStorageIdentity{},
 	)
-}
-
-// NewWithContext is New with a caller-owned deadline for substrate
-// attestation. The context is not retained after construction.
-func NewWithContext(ctx context.Context, cfg Config, logger *slog.Logger) (*Backend, error) {
-	return newBackend(ctx, cfg, logger, existingDockerStorageIdentity{})
 }
 
 // dockerStorageIdentityResolver is the construction-time capability that

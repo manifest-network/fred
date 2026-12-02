@@ -49,15 +49,6 @@ func newDetachedBoundedContext(parent context.Context, maximum time.Duration) (c
 	return context.WithDeadline(base, deadline)
 }
 
-// newVolumeCleanupContext gives a compensating cleanup a bounded lifetime that
-// survives request cancellation while preserving tracing and other context
-// values. Callers may use it only after proving this invocation created the
-// unpublished storage object being cleaned up; ambiguous outcomes must retain
-// their evidence for retry instead of guessing through destruction.
-func newVolumeCleanupContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return newDetachedBoundedContext(parent, volumeCleanupTimeout)
-}
-
 // volumeReader is the only volume-manager surface retained by Backend. It has
 // no tenant-substrate mutation methods, so an ordinary b.volumes call cannot
 // create, rename, requota, recover, or destroy storage.
@@ -382,7 +373,7 @@ const volumePrefix = "fred-"
 // volumeRootWatch makes "this root holds no managed volumes" a claim the enumeration has
 // to earn, rather than one it can arrive at by accident.
 //
-// listVolumeIDs distinguishes a MISSING root from an empty one, which covers a data path
+// listVolumeEntriesWithRootIdentity distinguishes a MISSING root from an empty one, which covers a data path
 // that disappears. It cannot cover the other way a root stops being itself: when
 // volume_data_path is a MOUNTPOINT, a plain `umount` leaves the directory in place on the
 // parent filesystem, so ReadDir succeeds and returns the empty stub with no error at all.
@@ -525,52 +516,6 @@ func (w *volumeRootWatch) listMatching(dataPath string) ([]string, error) {
 	return ids, nil
 }
 
-// listVolumeIDs returns the names of all managed volume subdirectories in dataPath.
-// Only directories with the "fred-" prefix are returned — other directories
-// (e.g., lost+found, .snapshots) are ignored to avoid accidental deletion.
-//
-// AN ABSENT ROOT IS AN ERROR, NOT AN EMPTY NODE. This used to map ENOENT to
-// (nil, nil), which collapsed two states a caller must distinguish — "the volume root
-// holds no volumes" and "the volume root is gone" — into one indistinguishable value.
-// Every consumer of that value then had to reconstruct the difference with a separate
-// stat, and a separate stat is a separate point in time: the root could vanish between
-// the probe and the read, and the caller would see a confident, empty, error-free answer.
-// The reaping finalizer acts on exactly that answer by DELETING the record that accounts
-// for the bytes, so the ambiguity was one unmount away from silent data-accounting loss.
-//
-// Returning the error keeps the whole question inside the single syscall that can answer
-// it, which is what makes the race impossible rather than merely unlikely — there is no
-// second observation to disagree with the first. Callers that must tolerate an
-// unconfigured root already do: volume_data_path == "" yields the noopVolumeManager,
-// whose List is a different implementation entirely. A CONFIGURED root cannot legitimately
-// be absent at runtime — newVolumeManager statfs's it (detectFilesystem) and, for xfs,
-// resolves its mount point, so construction fails before Start if it is missing — which
-// makes ENOENT here unambiguously "it disappeared underneath us".
-func listVolumeIDs(dataPath string) ([]string, error) {
-	ids, _, err := listVolumeIDsWithDevice(dataPath)
-	return ids, err
-}
-
-// listVolumeIDsWithDevice is listVolumeIDs plus the identity of the filesystem the listing
-// actually came from, taken from THE SAME open directory handle.
-//
-// One handle, not two calls against the path, and that is the whole point. A stat of the path
-// is a SECOND observation: an unmount landing between the enumeration and the stat pairs
-// volumes read from the old mount with the parent filesystem's device, which is worse than no
-// check at all — the populated branch treats that pairing as ground truth and adopts the
-// parent device as the baseline, after which every later empty reading matches and is
-// accepted. The guard would silently invert into a rubber stamp.
-//
-// An fd does not have that problem. It refers to the opened inode on the opened filesystem for
-// as long as it is held, whatever happens to the path underneath it, so fstat and getdents on
-// the same descriptor cannot disagree about which filesystem they read. That is the same rule
-// this file already applies elsewhere — keep the question inside the single operation that can
-// answer it — applied one level deeper than it was.
-func listVolumeIDsWithDevice(dataPath string) ([]string, uint64, error) {
-	ids, identity, err := listVolumeIDsWithRootIdentity(dataPath)
-	return ids, identity.dev, err
-}
-
 type volumeRootIdentity struct {
 	dev uint64
 	ino uint64
@@ -597,14 +542,42 @@ func statVolumeRootIdentity(dataPath string) (volumeRootIdentity, error) {
 	return volumeRootIdentity{dev: st.Dev, ino: st.Ino}, nil
 }
 
-// listVolumeIDsWithRootIdentity is the stronger identity-bearing primitive
-// used after storage-lineage pinning. The directory inode distinguishes an
-// in-place path replacement on the same filesystem; both values come from the
-// same descriptor used for enumeration.
-func listVolumeIDsWithRootIdentity(dataPath string) ([]string, volumeRootIdentity, error) {
-	return listVolumeEntriesWithRootIdentity(dataPath)
-}
-
+// listVolumeEntriesWithRootIdentity returns the names of all managed volume
+// subdirectories in dataPath, and the identity of the directory the listing
+// actually came from. Only directories with the "fred-" prefix are returned —
+// other directories (e.g., lost+found, .snapshots) are ignored to avoid
+// accidental deletion.
+//
+// AN ABSENT ROOT IS AN ERROR, NOT AN EMPTY NODE. This used to map ENOENT to
+// (nil, nil), which collapsed two states a caller must distinguish — "the volume root
+// holds no volumes" and "the volume root is gone" — into one indistinguishable value.
+// Every consumer of that value then had to reconstruct the difference with a separate
+// stat, and a separate stat is a separate point in time: the root could vanish between
+// the probe and the read, and the caller would see a confident, empty, error-free answer.
+// The reaping finalizer acts on exactly that answer by DELETING the record that accounts
+// for the bytes, so the ambiguity was one unmount away from silent data-accounting loss.
+//
+// Returning the error keeps the whole question inside the single syscall that can answer
+// it, which is what makes the race impossible rather than merely unlikely — there is no
+// second observation to disagree with the first. Callers that must tolerate an
+// unconfigured root already do: volume_data_path == "" yields the noopVolumeManager,
+// whose List is a different implementation entirely. A CONFIGURED root cannot legitimately
+// be absent at runtime — newVolumeManager statfs's it (detectFilesystem) and, for xfs,
+// resolves its mount point, so construction fails before Start if it is missing — which
+// makes ENOENT here unambiguously "it disappeared underneath us".
+//
+// THE IDENTITY COMES FROM THE SAME OPEN DIRECTORY HANDLE AS THE LISTING. One handle,
+// not two calls against the path, and that is the whole point. A stat of the path
+// is a SECOND observation: an unmount landing between the enumeration and the stat pairs
+// volumes read from the old mount with the parent filesystem's device, which is worse than no
+// check at all — the populated branch treats that pairing as ground truth and adopts the
+// parent device as the baseline, after which every later empty reading matches and is
+// accepted. The guard would silently invert into a rubber stamp.
+//
+// An fd does not have that problem. It refers to the opened inode on the opened filesystem for
+// as long as it is held, whatever happens to the path underneath it, so fstat and getdents on
+// the same descriptor cannot disagree about which filesystem they read. The directory inode
+// also distinguishes an in-place path replacement on the same filesystem.
 func listVolumeEntriesWithRootIdentity(dataPath string) ([]string, volumeRootIdentity, error) {
 	f, err := os.Open(dataPath) //nolint:gosec // G304: dataPath is the operator-configured volume_data_path, validated at construction — never tenant-reachable (volume names are appended by callers, not by this open)
 	if err != nil {

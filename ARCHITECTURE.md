@@ -616,11 +616,9 @@ generation on cancellation, error, or panic, and cannot settle a replacement.
 `Manager.Close` cancels and joins the timeout loop before closing its dependent
 runtime authorities.
 
-Docker-backend startup is independently bounded. The convenience constructor
+Docker-backend startup is independently bounded. The constructor
 allows `storage_attestation_timeout` (default 30 seconds) for initial
-substrate/storage-identity attestation;
-`NewWithContext` adds no fallback, so its callers must supply a finite
-construction deadline explicitly. `Start` uses the
+substrate/storage-identity attestation. `Start` uses the
 shorter of its caller context and a 30-second bound for the initial Docker
 identity/connectivity reads, then a finite backend-lifecycle aggregate budget
 for crash convergence. The production default is the saturating sum of every

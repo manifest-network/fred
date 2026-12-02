@@ -329,7 +329,7 @@ func (b *Backend) computeRetainedDiskMB() (mb int64, count int, partitions int, 
 // retention store: the sum of each REAPING record's frozen footprint, plus their
 // count. These bytes are still physically on disk, so they count toward the
 // admission projection (refreshRetentionAccounting adds them to
-// SetRetainedDisk) — but NOT toward breachRetentionCaps, whose true result
+// SetRetainedDisk) — but NOT toward breachRetentionCapsWithResourceProfiles, whose true result
 // DESTROYS data (over-counting a destroy gate is the dangerous direction).
 // (ENG-376)
 func (b *Backend) computeReapingDiskMB() (mb int64, count int, err error) {
@@ -371,7 +371,7 @@ func (b *Backend) computeReapingDiskMB() (mb int64, count int, err error) {
 // Hence retentionAccountingRefreshFailedTotal on both error arms, which is the only
 // signal that says "the gauges you are reading are stale" (ENG-680).
 //
-// NOTE: breachRetentionCaps reads the store directly (a read for an admission
+// NOTE: breachRetentionCapsWithResourceProfiles reads the store directly (a read for an admission
 // decision) and must NOT take this mutex — only the writer does.
 func (b *Backend) refreshRetentionAccounting() {
 	_ = b.refreshRetentionAccountingChecked()
@@ -406,7 +406,7 @@ func (b *Backend) refreshRetentionAccountingCheckedLocked() error {
 	}
 	// Admission pool = active + reaping (reaping bytes are still on disk → counting
 	// them prevents over-admit/ENOSPC; this gate only DENIES provisions, so an
-	// over-count is safe). breachRetentionCaps stays active-only (it DESTROYS).
+	// over-count is safe). breachRetentionCapsWithResourceProfiles stays active-only (it DESTROYS).
 	totalMB, err := addLeaseDiskMB(activeMB, reapingMB, 1)
 	if err != nil {
 		retentionAccountingRefreshFailedTotal.Inc()
@@ -587,7 +587,7 @@ func (b *Backend) boundPartition(tenant, partition string, budget retentionBudge
 	return partition
 }
 
-// breachRetentionCaps reports whether retaining a lease of the given items would
+// breachRetentionCapsWithResourceProfiles reports whether retaining a lease of the given items would
 // push the retained footprint over any of the three disk caps: L0 global
 // (max_retained_disk_mb), L1 per-tenant aggregate (budget.DiskCapMB), or L2
 // per-partition (budget.PerPartDiskMB). It returns the scope of the FIRST cap
@@ -603,10 +603,6 @@ func (b *Backend) boundPartition(tenant, partition string, budget retentionBudge
 // gate is the dangerous direction. On a store read error it fails OPEN (does not
 // refuse) and counts the fail-open: refuse-to-retain destroys data, so uncertainty
 // must never trigger it.
-func (b *Backend) breachRetentionCaps(tenant, partition string, items []backend.LeaseItem, budget retentionBudget) (scope retentionRefusalScope, breached bool) {
-	return b.breachRetentionCapsWithResourceProfiles(tenant, partition, items, nil, budget)
-}
-
 func (b *Backend) breachRetentionCapsWithResourceProfiles(
 	tenant, partition string,
 	items []backend.LeaseItem,

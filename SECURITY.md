@@ -488,7 +488,7 @@ Payloads uploaded via `POST /data` are verified against the on-chain `meta_hash`
 
 ### Archive / Tar Extraction (Docker Backend)
 
-Stateful-volume seed data is extracted from tenant-controlled container images via `sanitizeAndExtractTar` (ENG-430). The extraction is confined and bounded:
+Stateful-volume seed data is extracted from tenant-controlled container images by the docker backend's `tarExtractor` (ENG-430). The extraction is confined and bounded:
 - **Structural confinement:** every write goes through an `os.Root` (`os.OpenRoot`) rooted at the destination directory, so the OS refuses any operation that would escape it.
 - **Path rejection:** absolute paths and `..` traversal are rejected with an entry-named error; `.`/`./`/empty entries are skipped so a tar cannot `mkdir`/`chown` the extraction root itself.
 - **Permission stripping:** setuid/setgid bits are cleared on every entry; ownership uses `Root.Lchown` (never `Chown`) so a symlink is never followed during the ownership change.

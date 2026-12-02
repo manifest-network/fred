@@ -135,7 +135,7 @@ func TestTarExtractorRequiresConstructedBudget(t *testing.T) {
 
 func TestSanitizeAndExtractTarReportsPartialCopy(t *testing.T) {
 	destination := t.TempDir()
-	written, _, err := sanitizeAndExtractTarContext(t.Context(), truncatedExtractionArchive(t, "partial", 8, "1234"), destination, 8, 10)
+	written, _, err := newTarExtractor(8, 10).extract(t.Context(), truncatedExtractionArchive(t, "partial", 8, "1234"), destination)
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	require.Equal(t, int64(4), written)
 	require.Equal(t, written, sumRegularFileBytes(t, destination))

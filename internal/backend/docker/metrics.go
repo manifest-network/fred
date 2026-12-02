@@ -80,7 +80,7 @@ const (
 // spec's three-way enumeration omitted.
 const (
 	capCheckEvict     = "evict"      // an eviction pass's snapshot/CAS store error
-	capCheckBreach    = "breach"     // the disk-gate List() read error (breachRetentionCaps)
+	capCheckBreach    = "breach"     // the disk-gate List() read error (breachRetentionCapsWithResourceProfiles)
 	capCheckBound     = "bound"      // the partition-bound snapshot read error (boundPartition)
 	capCheckRefuseGet = "refuse_get" // the existing-record Get read error (shouldRefuseRetention)
 )
@@ -661,7 +661,7 @@ var (
 	})
 
 	// restoreDemoteRefusedTotal counts restores refused by the demote
-	// fit-gate (checkDemoteFit) because the retained data does not fit the
+	// fit-gate (checkDemoteFitWithResourceProfiles) because the retained data does not fit the
 	// requested smaller tier, by backend and reason. Fixed-cardinality
 	// labels: backend ∈ {xfs,noop,mock}; reason ∈
 	// {measured_exceeds, unmeasurable_read_error, unmeasurable_backend,

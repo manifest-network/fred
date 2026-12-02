@@ -321,10 +321,6 @@ func parseXFSTombstoneName(value string) (xfsTombstoneName, error) {
 
 func (tombstone xfsTombstoneName) value() string { return string(tombstone.entry) }
 
-func (tombstone xfsTombstoneName) hostPath(rootPath string) string {
-	return filepath.Join(rootPath, tombstone.value())
-}
-
 // recoveredXFSStage is minted only by the strict startup scanner. It grants
 // cleanup authority, never publication authority: startup does not know the
 // original requested quota and therefore must not complete provisioning.

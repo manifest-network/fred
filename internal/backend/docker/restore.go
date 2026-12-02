@@ -867,7 +867,7 @@ const (
 // down to PerPartCount-1. L1 second: across ALL of the tenant's partitions, down
 // to CountCap-1; L1 always runs on the whole tenant set regardless of labels
 // (partitions sub-divide a tenant's budget, they never raise it). Count caps
-// never refuse — they evict; only the disk caps refuse (breachRetentionCaps).
+// never refuse — they evict; only the disk caps refuse (breachRetentionCapsWithResourceProfiles).
 //
 // excludeLease is the closing lease's OriginalLeaseUUID: it is skipped entirely
 // at BOTH levels (never counted, sorted, or evicted). On a soft-delete retry the
@@ -1192,7 +1192,7 @@ func (b *Backend) destroyReapingVolumesUsing(
 //
 // An error means the volume root could not be enumerated, which the caller must treat as
 // uncertainty and never as "no volumes": the caller's response to an empty set is to DELETE
-// the record. That distinction is guaranteed at the syscall (listVolumeIDs returns ENOENT
+// the record. That distinction is guaranteed at the syscall (listVolumeEntriesWithRootIdentity returns ENOENT
 // rather than an empty slice), so it needs no separate stat here — and therefore has no
 // window between a probe and a read for the root to vanish in. Ownership is deliberately
 // not consulted either: that is volumeOp.destroy's job, and asking it twice would be the
@@ -1543,7 +1543,7 @@ func itemsShapeMatch(a, b []backend.LeaseItem) error {
 	return nil
 }
 
-// checkDemoteFit refuses a restore whose new SKU shrinks a service's disk
+// checkDemoteFitWithResourceProfiles refuses a restore whose new SKU shrinks a service's disk
 // cap below the retained volume's measured footprint. It is READ-ONLY and
 // runs in the synchronous prelude BEFORE any side effect (reserve / pool /
 // claim / adopt), so a refusal leaves the retained record and volumes
@@ -1559,15 +1559,6 @@ func itemsShapeMatch(a, b []backend.LeaseItem) error {
 // Over-measuring is the SAFE direction here (refuse = preserve data); see
 // the design spec §5.6. An unmeasurable volume or a demote to an ephemeral
 // (DiskMB=0) tier with retained data is refused.
-func (b *Backend) checkDemoteFit(ctx context.Context, rec *shared.RetentionEntry,
-	newItems []backend.LeaseItem, newProfiles map[string]SKUProfile, logger *slog.Logger) error {
-	resourceProfiles, err := b.snapshotResourceProfiles(newItems, newProfiles)
-	if err != nil {
-		return fmt.Errorf("%w: snapshot restore resource profiles: %w", backend.ErrValidation, err)
-	}
-	return b.checkDemoteFitWithResourceProfiles(ctx, rec, newItems, resourceProfiles, logger)
-}
-
 func (b *Backend) checkDemoteFitWithResourceProfiles(
 	ctx context.Context,
 	rec *shared.RetentionEntry,
@@ -2020,25 +2011,6 @@ func (b *Backend) Restore(ctx context.Context, request backend.RestoreRequest) e
 	default:
 		return fmt.Errorf("invalid restore acceptance state %d", acceptance)
 	}
-}
-
-// finalizeRestoredLeaseStrict is the exact, idempotent commit used when a
-// caller must know whether ownership transferred before it may continue (for
-// example, close admission). nil means both the destination release and source
-// finalizer deletion are durable. Any error leaves the source record in place,
-// so callers can fail closed without guessing which lease owns the bytes.
-func (b *Backend) finalizeRestoredLeaseStrict(
-	ctx context.Context,
-	leaseUUID string,
-	rec *shared.RetentionEntry,
-	effectiveItems []backend.LeaseItem,
-) error {
-	if err := b.ensureRestoredReleaseStrict(
-		ctx, shared.LeaseRecoveryScope{}, leaseUUID, rec, effectiveItems, nil,
-	); err != nil {
-		return err
-	}
-	return b.deleteRestoreFinalizerStrict(leaseUUID, rec)
 }
 
 // ensureRestoredReleaseStrict durably commits destination ownership without

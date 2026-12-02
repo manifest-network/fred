@@ -769,7 +769,7 @@ func TestSetupWritablePathBinds_FailsClosedWhenRootUnopenable(t *testing.T) {
 func TestWritablePathExtractDir(t *testing.T) {
 	t.Run("creates the confined extract dir for a nested path", func(t *testing.T) {
 		destDir := filepath.Join(t.TempDir(), writablePathSubdir)
-		got, err := writablePathExtractDir(destDir, "var/lib/grafana")
+		got, err := writablePathExtractDirContext(t.Context(), destDir, "var/lib/grafana")
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(destDir, "var", "lib"), got)
 		assert.DirExists(t, filepath.Join(destDir, "var", "lib"))
@@ -777,7 +777,7 @@ func TestWritablePathExtractDir(t *testing.T) {
 
 	t.Run("single-component path extracts at destDir", func(t *testing.T) {
 		destDir := filepath.Join(t.TempDir(), writablePathSubdir)
-		got, err := writablePathExtractDir(destDir, "data")
+		got, err := writablePathExtractDirContext(t.Context(), destDir, "data")
 		require.NoError(t, err)
 		assert.Equal(t, destDir, got)
 		assert.DirExists(t, destDir)
@@ -790,7 +790,7 @@ func TestWritablePathExtractDir(t *testing.T) {
 		// An earlier writable path's extraction planted destDir/var -> outside.
 		require.NoError(t, os.Symlink(outside, filepath.Join(destDir, "var")))
 
-		_, err := writablePathExtractDir(destDir, "var/lib/grafana")
+		_, err := writablePathExtractDirContext(t.Context(), destDir, "var/lib/grafana")
 		require.Error(t, err, "must refuse to create an extract dir through an escaping symlink")
 		assert.NoDirExists(t, filepath.Join(outside, "lib"), "must not have created through the symlink")
 	})
