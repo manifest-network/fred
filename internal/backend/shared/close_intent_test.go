@@ -459,8 +459,6 @@ func TestCloseIntentBlocksNewOperationAdmissionAndProbe(t *testing.T) {
 		BackendStorageID: operationIdentity.storageID.String(),
 		CreatedAt:        time.Now(),
 	}
-	_, err = store.storeEntry(lateCompletion)
-	require.ErrorIs(t, err, ErrCallbackIntentRequired)
 	err = store.settleOperationCallbackLocked(lateCompletion)
 	require.ErrorIs(t, err, ErrOperationIntentConflict)
 	operations, err := store.ListOperationIntents()

@@ -66,32 +66,6 @@ func (s *CallbackStore) storeRawTestEntry(entry CallbackEntry) (CallbackEntry, e
 	return s.storeEntryLocked(entry)
 }
 
-func TestCallbackStorePublicAPIRejectsRawCausalCompletion(t *testing.T) {
-	store, err := newUnboundCallbackStoreForTest(CallbackStoreConfig{
-		DBPath: filepath.Join(t.TempDir(), "callbacks.db"),
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, store.Close()) })
-
-	for _, kind := range []CallbackDeliveryKind{
-		CallbackDeliveryKindOperation,
-		CallbackDeliveryKindMaintenance,
-	} {
-		entry := validTestCallbackEntry(CallbackEntry{
-			LeaseUUID:    testLeaseUUID("raw-" + string(kind)),
-			CallbackURL:  "https://fred.example/callbacks/provision",
-			DeliveryKind: kind,
-		})
-
-		require.ErrorIs(t, store.store(entry), ErrCallbackIntentRequired)
-		_, err = store.storeEntry(entry)
-		require.ErrorIs(t, err, ErrCallbackIntentRequired)
-	}
-	pending, err := store.ListPending()
-	require.NoError(t, err)
-	assert.Empty(t, pending)
-}
-
 func TestCallbackStore(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test_callbacks.db")
 

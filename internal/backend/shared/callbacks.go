@@ -86,11 +86,6 @@ var (
 	errLegacyCallbackOutboxNotDrained = errors.New(
 		"pending v0.13 callback rows remain; drain the legacy callback outbox before upgrade",
 	)
-	// ErrCallbackIntentRequired means a caller tried to enqueue exact causal
-	// evidence without atomically transitioning the durable intent that
-	// authorized it. Semantic publication must cross CallbackPublisher; the raw
-	// journal write is package-private.
-	ErrCallbackIntentRequired = errors.New("exact callback requires durable intent settlement")
 )
 
 // CallbackDeliveryKind identifies whether a durable callback settles a
@@ -781,45 +776,15 @@ func VerifyCallbackStoreStorage(dbPath string, storage backendidentity.VerifiedS
 	)
 }
 
-// store persists an observation-only callback in package-local compatibility
-// and corruption tests. Production publication crosses CallbackPublisher.
-func (s *CallbackStore) store(entry CallbackEntry) error {
-	_, err := s.storeEntry(entry)
-	return err
-}
-
-// storeEntry persists an observation-only lifecycle callback and returns its
-// durable delivery identity and sequence. Lifecycle enqueue atomically
-// coalesces older typed, sequenced lifecycle observations for the same lease.
-// Exact operation and maintenance completions must instead atomically consume
-// their matching intent. The transport removes a successfully delivered row by
-// passing this returned value to removeEntry; lease-wide removal would discard
-// unrelated exact completions.
-func (s *CallbackStore) storeEntry(entry CallbackEntry) (CallbackEntry, error) {
-	backendName, storageID := s.journalBackendIdentity(entry.Backend)
-	if storageID.Valid() {
-		entry.Backend = backendName
-		entry.BackendStorageID = storageID.String()
-	}
-	if entry.LeaseUUID == "" {
-		return CallbackEntry{}, fmt.Errorf("callback lease identity is required")
-	}
-	if entry.DeliveryKind == CallbackDeliveryKindOperation ||
-		entry.DeliveryKind == CallbackDeliveryKindMaintenance {
-		return CallbackEntry{}, fmt.Errorf(
-			"%w: %s callback", ErrCallbackIntentRequired, entry.DeliveryKind,
-		)
-	}
-	unlock := s.lockDeliveryLease(entry.LeaseUUID)
-	defer unlock()
-	return s.storeEntryLocked(entry)
-}
-
-// storeEntryLocked is storeEntry's mutation primitive. CallbackPublisher calls
-// it only while holding its keyed lease lock. Exact operation and maintenance
-// completions reach the transaction primitive through their typed intent
-// resolvers instead; no sibling package can manufacture them without their
-// write-ahead authority.
+// storeEntryLocked persists an observation-only lifecycle callback and returns
+// its durable delivery identity and sequence. The enqueue atomically coalesces
+// older typed, sequenced lifecycle observations for the same lease.
+// CallbackPublisher calls it only while holding its keyed lease lock. Exact
+// operation and maintenance completions reach the transaction primitive
+// through their typed intent resolvers instead; no sibling package can
+// manufacture them without their write-ahead authority. The transport removes
+// a delivered row by passing the returned value to removeEntryLocked;
+// lease-wide removal would discard unrelated exact completions.
 func (s *CallbackStore) storeEntryLocked(entry CallbackEntry) (CallbackEntry, error) {
 	if err := validateNewCallbackEntry(entry, time.Now()); err != nil {
 		return CallbackEntry{}, err
@@ -939,21 +904,6 @@ func putCallbackEntryTx(tx *bolt.Tx, entry CallbackEntry) (CallbackEntry, []byte
 	return entry, data, nil
 }
 
-// removeEntry deletes exactly one delivered callback in package-local tests.
-// Production removal belongs exclusively to CallbackSender's precise drain.
-func (s *CallbackStore) removeEntry(entry CallbackEntry) error {
-	if entry.storageLease == "" {
-		return fmt.Errorf("callback entry has no durable lease capability")
-	}
-	if entry.LeaseUUID != entry.storageLease {
-		return fmt.Errorf("callback lease identity %q does not match durable lease %q",
-			entry.LeaseUUID, entry.storageLease)
-	}
-	unlock := s.lockDeliveryLease(entry.storageLease)
-	defer unlock()
-	return s.removeEntryLocked(entry)
-}
-
 func (s *CallbackStore) removeEntryLocked(entry CallbackEntry) error {
 	if entry.storageVersion == callbackStorageUnknown {
 		return fmt.Errorf("callback entry has no durable storage capability")
@@ -1047,7 +997,7 @@ func sortCallbackEntries(entries []CallbackEntry) {
 	})
 }
 
-// removeOlderThan expires only each lease FIFO's contiguous, expired prefix.
+// removeOlderThanContext expires only each lease FIFO's contiguous, expired prefix.
 // A fresh head is an ordering barrier even when a later row has an older wall
 // clock, so clock rollback cannot delete a delivery from behind live work.
 // A typed operation or maintenance completion is also a permanent barrier: it
@@ -1057,10 +1007,6 @@ func sortCallbackEntries(entries []CallbackEntry) {
 // Each lease is locked and transacted independently: a busy or malformed lease
 // cannot hold locks for, roll back, or otherwise block cleanup of an unrelated
 // lease.
-func (s *CallbackStore) removeOlderThan(maxAge time.Duration) (int, error) {
-	return s.removeOlderThanContext(context.Background(), maxAge)
-}
-
 func (s *CallbackStore) removeOlderThanContext(
 	ctx context.Context,
 	maxAge time.Duration,
