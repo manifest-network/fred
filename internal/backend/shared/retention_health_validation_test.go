@@ -117,7 +117,7 @@ func TestRetentionInspectionRejectsRestoringRowWithoutDestinationAuthority(t *te
 	}))
 	require.NoError(t, db.Close())
 
-	_, err = InspectRetentionStoreReadOnly(dbPath)
+	_, err = inspectRetentionStoreReadOnlyFile(pathnameAuthoritativeStoreFile(dbPath))
 	require.ErrorContains(t, err, "requires exact destination items and resource profiles")
 }
 

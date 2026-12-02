@@ -958,7 +958,7 @@ func TestRestoreRollback_FailedRequarantine_KeepsLiveCounted(t *testing.T) {
 //
 // Before the fix: reconcileRestoring called removeProvision (map delete) but never
 // pool.Release → the new-lease live allocation lingered → retained F counted
-// (from refreshRetentionAccounting after RevertToActiveWithResourceProfiles) + live F still counted =
+// (from refreshRetentionAccounting after RollbackRestoring) + live F still counted =
 // 2F over-count (over-deny, data-safe, but a real steady-state inaccuracy).
 //
 // Post-fix invariant: AllocatedDiskMB == 0 AND RetainedDiskMB == F (= 512 MB).

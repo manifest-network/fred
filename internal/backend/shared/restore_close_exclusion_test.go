@@ -3,6 +3,7 @@ package shared
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -25,8 +26,9 @@ func TestInterruptedRestoreSourceProofIsExactAndReattested(t *testing.T) {
 	claim := beginHandoffOperation(t, stores.settlement, spec)
 	// Reproduce the old journal transition directly in this package's storage
 	// fixture; the production claim boundary now correctly refuses this overlap.
-	_, err = stores.retentions.claimForRestoreWithAuthorityAtUnsafe(source.LeaseUUID, spec.LeaseUUID, 0,
-		spec.Items, spec.ResourceProfiles, claim.OperationID(), spec.CallbackURL, spec.LifecycleCallbackURL, claim.CreatedAt())
+	_, err = stores.retentions.claimForRestoreWithAuthority(source.LeaseUUID, spec.LeaseUUID, 0,
+		slices.Clone(spec.Items), CloneSKUResourceSnapshot(spec.ResourceProfiles), claim.OperationID(),
+		spec.CallbackURL, spec.LifecycleCallbackURL, claim.CreatedAt(), 0)
 	require.NoError(t, err)
 	var subject OperationPhysicalSubject
 	bindTestOperationMutation(t, stores.settlement, func(observed OperationPhysicalSubject) (OperationPhysicalEvidence, error) {

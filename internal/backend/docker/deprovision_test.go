@@ -151,9 +151,9 @@ func TestDoDeprovision_ReleaseDeleteFailureRemainsRetryable(t *testing.T) {
 // acquire authority.
 //
 // It exploits a real asymmetry in the store rather than inventing one. RetentionStore.filter
-// (which backs List/ListExpired/ListReaping/ListRestoring, and therefore the ownership
+// (which backs List/ListReaping/ListRestoring, and therefore the ownership
 // table) unmarshals the FULL RetentionEntry for every record, so one bad record fails all
-// four. scanIndex — the fail-closed integrity check the retention opener runs —
+// three. scanIndex — the fail-closed integrity check the retention opener runs —
 // unmarshals only three string fields, so a record with a well-formed uuid/tenant/status and
 // a type-mismatched Items passes open and breaks every enumeration afterwards.
 //

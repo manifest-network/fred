@@ -1371,7 +1371,7 @@ func (b *Backend) retryReapingRecordsUsing(
 //
 // EVERY STAGE RUNS, AND THE ERRORS ARE JOINED (ENG-680). This function used to
 // bare-return on the first error, which made a persistently unreadable retention.db
-// invisible: List/ListExpired/ListReaping/ListRestoring are one filter() over one bucket
+// invisible: List/ListReaping/ListRestoring are one filter() over one bucket
 // (shared/retention.go), so they share failure modes exactly — a corrupt page or an EIO
 // fails the FIRST enumerator and the sweep was over. reconcileOrphanedRetentions never
 // ran, which made its retention_orphan_skips_total{reason="store_error"} arm dead code

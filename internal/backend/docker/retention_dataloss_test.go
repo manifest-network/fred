@@ -85,7 +85,7 @@ func TestReconcileRestoring_DefersForUpdating(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, entry)
 	assert.Equal(t, shared.RetentionStatusRestoring, entry.Status)
-	assert.Equal(t, e.Generation, entry.Generation, "orphaned arm / RevertToActiveWithResourceProfiles must NOT fire")
+	assert.Equal(t, e.Generation, entry.Generation, "orphaned arm / RollbackRestoring must NOT fire")
 
 	b.provisionsMu.RLock()
 	_, hasU2 := b.provisions[destinationLease]

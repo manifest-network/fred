@@ -62,7 +62,7 @@ func TestStoredPolicyDriftRetentionSurvivesInspectionAndRestart(t *testing.T) {
 		return tx.Bucket(retentionBucketName).Put([]byte(source), row)
 	}))
 	require.NoError(t, db.Close())
-	inspection, err := InspectRetentionStoreReadOnly(dbPath)
+	inspection, err := inspectRetentionStoreReadOnlyFile(pathnameAuthoritativeStoreFile(dbPath))
 	require.NoError(t, err, "read-only inspection must accept structurally valid historical policy")
 	require.Len(t, inspection.Entries, 1)
 	for range 2 {
