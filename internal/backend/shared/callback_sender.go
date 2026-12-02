@@ -1019,10 +1019,6 @@ func callbackEntryPayload(entry CallbackEntry, storageIdentity backendidentity.I
 	return json.Marshal(payload)
 }
 
-func (s *CallbackSender) lockLease(leaseUUID string) func() {
-	return lockCallbackLease(s.deliveryLocksMu, s.deliveryLocks, leaseUUID)
-}
-
 func (s *CallbackSender) lockLeaseContext(
 	ctx context.Context,
 	leaseUUID string,

@@ -22,7 +22,7 @@ func failedOperationReceiptForRecoveryScopeTest(
 		t, settlement, testOperationIntentSpec(t, "recovery-scope-in-flight"),
 	)
 	uncommitted := commitHandoffRefusal(t, settlement, claim)
-	_, err := settlement.resolveOperationFailure(uncommitted, "definitive refusal")
+	_, err := settlement.resolveOperationFailureForTest(uncommitted, "definitive refusal")
 	require.NoError(t, err)
 	receipts, err := settlement.ListFailedOperationReceipts()
 	require.NoError(t, err)

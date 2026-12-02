@@ -1397,7 +1397,7 @@ func TestTypedOperationRefusalSettlesExactOperationBeforeLifecycle(t *testing.T)
 	claim := beginHandoffOperation(t, stores.settlement, spec)
 
 	proof := commitHandoffRefusal(t, stores.settlement, claim)
-	_, err := stores.settlement.resolveOperationFailure(proof, "operation preempted by deprovision")
+	_, err := stores.settlement.resolveOperationFailureForTest(proof, "operation preempted by deprovision")
 	require.NoError(t, err)
 	intents, err := stores.settlement.ListOperationIntents()
 	require.NoError(t, err)

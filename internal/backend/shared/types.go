@@ -7,7 +7,7 @@
 //     ResourceStats (resources.go) — the resource pool primitives used by
 //     every backend that tracks CPU/memory/disk
 //   - Registry helpers (registry.go) — image-registry parsing + allowlist
-//     validation (ParseRegistry, IsImageAllowed, ValidateImage) used by
+//     validation (ParseRegistry, ValidateImage) used by
 //     substrate adapters to enforce the backend's configured registry allowlist
 //   - The identity-bound authoritative journals, each embedding the private
 //     boltStore (bolt_store.go): CallbackStore (callbacks.go) holds the

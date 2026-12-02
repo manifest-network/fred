@@ -357,7 +357,7 @@ func TestCallbackSenderRechecksIdentityAfterWaitingForLeaseFIFO(t *testing.T) {
 	// Model an older journal mutation holding this lease's FIFO while the
 	// physical root changes. The sender may pass its first probe, but it must not
 	// persist using that stale proof after it eventually acquires the keyed lock.
-	unlockOlder := sender.lockLease(leaseUUID)
+	unlockOlder := lockCallbackLease(sender.deliveryLocksMu, sender.deliveryLocks, leaseUUID)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

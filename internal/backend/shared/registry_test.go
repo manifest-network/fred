@@ -67,28 +67,6 @@ func TestParseRegistry_Invalid(t *testing.T) {
 	}
 }
 
-func TestIsImageAllowed(t *testing.T) {
-	allowed := []string{"docker.io", "ghcr.io"}
-
-	tests := []struct {
-		image    string
-		expected bool
-	}{
-		{"nginx", true},
-		{"nginx:latest", true},
-		{"ghcr.io/org/app", true},
-		{"gcr.io/project/image", false},
-		{"registry.example.com/image", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.image, func(t *testing.T) {
-			result := IsImageAllowed(tt.image, allowed)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestValidateImage(t *testing.T) {
 	allowed := []string{"docker.io", "ghcr.io"}
 
@@ -98,8 +76,10 @@ func TestValidateImage(t *testing.T) {
 		expectErr bool
 	}{
 		{"valid docker hub", "nginx:latest", false},
+		{"valid docker hub, no tag", "nginx", false},
 		{"valid ghcr", "ghcr.io/org/app", false},
 		{"invalid registry", "gcr.io/project/image", true},
+		{"invalid registry with a host name", "registry.example.com/image", true},
 		{"empty image", "", true},
 		{"invalid format colon prefix", ":latest", true},
 		{"invalid format slash prefix", "/image", true},

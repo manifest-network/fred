@@ -301,22 +301,11 @@ type authoritativeStoreWriteTransaction interface {
 
 type authoritativeStoreCommitBoundary func(commit func() error) (attempted bool, err error)
 
-// finishAuthoritativeStoreWriteTransaction makes the durability boundary
-// explicit. A mutation-function error is definitely uncommitted because Commit
-// is never called. Any Commit error is outcome-unknown: bbolt may have written
-// data or a meta page before surfacing it, so the store must withdraw authority
-// until the process reopens and re-verifies the database.
-func finishAuthoritativeStoreWriteTransaction(
-	tx authoritativeStoreWriteTransaction,
-	mutate func() error,
-) error {
-	return finishAuthoritativeStoreWriteTransactionAtBoundary(
-		tx,
-		mutate,
-		func(commit func() error) (bool, error) { return true, commit() },
-	)
-}
-
+// finishAuthoritativeStoreWriteTransactionAtBoundary makes the durability
+// boundary explicit. A mutation-function error is definitely uncommitted
+// because Commit is never called. Any Commit error is outcome-unknown: bbolt
+// may have written data or a meta page before surfacing it, so the store must
+// withdraw authority until the process reopens and re-verifies the database.
 func finishAuthoritativeStoreWriteTransactionAtBoundary(
 	tx authoritativeStoreWriteTransaction,
 	mutate func() error,
