@@ -486,16 +486,3 @@ func SignRequest(secret string, req *http.Request, body []byte) string {
 func VerifyRequest(secret string, r *http.Request, body []byte, signature string, maxAge time.Duration) error {
 	return Verify(secret, r.Method, r.URL.RequestURI(), body, signature, maxAge)
 }
-
-// VerifyRequestWithTime is VerifyRequest with explicit reference time and
-// clock-skew tolerance for future timestamps.
-func VerifyRequestWithTime(
-	secret string,
-	r *http.Request,
-	body []byte,
-	signature string,
-	maxAge, clockSkew time.Duration,
-	now time.Time,
-) error {
-	return VerifyWithTime(secret, r.Method, r.URL.RequestURI(), body, signature, maxAge, clockSkew, now)
-}
