@@ -8,8 +8,8 @@
 //
 // This package exports no test scaffolding. Substrate code and tests obtain
 // sealed actor messages only from validating constructors, route them through
-// LeaseActor.TryEnqueueCommand, TryEnqueueObservation or TryEnqueueRecovery,
-// and synchronize through receive-only reply handles or
+// LeaseActor.TryEnqueueCommand or TryEnqueueObservation, and synchronize
+// through receive-only reply handles or
 // terminal observables. Helpers private to leasesm itself live in *_test.go.
 package leasesm
 
