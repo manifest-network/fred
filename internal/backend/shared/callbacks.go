@@ -1315,10 +1315,6 @@ func walkV2CallbackEntriesContext(
 	return nil
 }
 
-func validateCallbackQueueTx(tx *bolt.Tx) error {
-	return validateCallbackQueueContextTx(context.Background(), tx)
-}
-
 func validateCallbackQueueContextTx(ctx context.Context, tx *bolt.Tx) error {
 	root := tx.Bucket(callbackV2BucketName)
 	if root == nil {

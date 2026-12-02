@@ -104,7 +104,7 @@ func settleActivePredecessorThenFailedSuccessorForClose(
 	candidate, err := stores.settlement.PrepareOperationRelease(predecessor)
 	require.NoError(t, err)
 	committed := commitHandoffOperation(t, stores.settlement, candidate)
-	completion, err := stores.settlement.resolveOperationSuccess(committed)
+	completion, err := stores.settlement.resolveOperationSuccessForTest(committed)
 	require.NoError(t, err)
 	require.NoError(t, stores.callbacks.removeEntry(completion))
 	_, active, err := stores.releases.claimLatestActive(predecessorSpec.LeaseUUID)
@@ -119,7 +119,7 @@ func settleActivePredecessorThenFailedSuccessorForClose(
 	successorSpec.Manifest = []byte(`{"services":{"app":{"image":"example.invalid/app:2"}}}`)
 	successor := beginHandoffOperation(t, stores.settlement, successorSpec)
 	uncommitted := commitHandoffRefusal(t, stores.settlement, successor)
-	failure, err := stores.settlement.resolveOperationFailure(
+	failure, err := stores.settlement.resolveOperationFailureForTest(
 		uncommitted, "replacement definitively refused",
 	)
 	require.NoError(t, err)
@@ -186,7 +186,7 @@ func TestCloseSettlementConsumesFailedSuccessorOverAdoptedV013Predecessor(t *tes
 	successorSpec.LeaseUUID = leaseUUID
 	successor := beginHandoffOperation(t, stores.settlement, successorSpec)
 	uncommitted := commitHandoffRefusal(t, stores.settlement, successor)
-	failure, err := stores.settlement.resolveOperationFailure(
+	failure, err := stores.settlement.resolveOperationFailureForTest(
 		uncommitted, "replacement definitively refused",
 	)
 	require.NoError(t, err)
@@ -226,7 +226,7 @@ func TestCloseSettlementRejectsReleaseAppearingAfterFailedOperationWithoutPredec
 	successorSpec := testOperationIntentSpec(t, "close-failed-without-predecessor")
 	successor := beginHandoffOperation(t, stores.settlement, successorSpec)
 	uncommitted := commitHandoffRefusal(t, stores.settlement, successor)
-	failure, err := stores.settlement.resolveOperationFailure(uncommitted, "initial refusal")
+	failure, err := stores.settlement.resolveOperationFailureForTest(uncommitted, "initial refusal")
 	require.NoError(t, err)
 	require.NoError(t, stores.callbacks.removeEntry(failure))
 	require.NoError(t, stores.releases.appendActive(
@@ -250,7 +250,7 @@ func TestCloseSettlementCleanupConsumesFailedOperationWithExactReleaseAbsence(t 
 	spec := testOperationIntentSpec(t, "close-initial-failure-cleanup")
 	operation := beginHandoffOperation(t, stores.settlement, spec)
 	uncommitted := commitHandoffRefusal(t, stores.settlement, operation)
-	failure, err := stores.settlement.resolveOperationFailure(
+	failure, err := stores.settlement.resolveOperationFailureForTest(
 		uncommitted, "initial operation definitively refused",
 	)
 	require.NoError(t, err)
@@ -296,7 +296,7 @@ func TestCloseSettlementRemintsFailedWithoutReleaseCleanupAuthorityAfterReopen(t
 	spec := testOperationIntentSpec(t, "close-initial-failure-reopen")
 	operation := beginHandoffOperation(t, stores.settlement, spec)
 	uncommitted := commitHandoffRefusal(t, stores.settlement, operation)
-	_, err := stores.settlement.resolveOperationFailure(
+	_, err := stores.settlement.resolveOperationFailureForTest(
 		uncommitted, "initial operation definitively refused",
 	)
 	require.NoError(t, err)

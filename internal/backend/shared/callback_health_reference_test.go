@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -45,7 +46,7 @@ func referenceCallbackHealth(s *CallbackStore) error {
 		if err := referenceCallbackReceiptStateTx(tx); err != nil {
 			return err
 		}
-		if err := validateCallbackQueueTx(tx); err != nil {
+		if err := validateCallbackQueueContextTx(context.Background(), tx); err != nil {
 			return fmt.Errorf("callback queue unhealthy: %w", err)
 		}
 		return nil

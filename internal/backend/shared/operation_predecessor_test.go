@@ -91,7 +91,7 @@ func TestOperationFailureCannotSealPredecessorFromAnotherPrincipal(t *testing.T)
 	claim := beginHandoffOperation(t, stores.settlement, successor)
 	uncommitted := commitHandoffRefusal(t, stores.settlement, claim)
 
-	_, err = stores.settlement.resolveOperationFailure(uncommitted, "definitive refusal")
+	_, err = stores.settlement.resolveOperationFailureForTest(uncommitted, "definitive refusal")
 	require.ErrorContains(t, err, "different principal authority")
 	states, listErr := stores.settlement.ListOperationIntents()
 	require.NoError(t, listErr)

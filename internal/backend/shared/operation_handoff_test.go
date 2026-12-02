@@ -346,7 +346,7 @@ func TestOperationReleaseCandidateCannotReactivateSupersededOperation(t *testing
 	candidateA, err := stores.settlement.PrepareOperationRelease(claimA)
 	require.NoError(t, err)
 	committedA := commitHandoffOperation(t, stores.settlement, candidateA)
-	_, err = stores.settlement.resolveOperationSuccess(committedA)
+	_, err = stores.settlement.resolveOperationSuccessForTest(committedA)
 	require.NoError(t, err)
 	pending, err := stores.callbacks.ListPending()
 	require.NoError(t, err)
@@ -379,7 +379,7 @@ func TestOperationFailureProofCannotSettleSuccessorGeneration(t *testing.T) {
 	proofA := commitHandoffRefusal(t, stores.settlement, claimA)
 	require.True(t, proofA.Valid())
 
-	_, err := stores.settlement.resolveOperationFailure(proofA, "first operation failed")
+	_, err := stores.settlement.resolveOperationFailureForTest(proofA, "first operation failed")
 	require.NoError(t, err)
 	pending, err := stores.callbacks.ListPending()
 	require.NoError(t, err)
@@ -390,7 +390,7 @@ func TestOperationFailureProofCannotSettleSuccessorGeneration(t *testing.T) {
 	specB.LeaseUUID = specA.LeaseUUID
 	claimB := beginHandoffOperation(t, stores.settlement, specB)
 
-	_, err = stores.settlement.resolveOperationFailure(proofA, "stale worker failure")
+	_, err = stores.settlement.resolveOperationFailureForTest(proofA, "stale worker failure")
 	require.ErrorIs(t, err, ErrOperationIntentConflict)
 	intents, err := stores.settlement.ListOperationIntents()
 	require.NoError(t, err)
@@ -665,7 +665,7 @@ func TestOperationSuccessWithoutCommittedReleaseIsUnrepresentableAcrossRestart(t
 	stores := openOperationHandoffStores(t, "docker-a")
 	spec := testOperationIntentSpec(t, "handoff-succeeded")
 	beginHandoffOperation(t, stores.settlement, spec)
-	_, err := stores.settlement.resolveOperationSuccess(OperationReleaseCommitted{})
+	_, err := stores.settlement.resolveOperationSuccessForTest(OperationReleaseCommitted{})
 	require.Error(t, err)
 
 	require.NoError(t, stores.callbacks.Close())
@@ -686,7 +686,7 @@ func TestOperationSuccessWithoutCommittedReleaseIsUnrepresentableAcrossRestart(t
 	candidate, err := reopenedSettlement.PrepareOperationRelease(recovered)
 	require.NoError(t, err)
 	committed := commitHandoffOperation(t, reopenedSettlement, candidate)
-	_, err = reopenedSettlement.resolveOperationSuccess(committed)
+	_, err = reopenedSettlement.resolveOperationSuccessForTest(committed)
 	require.NoError(t, err)
 	active, err := stores.releases.LatestActive(spec.LeaseUUID)
 	require.NoError(t, err)
@@ -703,7 +703,7 @@ func TestOperationFailureProofIsInvalidatedByReleaseCommit(t *testing.T) {
 	require.NoError(t, err)
 	commitHandoffOperation(t, stores.settlement, candidate)
 
-	_, err = stores.settlement.resolveOperationFailure(uncommitted, "late failure")
+	_, err = stores.settlement.resolveOperationFailureForTest(uncommitted, "late failure")
 	require.ErrorIs(t, err, ErrOperationIntentConflict)
 	states, err := stores.settlement.ListOperationIntents()
 	require.NoError(t, err)
@@ -721,7 +721,7 @@ func TestOperationSuccessProofIsInvalidatedByReleaseDeletion(t *testing.T) {
 	committed := commitHandoffOperation(t, stores.settlement, candidate)
 	require.NoError(t, stores.releases.delete(spec.LeaseUUID))
 
-	_, err = stores.settlement.resolveOperationSuccess(committed)
+	_, err = stores.settlement.resolveOperationSuccessForTest(committed)
 	require.Error(t, err)
 }
 
@@ -736,7 +736,7 @@ func TestOperationSuccessProofIsInvalidatedBySupersession(t *testing.T) {
 		spec.LeaseUUID, "superseded", backend.ReasonUnknown, "",
 	))
 
-	_, err = stores.settlement.resolveOperationSuccess(committed)
+	_, err = stores.settlement.resolveOperationSuccessForTest(committed)
 	require.ErrorContains(t, err, "no longer the active generation")
 }
 
@@ -757,7 +757,7 @@ func TestOperationSuccessProofIsBoundToExactOpenStoreInstances(t *testing.T) {
 	stores.releases = reopened
 	reopenedSettlement, err := NewOperationSettlement(stores.callbacks, reopened)
 	require.NoError(t, err)
-	_, err = reopenedSettlement.resolveOperationSuccess(committed)
+	_, err = reopenedSettlement.resolveOperationSuccessForTest(committed)
 	require.ErrorContains(t, err, "another journal pair")
 }
 
@@ -770,7 +770,7 @@ func TestOperationSuccessProofReattestsReleasePath(t *testing.T) {
 	committed := commitHandoffOperation(t, stores.settlement, candidate)
 
 	require.NoError(t, os.Rename(stores.releasePath, stores.releasePath+".withdrawn"))
-	_, err = stores.settlement.resolveOperationSuccess(committed)
+	_, err = stores.settlement.resolveOperationSuccessForTest(committed)
 	require.Error(t, err, "path withdrawal must invalidate an otherwise immutable proof")
 }
 
@@ -899,7 +899,7 @@ func TestRestoreClaimCandidateIsInvalidAfterOperationFailure(t *testing.T) {
 	candidate, err := stores.restore.PrepareRestoreClaim(claim)
 	require.NoError(t, err)
 	uncommitted := commitHandoffRefusal(t, stores.settlement, claim)
-	_, err = stores.settlement.resolveOperationFailure(uncommitted, "definitive refusal")
+	_, err = stores.settlement.resolveOperationFailureForTest(uncommitted, "definitive refusal")
 	require.NoError(t, err)
 
 	_, err = stores.restore.ClaimForRestore(candidate, 0)
@@ -929,7 +929,7 @@ func TestRestoreClaimAndFailureSettlementLinearizeOnDestinationGate(t *testing.T
 	go func() {
 		defer wg.Done()
 		<-start
-		_, failureErr = stores.settlement.resolveOperationFailure(
+		_, failureErr = stores.settlement.resolveOperationFailureForTest(
 			uncommitted, "concurrent definitive refusal",
 		)
 	}()

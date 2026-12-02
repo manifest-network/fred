@@ -127,7 +127,7 @@ func TestOperationSettlementCapabilitiesBindExactCoordinatorWithSameStores(t *te
 	require.ErrorContains(t, err, "another journal pair")
 
 	committed := commitHandoffOperation(t, stores.settlement, releaseCandidate)
-	_, err = other.resolveOperationSuccess(committed)
+	_, err = other.resolveOperationSuccessForTest(committed)
 	require.ErrorContains(t, err, "another journal pair")
 
 	failureStores := openOperationHandoffStores(t, "docker-operation-exact-failure")
@@ -141,6 +141,6 @@ func TestOperationSettlementCapabilitiesBindExactCoordinatorWithSameStores(t *te
 	require.NoError(t, err)
 	uncommitted, err := failureStores.settlement.CommitOperationFailure(failure)
 	require.NoError(t, err)
-	_, err = failureOther.resolveOperationFailure(uncommitted, "refused")
+	_, err = failureOther.resolveOperationFailureForTest(uncommitted, "refused")
 	require.ErrorContains(t, err, "another journal pair")
 }

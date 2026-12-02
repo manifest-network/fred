@@ -22,15 +22,6 @@ func ParseRegistry(image string) (string, error) {
 	return reference.Domain(named), nil
 }
 
-// IsImageAllowed checks if an image is from an allowed registry.
-func IsImageAllowed(image string, allowedRegistries []string) bool {
-	registry, err := ParseRegistry(image)
-	if err != nil {
-		return false
-	}
-	return slices.Contains(allowedRegistries, registry)
-}
-
 // ValidateImage checks if an image reference is valid and allowed.
 func ValidateImage(image string, allowedRegistries []string) error {
 	if image == "" {

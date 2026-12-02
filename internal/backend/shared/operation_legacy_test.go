@@ -164,7 +164,7 @@ func (s *CallbackSender) sendLegacyTestCallback(
 			return
 		}
 	}
-	unlock := s.lockLease(leaseUUID)
+	unlock := lockCallbackLease(s.deliveryLocksMu, s.deliveryLocks, leaseUUID)
 	defer unlock()
 	if ownerCtx != nil && ownerCtx.Err() != nil {
 		return

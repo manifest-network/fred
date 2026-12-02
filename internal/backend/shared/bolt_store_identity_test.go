@@ -44,7 +44,7 @@ func TestAuthoritativeStoreCommitErrorIsOutcomeUnknown(t *testing.T) {
 	commitErr := errors.New("synthetic commit failure")
 	tx := &fakeAuthoritativeStoreWriteTransaction{commitErr: commitErr}
 
-	err := finishAuthoritativeStoreWriteTransaction(tx, func() error { return nil })
+	err := finishAuthoritativeStoreWriteTransactionAtBoundary(tx, func() error { return nil }, func(commit func() error) (bool, error) { return true, commit() })
 
 	require.ErrorIs(t, err, backendidentity.ErrMutationOutcomeAmbiguous)
 	require.ErrorIs(t, err, commitErr)

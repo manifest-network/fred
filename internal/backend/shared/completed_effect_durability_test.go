@@ -35,7 +35,7 @@ func TestCompletedEffectCommitENOSPCWithdrawsAuthorityBeforeReceiptRetry(t *test
 		// Commit error cannot establish whether bbolt published its meta page.
 		err = substratemutation.CommitCompletedStep(completed, subject, MaintenanceTargetLaunchStep, func() error {
 			return stores.gate.Run(func() error {
-				return finishAuthoritativeStoreWriteTransaction(tx, func() error { return nil })
+				return finishAuthoritativeStoreWriteTransactionAtBoundary(tx, func() error { return nil }, func(commit func() error) (bool, error) { return true, commit() })
 			})
 		})
 		require.ErrorIs(t, err, syscall.ENOSPC)
