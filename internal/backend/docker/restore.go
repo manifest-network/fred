@@ -267,7 +267,7 @@ func (b *Backend) commitRecoveredRestore(
 	// divergent live manifest; the finalizer and exact live projection must agree
 	// before either can become an active Release.
 	if liveReady {
-		if _, err := b.ensureRestoredReleaseStrict(
+		if err := b.ensureRestoredReleaseStrict(
 			ctx, recoveryScope, e.NewLeaseUUID, &e, liveItems, operationRelease,
 		); err != nil {
 			return fmt.Errorf("validate Ready restore destination %q: %w", e.NewLeaseUUID, err)
@@ -2022,58 +2022,6 @@ func (b *Backend) Restore(ctx context.Context, request backend.RestoreRequest) e
 	}
 }
 
-// finalizeRestoredLease records the NEW lease's active release, then — and only
-// then — drops the restoring retention record. recoverState rehydrates
-// prov.StackManifest ONLY from releaseStore.LatestActive, and Restart hard-fails on
-// a nil manifest, so the release must be written for the restored lease to survive a
-// backend restart. The lease is already Ready here, so it is written directly as
-// active (mirrors provision.go's on-success Append).
-//
-// The retention record is the adopted volume's FINALIZER (Kubernetes-style): while
-// it exists (restoring), the ownership table claims the adopted canonical volume and
-// reconcileRestoring finalizes it once the
-// lease is confirmed Ready. Dropping the finalizer BEFORE the release is durably
-// recorded would leave the lease with NEITHER record, so a later boot's orphan
-// reaper — which keys on the release record (leaseHasActiveRelease) — would destroy
-// the still-live tenant data (ENG-523). So the record is deleted only once the
-// release Append succeeds; on any failure (Append error, marshal error, or no
-// release store) it is LEFT restoring. reconcileRestoring re-invokes this helper on
-// its next sweep once the lease is Ready (the retry path), so a transient failure
-// self-heals; the next Update re-provision also re-records the release. It is
-// idempotent — an already-durable release is not re-appended.
-//
-// Leaving the record lingering is safe post-ENG-512: reconcileRestoring never tears
-// a running lease down (Ready->Delete; every other live state defers), so a stale
-// restoring record can no longer re-quarantine a healthy lease's volumes — which is
-// what previously forced the unconditional Delete here. (ENG-433 / ENG-523)
-func (b *Backend) finalizeRestoredLease(
-	ctx context.Context,
-	leaseUUID string,
-	rec *shared.RetentionEntry,
-	effectiveItems []backend.LeaseItem,
-	operationRelease *shared.OperationReleaseCandidate,
-	logger *slog.Logger,
-) shared.OperationReleaseCommitted {
-	committed, err := b.ensureRestoredReleaseStrict(
-		ctx, shared.LeaseRecoveryScope{}, leaseUUID, rec, effectiveItems, operationRelease,
-	)
-	if err != nil {
-		// Keep the finalizer: the adopted volume stays protected until a later
-		// reconcileRestoring sweep or an Update durably records the release and drops the
-		// record. Tradeoff while it lingers (only under a sustained release-store outage):
-		// the ORIGINAL lease UUID reports Retained (info.go maps restoring→retained) even
-		// though the restore is done, and a Restore-retry from the original is rejected
-		// (RestoreSettlement.ClaimForRestore needs Active). Both self-heal once the store recovers and the
-		// record is dropped; restoreFinalizerPendingTotal makes each initial kept-
-		// pending event observable. Reconciliation retries do not re-increment it.
-		restoreFinalizerPendingTotal.Inc()
-		logger.Warn("restore ok but destination Release is not durable; keeping retention record as the adopted volume's finalizer (ENG-523)",
-			"lease_uuid", leaseUUID, "original_lease_uuid", rec.OriginalLeaseUUID, "error", err)
-		return shared.OperationReleaseCommitted{}
-	}
-	return committed
-}
-
 // finalizeRestoredLeaseStrict is the exact, idempotent commit used when a
 // caller must know whether ownership transferred before it may continue (for
 // example, close admission). nil means both the destination release and source
@@ -2085,7 +2033,7 @@ func (b *Backend) finalizeRestoredLeaseStrict(
 	rec *shared.RetentionEntry,
 	effectiveItems []backend.LeaseItem,
 ) error {
-	if _, err := b.ensureRestoredReleaseStrict(
+	if err := b.ensureRestoredReleaseStrict(
 		ctx, shared.LeaseRecoveryScope{}, leaseUUID, rec, effectiveItems, nil,
 	); err != nil {
 		return err
@@ -2104,72 +2052,72 @@ func (b *Backend) ensureRestoredReleaseStrict(
 	rec *shared.RetentionEntry,
 	effectiveItems []backend.LeaseItem,
 	operationRelease *shared.OperationReleaseCandidate,
-) (shared.OperationReleaseCommitted, error) {
+) error {
 	if rec == nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("restore source finalizer is required")
+		return fmt.Errorf("restore source finalizer is required")
 	}
 	if leaseUUID == "" || rec.OriginalLeaseUUID == "" {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("restore source and destination lease UUIDs are required")
+		return fmt.Errorf("restore source and destination lease UUIDs are required")
 	}
 	if rec.Status != shared.RetentionStatusRestoring || rec.NewLeaseUUID != leaseUUID {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf(
+		return fmt.Errorf(
 			"restore source finalizer does not own destination %q (status=%q new_lease_uuid=%q)",
 			leaseUUID, rec.Status, rec.NewLeaseUUID,
 		)
 	}
 	if rec.OriginalLeaseUUID == leaseUUID {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("restore source and destination lease UUIDs must differ")
+		return fmt.Errorf("restore source and destination lease UUIDs must differ")
 	}
 	if rec.Generation <= 0 {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("restore source finalizer generation must be positive")
+		return fmt.Errorf("restore source finalizer generation must be positive")
 	}
 	if rec.StackManifest == nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("restored manifest is required")
+		return fmt.Errorf("restored manifest is required")
 	}
 	if _, err := backend.ValidateOperationQuantities(rec.Items); err != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restore source items: %w", err)
+		return fmt.Errorf("validate restore source items: %w", err)
 	}
 	if _, err := backend.ValidateOperationQuantities(effectiveItems); err != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restored effective items: %w", err)
+		return fmt.Errorf("validate restored effective items: %w", err)
 	}
 	if len(rec.DestinationItems) > 0 || len(rec.DestinationResourceProfiles) > 0 {
 		if _, err := backend.ValidateOperationQuantities(rec.DestinationItems); err != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restore destination authority items: %w", err)
+			return fmt.Errorf("validate restore destination authority items: %w", err)
 		}
 		if err := itemsShapeMatch(rec.Items, rec.DestinationItems); err != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restored item shape: %w", err)
+			return fmt.Errorf("validate restored item shape: %w", err)
 		}
 		if err := validateDockerResourceProfiles(
 			rec.DestinationItems,
 			rec.DestinationResourceProfiles,
 		); err != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restore destination authority resource profiles: %w", err)
+			return fmt.Errorf("validate restore destination authority resource profiles: %w", err)
 		}
 		if err := manifest.ValidateStackAgainstItems(rec.StackManifest, rec.DestinationItems); err != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restored manifest topology: %w", err)
+			return fmt.Errorf("validate restored manifest topology: %w", err)
 		}
 	}
 	if b.releaseStore == nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("release store is required")
+		return fmt.Errorf("release store is required")
 	}
 	if b.retentionStore == nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("retention store is required")
+		return fmt.Errorf("retention store is required")
 	}
 	b.provisionsMu.RLock()
 	provision, exists := b.provisions[leaseUUID]
 	if !exists || !slices.Equal(provision.Items, effectiveItems) {
 		b.provisionsMu.RUnlock()
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("restored live provision does not match finalizer items")
+		return fmt.Errorf("restored live provision does not match finalizer items")
 	}
 	if provision.Tenant != rec.Tenant || provision.ProviderUUID != rec.ProviderUUID {
 		b.provisionsMu.RUnlock()
-		return shared.OperationReleaseCommitted{}, fmt.Errorf(
+		return fmt.Errorf(
 			"restored live provision identity does not match finalizer tenant/provider",
 		)
 	}
 	if provision.StackManifest == nil {
 		b.provisionsMu.RUnlock()
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("restored live provision manifest is required")
+		return fmt.Errorf("restored live provision manifest is required")
 	}
 	liveItems := slices.Clone(provision.Items)
 	liveManifestBytes, marshalLiveErr := json.Marshal(provision.StackManifest)
@@ -2177,16 +2125,16 @@ func (b *Backend) ensureRestoredReleaseStrict(
 	liveResourceProfiles := shared.CloneSKUResourceSnapshot(provision.ResourceProfiles)
 	b.provisionsMu.RUnlock()
 	if marshalLiveErr != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("marshal restored live provision manifest: %w", marshalLiveErr)
+		return fmt.Errorf("marshal restored live provision manifest: %w", marshalLiveErr)
 	}
 	if err := itemsShapeMatch(rec.Items, liveItems); err != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restored live item shape: %w", err)
+		return fmt.Errorf("validate restored live item shape: %w", err)
 	}
 	if err := manifest.ValidateStackAgainstItems(liveManifest, liveItems); err != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restored live manifest topology: %w", err)
+		return fmt.Errorf("validate restored live manifest topology: %w", err)
 	}
 	if err := validateDockerResourceProfiles(liveItems, liveResourceProfiles); err != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restored resource profiles: %w", err)
+		return fmt.Errorf("validate restored resource profiles: %w", err)
 	}
 
 	// A newer successful maintenance operation may already have durably published
@@ -2200,7 +2148,7 @@ func (b *Backend) ensureRestoredReleaseStrict(
 	// reaches here; recovery planning refuses it.
 	existing, err := b.releaseStore.LatestActive(leaseUUID)
 	if err != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("read restored active release: %w", err)
+		return fmt.Errorf("read restored active release: %w", err)
 	}
 	existingOwnsLive := existing != nil &&
 		existing.OperationID == rec.DestinationOperationID &&
@@ -2215,57 +2163,56 @@ func (b *Backend) ensureRestoredReleaseStrict(
 		authorityItems := slices.Clone(rec.DestinationItems)
 		authorityProfiles := shared.CloneSKUResourceSnapshot(rec.DestinationResourceProfiles)
 		if len(authorityItems) == 0 || len(authorityProfiles) == 0 {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("restore source finalizer has no exact destination authority and no active release owns the live generation")
+			return fmt.Errorf("restore source finalizer has no exact destination authority and no active release owns the live generation")
 		}
 		if _, err := backend.ValidateOperationQuantities(authorityItems); err != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restore destination authority items: %w", err)
+			return fmt.Errorf("validate restore destination authority items: %w", err)
 		}
 		if err := itemsShapeMatch(rec.Items, authorityItems); err != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restore destination authority shape: %w", err)
+			return fmt.Errorf("validate restore destination authority shape: %w", err)
 		}
 		if err := validateDockerResourceProfiles(authorityItems, authorityProfiles); err != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restore destination authority resource profiles: %w", err)
+			return fmt.Errorf("validate restore destination authority resource profiles: %w", err)
 		}
 		if err := manifest.ValidateStackAgainstItems(rec.StackManifest, authorityItems); err != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("validate restore destination authority manifest topology: %w", err)
+			return fmt.Errorf("validate restore destination authority manifest topology: %w", err)
 		}
 		authorityManifestBytes, marshalErr := json.Marshal(rec.StackManifest)
 		if marshalErr != nil {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("marshal restore destination authority manifest: %w", marshalErr)
+			return fmt.Errorf("marshal restore destination authority manifest: %w", marshalErr)
 		}
 		if !slices.Equal(effectiveItems, authorityItems) || !slices.Equal(liveItems, authorityItems) {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("restored live provision items do not match durable destination authority")
+			return fmt.Errorf("restored live provision items do not match durable destination authority")
 		}
 		if !slices.Equal(liveResourceProfiles, authorityProfiles) {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("restored live provision resource profiles do not match durable destination authority")
+			return fmt.Errorf("restored live provision resource profiles do not match durable destination authority")
 		}
 		if !bytes.Equal(liveManifestBytes, authorityManifestBytes) {
-			return shared.OperationReleaseCommitted{}, fmt.Errorf("restored live provision manifest does not match durable destination authority")
+			return fmt.Errorf("restored live provision manifest does not match durable destination authority")
 		}
 		if operationRelease == nil {
-			return shared.OperationReleaseCommitted{}, errors.New(
+			return errors.New(
 				"restore destination has no sealed operation release authority",
 			)
 		}
 	}
 	if operationRelease == nil {
-		return shared.OperationReleaseCommitted{}, nil
+		return nil
 	}
 	physical, err := b.operationSettlement.RecoverOperationExecution(
 		ctx, recoveryScope, operationRelease.Intent(),
 	)
 	if err != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("classify restored active release: %w", err)
+		return fmt.Errorf("classify restored active release: %w", err)
 	}
 	ready, ok := physical.(shared.OperationExecutionSuccess)
 	if !ok {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("restored operation is not exactly Ready (%T)", physical)
+		return fmt.Errorf("restored operation is not exactly Ready (%T)", physical)
 	}
-	committed, err := b.operationSettlement.CommitOperationSuccess(ready)
-	if err != nil {
-		return shared.OperationReleaseCommitted{}, fmt.Errorf("record restored active release: %w", err)
+	if _, err := b.operationSettlement.CommitOperationSuccess(ready); err != nil {
+		return fmt.Errorf("record restored active release: %w", err)
 	}
-	return committed, nil
+	return nil
 }
 
 func (b *Backend) deleteRestoreFinalizerStrict(

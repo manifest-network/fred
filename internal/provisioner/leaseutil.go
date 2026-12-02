@@ -48,15 +48,3 @@ func ExtractRoutingSKU(lease *billingtypes.Lease) string {
 func ExtractLeaseItems(lease *billingtypes.Lease) []backend.LeaseItem {
 	return leaseitems.FromLease(lease)
 }
-
-// TotalLeaseQuantity returns the total quantity across all lease items.
-func TotalLeaseQuantity(lease *billingtypes.Lease) int {
-	if lease == nil {
-		return 0
-	}
-	total := 0
-	for _, item := range lease.Items {
-		total += int(item.Quantity)
-	}
-	return total
-}

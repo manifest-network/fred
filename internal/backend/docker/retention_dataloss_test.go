@@ -162,8 +162,8 @@ func projectReadyRestoredLease(b *Backend, entry shared.RetentionEntry) {
 	}
 }
 
-// ENG-523: on a successful restore whose release Append FAILS, finalizeRestoredLease
-// must NOT delete the retention record. The restoring record is the adopted volume's
+// ENG-523: on a successful restore whose release Append FAILS, the commit must fail
+// and must NOT delete the retention record. The restoring record is the adopted volume's
 // exact ownership/finalizer authority and reconcileRestoring finalizes it once the lease
 // is Ready. Dropping it would leave the lease with neither a release nor a retention
 // record and make its data impossible to classify safely.
@@ -185,16 +185,14 @@ func TestFinalizeRestoredLease_KeepsFinalizerWhenReleaseAppendFails(t *testing.T
 	e = *putRestoringRetention(t, rs, e)
 	projectReadyRestoredLease(b, e)
 
-	before := testutil.ToFloat64(restoreFinalizerPendingTotal)
-	b.finalizeRestoredLease(t.Context(), newLease, &e, e.Items, nil, slog.Default())
+	require.Error(t, b.finalizeRestoredLeaseStrict(t.Context(), newLease, &e, e.Items),
+		"a release that cannot be recorded must fail the commit")
 
 	got, err := rs.Get(orig)
 	require.NoError(t, err)
 	require.NotNil(t, got,
 		"ENG-523: retention record (the adopted volume's finalizer) must NOT be deleted when the release Append failed")
 	assert.Equal(t, shared.RetentionStatusRestoring, got.Status)
-	assert.Equal(t, before+1, testutil.ToFloat64(restoreFinalizerPendingTotal),
-		"a kept-pending finalizer must be counted for observability (ENG-523)")
 }
 
 // ENG-523 (reaper half): a lingering restoring record — the exact state a restore

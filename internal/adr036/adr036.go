@@ -160,27 +160,3 @@ func CreateSignBytes(message []byte, signer string) []byte {
 
 	return signBytes
 }
-
-// CreateSignDoc creates an ADR-036 SignDoc for the given message and signer.
-// This can be used by clients to construct the document they need to sign.
-func CreateSignDoc(message []byte, signer string) *SignDoc {
-	return &SignDoc{
-		AccountNumber: "0",
-		ChainID:       "",
-		Fee: Fee{
-			Amount: []Coin{},
-			Gas:    "0",
-		},
-		Memo: "",
-		Msgs: []MsgWrapper{
-			{
-				Type: "sign/MsgSignData",
-				Value: MsgValue{
-					Data:   base64.StdEncoding.EncodeToString(message),
-					Signer: signer,
-				},
-			},
-		},
-		Sequence: "0",
-	}
-}

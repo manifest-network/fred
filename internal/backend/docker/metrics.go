@@ -1147,8 +1147,8 @@ var (
 	// in-flight restore owns those bytes and the close correctly left them alone, which
 	// resolves when that restore commits or rolls back. It is expected at a low rate on
 	// a provider whose tenants restore and close concurrently. Sustained, it means a
-	// restore is not converging — read it with restore_finalizer_pending_total and
-	// retention_reaping_leases.
+	// restore is not converging — read it with retention_sweep_total{outcome="error"}
+	// and retention_reaping_leases.
 	//
 	// reason="claims_unreadable" is the ticketing signal, the same fail-safe posture as
 	// retention_reap_skips_total{claim_unreadable} and
@@ -1180,19 +1180,6 @@ var (
 		Name:      "teardown_fallback_total",
 		Help:      "Per-container teardown recovery, including exact failed-restore cleanup, by operation and outcome (ENG-647)",
 	}, []string{"operation", "outcome"})
-
-	// restoreFinalizerPendingTotal counts restore finalizations kept pending: a restore
-	// succeeded (new lease Ready) but its active-release write failed, so the retention
-	// record is LEFT restoring to keep protecting the adopted volume as its finalizer
-	// (ENG-523). The initial failed finalization increments once; reconcile sweeps retry
-	// without incrementing. Alert on increases and use the retained row plus WARN log
-	// to follow convergence rather than treating the counter value as a pending gauge.
-	restoreFinalizerPendingTotal = promauto.NewCounter(prometheus.CounterOpts{
-		Namespace: metricsNamespace,
-		Subsystem: metricsSubsystem,
-		Name:      "restore_finalizer_pending_total",
-		Help:      "Restore-finalizer kept-pending events: increments when a successful restore cannot durably commit or verify its active Release, so the retention record stays restoring to protect adopted data; reconciliation retries without incrementing (ENG-523).",
-	})
 
 	// retentionReapingBytes is the reserved disk footprint (SKU quota) of records in
 	// the reaping (pending-destroy) state — bytes still on disk awaiting reclaim.

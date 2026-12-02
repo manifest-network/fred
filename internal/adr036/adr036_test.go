@@ -117,23 +117,6 @@ func TestCreateSignBytes(t *testing.T) {
 	assert.Equal(t, string(message), string(decodedData))
 }
 
-func TestCreateSignDoc(t *testing.T) {
-	message := []byte("test data")
-	signer := "manifest1xyz789"
-
-	doc := adr036.CreateSignDoc(message, signer)
-	require.NotNil(t, doc)
-
-	assert.Equal(t, "0", doc.AccountNumber)
-	assert.Equal(t, "", doc.ChainID)
-	assert.Equal(t, "", doc.Memo)
-	require.Len(t, doc.Msgs, 1)
-	assert.Equal(t, signer, doc.Msgs[0].Value.Signer)
-
-	expectedData := base64.StdEncoding.EncodeToString(message)
-	assert.Equal(t, expectedData, doc.Msgs[0].Value.Data)
-}
-
 func TestCreateSignBytes_Deterministic(t *testing.T) {
 	message := []byte("deterministic test")
 	signer := "manifest1deterministic"
