@@ -83,63 +83,6 @@ func intoReadyFromHarness(fire func(h *budgetHarness)) readyBoundaryCase {
 	}}
 }
 
-// intoReadyByRecovery converges a pending maintenance from source to Ready
-// through the recovery-only triggers, on the maintenance recovery fixture.
-func intoReadyByRecovery(source backend.ProvisionStatus, success bool) readyBoundaryCase {
-	return readyBoundaryCase{into: true, drive: func(t *testing.T) ProvisionState {
-		kind := shared.MaintenanceIntentUpdate
-		if source == backend.ProvisionStatusRestarting {
-			kind = shared.MaintenanceIntentRestart
-		}
-		claim := newTestMaintenanceClaim(t, testActorLeaseUUID, kind)
-		actor, store, _ := maintenanceRecoveryActor(t, source, claim)
-		var command RecoveryCommand
-		var reply ActorReply
-		var err error
-		if success {
-			command, reply, err = NewMaintenanceRecoveredSuccessMsg(
-				activeMaintenanceForRecovery(t, claim), targetMaintenanceRecoveryProjection(claim),
-			)
-		} else {
-			command, reply, err = NewMaintenanceRecoveredFailureReadyMsg(claim, MaintenanceRecoveryProjection{},
-				maintenanceRecoveryFailureInfo(t, claim, ReplaceFailureDetails{
-					CallbackErr: "interrupted", LastError: "interrupted",
-				}))
-		}
-		require.NoError(t, err)
-		handleRecoveryCommand(t, actor, command)
-		require.NoError(t, reply.Wait(t.Context()))
-		state, ok := store.Get(testActorLeaseUUID)
-		require.True(t, ok)
-		return *state
-	}}
-}
-
-func recoveredFailureFromReady(h *budgetHarness) {
-	h.t.Helper()
-	claim := newTestMaintenanceClaim(h.t, testActorLeaseUUID, shared.MaintenanceIntentUpdate)
-	command, reply, err := NewMaintenanceRecoveredFailureFailedMsg(claim, MaintenanceRecoveryProjection{},
-		maintenanceRecoveryFailureInfo(h.t, claim, ReplaceFailureDetails{
-			CallbackErr: "interrupted", LastError: "interrupted",
-		}))
-	require.NoError(h.t, err)
-	handleRecoveryCommand(h.t, h.actor, command)
-	require.NoError(h.t, reply.Wait(h.t.Context()))
-	require.Equal(h.t, backend.ProvisionStatusFailed, h.actor.sm.State())
-}
-
-func recoveredRuntimeFailureFromReady(h *budgetHarness) {
-	h.t.Helper()
-	claim := newTestMaintenanceClaim(h.t, testActorLeaseUUID, shared.MaintenanceIntentUpdate)
-	command, reply, err := NewMaintenanceRecoveredRuntimeFailureMsg(
-		activeMaintenanceForRecovery(h.t, claim), targetMaintenanceRecoveryProjection(claim),
-	)
-	require.NoError(h.t, err)
-	handleRecoveryCommand(h.t, h.actor, command)
-	require.NoError(h.t, reply.Wait(h.t.Context()))
-	require.Equal(h.t, backend.ProvisionStatusFailed, h.actor.sm.State())
-}
-
 var readyBoundaryCases = map[string]readyBoundaryCase{
 	// Out of Ready: the eleven-minute Ready period resets the streak of two.
 	"ready -> failing on ContainerDied": outOfReady(func(h *budgetHarness) { h.crash() }),
@@ -163,19 +106,11 @@ var readyBoundaryCases = map[string]readyBoundaryCase{
 			p.SetStatus(backend.ProvisionStatusDeprovisioning, now)
 		})
 	}),
-	"ready -> failed on MaintenanceRecoveredFailureFailed":        outOfReady(recoveredFailureFromReady),
-	"ready -> failed on MaintenanceRecoveredSuccessRuntimeFailed": outOfReady(recoveredRuntimeFailureFromReady),
-	"provisioning -> ready on ProvisionCompleted":                 intoReadyFromHarness(func(h *budgetHarness) { h.provisionReady() }),
-	"restarting -> ready on ReplaceCompleted":                     intoReadyFromHarness(maintainedBy(shared.MaintenanceIntentRestart, maintenanceSucceeds)),
-	"restarting -> ready on ReplaceRecovered":                     intoReadyFromHarness(maintainedBy(shared.MaintenanceIntentRestart, maintenanceRollsBack)),
-	"updating -> ready on ReplaceCompleted":                       intoReadyFromHarness(maintainedBy(shared.MaintenanceIntentUpdate, maintenanceSucceeds)),
-	"updating -> ready on ReplaceRecovered":                       intoReadyFromHarness(maintainedBy(shared.MaintenanceIntentUpdate, maintenanceRollsBack)),
-	"restarting -> ready on MaintenanceRecoveredSuccess":          intoReadyByRecovery(backend.ProvisionStatusRestarting, true),
-	"updating -> ready on MaintenanceRecoveredSuccess":            intoReadyByRecovery(backend.ProvisionStatusUpdating, true),
-	"failed -> ready on MaintenanceRecoveredSuccess":              intoReadyByRecovery(backend.ProvisionStatusFailed, true),
-	"restarting -> ready on MaintenanceRecoveredFailureReady":     intoReadyByRecovery(backend.ProvisionStatusRestarting, false),
-	"updating -> ready on MaintenanceRecoveredFailureReady":       intoReadyByRecovery(backend.ProvisionStatusUpdating, false),
-	"failed -> ready on MaintenanceRecoveredFailureReady":         intoReadyByRecovery(backend.ProvisionStatusFailed, false),
+	"provisioning -> ready on ProvisionCompleted": intoReadyFromHarness(func(h *budgetHarness) { h.provisionReady() }),
+	"restarting -> ready on ReplaceCompleted":     intoReadyFromHarness(maintainedBy(shared.MaintenanceIntentRestart, maintenanceSucceeds)),
+	"restarting -> ready on ReplaceRecovered":     intoReadyFromHarness(maintainedBy(shared.MaintenanceIntentRestart, maintenanceRollsBack)),
+	"updating -> ready on ReplaceCompleted":       intoReadyFromHarness(maintainedBy(shared.MaintenanceIntentUpdate, maintenanceSucceeds)),
+	"updating -> ready on ReplaceRecovered":       intoReadyFromHarness(maintainedBy(shared.MaintenanceIntentUpdate, maintenanceRollsBack)),
 }
 
 func maintainedBy(
@@ -266,26 +201,6 @@ func TestBudgetSequence_CustomDomainRedeployDoesNotReset(t *testing.T) {
 					verdict = backend.TerminalVerdictExhausted
 				}
 				h.requireBudget(want, verdict)
-			})
-		})
-	}
-}
-
-// A recovered maintenance runtime failure leaves Ready like any other exit:
-// after a sustained Ready it ends the streak, so a crash one minute after the
-// next Ready starts a new one. Short of the reset period the streak stands.
-func TestBudgetSequence_RecoveredRuntimeFailureIsAReadyExit(t *testing.T) {
-	for ready, want := range map[time.Duration]int{11 * time.Minute: 1, time.Minute: 3} {
-		t.Run(ready.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h := newBudgetHarness(t)
-				h.streakOfTwo()
-				time.Sleep(ready)
-				recoveredRuntimeFailureFromReady(h)
-				h.provisionReady()
-				time.Sleep(time.Minute)
-				h.crash()
-				assert.Equal(t, want, h.observation().ConsecutiveFailures)
 			})
 		})
 	}

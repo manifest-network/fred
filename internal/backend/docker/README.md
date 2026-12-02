@@ -1167,7 +1167,7 @@ stateDiagram-v2
     Deprovisioning --> [*]
 ```
 
-The edges above are the complete `Permit` set except twelve recovery-only edges on the `MaintenanceRecovered*` events (two each from `Ready` and `Failed`, four each from `Restarting` and `Updating`). Only the `NewMaintenanceRecovered*Msg` constructors can fire those, and no production code calls them: maintenance recovery instead rewrites the projection without an actor (see [State Recovery](#state-recovery)). `Deprovisioning` has no outgoing transition; the actor exits once teardown completes. Any other event against a source state is either ignored (see below) or rejected as an invalid trigger. The authoritative edge list is `leaseTransitions` in `internal/backend/shared/leasesm/transitions.go`, which configures the machine; entry and exit actions and ignored events are in `lease_sm.go`.
+The edges above are the complete `Permit` set. Maintenance recovery does not go through the actor: it rewrites the projection without one (see [State Recovery](#state-recovery)). `Deprovisioning` has no outgoing transition; the actor exits once teardown completes. Any other event against a source state is either ignored (see below) or rejected as an invalid trigger. The authoritative edge list is `leaseTransitions` in `internal/backend/shared/leasesm/transitions.go`, which configures the machine; entry and exit actions and ignored events are in `lease_sm.go`.
 
 ### Key behaviors
 

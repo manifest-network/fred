@@ -42,8 +42,6 @@ var leaseTransitions = [...]leaseTransition{
 	{from: backend.ProvisionStatusReady, event: evDeprovisionRequested, to: backend.ProvisionStatusDeprovisioning},
 	{from: backend.ProvisionStatusReady, event: evRestartRequested, to: backend.ProvisionStatusRestarting},
 	{from: backend.ProvisionStatusReady, event: evUpdateRequested, to: backend.ProvisionStatusUpdating},
-	{from: backend.ProvisionStatusReady, event: evMaintenanceRecoveredFailureFailed, to: backend.ProvisionStatusFailed},
-	{from: backend.ProvisionStatusReady, event: evMaintenanceRecoveredSuccessRuntimeFailed, to: backend.ProvisionStatusFailed},
 
 	// Failing: either DiagGathered arrives (→ Failed, emit terminal callback)
 	// or a DeprovisionRequested preempts (→ Deprovisioning, no callback).
@@ -63,8 +61,6 @@ var leaseTransitions = [...]leaseTransition{
 	// be requested, maintenance recovery can restore Ready, and a re-provision,
 	// restart or update can retry.
 	{from: backend.ProvisionStatusFailed, event: evDeprovisionRequested, to: backend.ProvisionStatusDeprovisioning},
-	{from: backend.ProvisionStatusFailed, event: evMaintenanceRecoveredSuccess, to: backend.ProvisionStatusReady},
-	{from: backend.ProvisionStatusFailed, event: evMaintenanceRecoveredFailureReady, to: backend.ProvisionStatusReady},
 	{from: backend.ProvisionStatusFailed, event: evProvisionRequested, to: backend.ProvisionStatusProvisioning},
 	{from: backend.ProvisionStatusFailed, event: evRestartRequested, to: backend.ProvisionStatusRestarting},
 	{from: backend.ProvisionStatusFailed, event: evUpdateRequested, to: backend.ProvisionStatusUpdating},
@@ -87,18 +83,10 @@ var leaseTransitions = [...]leaseTransition{
 	{from: backend.ProvisionStatusRestarting, event: evReplaceCompleted, to: backend.ProvisionStatusReady},
 	{from: backend.ProvisionStatusRestarting, event: evReplaceRecovered, to: backend.ProvisionStatusReady},
 	{from: backend.ProvisionStatusRestarting, event: evReplaceFailed, to: backend.ProvisionStatusFailed},
-	{from: backend.ProvisionStatusRestarting, event: evMaintenanceRecoveredSuccess, to: backend.ProvisionStatusReady},
-	{from: backend.ProvisionStatusRestarting, event: evMaintenanceRecoveredFailureReady, to: backend.ProvisionStatusReady},
-	{from: backend.ProvisionStatusRestarting, event: evMaintenanceRecoveredFailureFailed, to: backend.ProvisionStatusFailed},
-	{from: backend.ProvisionStatusRestarting, event: evMaintenanceRecoveredSuccessRuntimeFailed, to: backend.ProvisionStatusFailed},
 	{from: backend.ProvisionStatusRestarting, event: evDeprovisionRequested, to: backend.ProvisionStatusDeprovisioning},
 	{from: backend.ProvisionStatusUpdating, event: evReplaceCompleted, to: backend.ProvisionStatusReady},
 	{from: backend.ProvisionStatusUpdating, event: evReplaceRecovered, to: backend.ProvisionStatusReady},
 	{from: backend.ProvisionStatusUpdating, event: evReplaceFailed, to: backend.ProvisionStatusFailed},
-	{from: backend.ProvisionStatusUpdating, event: evMaintenanceRecoveredSuccess, to: backend.ProvisionStatusReady},
-	{from: backend.ProvisionStatusUpdating, event: evMaintenanceRecoveredFailureReady, to: backend.ProvisionStatusReady},
-	{from: backend.ProvisionStatusUpdating, event: evMaintenanceRecoveredFailureFailed, to: backend.ProvisionStatusFailed},
-	{from: backend.ProvisionStatusUpdating, event: evMaintenanceRecoveredSuccessRuntimeFailed, to: backend.ProvisionStatusFailed},
 	{from: backend.ProvisionStatusUpdating, event: evDeprovisionRequested, to: backend.ProvisionStatusDeprovisioning},
 }
 

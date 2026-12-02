@@ -171,14 +171,6 @@ func newActorObservation(message actorObservationMessage) ActorObservation {
 	return ActorObservation{envelope: newMessageEnvelope(message)}
 }
 
-// RecoveryCommand is deliberately distinct from an ordinary ActorCommand:
-// recovery may repair an existing actor but must never resolve or create one.
-type RecoveryCommand struct{ envelope *messageEnvelope }
-
-func newRecoveryCommand(message leaseMessage) RecoveryCommand {
-	return RecoveryCommand{envelope: newMessageEnvelope(message)}
-}
-
 // ActorReply is the receive-only half of a caller-facing actor command. The
 // sending capability remains inside the private command value, so callers
 // cannot acknowledge their own request or share a writable channel with a
@@ -568,212 +560,6 @@ func NewCohortDivergedObservation(
 	answer := make(chan CohortDivergenceAnswer, 1)
 	message := cohortDivergedMsg{Ctx: ctx, Runtime: runtime, Reply: answer}
 	return newActorObservation(message), CohortDivergenceReply{answer: answer}, nil
-}
-
-// maintenanceRecoveryOutcome is deliberately private. Docker recovery can
-// construct only one of the four valid messages below, so an invalid
-// success/failure/projection combination cannot cross the actor boundary.
-type maintenanceRecoveryOutcome uint8
-
-const (
-	maintenanceRecoveredSuccess maintenanceRecoveryOutcome = iota + 1
-	maintenanceRecoveredFailureReady
-	maintenanceRecoveredFailureFailed
-	maintenanceRecoveredSuccessRuntimeFailed
-)
-
-// MaintenanceRecoveryProjection contains only substrate observations. Runtime
-// identity, routes, desired items and manifest are deliberately absent: the
-// typed constructors derive those authorities from claim.TargetRelease(), so a
-// caller cannot redirect or rewrite a durable target through actor recovery.
-type MaintenanceRecoveryProjection struct {
-	ContainerIDs      []string
-	ServiceContainers map[string][]string
-}
-
-// maintenanceRecoveredMsg converges a stale Restarting/Updating actor after
-// the exact durable maintenance Release has already reached a terminal state.
-// Its fields are private so callers cannot forge an outcome or bypass the
-// exact intent-generation fence; use one of the typed constructors below.
-//
-// The actor suppresses callback delivery for this message. Recovery resolves
-// the durable MaintenanceIntent only after the projection transition and
-// pending-route cleanup succeed, preserving Release -> actor -> outbox order.
-type maintenanceRecoveredMsg struct {
-	maintenance shared.MaintenanceIntentClaim
-	outcome     maintenanceRecoveryOutcome
-	success     ReplaceSuccessResult
-	failure     ReplaceFailureInfo
-	reply       chan error
-}
-
-func (maintenanceRecoveredMsg) isleaseMessage() {}
-func (m maintenanceRecoveredMsg) onPanic(err error) {
-	select {
-	case m.reply <- err:
-	default:
-	}
-}
-
-// NewMaintenanceRecoveredSuccessMsg constructs the only recovery message that
-// may promote the pending target route and workload projection.
-func NewMaintenanceRecoveredSuccessMsg(
-	active shared.MaintenanceReleaseActive,
-	projection MaintenanceRecoveryProjection,
-) (RecoveryCommand, ActorReply, error) {
-	result, err := validateActiveMaintenanceRecoveryProjection(active, projection)
-	if err != nil {
-		return RecoveryCommand{}, ActorReply{}, err
-	}
-	claim := active.Intent()
-	reply, receiver := newActorReply()
-	return newRecoveryCommand(maintenanceRecoveredMsg{
-		maintenance: claim,
-		outcome:     maintenanceRecoveredSuccess,
-		success:     result,
-		reply:       reply,
-	}), receiver, nil
-}
-
-// NewMaintenanceRecoveredFailureReadyMsg constructs a failed-maintenance
-// recovery whose exact source cohort was independently proven Ready.
-func NewMaintenanceRecoveredFailureReadyMsg(
-	claim shared.MaintenanceIntentClaim,
-	projection MaintenanceRecoveryProjection,
-	info ReplaceFailureInfo,
-) (RecoveryCommand, ActorReply, error) {
-	return newMaintenanceRecoveredFailureMsg(
-		claim, maintenanceRecoveredFailureReady, projection, info,
-	)
-}
-
-// NewMaintenanceRecoveredFailureFailedMsg constructs a failed-maintenance
-// recovery for every case where an exact Ready source cohort was not proven.
-func NewMaintenanceRecoveredFailureFailedMsg(
-	claim shared.MaintenanceIntentClaim,
-	projection MaintenanceRecoveryProjection,
-	info ReplaceFailureInfo,
-) (RecoveryCommand, ActorReply, error) {
-	return newMaintenanceRecoveredFailureMsg(
-		claim, maintenanceRecoveredFailureFailed, projection, info,
-	)
-}
-
-// NewMaintenanceRecoveredRuntimeFailureMsg constructs the compound recovery
-// outcome for an exact committed target whose runtime cohort is definitively
-// divergent. Applying target authority and failing the projection is one actor
-// transition, so a deferred outbox settlement cannot oscillate Ready/Failed or
-// replay ordinary transition side effects.
-func NewMaintenanceRecoveredRuntimeFailureMsg(
-	active shared.MaintenanceReleaseActive,
-	projection MaintenanceRecoveryProjection,
-) (RecoveryCommand, ActorReply, error) {
-	result, err := validateActiveMaintenanceRecoveryProjection(active, projection)
-	if err != nil {
-		return RecoveryCommand{}, ActorReply{}, err
-	}
-	claim := active.Intent()
-	reply, receiver := newActorReply()
-	return newRecoveryCommand(maintenanceRecoveredMsg{
-		maintenance: claim,
-		outcome:     maintenanceRecoveredSuccessRuntimeFailed,
-		success:     result,
-		failure: ReplaceFailureInfo{
-			operation:     string(claim.Kind()),
-			callbackErr:   ErrMsgCohortDiverged,
-			reason:        backend.ReasonInternal,
-			lastError:     ErrMsgCohortDiverged,
-			authorityKind: replaceAuthorityRecovery,
-			maintenance:   claim,
-		},
-		reply: reply,
-	}), receiver, nil
-}
-
-func newMaintenanceRecoveredFailureMsg(
-	claim shared.MaintenanceIntentClaim,
-	outcome maintenanceRecoveryOutcome,
-	projection MaintenanceRecoveryProjection,
-	info ReplaceFailureInfo,
-) (RecoveryCommand, ActorReply, error) {
-	result, err := validateMaintenanceFailureRecoveryProjection(claim, projection)
-	if err != nil {
-		return RecoveryCommand{}, ActorReply{}, err
-	}
-	if info.authorityKind != replaceAuthorityRecovery ||
-		!info.maintenance.MatchesIntent(claim) {
-		return RecoveryCommand{}, ActorReply{}, errors.New(
-			"maintenance recovery failure details belong to another intent",
-		)
-	}
-	reply, receiver := newActorReply()
-	info.preserveMaintenance = true
-	return newRecoveryCommand(maintenanceRecoveredMsg{
-		maintenance: claim,
-		outcome:     outcome,
-		success:     result,
-		failure:     info,
-		reply:       reply,
-	}), receiver, nil
-}
-
-func validateMaintenanceFailureRecoveryProjection(
-	claim shared.MaintenanceIntentClaim,
-	projection MaintenanceRecoveryProjection,
-) (ReplaceSuccessResult, error) {
-	if !claim.Valid() {
-		return ReplaceSuccessResult{}, errors.New("maintenance recovery requires an exact intent claim")
-	}
-	serviceContainers := make(map[string][]string, len(projection.ServiceContainers))
-	for service, ids := range projection.ServiceContainers {
-		serviceContainers[service] = append([]string(nil), ids...)
-	}
-	result := ReplaceSuccessResult{
-		containerIDs:                  append([]string(nil), projection.ContainerIDs...),
-		serviceContainers:             serviceContainers,
-		authorityKind:                 replaceAuthorityRecovery,
-		maintenance:                   claim,
-		suppressMaintenanceSettlement: true,
-	}
-	return result, nil
-}
-
-// validateActiveMaintenanceRecoveryProjection binds an observed cohort to the
-// exact committed target generation. A bare intent contains a pre-append
-// Version=0 target and therefore cannot authorize a live projection update.
-func validateActiveMaintenanceRecoveryProjection(
-	active shared.MaintenanceReleaseActive,
-	projection MaintenanceRecoveryProjection,
-) (ReplaceSuccessResult, error) {
-	if !active.Valid() {
-		return ReplaceSuccessResult{}, errors.New("maintenance recovery requires an exact active release")
-	}
-	claim := active.Intent()
-	target, ok := active.TargetRelease()
-	if !ok || target.Version <= 0 {
-		return ReplaceSuccessResult{}, errors.New("maintenance recovery active release has no exact target")
-	}
-	stack, err := validateCompleteReleaseProjection(
-		target, projection.ContainerIDs, projection.ServiceContainers,
-	)
-	if err != nil {
-		return ReplaceSuccessResult{}, fmt.Errorf("maintenance recovery target projection: %w", err)
-	}
-	authority, ok := target.RuntimeIdentity()
-	if !ok {
-		return ReplaceSuccessResult{}, errors.New("maintenance recovery target has no runtime authority")
-	}
-	result := newReplaceSuccessProjection(ReplaceSuccessProjection(projection))
-	result.authorityKind = replaceAuthorityRecovery
-	result.maintenance = claim
-	result.maintenanceRelease = active
-	result.suppressMaintenanceSettlement = true
-	result.release = &target
-	result.stackManifest = stack
-	result.applyRecoveredRuntimeAuthority = true
-	result.recoveredCallbackURL = authority.CallbackURL()
-	result.recoveredLifecycleCallbackURL = authority.LifecycleCallbackURL()
-	return result, nil
 }
 
 // diagGatheredMsg is sent by the async diag goroutine when it finishes.
@@ -1512,8 +1298,6 @@ func (a *LeaseActor) handle(msg leaseMessage) {
 		m.Reply <- CloseAnswer{handled: true, err: a.handleDeprovision(m.fence)}
 	case cohortDivergedMsg:
 		m.Reply <- CohortDivergenceAnswer{handled: true, err: a.handleCohortDiverged(m.Ctx, m.Runtime)}
-	case maintenanceRecoveredMsg:
-		m.reply <- a.handleMaintenanceRecovered(m)
 	case diagGatheredMsg:
 		a.handleDiagGathered(m.result)
 	case provisionRequestedMsg:
@@ -1578,95 +1362,6 @@ func (a *LeaseActor) handleCohortDiverged(
 	runtime shared.RuntimeGenerationProof,
 ) error {
 	return a.sm.cohortDiverged(ctx, runtime)
-}
-
-func (a *LeaseActor) handleMaintenanceRecovered(msg maintenanceRecoveredMsg) error {
-	if !msg.maintenance.Valid() {
-		return errors.New("maintenance recovery message has no exact identity")
-	}
-	if msg.maintenance.LeaseUUID() != a.leaseUUID {
-		return errors.New("maintenance recovery message belongs to another lease")
-	}
-	if a.OwnsMaintenance(msg.maintenance.MaintenanceID()) {
-		return errors.New("maintenance recovery refused while exact worker remains active")
-	}
-	if a.pendingMaintenance.Valid() &&
-		!msg.maintenance.MatchesIntent(a.pendingMaintenance) {
-		return errors.New("maintenance recovery identity differs from actor generation")
-	}
-
-	state := a.sm.State()
-	desired := backend.ProvisionStatusFailed
-	if msg.outcome == maintenanceRecoveredSuccess ||
-		msg.outcome == maintenanceRecoveredFailureReady {
-		desired = backend.ProvisionStatusReady
-	}
-	if state == desired {
-		// The worker terminal event (or an entry-action panic after the FSM state
-		// changed) may have won the inbox race. Reapply the exact durable
-		// projection without replaying gauge, diagnostic, fail-count, or callback
-		// side effects. This makes settlement retries genuinely idempotent.
-		var err error
-		switch msg.outcome {
-		case maintenanceRecoveredSuccess:
-			err = a.sm.applyMaintenanceRecoveredSuccess(msg.success)
-		case maintenanceRecoveredFailureReady, maintenanceRecoveredFailureFailed:
-			err = a.sm.applyMaintenanceRecoveredFailure(
-				msg.success, msg.failure, desired, recoveredFailureRecord{},
-			)
-		case maintenanceRecoveredSuccessRuntimeFailed:
-			err = a.sm.applyMaintenanceRecoveredRuntimeFailure(
-				msg.success, msg.failure, recoveredFailureRecord{},
-			)
-		default:
-			return errors.New("maintenance recovery message has invalid outcome")
-		}
-		if err != nil {
-			return err
-		}
-		if a.pendingMaintenance.Valid() {
-			a.sm.clearPendingReplaceRoute()
-		}
-		return nil
-	}
-
-	switch state {
-	case backend.ProvisionStatusRestarting, backend.ProvisionStatusUpdating:
-		if !a.pendingMaintenance.Valid() {
-			return errors.New("busy actor has no exact maintenance generation")
-		}
-	case backend.ProvisionStatusReady, backend.ProvisionStatusFailed:
-		// A durable terminal Release outranks a contradictory volatile terminal
-		// state (for example Activate committed before a later failed terminal
-		// message won the inbox). The dedicated recovery triggers below perform
-		// the correction without accepting a stale ordinary worker event.
-	default:
-		return fmt.Errorf("maintenance recovery cannot converge actor state %s", a.sm.State())
-	}
-	var err error
-	switch msg.outcome {
-	case maintenanceRecoveredSuccess:
-		err = a.sm.maintenanceRecoveredSuccess(a.cfg.StopCtx, msg.success)
-	case maintenanceRecoveredFailureReady:
-		err = a.sm.maintenanceRecoveredFailureReady(a.cfg.StopCtx,
-			maintenanceRecoveryFailureArgs{projection: msg.success, failure: msg.failure})
-	case maintenanceRecoveredFailureFailed:
-		err = a.sm.maintenanceRecoveredFailureFailed(a.cfg.StopCtx,
-			maintenanceRecoveryFailureArgs{projection: msg.success, failure: msg.failure})
-	case maintenanceRecoveredSuccessRuntimeFailed:
-		err = a.sm.maintenanceRecoveredRuntimeFailed(a.cfg.StopCtx,
-			maintenanceRecoveryFailureArgs{projection: msg.success, failure: msg.failure})
-	default:
-		return errors.New("maintenance recovery message has invalid outcome")
-	}
-	if err != nil {
-		return err
-	}
-	// Recovery-owned terminal entry actions intentionally suppress delivery.
-	// Clear the exact pending authority only after the transition commits; the
-	// caller then atomically converts the durable intent into its outbox row.
-	a.sm.clearPendingReplaceRoute()
-	return nil
 }
 
 // classifyReplaceReject maps a failed restart/update fireAndVerify into the
@@ -2417,15 +2112,6 @@ func (a *LeaseActor) TryEnqueueObservation(observation ActorObservation) bool {
 		return false
 	}
 	return a.tryEnqueueEnvelope(observation.envelope, message)
-}
-
-// TryEnqueueRecovery admits only a recovery capability. Recovery routing must
-// resolve an existing actor; ordinary command routing cannot accept this type.
-func (a *LeaseActor) TryEnqueueRecovery(command RecoveryCommand) bool {
-	if command.envelope == nil {
-		return false
-	}
-	return a.tryEnqueueEnvelope(command.envelope, command.envelope.message)
 }
 
 func (a *LeaseActor) tryEnqueueEnvelope(envelope *messageEnvelope, message leaseMessage) bool {

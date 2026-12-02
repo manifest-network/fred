@@ -837,11 +837,9 @@ type LeaseActor struct {
 Concrete inbound message structs are private. Substrate packages can obtain them
 only from operation-specific constructors such as `NewProvisionCommand`,
 `NewRestartCommand`, and `NewContainerDiedObservation`; those constructors
-validate the complete input and return opaque `ActorCommand`,
-`ActorObservation`, or `RecoveryCommand` values (no production code constructs
-the last; see **Recovery exclusion** below). Their private envelopes are
-one-shot even when copied. A command therefore cannot be relabelled as an
-observation, a recovery correction cannot create a new actor, a stale
+validate the complete input and return opaque `ActorCommand` or
+`ActorObservation` values. Their private envelopes are one-shot even when
+copied. A command therefore cannot be relabelled as an observation, a stale
 observation cannot gain actor-creation authority, and callers cannot assemble a
 partly valid message with a struct literal.
 
@@ -916,10 +914,7 @@ fail-closed and not part of normal flow.
   Deprovisioning has no outgoing transition; the actor exits after teardown.
 ```
 
-These are all the `Permit` edges except the recovery-only
-`evMaintenanceRecovered*` edges out of Ready, Failed, Restarting and Updating.
-Only the `NewMaintenanceRecovered*Msg` constructors can fire those, and no
-production code calls them (see **Recovery exclusion** below).
+These are all the `Permit` edges.
 
 All states are configured up front with typed trigger payloads and explicit
 `Permit`/`Ignore`/`OnEntry`/`OnExit` rules. Only deliberately stale terminal or
@@ -1029,9 +1024,7 @@ delivery paths are disjoint:
   accepted message or worker), then retires and detaches that idle actor before
   recovery runs; a busy lease is deferred to a later pass. Maintenance recovery
   rewrites the projection directly (`applyMaintenanceProjectionWithoutActor`),
-  and the next live command builds a fresh actor from it. `leasesm` still
-  defines a `RecoveryCommand` capability with `NewMaintenanceRecovered*Msg`
-  constructors and `TryEnqueueRecovery`, but no production code calls them.
+  and the next live command builds a fresh actor from it.
   Close and cohort-divergence recovery do go through the live actor: startup
   and periodic recovery resume a pending durable close by routing a
   Deprovision command under the lease's command fence and waiting for its
