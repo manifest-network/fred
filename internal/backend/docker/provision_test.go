@@ -3309,7 +3309,8 @@ func TestCaptureContainerLogsBeforeCleanup(t *testing.T) {
 		},
 	}, nil)
 
-	logs := b.captureContainerLogs(
+	logs := b.captureContainerLogsContext(
+		t.Context(),
 		[]string{"container-0", "container-1"},
 		map[string]string{"container-0": "app/0", "container-1": "app/1"},
 	)

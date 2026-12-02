@@ -16,8 +16,7 @@ import (
 const defaultRecoveryDockerReadTimeout = 30 * time.Second
 
 // defaultBackendConstructionTimeout is the aggregate budget used by the
-// convenience New constructor. NewWithContext remains available to callers
-// that need a deployment-specific deadline, but New itself must never turn a
+// New constructor when the configuration sets none: New must never turn a
 // wedged Docker identity read into a process-lifetime startup hang.
 const defaultBackendConstructionTimeout = defaultRecoveryDockerReadTimeout
 

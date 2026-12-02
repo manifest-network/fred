@@ -1315,9 +1315,6 @@ The bounds are nested and aggregate where cardinality matters:
 - `New` uses `storage_attestation_timeout` (default `30s`) for the complete
   construction-time substrate/storage-identity attestation. Large fleets can
   widen that aggregate without changing individual Docker call limits.
-  Library callers that need a caller-owned construction deadline use
-  `NewWithContext`, which adds no fallback deadline; pass a finite context. The
-  context is not retained after construction.
 - `Start` shares the shorter of its caller context and 30 seconds across initial
   identity/connectivity reads, then uses the backend lifecycle context with one
   finite overall crash-recovery budget. Production derives it as the saturating

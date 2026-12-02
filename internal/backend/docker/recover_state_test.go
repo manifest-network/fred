@@ -348,7 +348,7 @@ func (m *mockDockerClient) ContainerLogs(ctx context.Context, containerID string
 		return m.ContainerLogsFn(ctx, containerID, tail)
 	}
 	// Default: return "not found". The production failure-path code
-	// (doProvision/doReplace* captureContainerLogs) routinely calls
+	// (doProvision/doReplace* captureContainerLogsContext) routinely calls
 	// ContainerLogs on containers that may be in the process of being
 	// removed; panicking here forces every failure-path test to set a
 	// stub. Match Docker's real behavior on removed containers instead.

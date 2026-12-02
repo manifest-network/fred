@@ -19,11 +19,11 @@ import (
 
 type volumeCleanupContextKey struct{}
 
-func TestNewVolumeCleanupContextOutlivesCanceledRequest(t *testing.T) {
+func TestDetachedBoundedContextOutlivesCanceledRequest(t *testing.T) {
 	parent, cancelParent := context.WithCancel(
 		context.WithValue(t.Context(), volumeCleanupContextKey{}, "trace-value"),
 	)
-	cleanupCtx, cancelCleanup := newVolumeCleanupContext(parent)
+	cleanupCtx, cancelCleanup := newDetachedBoundedContext(parent, volumeCleanupTimeout)
 	defer cancelCleanup()
 
 	cancelParent()
@@ -922,12 +922,13 @@ func TestVolumeManager_HostPath(t *testing.T) {
 // than no check: volumeRootWatch's populated branch adopts it as the baseline, after which
 // every later empty reading matches and is accepted — the guard inverts into a rubber stamp.
 // An fd cannot disagree with itself about which filesystem it read.
-func TestListVolumeIDsWithDevice_IdentityMatchesTheListedDirectory(t *testing.T) {
+func TestListVolumeEntriesWithRootIdentity_IdentityMatchesTheListedDirectory(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "fred-u1-app-0"), 0o755))
 
-	ids, dev, err := listVolumeIDsWithDevice(root)
+	ids, identity, err := listVolumeEntriesWithRootIdentity(root)
 	require.NoError(t, err)
+	dev := identity.dev
 	assert.Equal(t, []string{"fred-u1-app-0"}, ids)
 	assert.Equal(t, devOf(t, root), dev,
 		"the reported device must be the one backing the directory that was enumerated")

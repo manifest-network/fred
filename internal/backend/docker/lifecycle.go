@@ -505,17 +505,13 @@ func (d *DockerClient) DetectWritablePaths(ctx context.Context, imageName imagee
 	return paths, nil
 }
 
-// writablePathExtractDir returns the extraction target directory for a sanitized
-// writable path under destDir, creating the intermediate directories confined to
-// destDir. destDir (the volume's _wp subdir) is RemoveAll'd by the caller before
-// extraction; it is created fresh here, then the per-path subdir is created via
-// os.Root so a symlink extracted for an EARLIER writable path cannot redirect this
-// MkdirAll outside destDir (os.Root refuses to traverse a symlinked component that
-// escapes the root). See ENG-543.
-func writablePathExtractDir(destDir, sanitized string) (string, error) {
-	return writablePathExtractDirContext(context.Background(), destDir, sanitized)
-}
-
+// writablePathExtractDirContext returns the extraction target directory for a
+// sanitized writable path under destDir, creating the intermediate directories
+// confined to destDir. destDir (the volume's _wp subdir) is RemoveAll'd by the
+// caller before extraction; it is created fresh here, then the per-path subdir is
+// created via os.Root so a symlink extracted for an EARLIER writable path cannot
+// redirect this MkdirAll outside destDir (os.Root refuses to traverse a symlinked
+// component that escapes the root). See ENG-543.
 func writablePathExtractDirContext(ctx context.Context, destDir, sanitized string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -622,37 +618,6 @@ func (d *DockerClient) ExtractImageContent(ctx context.Context, imageName imagee
 	return failures
 }
 
-// sanitizeAndExtractTar reads a tar stream and extracts entries into destDir,
-// confining every operation to destDir via os.Root: no operation can escape
-// destDir by following a symlink — including one created by an earlier entry in
-// the same archive — so containment is structural rather than coupled to the tar
-// source's walk order. It rejects absolute paths, path traversal via "..", and
-// device nodes, and skips entries that refer to the destination root itself
-// (".", "./", or empty) so a tar cannot mkdir or chown destDir. Setuid/setgid
-// bits are stripped. File sizes are reserved before writing and remain charged
-// on failure; actual bytes written are reported separately. An error is returned
-// if maxBytes would be exceeded; the number of inode-consuming entries (dirs/files/
-// symlinks) is likewise tracked and an error is returned if maxEntries is
-// exceeded — a defense-in-depth backstop against inode-flood DoS (see ENG-548)
-// that is filesystem-agnostic, unlike the XFS ihard quota it complements. File
-// ownership from tar headers is preserved when running as root; EPERM errors
-// from chown are silently ignored.
-//
-// Symlinks whose targets point outside destDir (absolute paths, ".." traversal)
-// are still created — os.Root.Symlink does not validate the link target, and
-// they resolve correctly inside the container once bind-mounted (e.g. neo4j:
-// data -> /data). They are harmless on the host because os.Root refuses to
-// extract any later entry *through* them. The returned slice contains
-// descriptions of such out-of-scope symlinks (e.g., "name -> target") for
-// caller-side debug logging. See ENG-430.
-func sanitizeAndExtractTar(src io.Reader, destDir string, maxBytes, maxEntries int64) (int64, []string, error) {
-	return sanitizeAndExtractTarContext(context.Background(), src, destDir, maxBytes, maxEntries)
-}
-
-func sanitizeAndExtractTarContext(ctx context.Context, src io.Reader, destDir string, maxBytes, maxEntries int64) (int64, []string, error) {
-	return newTarExtractor(maxBytes, maxEntries).extract(ctx, src, destDir)
-}
-
 // tarExtractor owns the allowance for a complete extraction, including every
 // writable path. Copies share the same budget; a failed archive cannot return
 // bytes for a subsequent path to spend. Entry limits remain per archive.
@@ -673,6 +638,29 @@ func newTarExtractor(maxBytes, maxEntries int64) tarExtractor {
 	}
 }
 
+// extract reads a tar stream and extracts entries into destDir,
+// confining every operation to destDir via os.Root: no operation can escape
+// destDir by following a symlink — including one created by an earlier entry in
+// the same archive — so containment is structural rather than coupled to the tar
+// source's walk order. It rejects absolute paths, path traversal via "..", and
+// device nodes, and skips entries that refer to the destination root itself
+// (".", "./", or empty) so a tar cannot mkdir or chown destDir. Setuid/setgid
+// bits are stripped. File sizes are reserved before writing and remain charged
+// on failure; actual bytes written are reported separately. An error is returned
+// if the byte budget would be exceeded; the number of inode-consuming entries
+// (dirs/files/symlinks) is likewise tracked and an error is returned if the
+// entry limit is exceeded — a defense-in-depth backstop against inode-flood DoS (see ENG-548)
+// that is filesystem-agnostic, unlike the XFS ihard quota it complements. File
+// ownership from tar headers is preserved when running as root; EPERM errors
+// from chown are silently ignored.
+//
+// Symlinks whose targets point outside destDir (absolute paths, ".." traversal)
+// are still created — os.Root.Symlink does not validate the link target, and
+// they resolve correctly inside the container once bind-mounted (e.g. neo4j:
+// data -> /data). They are harmless on the host because os.Root refuses to
+// extract any later entry *through* them. The returned slice contains
+// descriptions of such out-of-scope symlinks (e.g., "name -> target") for
+// caller-side debug logging. See ENG-430.
 func (e tarExtractor) extract(ctx context.Context, src io.Reader, destDir string) (int64, []string, error) {
 	if e.budget == nil || e.budget.limit < 0 {
 		return 0, nil, errors.New("tar extraction requires a nonnegative byte budget")
@@ -1010,10 +998,10 @@ func (d *DockerClient) ContainerLogs(ctx context.Context, containerID string, ta
 // Tail option limits lines, not bytes, so without this cap a container emitting
 // very large output could exhaust provider memory via GET /logs (ENG-499). The
 // cap is shared by the tenant /logs path (GetLogs) and the diagnostics-capture
-// path (captureContainerLogs), both of which call ContainerLogs.
+// path (captureContainerLogsContext), both of which call ContainerLogs.
 const maxContainerLogBytes = 5 << 20 // 5 MiB
 
-// maxTotalLogBytes bounds the AGGREGATE bytes a single GetLogs / captureContainerLogs
+// maxTotalLogBytes bounds the AGGREGATE bytes a single GetLogs / captureContainerLogsContext
 // call buffers across ALL of a lease's containers. maxContainerLogBytes caps each
 // container individually, but a lease may have up to maxLeaseQuantity (1024)
 // containers, so without an aggregate cap one authenticated GET /logs could
@@ -1023,14 +1011,14 @@ const maxContainerLogBytes = 5 << 20 // 5 MiB
 const maxTotalLogBytes = backend.MaxLogContentBytes
 
 // aggregateLogLimitMessage marks output cut short because a GetLogs /
-// captureContainerLogs call reached its per-call aggregate budget
+// captureContainerLogsContext call reached its per-call aggregate budget
 // (maxTotalLogBytes). Used both as an appended truncation marker and as the
 // standalone placeholder for containers skipped once the budget is spent.
 const aggregateLogLimitMessage = backend.AggregateLogLimitMessage
 
 // trimLogToBudget trims a single container's (already per-container-capped) log
 // output to the aggregate byte budget remaining for a GetLogs /
-// captureContainerLogs call, returning the possibly-truncated output and the
+// captureContainerLogsContext call, returning the possibly-truncated output and the
 // bytes it consumes. The precondition is remaining > 0: callers must skip the
 // container-log read entirely once the budget is exhausted, so the potentially
 // large read never happens for containers beyond the cap.

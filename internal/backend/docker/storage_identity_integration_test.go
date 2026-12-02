@@ -238,7 +238,7 @@ func assertStorageIdentitySurvivesVerifyOnlyRestart(
 	require.NoError(t, err)
 	assert.Equal(t, want, got.ID())
 	for attempt := range 2 {
-		backend, err := NewWithContext(t.Context(), cfg, discardStorageIdentityLogger())
+		backend, err := New(cfg, discardStorageIdentityLogger())
 		require.NoErrorf(t, err, "production New attempt %d", attempt+1)
 		assert.Equal(t, want, backend.StorageIdentity())
 		require.NoError(t, backend.Stop())
