@@ -116,32 +116,6 @@ func TestParseQuery(t *testing.T) {
 	}
 }
 
-func TestSetQuery(t *testing.T) {
-	t.Run("writes canonical value and preserves unrelated values", func(t *testing.T) {
-		values := url.Values{
-			QueryParameter: {"stale", "duplicate"},
-			"unrelated":    {"value"},
-		}
-		err := SetQuery(values, mustTestOperationID(t, canonicalTestOperationID))
-		require.NoError(t, err)
-		assert.Equal(t, []string{canonicalTestOperationID}, values[QueryParameter])
-		assert.Equal(t, []string{"value"}, values["unrelated"])
-	})
-
-	t.Run("invalid ID does not mutate destination", func(t *testing.T) {
-		values := url.Values{QueryParameter: {"existing"}}
-		before := values.Encode()
-		err := SetQuery(values, OperationID{})
-		assert.ErrorIs(t, err, ErrInvalidID)
-		assert.Equal(t, before, values.Encode())
-	})
-
-	t.Run("nil destination returns error", func(t *testing.T) {
-		err := SetQuery(nil, mustTestOperationID(t, canonicalTestOperationID))
-		assert.ErrorIs(t, err, ErrNilQuery)
-	})
-}
-
 func TestOperationIDComparable(t *testing.T) {
 	one := mustTestOperationID(t, canonicalTestOperationID)
 	alsoOne, err := ParseID(canonicalTestOperationID)
@@ -189,5 +163,4 @@ func FuzzOperationIDTextRoundTrip(f *testing.F) {
 
 func TestOperationIDErrorsAreDistinct(t *testing.T) {
 	assert.False(t, errors.Is(ErrInvalidID, ErrAmbiguousQuery))
-	assert.False(t, errors.Is(ErrInvalidID, ErrNilQuery))
 }

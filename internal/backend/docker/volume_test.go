@@ -597,41 +597,6 @@ func TestXFSProjectIDIdempotent(t *testing.T) {
 	assert.Equal(t, id1, id2, "same volumeID should always return the same project ID")
 }
 
-func TestXFSProjectIDDestroyFreesSlot(t *testing.T) {
-	mgr := newTestXFSManager(t)
-
-	vol := "fred-vol-destroy"
-	id, err := mgr.assignProjectID(vol)
-	require.NoError(t, err)
-
-	mgr.mu.Lock()
-	_, exists := mgr.activeIDs[id]
-	_, revExists := mgr.volumeToID[vol]
-	mgr.mu.Unlock()
-	require.True(t, exists, "project ID should be in activeIDs after assign")
-	require.True(t, revExists, "volumeID should be in volumeToID after assign")
-
-	mgr.removeProjectID(vol)
-
-	mgr.mu.Lock()
-	_, exists = mgr.activeIDs[id]
-	_, revExists = mgr.volumeToID[vol]
-	mgr.mu.Unlock()
-	assert.False(t, exists, "project ID should be freed after removeProjectID")
-	assert.False(t, revExists, "volumeToID should be cleared after removeProjectID")
-
-	// A new volume should be able to reuse the freed slot.
-	vol2 := "fred-vol-reuse"
-	mgr.mu.Lock()
-	mgr.activeIDs = make(map[uint32]string)
-	mgr.volumeToID = make(map[string]uint32)
-	mgr.mu.Unlock()
-
-	id2, err := mgr.assignProjectID(vol2)
-	require.NoError(t, err)
-	assert.Equal(t, crc32.ChecksumIEEE([]byte(vol2)), id2, "freed slot should be reusable")
-}
-
 func TestXFSValidatePopulatesActiveIDs(t *testing.T) {
 	mgr := newTestXFSManager(t)
 

@@ -139,21 +139,3 @@ func ParseQuery[T any](
 	}
 	return id, true, nil
 }
-
-// SetQuery writes a canonical typed identity without mutating values on error.
-func SetQuery(
-	values url.Values,
-	parameter string,
-	nilQuery error,
-	marshal func() ([]byte, error),
-) error {
-	if values == nil {
-		return nilQuery
-	}
-	text, err := marshal()
-	if err != nil {
-		return err
-	}
-	values.Set(parameter, string(text))
-	return nil
-}

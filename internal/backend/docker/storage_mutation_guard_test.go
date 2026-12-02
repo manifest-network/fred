@@ -233,28 +233,6 @@ func TestRemoveManagedVolumeSubtree_RejectsCrossVolumeSymlink(t *testing.T) {
 	assert.FileExists(t, victim, "one managed volume must never redirect cleanup into another volume")
 }
 
-func TestWritablePathVolumeComponent_RequiresExactManagedSubtree(t *testing.T) {
-	t.Parallel()
-
-	volumeRoot := t.TempDir()
-	const name = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
-	validPath := filepath.Join(volumeRoot, name, writablePathSubdir)
-	got, err := writablePathVolumeComponent(volumeRoot, validPath)
-	require.NoError(t, err)
-	assert.Equal(t, managedVolumeName(name), got)
-
-	outside := filepath.Join(filepath.Dir(volumeRoot), "outside", writablePathSubdir)
-	for _, candidate := range []string{
-		outside,
-		filepath.Join(volumeRoot, "unmanaged", writablePathSubdir),
-		filepath.Join(volumeRoot, name, "nested", writablePathSubdir),
-		filepath.Join(volumeRoot, name, "not-writable-path"),
-	} {
-		_, parseErr := writablePathVolumeComponent(volumeRoot, candidate)
-		require.Error(t, parseErr, "candidate %q must be rejected", candidate)
-	}
-}
-
 func TestStorageMutationGuard_PostcheckRejectsSuccessAfterIdentityDrift(t *testing.T) {
 	t.Parallel()
 

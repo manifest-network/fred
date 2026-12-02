@@ -285,40 +285,9 @@ func newStackProvisionRequest(leaseUUID, tenant string, items []backend.LeaseIte
 	}
 }
 
-// --- Finding 8: stackContainerLogKeys / containerLogKeys ---
+// --- Finding 8: containerLogKeys ---
 
-func TestStackContainerLogKeys(t *testing.T) {
-	t.Run("nil map", func(t *testing.T) {
-		assert.Nil(t, stackContainerLogKeys(nil))
-	})
-
-	t.Run("empty map", func(t *testing.T) {
-		assert.Nil(t, stackContainerLogKeys(map[string][]string{}))
-	})
-
-	t.Run("single service two containers", func(t *testing.T) {
-		sc := map[string][]string{
-			"web": {"cid1", "cid2"},
-		}
-		keys := stackContainerLogKeys(sc)
-		assert.Equal(t, map[string]string{
-			"cid1": "web/0",
-			"cid2": "web/1",
-		}, keys)
-	})
-
-	t.Run("two services", func(t *testing.T) {
-		sc := map[string][]string{
-			"web": {"w1", "w2"},
-			"db":  {"d1"},
-		}
-		keys := stackContainerLogKeys(sc)
-		assert.Len(t, keys, 3)
-		assert.Equal(t, "web/0", keys["w1"])
-		assert.Equal(t, "web/1", keys["w2"])
-		assert.Equal(t, "db/0", keys["d1"])
-	})
-
+func TestContainerLogKeys(t *testing.T) {
 	t.Run("containerLogKeys with stack provision", func(t *testing.T) {
 		prov := &provision{ProvisionState: leasesm.ProvisionState{StackManifest: &manifest.StackManifest{
 			Services: map[string]*manifest.Manifest{

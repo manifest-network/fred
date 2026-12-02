@@ -584,22 +584,6 @@ func (b *Backend) persistDiagnosticsContext(
 	}
 }
 
-// stackContainerLogKeys builds a containerID → display key mapping from a
-// service containers map. Used by stack error paths that have a local
-// serviceContainers map but no provision pointer.
-func stackContainerLogKeys(serviceContainers map[string][]string) map[string]string {
-	if len(serviceContainers) == 0 {
-		return nil
-	}
-	keys := make(map[string]string)
-	for svcName, cids := range serviceContainers {
-		for i, cid := range cids {
-			keys[cid] = fmt.Sprintf("%s/%d", svcName, i)
-		}
-	}
-	return keys
-}
-
 // customDomainDNSCheckTimeout bounds a single readiness check (all resolvers).
 const customDomainDNSCheckTimeout = 5 * time.Second
 

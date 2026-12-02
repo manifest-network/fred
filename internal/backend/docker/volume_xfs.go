@@ -561,18 +561,6 @@ func (x *xfsVolumeManager) resolveProjectID(root *os.Root, volumeID managedVolum
 	}
 }
 
-// removeProjectID removes the volumeID's entry from the active maps.
-func (x *xfsVolumeManager) removeProjectID(volumeID string) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if id, ok := x.volumeToID[volumeID]; ok {
-		if x.activeIDs[id] == volumeID {
-			delete(x.activeIDs, id)
-		}
-		delete(x.volumeToID, volumeID)
-	}
-}
-
 func (x *xfsVolumeManager) releaseCreatedProjectID(
 	reservation *createdXFSProjectIDReservation,
 ) {

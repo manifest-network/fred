@@ -21,9 +21,6 @@ var (
 	// Rejecting duplicates avoids depending on a proxy or framework's choice of
 	// first-value versus last-value semantics for an authenticated capability.
 	ErrAmbiguousQuery = errors.New("operation ID query parameter must occur exactly once")
-
-	// ErrNilQuery reports an attempt to format an ID into a nil url.Values map.
-	ErrNilQuery = errors.New("operation ID query destination is nil")
 )
 
 // OperationID identifies one lifecycle operation. It aliases the neutral,
@@ -47,13 +44,6 @@ func ParseID(text string) (OperationID, error) {
 // one canonical UUIDv4 value.
 func ParseQuery(values url.Values) (id OperationID, present bool, err error) {
 	return uuidv4.ParseQuery(values, QueryParameter, ErrAmbiguousQuery, ParseID)
-}
-
-// SetQuery writes id using its canonical UUID representation. Existing values
-// for QueryParameter are replaced; unrelated values are retained. The
-// destination is not mutated on error.
-func SetQuery(values url.Values, id OperationID) error {
-	return uuidv4.SetQuery(values, QueryParameter, ErrNilQuery, id.MarshalText)
 }
 
 func randomOperationID() (OperationID, error) {

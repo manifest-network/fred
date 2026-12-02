@@ -48,7 +48,6 @@ func TestCanonicalWireContract(t *testing.T) {
 func TestQueryHelpersPreserveTypedExactlyOnceSemantics(t *testing.T) {
 	invalid := errors.New("invalid test ID")
 	ambiguous := errors.New("ambiguous test ID")
-	nilQuery := errors.New("nil test query")
 	const parameter = "typed_id"
 	const canonical = "550e8400-e29b-41d4-a716-446655440000"
 
@@ -68,14 +67,4 @@ func TestQueryHelpersPreserveTypedExactlyOnceSemantics(t *testing.T) {
 	)
 	assert.True(t, present)
 	require.ErrorIs(t, err, ambiguous)
-
-	values := url.Values{"trace": {"keep"}}
-	require.NoError(t, SetQuery(values, parameter, nilQuery, func() ([]byte, error) {
-		return []byte(canonical), nil
-	}))
-	assert.Equal(t, canonical, values.Get(parameter))
-	assert.Equal(t, "keep", values.Get("trace"))
-	require.ErrorIs(t, SetQuery(nil, parameter, nilQuery, func() ([]byte, error) {
-		return []byte(canonical), nil
-	}), nilQuery)
 }

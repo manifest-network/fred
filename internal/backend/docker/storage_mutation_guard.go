@@ -1149,37 +1149,6 @@ func renameAtStorageRoot(ctx context.Context, rootPath string, oldName, newName 
 	return nil
 }
 
-// writablePathVolumeComponent proves that path is exactly
-// {volumeRoot}/{managed-volume}/_wp. It returns only the managed volume token;
-// the eventual deletion path is reconstructed from that token and the fixed
-// _wp component rather than reusing the caller-supplied path.
-func writablePathVolumeComponent(volumeRoot, path string) (managedVolumeName, error) {
-	if volumeRoot == "" || !filepath.IsAbs(volumeRoot) || filepath.Clean(volumeRoot) != volumeRoot {
-		return "", fmt.Errorf("volume root must be a non-empty clean absolute path: %q", volumeRoot)
-	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", fmt.Errorf("writable-path cleanup target must be a clean absolute path: %q", path)
-	}
-
-	relative, err := filepath.Rel(volumeRoot, path)
-	if err != nil {
-		return "", fmt.Errorf("resolve writable-path cleanup target relative to volume root: %w", err)
-	}
-	if !filepath.IsLocal(relative) || filepath.Clean(relative) != relative {
-		return "", fmt.Errorf("writable-path cleanup target escapes volume root: %q", path)
-	}
-	if filepath.Base(relative) != writablePathSubdir {
-		return "", fmt.Errorf("writable-path cleanup target must end in %q: %q", writablePathSubdir, path)
-	}
-
-	volumeName := filepath.Dir(relative)
-	component, err := parseManagedVolumeName(volumeName)
-	if err != nil {
-		return "", fmt.Errorf("validate writable-path cleanup volume: %w", err)
-	}
-	return component, nil
-}
-
 // requireMutationAdmission makes a stopped or permanently drifted backend a
 // synchronous API refusal. Mutation adapters still re-attest later at the raw
 // choke point; this first check prevents a request from publishing actor/store
