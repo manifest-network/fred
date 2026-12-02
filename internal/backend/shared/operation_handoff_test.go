@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
 	"github.com/manifest-network/fred/internal/backendidentity"
@@ -412,12 +411,7 @@ func TestOperationReleaseCandidateRejectsChangedExistingGeneration(t *testing.T)
 	require.True(t, ok)
 	_, err = stores.settlement.CommitOperationSuccess(success)
 	require.NoError(t, err)
-	require.NoError(t, stores.releases.updateLatestStatus(
-		spec.LeaseUUID,
-		"failed",
-		backend.ReasonInternal,
-		"changed after commit",
-	))
+	require.NoError(t, stores.releases.rewriteLatestStatus(spec.LeaseUUID, "failed"))
 
 	_, err = stores.settlement.CommitOperationSuccess(success)
 	require.ErrorIs(t, err, ErrOperationReleaseConflict)
@@ -719,7 +713,7 @@ func TestOperationSuccessProofIsInvalidatedByReleaseDeletion(t *testing.T) {
 	candidate, err := stores.settlement.PrepareOperationRelease(claim)
 	require.NoError(t, err)
 	committed := commitHandoffOperation(t, stores.settlement, candidate)
-	require.NoError(t, stores.releases.delete(spec.LeaseUUID))
+	require.NoError(t, stores.releases.deleteHistory(spec.LeaseUUID))
 
 	_, err = stores.settlement.resolveOperationSuccessForTest(committed)
 	require.Error(t, err)
@@ -732,9 +726,7 @@ func TestOperationSuccessProofIsInvalidatedBySupersession(t *testing.T) {
 	candidate, err := stores.settlement.PrepareOperationRelease(claim)
 	require.NoError(t, err)
 	committed := commitHandoffOperation(t, stores.settlement, candidate)
-	require.NoError(t, stores.releases.updateLatestStatus(
-		spec.LeaseUUID, "superseded", backend.ReasonUnknown, "",
-	))
+	require.NoError(t, stores.releases.rewriteLatestStatus(spec.LeaseUUID, "superseded"))
 
 	_, err = stores.settlement.resolveOperationSuccessForTest(committed)
 	require.ErrorContains(t, err, "no longer the active generation")

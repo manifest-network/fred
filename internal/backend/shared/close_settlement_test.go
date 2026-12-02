@@ -207,9 +207,7 @@ func TestCloseSettlementRejectsFailedSuccessorWhenPredecessorChanged(t *testing.
 	spec, _, _ := settleActivePredecessorThenFailedSuccessorForClose(
 		t, stores, "close-failed-successor-changed",
 	)
-	require.NoError(t, stores.releases.updateLatestStatus(
-		spec.LeaseUUID, "superseded", backend.ReasonUnknown, "",
-	))
+	require.NoError(t, stores.releases.rewriteLatestStatus(spec.LeaseUUID, "superseded"))
 
 	request, err := settlement.NewCloseRequest(spec.LeaseUUID, false)
 	require.NoError(t, err)

@@ -1365,6 +1365,18 @@ func (s *ReleaseStore) transitionMaintenance(
 	reason backend.Reason,
 	message string,
 ) error {
+	return s.transitionMaintenanceWithinLimit(
+		claim, status, reason, message, backend.MaxStoredReleaseHistoryBytes,
+	)
+}
+
+func (s *ReleaseStore) transitionMaintenanceWithinLimit(
+	claim MaintenanceReleaseClaim,
+	status string,
+	reason backend.Reason,
+	message string,
+	limitBytes int,
+) error {
 	if !claim.valid() || claim.releases != s {
 		return errors.New("maintenance release claim has no durable capability")
 	}
@@ -1417,20 +1429,17 @@ func (s *ReleaseStore) transitionMaintenance(
 		if err := validateReleaseHistory(releases); err != nil {
 			return fmt.Errorf("invalid maintenance terminal history: %w", err)
 		}
-		encoded, err := compactAndEncodeReleaseHistory(
-			releases,
-			releaseHistoryCapacityCutoff(s.maxAge, time.Now()),
-			backend.MaxStoredReleaseHistoryBytes,
-		)
+		cutoff := releaseHistoryCapacityCutoff(s.maxAge, time.Now())
+		encoded, err := compactAndEncodeReleaseHistory(releases, cutoff, limitBytes)
 		if err != nil && status == "failed" && errors.Is(err, ErrReleaseHistoryCapacity) &&
 			(reason != "" || message != "") {
+			// Reason and Message are observational metadata. Failed without an
+			// explicit reason projects as ReasonUnknown, so dropping them under
+			// hard capacity pressure is safer than losing the terminal state
+			// transition after the failed substrate operation has completed.
 			candidate.Reason = ""
 			candidate.Message = ""
-			encoded, err = compactAndEncodeReleaseHistory(
-				releases,
-				releaseHistoryCapacityCutoff(s.maxAge, time.Now()),
-				backend.MaxStoredReleaseHistoryBytes,
-			)
+			encoded, err = compactAndEncodeReleaseHistory(releases, cutoff, limitBytes)
 		}
 		if err != nil {
 			return fmt.Errorf("encode maintenance terminal history: %w", err)

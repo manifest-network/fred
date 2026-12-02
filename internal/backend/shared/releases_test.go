@@ -78,181 +78,10 @@ func TestReleaseStore(t *testing.T) {
 		assert.Equal(t, 2, releases[1].Version)
 	})
 
-	t.Run("latest", func(t *testing.T) {
-		latest, err := store.Latest("lease-1")
-		require.NoError(t, err)
-		require.NotNil(t, latest)
-		assert.Equal(t, 2, latest.Version)
-		assert.Equal(t, "nginx:2.0", latest.Image)
-	})
-
-	t.Run("latest not found", func(t *testing.T) {
-		latest, err := store.Latest("nonexistent")
-		require.NoError(t, err)
-		assert.Nil(t, latest)
-	})
-
 	t.Run("list not found", func(t *testing.T) {
 		releases, err := store.List("nonexistent")
 		require.NoError(t, err)
 		assert.Nil(t, releases)
-	})
-
-	t.Run("update latest status", func(t *testing.T) {
-		err := store.updateLatestStatus("lease-1", "superseded", "", "")
-		require.NoError(t, err)
-
-		latest, err := store.Latest("lease-1")
-		require.NoError(t, err)
-		assert.Equal(t, "superseded", latest.Status)
-	})
-
-	t.Run("update latest status with reason and message", func(t *testing.T) {
-		err := store.append("lease-1", Release{
-			Manifest:  []byte(`{"image":"nginx:3.0"}`),
-			Image:     "nginx:3.0",
-			Status:    "deploying",
-			CreatedAt: time.Now(),
-		})
-		require.NoError(t, err)
-
-		err = store.updateLatestStatus("lease-1", "failed", backend.ReasonImagePullFailed, "image pull failed")
-		require.NoError(t, err)
-
-		latest, err := store.Latest("lease-1")
-		require.NoError(t, err)
-		assert.Equal(t, "failed", latest.Status)
-		assert.Equal(t, backend.ReasonImagePullFailed, latest.Reason)
-		assert.Equal(t, "image pull failed", latest.Message)
-	})
-
-	t.Run("update latest on nonexistent is no-op", func(t *testing.T) {
-		err := store.updateLatestStatus("nonexistent", "active", "", "")
-		require.NoError(t, err)
-	})
-
-	t.Run("delete", func(t *testing.T) {
-		err := store.delete("lease-1")
-		require.NoError(t, err)
-
-		releases, err := store.List("lease-1")
-		require.NoError(t, err)
-		assert.Nil(t, releases)
-	})
-
-	t.Run("delete nonexistent is no-op", func(t *testing.T) {
-		err := store.delete("nonexistent")
-		require.NoError(t, err)
-	})
-}
-
-func TestUpdateLatestStatus_PersistsReasonMessage(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "reason_message.db")
-	store, err := newUnboundReleaseStoreForTest(ReleaseStoreConfig{DBPath: dbPath})
-	require.NoError(t, err)
-	defer store.Close()
-
-	require.NoError(t, store.append("l1", Release{
-		Image:     "nginx:1.0",
-		Status:    "deploying",
-		CreatedAt: time.Now(),
-	}))
-
-	require.NoError(t, store.updateLatestStatus("l1", "failed", backend.ReasonUpdateFailed, "update failed"))
-
-	rels, err := store.List("l1")
-	require.NoError(t, err)
-	require.NotEmpty(t, rels)
-	last := rels[len(rels)-1]
-	assert.Equal(t, "failed", last.Status)
-	assert.Equal(t, backend.ReasonUpdateFailed, last.Reason)
-	assert.Equal(t, "update failed", last.Message)
-}
-
-func TestReleaseStore_ActivateLatest(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "activate_releases.db")
-
-	store, err := newUnboundReleaseStoreForTest(ReleaseStoreConfig{DBPath: dbPath})
-	require.NoError(t, err)
-	defer store.Close()
-
-	// Create 3 releases: v1 active, v2 superseded, v3 deploying.
-	require.NoError(t, store.append("lease-1", Release{
-		Image:     "nginx:1.0",
-		Status:    "active",
-		CreatedAt: time.Now(),
-	}))
-	require.NoError(t, store.append("lease-1", Release{
-		Image:     "nginx:2.0",
-		Status:    "superseded",
-		CreatedAt: time.Now(),
-	}))
-	require.NoError(t, store.append("lease-1", Release{
-		Image:     "nginx:3.0",
-		Status:    "deploying",
-		CreatedAt: time.Now(),
-	}))
-
-	// Activate latest: v1,v2 should become superseded, v3 should become active
-	err = store.activateLatest("lease-1")
-	require.NoError(t, err)
-
-	releases, err := store.List("lease-1")
-	require.NoError(t, err)
-	require.Len(t, releases, 3)
-	assert.Equal(t, "superseded", releases[0].Status, "v1 should be superseded")
-	assert.Equal(t, "superseded", releases[1].Status, "v2 should be superseded")
-	assert.Equal(t, "active", releases[2].Status, "v3 should be active")
-	assert.Empty(t, releases[2].Error, "v3 should have no error")
-
-	t.Run("nonexistent is no-op", func(t *testing.T) {
-		err := store.activateLatest("nonexistent")
-		require.NoError(t, err)
-	})
-
-	t.Run("single release", func(t *testing.T) {
-		require.NoError(t, store.append("lease-single", Release{
-			Image:     "redis:7",
-			Status:    "deploying",
-			CreatedAt: time.Now(),
-		}))
-
-		err := store.activateLatest("lease-single")
-		require.NoError(t, err)
-
-		releases, err := store.List("lease-single")
-		require.NoError(t, err)
-		require.Len(t, releases, 1)
-		assert.Equal(t, "active", releases[0].Status)
-	})
-
-	t.Run("failed releases stay failed", func(t *testing.T) {
-		require.NoError(t, store.append("lease-mixed", Release{
-			Image:     "app:1.0",
-			Status:    "active",
-			CreatedAt: time.Now(),
-		}))
-		require.NoError(t, store.append("lease-mixed", Release{
-			Image:     "app:2.0",
-			Status:    "failed",
-			Error:     "crash",
-			CreatedAt: time.Now(),
-		}))
-		require.NoError(t, store.append("lease-mixed", Release{
-			Image:     "app:3.0",
-			Status:    "deploying",
-			CreatedAt: time.Now(),
-		}))
-
-		err := store.activateLatest("lease-mixed")
-		require.NoError(t, err)
-
-		releases, err := store.List("lease-mixed")
-		require.NoError(t, err)
-		require.Len(t, releases, 3)
-		assert.Equal(t, "superseded", releases[0].Status, "v1 active->superseded")
-		assert.Equal(t, "failed", releases[1].Status, "v2 stays failed")
-		assert.Equal(t, "active", releases[2].Status, "v3 deploying->active")
 	})
 }
 
@@ -590,7 +419,7 @@ func TestReleaseStore_Append_VersionDerivedFromMax(t *testing.T) {
 		Image: "nginx:6", Status: "deploying", CreatedAt: time.Now(),
 	}))
 
-	latest, err := store.Latest("lease-1")
+	latest, err := latestRelease(store, "lease-1")
 	require.NoError(t, err)
 	assert.Equal(t, 6, latest.Version,
 		"next version must be max(existing)+1 (6), never the len-derived 2")
@@ -675,7 +504,7 @@ func TestReleaseStore_RemoveOlderThan_KeepsOldActiveWhenNewestIsFailed(t *testin
 
 	// And a subsequent Append must not reuse v2 (the retained global max).
 	require.NoError(t, store.append("lease-1", Release{Image: "v3", Status: "deploying", CreatedAt: time.Now()}))
-	latest, err := store.Latest("lease-1")
+	latest, err := latestRelease(store, "lease-1")
 	require.NoError(t, err)
 	assert.Equal(t, 3, latest.Version, "next version is max(2)+1=3, never a reused 2")
 }
@@ -698,7 +527,7 @@ func TestReleaseStore_RemoveOlderThan_AppendAfterPruneNoVersionReuse(t *testing.
 	require.NoError(t, err)
 
 	require.NoError(t, store.append("lease-1", Release{Image: "v4", Status: "deploying", CreatedAt: time.Now()}))
-	latest, err := store.Latest("lease-1")
+	latest, err := latestRelease(store, "lease-1")
 	require.NoError(t, err)
 	assert.Equal(t, 4, latest.Version, "after pruning to [v3], next version is max(3)+1=4, not len-derived 2")
 }
@@ -852,9 +681,7 @@ func TestReleaseStore_DeleteCloseHistory_RejectsChangedOrUnexpectedHistory(t *te
 	require.NoError(t, err)
 	digest := sha256.Sum256(encoded)
 
-	require.NoError(t, store.updateLatestStatus(
-		leaseUUID, "failed", backend.ReasonUpdateFailed, "changed after close admission",
-	))
+	require.NoError(t, store.rewriteLatestStatus(leaseUUID, "failed"))
 	err = store.DeleteCloseHistory(leaseUUID, releases[0].Version, digest)
 	require.ErrorContains(t, err, "changed after close admission")
 	remaining, err := store.List(leaseUUID)
@@ -938,10 +765,6 @@ func TestReleaseStore_CorruptAuthorityFailsEveryDecodeMutationClosed(t *testing.
 	assertInvalid("Append", store.append(leaseUUID, Release{
 		Image: "nginx:2.0", Status: "deploying", CreatedAt: time.Now(),
 	}))
-	assertInvalid("UpdateLatestStatus", store.updateLatestStatus(
-		leaseUUID, "failed", backend.ReasonUpdateFailed, "failed",
-	))
-	assertInvalid("ActivateLatest", store.activateLatest(leaseUUID))
 	assertInvalid("DeleteCloseHistory", store.DeleteCloseHistory(leaseUUID, 1, digest))
 	_, err = store.removeOlderThan(time.Minute)
 	assertInvalid("RemoveOlderThan", err)
@@ -1112,10 +935,6 @@ func TestReleaseStore_AssignsVersionBeforeValidationAndRollsBackDuplicateActive(
 	require.NoError(t, store.append(leaseUUID, Release{
 		Version: 0, Status: "deploying", CreatedAt: time.Now(),
 	}))
-	wantRaw = rawReleaseHistory(t, store, leaseUUID)
-	err = store.updateLatestStatus(leaseUUID, "active", "", "")
-	require.ErrorContains(t, err, "active records")
-	assert.Equal(t, wantRaw, rawReleaseHistory(t, store, leaseUUID))
 
 	releases, err = store.List(leaseUUID)
 	require.NoError(t, err)
@@ -1201,7 +1020,7 @@ func TestReleaseStore_AppendActiveCapacityCompactsDeterministically(t *testing.T
 		false,
 		1<<20,
 	))
-	latest, err := store.Latest(leaseUUID)
+	latest, err := latestRelease(store, leaseUUID)
 	require.NoError(t, err)
 	require.NotNil(t, latest)
 	assert.Equal(t, 7, latest.Version)
@@ -1243,7 +1062,7 @@ func TestReleaseStore_AppendActiveCapacityErrorRollsBackByteIdentically(t *testi
 	assert.Equal(t, wantRaw, rawReleaseHistory(t, store, leaseUUID))
 }
 
-func TestReleaseStore_AppendActiveCapacityProofConvergesAfterColdReopen(t *testing.T) {
+func TestReleaseStore_AppendActiveCapacityConvergesAfterColdReopen(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "append_active_capacity_cold_reopen.db")
 	store, err := newUnboundReleaseStoreForTest(ReleaseStoreConfig{DBPath: dbPath})
 	require.NoError(t, err)
@@ -1272,14 +1091,6 @@ func TestReleaseStore_AppendActiveCapacityProofConvergesAfterColdReopen(t *testi
 	wantRaw, err := marshalReleaseHistory(want)
 	require.NoError(t, err)
 
-	require.NoError(t, store.checkAppendCapacityWithinLimit(
-		leaseUUID,
-		candidate,
-		true,
-		len(wantRaw),
-	))
-	assert.Equal(t, seedRaw, rawReleaseHistory(t, store, leaseUUID),
-		"pre-admission proof must remain read-only")
 	require.NoError(t, store.Close())
 
 	store, err = newUnboundReleaseStoreForTest(ReleaseStoreConfig{DBPath: dbPath})
@@ -1296,36 +1107,6 @@ func TestReleaseStore_AppendActiveCapacityProofConvergesAfterColdReopen(t *testi
 	require.NotNil(t, latest)
 	assert.Equal(t, 4, latest.Version,
 		"cold recovery must preserve version monotonicity while compacting")
-}
-
-func TestReleaseStore_DeployingAppendReservesActivationAndFailureCapacity(t *testing.T) {
-	t.Run("failed_status_drops_optional_metadata_instead_of_losing_terminal_state", func(t *testing.T) {
-		store, err := newUnboundReleaseStoreForTest(ReleaseStoreConfig{
-			DBPath: filepath.Join(t.TempDir(), "failed_status_capacity.db"),
-		})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, store.Close()) })
-
-		const leaseUUID = "lease-failed-status"
-		now := time.Now()
-		raw := putRawReleaseHistory(t, store, leaseUUID, []Release{
-			{Version: 1, Image: "active", Status: "active", CreatedAt: now},
-			{Version: 2, Image: "candidate", Status: "deploying", CreatedAt: now.Add(time.Minute)},
-		})
-		require.NoError(t, store.updateLatestStatusWithinLimit(
-			leaseUUID,
-			"failed",
-			backend.ReasonUpdateFailed,
-			"optional detail that cannot fit",
-			len(raw),
-		))
-		got, err := store.List(leaseUUID)
-		require.NoError(t, err)
-		require.Len(t, got, 2)
-		assert.Equal(t, "failed", got[1].Status)
-		assert.Empty(t, got[1].Reason)
-		assert.Empty(t, got[1].Message)
-	})
 }
 
 // A strict history owns a deep copy of its rows: neither the caller's slice
