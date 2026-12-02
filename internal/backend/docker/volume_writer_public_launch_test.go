@@ -220,17 +220,27 @@ func newVolumeWriterLaunchFixture(t *testing.T, inventory func(context.Context) 
 			return int64(len(data)), err
 		},
 		RenameVolumeFn: func(from, to string) error {
-			oldName, err := parseManagedVolumeName(from)
-			if err != nil {
-				return err
+			for _, name := range []string{from, to} {
+				if _, err := parseManagedVolumeName(name); err != nil {
+					return err
+				}
 			}
-			newName, err := parseManagedVolumeName(to)
-			if err != nil {
-				return err
+			// Match the real manager's rename rules, including replay after
+			// operation cleanup moved the directory: only the new name
+			// present is a completed rename, both or neither is an error.
+			exists := func(name string) bool {
+				_, statErr := os.Lstat(filepath.Join(f.root, name))
+				return statErr == nil
 			}
-			// Match the real managers' idempotent no-replace namespace
-			// operation, including replay after operation cleanup moved it.
-			return renameAtStorageRoot(t.Context(), f.root, oldName, newName)
+			switch oldExists, newExists := exists(from), exists(to); {
+			case oldExists && newExists:
+				return fmt.Errorf("both old volume %q and new volume %q exist", from, to)
+			case !oldExists && !newExists:
+				return fmt.Errorf("neither old volume %q nor new volume %q exists", from, to)
+			case newExists:
+				return nil
+			}
+			return os.Rename(filepath.Join(f.root, from), filepath.Join(f.root, to))
 		},
 	}
 	attachRetentionStore(t, b)

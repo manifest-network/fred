@@ -1088,67 +1088,6 @@ func managedDirectoryExistsAtRoot(root *os.Root, name managedVolumeName) (bool, 
 	return false, err
 }
 
-// renameAtStorageRoot atomically renames one exact managed-volume entry under
-// an open root descriptor. Both the source and destination are typed names;
-// Lstat rejects symlinks and non-directory collisions before the rename, while
-// os.Root prevents either lookup from escaping if an ancestor changes.
-//
-// Idempotency semantics:
-//   - neither exists  -> error
-//   - only old exists -> rename
-//   - only new exists -> nil (a previous attempt already renamed it)
-//   - both exist      -> error (never merge or pick a winner)
-func renameAtStorageRoot(ctx context.Context, rootPath string, oldName, newName managedVolumeName) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	root, err := fsidentity.OpenDirectory(rootPath)
-	if err != nil {
-		return fmt.Errorf("open storage root %q: %w", rootPath, err)
-	}
-	defer func() { _ = root.Close() }()
-
-	entryIsRealDirectory := func(name managedVolumeName) (bool, error) {
-		info, statErr := root.Lstat(name.value())
-		if statErr == nil {
-			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-				return false, fmt.Errorf("managed volume entry %q is not a real directory", name.value())
-			}
-			return true, nil
-		}
-		if errors.Is(statErr, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, statErr
-	}
-	oldExists, err := entryIsRealDirectory(oldName)
-	if err != nil {
-		return fmt.Errorf("stat old managed volume %q: %w", oldName.value(), err)
-	}
-	newExists, err := entryIsRealDirectory(newName)
-	if err != nil {
-		return fmt.Errorf("stat new managed volume %q: %w", newName.value(), err)
-	}
-	switch {
-	case !oldExists && newExists:
-		return nil
-	case oldExists && newExists:
-		return fmt.Errorf("both old (%s) and new (%s) volume paths exist; manual intervention required",
-			oldName.hostPath(rootPath), newName.hostPath(rootPath))
-	case !oldExists && !newExists:
-		return fmt.Errorf("neither old (%s) nor new (%s) volume path exists",
-			oldName.hostPath(rootPath), newName.hostPath(rootPath))
-	}
-	// The no-replace flag is the mutation-time authority. A stat-then-Rename
-	// sequence can overwrite a destination created after the check (an empty
-	// directory is replaceable on Linux); RENAME_NOREPLACE makes that race fail
-	// closed in the kernel while retaining the same pinned parent descriptor.
-	if err := root.RenameNoReplace(oldName.value(), newName.value()); err != nil {
-		return fmt.Errorf("rename managed volume %q to %q: %w", oldName.value(), newName.value(), err)
-	}
-	return nil
-}
-
 // requireMutationAdmission makes a stopped or permanently drifted backend a
 // synchronous API refusal. Mutation adapters still re-attest later at the raw
 // choke point; this first check prevents a request from publishing actor/store
