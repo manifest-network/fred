@@ -51,3 +51,31 @@ func deterministicOperationID(sequence uint64) OperationID {
 	}
 	return id
 }
+
+// The methods below give the registry tests short forms of calls production
+// makes inline.
+
+// snapshot is the causal boundary of captureReconciliationBoundary without its
+// in-flight lease set.
+func (registry *Registry) snapshot() TrackerSnapshot {
+	return registry.captureReconciliationBoundary().snapshot
+}
+
+// tryClaimCallback claims terminal settlement as a callback does. A callback
+// may settle while the backend call is executing, but not while its callback
+// URL and durable intent are still being prepared.
+func (registry *Registry) tryClaimCallback(leaseUUID string, id OperationID) SettlementResult {
+	return registry.tryClaimSettlement(leaseUUID, id, SettlementTerminal, settlementCallback)
+}
+
+// tryClaimTimeout claims terminal settlement as the timeout loop does: only
+// after the synchronous backend call has returned accepted and the operation
+// is active.
+func (registry *Registry) tryClaimTimeout(leaseUUID string, id OperationID) SettlementResult {
+	return registry.tryClaimSettlement(leaseUUID, id, SettlementTerminal, settlementTimeout)
+}
+
+// tryClaimDeprovision claims deprovision settlement for the exact operation.
+func (registry *Registry) tryClaimDeprovision(leaseUUID string, id OperationID) SettlementResult {
+	return registry.tryClaimSettlement(leaseUUID, id, SettlementDeprovision, settlementDeprovision)
+}

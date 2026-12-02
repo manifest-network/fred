@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -293,7 +292,7 @@ func TestRegistrySnapshotIsExplicitlyValidAtRevisionZero(t *testing.T) {
 
 	assert.True(t, snapshot.Valid())
 	assert.Zero(t, snapshot.revision)
-	assert.True(t, NewRegistry().snapshot().Valid())
+	assert.True(t, NewRegistryWithCountObserver(nil).snapshot().Valid())
 	assert.True(t, NewRegistryWithCountObserver(nil).snapshot().Valid())
 	assert.True(t, newRegistry(0, 0).snapshot().Valid())
 }
@@ -457,7 +456,7 @@ func TestRegistryDeterministicTestIDsFailClosedAtSequenceExhaustion(t *testing.T
 }
 
 func TestRegistryProductionOperationIDsHaveCanonicalUUIDv4WireShape(t *testing.T) {
-	registry := NewRegistry()
+	registry := NewRegistryWithCountObserver(nil)
 	for index := range 8 {
 		spec := testTrackSpec(fmt.Sprintf("lease-%d", index))
 		spec.Backend = fmt.Sprintf("backend-%d", index%2)
@@ -798,15 +797,6 @@ func TestRegistryObserverSnapshotsAreDetached(t *testing.T) {
 	assert.Equal(t, map[string]int{"backend-a": 2, "backend-b": 1}, counts)
 	counts["backend-a"] = 99
 	assert.Equal(t, 2, registry.countsByBackend()["backend-a"])
-
-	leases := registry.leaseUUIDs()
-	sort.Strings(leases)
-	assert.Equal(t, []string{"lease-1", "lease-2", "lease-3"}, leases)
-	leassesCopy := append([]string(nil), leases...)
-	leassesCopy[0] = "mutated"
-	fresh := registry.leaseUUIDs()
-	sort.Strings(fresh)
-	assert.Equal(t, leases, fresh)
 }
 
 func TestRegistryCountObserverSeesTypedMutationsInOrder(t *testing.T) {

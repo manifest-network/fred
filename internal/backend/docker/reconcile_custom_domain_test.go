@@ -297,7 +297,7 @@ func TestReconcileCustomDomain_FreshSingleImage_ChainServiceNameEmpty(t *testing
 	// (NormalizeProvisionRequest), so the container carries
 	// fred.service_name="app" and recoverState rebuilds
 	// prov.Items[].ServiceName="app". A custom_domain set AFTER deploy arrives
-	// here from chain via ExtractLeaseItems, which copies the RAW on-chain
+	// here from chain via leaseitems.FromLease, which copies the RAW on-chain
 	// service_name — "" for a single-image deploy created without
 	// -service-name. Matching "app" against "" finds nothing, so drift is never
 	// detected and the domain is silently dropped (no -custom router, no cert).

@@ -224,13 +224,23 @@ func (result projectionResult) PruneAbsence(
 	return result.pruneAbsence(leaseUUID)
 }
 
-// ConfigureBackendTopologyWithStorageIdentities preserves concise same-package
-// fixtures without exposing the identity-only topology bypass in production.
+// ConfigureBackendTopologyWithStorageIdentities atomically verifies and pins
+// every proposed active name to the storage UUID observed before a topology
+// change. It exists only for same-package fixtures: identity-only input is not
+// sufficient production authority for a topology change, and production
+// callers must submit complete provision and retention observations
+// (ConfigureBackendTopologyWithCompleteObservations).
 func (s *Store) ConfigureBackendTopologyWithStorageIdentities(
 	names []string,
 	identities map[string]backendidentity.ID,
 ) error {
-	return s.configureBackendTopologyWithStorageIdentities(names, identities)
+	return s.configureBackendTopology(names, identities, nil, false)
+}
+
+// fenced reports whether the projection fenced leaseUUID.
+func (projected *ProjectedReconciliationSweep) fenced(leaseUUID string) bool {
+	_, fenced := projected.result.Fenced[leaseUUID]
+	return fenced
 }
 
 // ScopeAdmission preserves white-box Store tests while production admission

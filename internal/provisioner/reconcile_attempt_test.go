@@ -395,7 +395,7 @@ func persistAmbiguousProvisionAttempt(
 	t.Helper()
 	store := openRedeliveryStore(t, dbPath)
 	_ = persistAmbiguousProvisionOnStore(
-		t, store, operation.NewRegistry(), router, backendClient, lease, nil,
+		t, store, operation.NewRegistryWithCountObserver(nil), router, backendClient, lease, nil,
 	)
 	require.True(t, store.Lookup(lease.Uuid).AttemptOperationID().Valid())
 	require.NoError(t, store.Close())
@@ -419,7 +419,7 @@ func TestReconciler_RedeliversNeverReceivedProvisionWithExactIdentity(t *testing
 	router := redeliveryRouter(t, backendA)
 	store := newTestPlacementAuthority(t)
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	operationID := persistAmbiguousProvisionOnStore(
 		t, store, registry, router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
@@ -469,7 +469,7 @@ func TestReconciler_RedeliversProvisionAfterProviderRestart(t *testing.T) {
 	originalTarget := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
 	originalTarget.Items[0].CustomDomain = "original.example.test"
 	operationID := persistAmbiguousProvisionOnStore(
-		t, store1, operation.NewRegistry(), router, backendA, originalTarget, nil,
+		t, store1, operation.NewRegistryWithCountObserver(nil), router, backendA, originalTarget, nil,
 	)
 	require.NoError(t, store1.Close())
 
@@ -483,7 +483,7 @@ func TestReconciler_RedeliversProvisionAfterProviderRestart(t *testing.T) {
 	require.NotEmpty(t, durableCallbacks.OperationURL())
 	assert.Contains(t, durableCallbacks.OperationURL(), "provider.example",
 		"the Store-bound callback origin must survive restart unchanged")
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	mutatedTarget := originalTarget
 	mutatedTarget.Items = append([]billingtypes.LeaseItem(nil), originalTarget.Items...)
 	mutatedTarget.Items[0].CustomDomain = "changed-after-dispatch.example.test"
@@ -570,7 +570,7 @@ func TestReconciler_AcceptedOldAttemptGetsFreshCallbackTimeoutWindow(t *testing.
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	_ = persistAmbiguousProvisionOnStore(
 		t, store, registry, router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
@@ -628,7 +628,7 @@ func TestReconciler_RedeliveryRebuildsExactPersistedPayload(t *testing.T) {
 	payloadBytes := []byte(`{"services":{"app":{"image":"example.invalid/app:1"}}}`)
 	require.True(t, payloadStore.Store(redeliveryTarget, payloadBytes))
 	payloadHash := sha256.Sum256(payloadBytes)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	target := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
 	target.MetaHash = payloadHash[:]
 	operationID := persistAmbiguousProvisionOnStore(
@@ -655,7 +655,7 @@ func TestReconciler_RedeliveryRejectsPayloadDifferentFromDurableAttempt(t *testi
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
 	authorizedPayload := []byte(`{"version":"attempt-authorized"}`)
 	authorizedHash := sha256.Sum256(authorizedPayload)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	target := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
 	target.MetaHash = authorizedHash[:]
 	_ = persistAmbiguousProvisionOnStore(
@@ -684,7 +684,7 @@ func TestReconciler_RedeliveryUsesUpdatedActivePayloadFingerprint(t *testing.T) 
 	router := redeliveryRouter(t, backendA)
 	dbPath := filepath.Join(t.TempDir(), "placements.db")
 	store := openRedeliveryStore(t, dbPath)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	seededCoordinator, seededExecution := seedTestTypedConfirmedPlacementsWithExecution(t, store, router, map[string]string{
 		redeliveryTarget: backendA.Name(),
 	})
@@ -711,7 +711,7 @@ func TestReconciler_RedeliveryUsesUpdatedActivePayloadFingerprint(t *testing.T) 
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	reconciler := redeliveryReconcilerWithPayload(
 		t, store, router, redeliveryChain([]billingtypes.Lease{target}, nil),
-		operation.NewRegistry(), payloadStore,
+		operation.NewRegistryWithCountObserver(nil), payloadStore,
 	)
 
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -748,7 +748,7 @@ func TestReconciler_RedeliveryRefusalAndLocalTransportGatesSettleConservatively(
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			store := newTestPlacementAuthority(t)
-			registry := operation.NewRegistry()
+			registry := operation.NewRegistryWithCountObserver(nil)
 			target := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
 			var router *backend.Router
 			if test.status != 0 {
@@ -792,7 +792,7 @@ func TestReconciler_RedeliveryRequiresExactTargetProvider(t *testing.T) {
 			router := redeliveryRouter(t, backendA)
 			store := newTestPlacementAuthority(t)
 			armTestPlacementTopology(t, store, backendTopologyNames(router))
-			registry := operation.NewRegistry()
+			registry := operation.NewRegistryWithCountObserver(nil)
 			original := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
 			_ = persistAmbiguousProvisionOnStore(
 				t, store, registry, router, backendA, original, nil,
@@ -845,7 +845,7 @@ func testRedeliversRestoreWithDurableSourceAndRecoveredKind(t *testing.T, source
 	target.Items = append([]billingtypes.LeaseItem(nil), originalTarget.Items...)
 	target.Items[0].CustomDomain = "restore-changed-after-dispatch.example.test"
 	source := redeliveryLease(redeliverySource, sourceState)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	reconciler := redeliveryReconciler(
 		t, store, router,
 		redeliveryChain([]billingtypes.Lease{target}, map[string]billingtypes.Lease{
@@ -874,7 +874,7 @@ func TestReconciler_PreservesRestoreAttemptWhenSourceIsUnknownToChain(t *testing
 	_ = persistAmbiguousRestoreAttempt(t, dbPath, router, backendA, target)
 	store := openRedeliveryStore(t, dbPath)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	reconciler := redeliveryReconciler(
 		t, store, router, redeliveryChain([]billingtypes.Lease{target}, nil), registry,
 	)
@@ -941,7 +941,7 @@ func TestReconciler_RestoreRedeliveryRequiresExactSourceAuthority(t *testing.T) 
 			}
 			store := openRedeliveryStore(t, dbPath)
 			t.Cleanup(func() { require.NoError(t, store.Close()) })
-			registry := operation.NewRegistry()
+			registry := operation.NewRegistryWithCountObserver(nil)
 			reconciler := redeliveryReconciler(
 				t, store, router,
 				redeliveryChain([]billingtypes.Lease{target}, map[string]billingtypes.Lease{
@@ -975,7 +975,7 @@ func TestReconciler_MalformedAttemptMetadataIsQuarantinedWithoutDispatch(t *test
 	storeBeforeCorruption := openRedeliveryStore(t, dbPath)
 	armTestPlacementTopology(t, storeBeforeCorruption, backendTopologyNames(router))
 	_ = persistAmbiguousProvisionOnStore(
-		t, storeBeforeCorruption, operation.NewRegistry(), router, backendA,
+		t, storeBeforeCorruption, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	require.NoError(t, storeBeforeCorruption.Close())
@@ -1003,7 +1003,7 @@ func TestReconciler_MalformedAttemptMetadataIsQuarantinedWithoutDispatch(t *test
 		redeliveryChain([]billingtypes.Lease{
 			redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING),
 		}, nil),
-		operation.NewRegistry(),
+		operation.NewRegistryWithCountObserver(nil),
 	)
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
 	assert.Empty(t, backendA.provisionCalls)
@@ -1030,12 +1030,12 @@ func TestReconciler_CallbackContendingWithRedeliveryRetriesThenSettles(t *testin
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
 	backendA.onProvision = nil
 	operationID := persistAmbiguousProvisionOnStore(
-		t, store, operation.NewRegistry(), router, backendA,
+		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	backendA.onProvision = func() { entered <- struct{}{}; <-release }
 	target := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	reconciler := redeliveryReconciler(
 		t, store, router, redeliveryChain([]billingtypes.Lease{target}, nil), registry,
 	)
@@ -1084,7 +1084,7 @@ func TestReconciler_DownAttemptBackendDoesNotPauseHealthyBackendAdmission(t *tes
 	store := newTestPlacementAuthority(t)
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
 	_ = persistAmbiguousProvisionOnStore(
-		t, store, operation.NewRegistry(), router, backendA,
+		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	healthyLease := redeliveryLease("33333333-3333-4333-8333-333333333333", billingtypes.LEASE_STATE_PENDING)
@@ -1094,7 +1094,7 @@ func TestReconciler_DownAttemptBackendDoesNotPauseHealthyBackendAdmission(t *tes
 			redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING),
 			healthyLease,
 		}, nil),
-		operation.NewRegistry(),
+		operation.NewRegistryWithCountObserver(nil),
 	)
 
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -1113,14 +1113,14 @@ func TestReconciler_TerminalAttemptConvergesByExactTeardown(t *testing.T) {
 	store := openRedeliveryStore(t, dbPath)
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
 	operationID := persistAmbiguousProvisionOnStore(
-		t, store, operation.NewRegistry(), router, backendA,
+		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	terminal := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_CLOSED)
 	reconciler := redeliveryReconciler(
 		t, store, router,
 		redeliveryChain(nil, map[string]billingtypes.Lease{redeliveryTarget: terminal}),
-		operation.NewRegistry(),
+		operation.NewRegistryWithCountObserver(nil),
 	)
 
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -1141,7 +1141,7 @@ func TestReconciler_NotFoundAttemptRemainsPreservedAfterProviderRestart(t *testi
 	store1 := openRedeliveryStore(t, dbPath)
 	armTestPlacementTopology(t, store1, backendTopologyNames(router))
 	persistAmbiguousProvisionOnStore(
-		t, store1, operation.NewRegistry(), router, backendA,
+		t, store1, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	require.NoError(t, store1.Close())
@@ -1153,7 +1153,7 @@ func TestReconciler_NotFoundAttemptRemainsPreservedAfterProviderRestart(t *testi
 		return nil, billingtypes.ErrLeaseNotFound
 	}
 	reconciler := redeliveryReconciler(
-		t, store2, router, chainClient, operation.NewRegistry(),
+		t, store2, router, chainClient, operation.NewRegistryWithCountObserver(nil),
 	)
 
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -1176,14 +1176,14 @@ func TestReconciler_TerminalAttemptAmbiguousTeardownRetainsAuthority(t *testing.
 	store := newTestPlacementAuthority(t)
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
 	operationID := persistAmbiguousProvisionOnStore(
-		t, store, operation.NewRegistry(), router, backendA,
+		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	terminal := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_REJECTED)
 	reconciler := redeliveryReconciler(
 		t, store, router,
 		redeliveryChain(nil, map[string]billingtypes.Lease{redeliveryTarget: terminal}),
-		operation.NewRegistry(),
+		operation.NewRegistryWithCountObserver(nil),
 	)
 
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -1218,7 +1218,7 @@ func TestReconciler_TerminalAttemptRequiresExactTargetSnapshot(t *testing.T) {
 			armTestPlacementTopology(t, store, backendTopologyNames(router))
 			_ = index
 			_ = persistAmbiguousProvisionOnStore(
-				t, store, operation.NewRegistry(), router, backendA,
+				t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 				redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 			)
 			terminal := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_CLOSED)
@@ -1226,7 +1226,7 @@ func TestReconciler_TerminalAttemptRequiresExactTargetSnapshot(t *testing.T) {
 			reconciler := redeliveryReconciler(
 				t, store, router,
 				redeliveryChain(nil, map[string]billingtypes.Lease{redeliveryTarget: terminal}),
-				operation.NewRegistry(),
+				operation.NewRegistryWithCountObserver(nil),
 			)
 
 			require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -1249,7 +1249,7 @@ func TestReconciler_DownTerminalAttemptBackendDoesNotBlockHealthyAdmission(t *te
 	store := newTestPlacementAuthority(t)
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
 	_ = persistAmbiguousProvisionOnStore(
-		t, store, operation.NewRegistry(), router, backendA,
+		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	healthy := redeliveryLease("44444444-4444-4444-8444-444444444444", billingtypes.LEASE_STATE_PENDING)
@@ -1260,7 +1260,7 @@ func TestReconciler_DownTerminalAttemptBackendDoesNotBlockHealthyAdmission(t *te
 			[]billingtypes.Lease{healthy},
 			map[string]billingtypes.Lease{redeliveryTarget: terminal},
 		),
-		operation.NewRegistry(),
+		operation.NewRegistryWithCountObserver(nil),
 	)
 
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -1275,7 +1275,7 @@ func TestReconciler_TerminalAttemptPreservesConfirmedOwnerAffinity(t *testing.T)
 	router := redeliveryRouter(t, backendA)
 	dbPath := filepath.Join(t.TempDir(), "placements.db")
 	store := openRedeliveryStore(t, dbPath)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	seededCoordinator, seededExecution := seedTestTypedConfirmedPlacementsWithExecution(t, store, router, map[string]string{
 		redeliveryTarget: backendA.Name(),
 	})
@@ -1294,7 +1294,7 @@ func TestReconciler_TerminalAttemptPreservesConfirmedOwnerAffinity(t *testing.T)
 	reconciler := redeliveryReconciler(
 		t, store, router,
 		redeliveryChain(nil, map[string]billingtypes.Lease{redeliveryTarget: terminal}),
-		operation.NewRegistry(),
+		operation.NewRegistryWithCountObserver(nil),
 	)
 
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -1325,14 +1325,14 @@ func TestReconciler_TerminalAttemptClaimsFenceCallbackAndInventory(t *testing.T)
 	store := newTestPlacementAuthority(t)
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
 	operationID := persistAmbiguousProvisionOnStore(
-		t, store, operation.NewRegistry(), router, backendA,
+		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	terminal := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_CLOSED)
 	chainClient := redeliveryChain(
 		nil, map[string]billingtypes.Lease{redeliveryTarget: terminal},
 	)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	reconciler := redeliveryReconciler(t, store, router, chainClient, registry)
 
 	done := make(chan error, 1)
@@ -1389,7 +1389,7 @@ func TestReconciler_ConflictedAttemptCannotAuthorizeBackendCall(t *testing.T) {
 	store := newTestPlacementAuthority(t)
 	armTestPlacementTopology(t, store, backendTopologyNames(router))
 	_ = persistAmbiguousProvisionOnStore(
-		t, store, operation.NewRegistry(), router, backendA,
+		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
 	projectTestPlacementInventory(t, testReconciliationCoordinator(t, store), backendTopologyNames(router), placement.ReconciliationProjection{
@@ -1405,7 +1405,7 @@ func TestReconciler_ConflictedAttemptCannotAuthorizeBackendCall(t *testing.T) {
 	reconciler := redeliveryReconciler(
 		t, store, router,
 		redeliveryChain(nil, map[string]billingtypes.Lease{redeliveryTarget: terminal}),
-		operation.NewRegistry(),
+		operation.NewRegistryWithCountObserver(nil),
 	)
 
 	require.NoError(t, reconciler.ReconcileAll(t.Context()))
@@ -1457,7 +1457,7 @@ func TestReconciler_BillingOnlyLeaseKeepsItsProvisionAttemptAndIsAcknowledged(t 
 	armTestPlacementTopology(t, store1, backendTopologyNames(router))
 	target := billingOnlyRedeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
 	operationID := persistAmbiguousProvisionOnStore(
-		t, store1, operation.NewRegistry(), router, backendA, target, nil,
+		t, store1, operation.NewRegistryWithCountObserver(nil), router, backendA, target, nil,
 	)
 	require.NoError(t, store1.Close())
 	backendA.mu.Lock()
@@ -1540,7 +1540,7 @@ func TestCallbackService_RecoveredFailureNeverRejectsABillingOnlyLease(t *testin
 	armTestPlacementTopology(t, store1, backendTopologyNames(router))
 	target := billingOnlyRedeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
 	operationID := persistAmbiguousProvisionOnStore(
-		t, store1, operation.NewRegistry(), router, backendA, target, nil,
+		t, store1, operation.NewRegistryWithCountObserver(nil), router, backendA, target, nil,
 	)
 	require.NoError(t, store1.Close())
 
@@ -1604,7 +1604,7 @@ func TestReconciler_BillingOnlyAcknowledgmentNeedsNoBackendInventory(t *testing.
 			store1 := openRedeliveryStore(t, dbPath)
 			armTestPlacementTopology(t, store1, backendTopologyNames(router))
 			target := billingOnlyRedeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
-			persistAmbiguousProvisionOnStore(t, store1, operation.NewRegistry(), router, backendA, target, nil)
+			persistAmbiguousProvisionOnStore(t, store1, operation.NewRegistryWithCountObserver(nil), router, backendA, target, nil)
 			require.NoError(t, store1.Close())
 			backendA.mu.Lock()
 			backendA.provisionCalls = nil

@@ -771,14 +771,6 @@ func (projected *ProjectedReconciliationSweep) EligibleBackends() []string {
 	return slices.Sorted(maps.Keys(projected.eligible))
 }
 
-func (projected *ProjectedReconciliationSweep) fenced(leaseUUID string) bool {
-	if !projected.Valid() {
-		return true
-	}
-	_, fenced := projected.result.Fenced[leaseUUID]
-	return fenced
-}
-
 func (projected *ProjectedReconciliationSweep) HasPruneAbsence(leaseUUID string) bool {
 	if !projected.Valid() {
 		return false

@@ -4,9 +4,6 @@ import (
 	"unicode/utf8"
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
-
-	"github.com/manifest-network/fred/internal/backend"
-	"github.com/manifest-network/fred/internal/provisioner/leaseitems"
 )
 
 // maxRejectReasonLen is the maximum byte length for on-chain lease rejection
@@ -35,16 +32,11 @@ func truncateRejectReason(reason string) string {
 // the chain). Therefore, any SKU can be used to determine which backend
 // should handle the request. We use the first item's SKU by convention.
 //
-// This should NOT be used for resource allocation - use ExtractLeaseItems()
+// This should NOT be used for resource allocation - use leaseitems.FromLease()
 // to get the full list of items with their quantities.
 func ExtractRoutingSKU(lease *billingtypes.Lease) string {
 	if lease == nil || len(lease.Items) == 0 {
 		return ""
 	}
 	return lease.Items[0].SkuUuid
-}
-
-// ExtractLeaseItems converts chain lease items to backend lease items.
-func ExtractLeaseItems(lease *billingtypes.Lease) []backend.LeaseItem {
-	return leaseitems.FromLease(lease)
 }

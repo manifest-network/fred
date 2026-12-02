@@ -45,7 +45,7 @@ func newPayloadAdmissionFixture(t *testing.T, restoreErr error) payloadAdmission
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{admissionSourceLease: "backend-a"},
 	})
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	var calls atomic.Int32
 	client := &executionTestBackend{name: "backend-a", restore: func(context.Context, backend.RestoreRequest) error {
@@ -187,7 +187,7 @@ func TestOperationCoordinatorCopyCannotBindASecondExecution(t *testing.T) {
 func TestExecutionCoordinatorBindsNoPayloadStoreOnce(t *testing.T) {
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	requireAdmissionBaseline(t, store, "backend-a")
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	execution := bindExecutionForTest(t, base, executionRuntime("backend-a"))
 	_, err = execution.ProvisionCoordinatorWithPayloads(nil, nil)
@@ -270,7 +270,7 @@ func TestPayloadAdmitter_RefusesUnusablePlacement(t *testing.T) {
 		Conflicts: map[string][]string{admissionTargetLease: {"backend-a", "backend-b"}},
 	})
 	require.Equal(t, StateUnusable, store.Lookup(admissionTargetLease).State())
-	base, err := newOperationCoordinator(store, operation.NewRegistry())
+	base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	payloads, err := payload.NewStore(payload.StoreConfig{DBPath: filepath.Join(t.TempDir(), "payloads.db")})
 	require.NoError(t, err)

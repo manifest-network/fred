@@ -603,7 +603,7 @@ func TestStore_FlushIntervalTriggersWrite(t *testing.T) {
 	assert.True(t, mustHas(t, store, "interval-test"), "Has() = false after flush interval")
 }
 
-// Tests for VerifyHash and VerifyHashHex
+// Tests for VerifyHash
 
 func TestVerifyHash_ValidHash(t *testing.T) {
 	payload := []byte("test payload data")
@@ -679,88 +679,6 @@ func TestVerifyHash_WrongLengthHash(t *testing.T) {
 
 	var mismatchErr *HashMismatchError
 	assert.True(t, errors.As(err, &mismatchErr), "VerifyHash() error type = %T, want *HashMismatchError", err)
-}
-
-func TestVerifyHashHex_ValidHash(t *testing.T) {
-	payload := []byte("hello world")
-	// SHA-256("hello world") = b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
-	expectedHashHex := "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
-
-	err := VerifyHashHex(payload, expectedHashHex)
-	assert.NoError(t, err)
-}
-
-func TestVerifyHashHex_Mismatch(t *testing.T) {
-	payload := []byte("hello world")
-	// Wrong hash (all zeros in hex)
-	wrongHashHex := "0000000000000000000000000000000000000000000000000000000000000000"
-
-	err := VerifyHashHex(payload, wrongHashHex)
-	require.Error(t, err, "VerifyHashHex() error = nil, want HashMismatchError")
-
-	var mismatchErr *HashMismatchError
-	assert.True(t, errors.As(err, &mismatchErr), "VerifyHashHex() error type = %T, want *HashMismatchError", err)
-}
-
-func TestVerifyHashHex_InvalidHex(t *testing.T) {
-	payload := []byte("hello world")
-
-	testCases := []struct {
-		name    string
-		hexStr  string
-		wantErr string
-	}{
-		{
-			name:    "invalid characters",
-			hexStr:  "xyz123notvalidhex!@#$%^&*()",
-			wantErr: "invalid expected hash hex",
-		},
-		{
-			name:    "odd length hex",
-			hexStr:  "abc",
-			wantErr: "invalid expected hash hex",
-		},
-		{
-			name:    "spaces in hex",
-			hexStr:  "b94d 27b9 934d",
-			wantErr: "invalid expected hash hex",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := VerifyHashHex(payload, tc.hexStr)
-			require.Error(t, err, "VerifyHashHex() error = nil, want error")
-			assert.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
-}
-
-func TestVerifyHashHex_EmptyHex(t *testing.T) {
-	payload := []byte("hello world")
-
-	err := VerifyHashHex(payload, "")
-	require.Error(t, err, "VerifyHashHex() error = nil, want error for empty hex")
-	// Empty hex decodes to empty []byte, which triggers "expected hash is empty"
-	assert.Equal(t, "expected hash is empty", err.Error())
-}
-
-func TestVerifyHashHex_EmptyPayload(t *testing.T) {
-	payload := []byte{}
-	// SHA-256 of empty string in hex
-	expectedHashHex := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-
-	err := VerifyHashHex(payload, expectedHashHex)
-	assert.NoError(t, err, "VerifyHashHex() should succeed for empty payload")
-}
-
-func TestVerifyHashHex_CaseInsensitive(t *testing.T) {
-	payload := []byte("hello world")
-	// SHA-256("hello world") in uppercase
-	expectedHashHexUpper := "B94D27B9934D3E08A52E52D7DA7DABFAC484EFE37A5380EE9088F7ACE2EFCDE9"
-
-	err := VerifyHashHex(payload, expectedHashHexUpper)
-	assert.NoError(t, err, "hex should be case-insensitive")
 }
 
 func TestHashMismatchError_Error(t *testing.T) {

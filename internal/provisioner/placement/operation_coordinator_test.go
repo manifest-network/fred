@@ -166,7 +166,7 @@ func newProvisionDispatchFixture(t *testing.T, leaseUUID string) provisionDispat
 	t.Helper()
 	store := newTestStore(t)
 	requireAdmissionBaseline(t, store, "backend-a")
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	lease := coordinator.operations.TryClaimLeaseNow(leaseUUID)
@@ -192,7 +192,7 @@ func newRestoreDispatchFixture(t *testing.T, sourceLeaseUUID, targetLeaseUUID st
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{sourceLeaseUUID: "backend-a"},
 	})
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	lease := coordinator.operations.TryClaimLeaseNow(targetLeaseUUID)
@@ -224,7 +224,7 @@ func TestJoinProvisionDispatchDisposesAdmissionInvalidatedByInventory(t *testing
 	scope := requireAdmissionScope(
 		t, store, requireAdmissionBaseline(t, store, "backend-a"), "backend-a",
 	)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	leaseClaim := coordinator.operations.TryClaimLeaseNow(leaseUUID)
@@ -278,7 +278,7 @@ func TestJoinRestoreDispatchReleasesSourceWhenInventoryInvalidatesTarget(t *test
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{sourceLeaseUUID: "backend-a"},
 	})
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	leaseClaim := coordinator.operations.TryClaimLeaseNow(targetLeaseUUID)
@@ -331,7 +331,7 @@ func newCoordinatorFixture(t *testing.T, leaseUUID string) coordinatorFixture {
 	t.Helper()
 	store := newTestStore(t)
 	requireAdmissionBaseline(t, store, "backend-a")
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	leaseClaim := coordinator.operations.TryClaimLeaseNow(leaseUUID)
@@ -369,7 +369,7 @@ func newCoordinatorFixture(t *testing.T, leaseUUID string) coordinatorFixture {
 
 func TestOperationCoordinatorBindsEachAuthorityOnce(t *testing.T) {
 	store := newTestStore(t)
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	require.True(t, coordinator.Valid())
@@ -378,7 +378,7 @@ func TestOperationCoordinatorBindsEachAuthorityOnce(t *testing.T) {
 	assert.Same(t, coordinator, reused,
 		"the exact composition is idempotent; neither half is rebound")
 
-	_, err = NewOperationCoordinator(store, operation.NewRegistry())
+	_, err = NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.Error(t, err)
 	_, err = NewOperationCoordinator(newTestStore(t), registry)
 	require.Error(t, err)
@@ -751,7 +751,7 @@ func TestProjectInventoryMintsPruneAbsenceOnlyFromDualEndpointEvidence(t *testin
 			projectInventoryForTest(t, store, InventoryProjection{
 				Placements: map[string]string{"lease-prune-evidence": "backend-a"},
 			})
-			coordinator, err := NewOperationCoordinator(store, operation.NewRegistry())
+			coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 			require.NoError(t, err)
 			_, collector := bindTerminalPrunerForTest(
 				t, coordinator, terminalPruneReader(), "backend-a", "backend-b",
@@ -778,7 +778,7 @@ func TestProjectInventoryMintsPruneAbsenceOnlyFromDualEndpointEvidence(t *testin
 func TestProjectInventoryRejectsForeignAndStaleInventoryEvidence(t *testing.T) {
 	store := newTestStore(t)
 	requireAdmissionBaseline(t, store, "backend-a")
-	coordinator, err := NewOperationCoordinator(store, operation.NewRegistry())
+	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	_, collector := bindTerminalPrunerForTest(t, coordinator, terminalPruneReader())
 	foreign := newInventoryCollectorForTest(t, "backend-a")
@@ -808,7 +808,7 @@ func TestProjectInventoryRejectsForeignAndStaleInventoryEvidence(t *testing.T) {
 func TestBindReconciliationRejectsForeignInventoryProjector(t *testing.T) {
 	store := newTestStore(t)
 	requireAdmissionBaseline(t, store, "backend-a", "backend-b")
-	coordinator, err := NewOperationCoordinator(store, operation.NewRegistry())
+	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	runtime := executionRuntime("backend-a", "backend-b")
 	execution := bindExecutionForTest(t, coordinator, runtime)
@@ -833,14 +833,14 @@ func TestPruneTerminalAbsenceRequiresProjectionAndRegistryProofs(t *testing.T) {
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{"lease-prune-facet": "backend-a"},
 	})
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	reader := &mutablePruneLeaseReader{read: terminalPruneReader()}
 	pruner, collector := bindTerminalPrunerForTest(t, coordinator, reader)
 	fence, proof := mintPruneAbsenceForTest(t, store, collector, "lease-prune-facet")
 	defer store.EndInventorySession(fence)
-	foreignRegistry := operation.NewRegistry()
+	foreignRegistry := operation.NewRegistryWithCountObserver(nil)
 	foreignAuthority, err := foreignRegistry.BindSettlementAuthority()
 	require.NoError(t, err)
 	foreignClaim := foreignAuthority.TryClaimLeaseNow("lease-prune-facet")
@@ -906,7 +906,7 @@ func TestPruneTerminalAbsenceInvalidatesInventoryAndRecordRaces(t *testing.T) {
 			projectInventoryForTest(t, store, InventoryProjection{
 				Placements: map[string]string{"lease-prune-race": "backend-a"},
 			})
-			registry := operation.NewRegistry()
+			registry := operation.NewRegistryWithCountObserver(nil)
 			coordinator, err := NewOperationCoordinator(store, registry)
 			require.NoError(t, err)
 			claim := coordinator.operations.TryClaimLeaseNow("lease-prune-race")
@@ -944,7 +944,7 @@ func TestPruneTerminalAbsenceRejectsEvidenceAfterCollectorAdvances(t *testing.T)
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{"lease-prune-collector-stale": "backend-a"},
 	})
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
 	pruner, collector := bindTerminalPrunerForTest(t, coordinator, terminalPruneReader())
@@ -969,7 +969,7 @@ func TestPruneAbsenceProofCannotCrossStoreReopen(t *testing.T) {
 	projectInventoryForTest(t, store, InventoryProjection{
 		Placements: map[string]string{"lease-prune-reopen": "backend-a"},
 	})
-	coordinator, err := NewOperationCoordinator(store, operation.NewRegistry())
+	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	_, collector := bindTerminalPrunerForTest(t, coordinator, terminalPruneReader())
 	fence, proof := mintPruneAbsenceForTest(t, store, collector, "lease-prune-reopen")
@@ -979,7 +979,7 @@ func TestPruneAbsenceProofCannotCrossStoreReopen(t *testing.T) {
 	reopened, err := newStoreForTest(path)
 	require.NoError(t, err)
 	defer reopened.Close()
-	registry := operation.NewRegistry()
+	registry := operation.NewRegistryWithCountObserver(nil)
 	reopenedCoordinator, err := NewOperationCoordinator(reopened, registry)
 	require.NoError(t, err)
 	pruner, _ := bindTerminalPrunerForTest(t, reopenedCoordinator, terminalPruneReader())
@@ -1346,7 +1346,7 @@ func TestProvisionDispatchDurableConfirmationRecoversAcrossRestart(t *testing.T)
 	restarted, err := newStoreForTest(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = restarted.Close() })
-	restartedCoordinator, err := NewOperationCoordinator(restarted, operation.NewRegistry())
+	restartedCoordinator, err := NewOperationCoordinator(restarted, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	recovery := restartedCoordinator.tryClaimRecoveryCallback(
 		"lease-dispatch-confirm-crash", fixture.initiation.ID(),
@@ -1438,7 +1438,7 @@ func TestRestoreDispatchDurableConfirmationRecoversAcrossRestart(t *testing.T) {
 	restarted, err := newStoreForTest(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = restarted.Close() })
-	restartedCoordinator, err := NewOperationCoordinator(restarted, operation.NewRegistry())
+	restartedCoordinator, err := NewOperationCoordinator(restarted, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	recovery := restartedCoordinator.tryClaimRecoveryCallback(
 		"restore-target-confirm-crash", fixture.initiation.ID(),
