@@ -327,11 +327,6 @@ type ingressLabelParams struct {
 // secondary (per-service custom domain) Traefik labels into the given label
 // map. The construction-owned route has already fixed the selected port and
 // effective custom domain; rendering cannot make another admission decision.
-//
-// Used identically by lifecycle.go's CreateContainer (legacy single-item
-// lease) and compose_project.go's buildComposeServiceConfig (stack).
-// Keeping the glue in one place ensures the two paths can never drift in
-// what they emit for the same logical item.
 func applyIngressLabels(labels map[string]string, p ingressLabelParams, route ingressRoute) {
 	if route.port == 0 {
 		return

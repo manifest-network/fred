@@ -228,10 +228,8 @@ type mockDockerClient struct {
 	CloseFn                       func() error
 	PullImageFn                   func(ctx context.Context, imageName string, timeout time.Duration) error
 	InspectImageFn                func(ctx context.Context, imageName string) (*ImageInfo, error)
-	CreateContainerFn             func(ctx context.Context, params CreateContainerParams, timeout time.Duration) (string, error)
 	StartContainerFn              func(ctx context.Context, containerID string, timeout time.Duration) error
 	StopContainerFn               func(ctx context.Context, containerID string, timeout time.Duration) error
-	RenameContainerFn             func(ctx context.Context, containerID string, newName string) error
 	RemoveContainerFn             func(ctx context.Context, containerID string) error
 	InspectContainerFn            func(ctx context.Context, containerID string) (*ContainerInfo, error)
 	ContainerLogsFn               func(ctx context.Context, containerID string, tail int) (string, error)
@@ -317,13 +315,6 @@ func (m *mockDockerClient) InspectImage(ctx context.Context, imageName string) (
 	return &ImageInfo{Volumes: map[string]struct{}{}}, nil
 }
 
-func (m *mockDockerClient) CreateContainer(ctx context.Context, params CreateContainerParams, timeout time.Duration) (string, error) {
-	if m.CreateContainerFn != nil {
-		return m.CreateContainerFn(ctx, params, timeout)
-	}
-	panic("unexpected call to CreateContainer")
-}
-
 func (m *mockDockerClient) StartContainer(ctx context.Context, containerID string, timeout time.Duration) error {
 	if m.StartContainerFn != nil {
 		return m.StartContainerFn(ctx, containerID, timeout)
@@ -336,13 +327,6 @@ func (m *mockDockerClient) StopContainer(ctx context.Context, containerID string
 		return m.StopContainerFn(ctx, containerID, timeout)
 	}
 	return nil
-}
-
-func (m *mockDockerClient) RenameContainer(ctx context.Context, containerID string, newName string) error {
-	if m.RenameContainerFn != nil {
-		return m.RenameContainerFn(ctx, containerID, newName)
-	}
-	return nil // default: rename succeeds silently
 }
 
 func (m *mockDockerClient) RemoveContainer(ctx context.Context, containerID string) error {

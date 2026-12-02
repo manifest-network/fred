@@ -412,7 +412,7 @@ func buildComposeServiceConfig(p composeServiceParams) composetypes.ServiceConfi
 		}
 	}
 
-	// Labels — all fred.* labels preserved identically to CreateContainer.
+	// Labels.
 	labels := composetypes.Labels{
 		LabelManaged:              "true",
 		LabelLeaseUUID:            p.LeaseUUID,

@@ -694,8 +694,7 @@ var (
 	// idempotentOpsTotal tracks Docker operations skipped because the daemon
 	// reported the work was already done. We increment this when Docker tells
 	// us the operation was already complete; the caller sees success. Spikes
-	// on remove/in_progress suggest reconciler/event-handler races; spikes on
-	// create/already_exists suggest repeated crash-replay.
+	// on remove/in_progress suggest reconciler/event-handler races.
 	idempotentOpsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
