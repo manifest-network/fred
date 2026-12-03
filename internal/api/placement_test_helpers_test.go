@@ -130,7 +130,7 @@ func bindAPIInventoryRuntime(
 	t.Helper()
 	inventoryRuntime := newAPIInventoryRuntime(runtime)
 	execution, err := coordinator.BindBackendRuntime(inventoryRuntime,
-		apiProviderControlPlane{ReconciliationChain: chain}, placement.NoBillingOnlySKUs())
+		apiProviderControlPlane{ReconciliationChain: chain}, placementstore.NoBillingOnlySKUs())
 	require.NoError(t, err)
 	return execution, inventoryRuntime
 }

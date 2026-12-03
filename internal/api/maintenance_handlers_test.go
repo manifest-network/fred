@@ -41,7 +41,7 @@ func maintenanceRequest(
 		if service != nil {
 			return service.Execute(t.Context(), command)
 		}
-		return maintenanceapp.NewResult(maintenanceapp.OutcomeAccepted, nil)
+		return maintenanceapp.Result{Outcome: maintenanceapp.OutcomeAccepted}
 	})
 	handlers := NewHandlers(HandlersConfig{
 		MaintenanceService: wrapped,
@@ -89,7 +89,7 @@ func TestMaintenanceHandlersRejectDuplicateIdempotencyKeyBeforeService(t *testin
 			context.Context, maintenanceapp.Command,
 		) maintenanceapp.Result {
 			called = true
-			return maintenanceapp.NewResult(maintenanceapp.OutcomeAccepted, nil)
+			return maintenanceapp.Result{Outcome: maintenanceapp.OutcomeAccepted}
 		}),
 		ProviderUUID: testutil.ValidUUID2,
 		Bech32Prefix: "manifest",
@@ -206,7 +206,7 @@ func TestMaintenanceHandlersTranslateServiceOutcomes(t *testing.T) {
 				context.Context,
 				maintenanceapp.Command,
 			) maintenanceapp.Result {
-				return maintenanceapp.NewResult(test.outcome, nil)
+				return maintenanceapp.Result{Outcome: test.outcome}
 			})
 			response, commands := maintenanceRequest(
 				t, http.MethodPost, "restart", "",

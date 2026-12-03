@@ -42,7 +42,7 @@ func assertBillingOnlyRefusal(t *testing.T, rec *httptest.ResponseRecorder, mess
 
 func TestNewServer_RequiresBillingPolicy(t *testing.T) {
 	// No implicit default: a provider without billing-only SKUs passes
-	// placement.NoBillingOnlySKUs() explicitly.
+	// placementstore.NoBillingOnlySKUs() explicitly.
 	_, err := NewServer(ServerConfig{Addr: freePort(t), ProviderUUID: testutil.ValidUUID2}, ServerDeps{
 		ChainClient: &mockChainClient{},
 	})

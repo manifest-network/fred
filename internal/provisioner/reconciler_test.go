@@ -149,7 +149,7 @@ func newTestReconciler(
 	policies ...*placement.BillingPolicy,
 ) (*Reconciler, error) {
 	t.Helper()
-	policy := placement.NoBillingOnlySKUs()
+	policy := placementstore.NoBillingOnlySKUs()
 	if len(policies) != 0 {
 		policy = policies[0]
 	}
@@ -6435,7 +6435,7 @@ func TestNewReconciler_RejectsReducedConfigurationWithDurableConflict(t *testing
 	require.NoError(t, err)
 	coordinator, err := placements.BindOperationCoordinator(nil)
 	require.NoError(t, err)
-	_, err = coordinator.BindBackendRuntime(reducedRouter, &testProviderControlPlane{}, placement.NoBillingOnlySKUs())
+	_, err = coordinator.BindBackendRuntime(reducedRouter, &testProviderControlPlane{}, placementstore.NoBillingOnlySKUs())
 	require.ErrorIs(t, err, placement.ErrInvalidBackendTopology)
 
 	p = placements.Lookup("lease-1")

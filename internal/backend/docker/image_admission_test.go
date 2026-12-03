@@ -26,6 +26,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend/docker/imagefetch"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
+	"github.com/manifest-network/fred/internal/testsupport/operationexecutor"
 )
 
 // The admission runs inside a real Started operation with its journal-bound
@@ -61,7 +62,7 @@ func imagePreparationSubjects(t *testing.T, refs, tenants map[string]string, pre
 		storageVerifier: testDockerRuntimeStorageVerifier{id: authority.storage.ID()}}
 	pins, err := shared.NewImagePinJournal(callbacks, releases, retentions)
 	require.NoError(t, err)
-	require.NoError(t, shared.BindOperationSubstrateExecutor(settlement, b.authorizeStorageMutation, b.completeStorageMutation,
+	require.NoError(t, operationexecutor.Bind(settlement, b.authorizeStorageMutation, b.completeStorageMutation,
 		func(runner substratemutation.Runner, subject shared.OperationPhysicalSubject) func(context.Context) error {
 			return func(ctx context.Context) error {
 				return runner.Prepare(ctx, "prepare image", func(ctx context.Context) error {

@@ -13,6 +13,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
+	"github.com/manifest-network/fred/internal/testsupport/operationexecutor"
 )
 
 // operationSeedExecutors lets tests create an already-running substrate and
@@ -142,7 +143,7 @@ func bindSeedOnlyOperationExecutor(
 	settlement *shared.OperationSettlement,
 	state *operationSeedExecutor,
 ) error {
-	return shared.BindOperationSubstrateExecutor(
+	return operationexecutor.Bind(
 		settlement,
 		func(ctx context.Context, _ string) (context.Context, func(), error) {
 			return ctx, func() {}, nil

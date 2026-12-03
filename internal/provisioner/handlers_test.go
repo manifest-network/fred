@@ -19,7 +19,7 @@ import (
 	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/provisioner/payload"
-	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 // newLeaseEventMsg creates a Watermill message from a LeaseEvent.
@@ -78,7 +78,7 @@ func TestHandleLeaseCreated_WithMetaHash(t *testing.T) {
 	}
 
 	manager, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "provider-1",
 	}, router, mockChain)
 	require.NoError(t, err, "NewManager()")
@@ -110,7 +110,7 @@ func TestHandleLeaseCreated_LeaseNotFound(t *testing.T) {
 	}
 
 	manager, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "provider-1",
 	}, router, mockChain)
 	require.NoError(t, err, "NewManager()")
@@ -144,7 +144,7 @@ func TestHandleLeaseCreated_ChainError(t *testing.T) {
 	}
 
 	manager, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "provider-1",
 	}, router, mockChain)
 	require.NoError(t, err, "NewManager()")
@@ -180,7 +180,7 @@ func TestHandleLeaseClosed_NoPlacement_SweepsAllBackends(t *testing.T) {
 	mockChain := &chaintest.MockClient{}
 
 	manager, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "provider-1",
 	}, router, mockChain)
 	require.NoError(t, err, "NewManager()")
@@ -222,7 +222,7 @@ func TestHandleLeaseClosed_FallbackAllBackends(t *testing.T) {
 	mockChain := &chaintest.MockClient{}
 
 	manager, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "provider-1",
 	}, router, mockChain)
 	require.NoError(t, err, "NewManager()")
@@ -264,7 +264,7 @@ func TestHandleLeaseClosed_AllBackendsFail(t *testing.T) {
 	mockChain := &chaintest.MockClient{}
 
 	manager, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "provider-1",
 	}, router, mockChain)
 	require.NoError(t, err, "NewManager()")
@@ -294,7 +294,7 @@ func TestHandleLeaseClosed_PayloadCleanup(t *testing.T) {
 	defer payloadStore.Close()
 
 	manager, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "provider-1",
 		PayloadStore:  payloadStore,
 	}, router, mockChain)
@@ -350,7 +350,7 @@ func TestHandlePayloadReceived_HashMismatch(t *testing.T) {
 	defer payloadStore.Close()
 
 	manager, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "provider-1",
 		PayloadStore:  payloadStore,
 	}, router, mockChain)

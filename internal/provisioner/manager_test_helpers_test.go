@@ -641,7 +641,7 @@ func bindTestBackendRuntime(
 	router BackendRouter,
 ) *placement.ExecutionCoordinator {
 	t.Helper()
-	return bindTestBackendRuntimeWithPolicy(t, coordinator, router, placement.NoBillingOnlySKUs())
+	return bindTestBackendRuntimeWithPolicy(t, coordinator, router, placementstore.NoBillingOnlySKUs())
 }
 
 // bindTestBackendRuntimeWithPolicy binds the runtime with an explicit billing
@@ -1167,7 +1167,7 @@ func testDeployableLease(
 			ServiceName: item.ServiceName, CustomDomain: item.CustomDomain,
 		})
 	}
-	deployable, ok := placement.NoBillingOnlySKUs().Classify(&lease).Deployable()
+	deployable, ok := placementstore.NoBillingOnlySKUs().Classify(&lease).Deployable()
 	require.True(t, ok)
 	return deployable
 }
@@ -1609,7 +1609,7 @@ func testReconcilerPlacement(
 	coordinator *placement.OperationCoordinator,
 ) (ReconcilerPlacement, *placement.OperationCoordinator, *placement.ExecutionCoordinator) {
 	t.Helper()
-	return testReconcilerPlacementWithPolicy(t, store, router, registry, coordinator, placement.NoBillingOnlySKUs())
+	return testReconcilerPlacementWithPolicy(t, store, router, registry, coordinator, placementstore.NoBillingOnlySKUs())
 }
 
 func testReconcilerPlacementWithPolicy(

@@ -242,35 +242,6 @@ func NewOperationSettlement(
 	}, nil
 }
 
-// BindOperationSubstrateExecutor atomically binds one narrow physical facade
-// and the construction-fixed exhaustive classifier to this settlement. The
-// paired recovery attestor remains private; callers cannot choose a verdict at
-// recovery time.
-func BindOperationSubstrateExecutor[T any](
-	s *OperationSettlement,
-	authorize substratemutation.Authorize,
-	complete substratemutation.Complete,
-	build func(substratemutation.Runner, OperationPhysicalSubject) T,
-	run func(context.Context, T, OperationPhysicalSubject) error,
-	classify func(context.Context, OperationPhysicalSubject) (OperationPhysicalEvidence, error),
-) error {
-	// Check before wrapping: a wrapper closure is never nil.
-	if run == nil {
-		return errors.New("substrate mutation workflow is required")
-	}
-	if classify == nil {
-		return errors.New("strict exhaustive substrate classifier is required")
-	}
-	return BindOperationFindingExecutor(s, authorize, complete, build,
-		func(ctx context.Context, capability T, subject OperationPhysicalSubject) (substratemutation.Accepted[substratemutation.NoFinding], error) {
-			return substratemutation.Accepted[substratemutation.NoFinding]{}, run(ctx, capability, subject)
-		},
-		func(ctx context.Context, subject OperationPhysicalSubject, _ substratemutation.Accepted[substratemutation.NoFinding]) (OperationPhysicalEvidence, error) {
-			return classify(ctx, subject)
-		},
-	)
-}
-
 // BindOperationFindingExecutor binds a facade whose live workflow may report a
 // typed Finding: a definite outcome it observed after its effects, accepted by
 // its own session before any work that depends on it. The construction-bound

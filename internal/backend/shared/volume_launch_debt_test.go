@@ -23,7 +23,7 @@ func newVolumeDebtHarness(t *testing.T, stores operationHandoffStores) *volumeDe
 	j, err := NewVolumeLaunchJournal(stores.callbacks)
 	require.NoError(t, err)
 	h := &volumeDebtHarness{stores: stores, journal: j}
-	require.NoError(t, BindOperationSubstrateExecutor(stores.settlement,
+	require.NoError(t, bindOperationSubstrateExecutor(stores.settlement,
 		func(ctx context.Context, _ string) (context.Context, func(), error) { return ctx, func() {}, nil },
 		func(context.Context, string, error) error { return nil },
 		func(runner substratemutation.Runner, subject OperationPhysicalSubject) func(context.Context) error {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
+	"github.com/manifest-network/fred/internal/testsupport/operationexecutor"
 )
 
 func TestImagePeriodicCollectionPrunesObsoletePinsWhileAdmissionRemainsActive(t *testing.T) {
@@ -48,7 +49,7 @@ func TestImagePeriodicCollectionPrunesObsoletePinsWhileAdmissionRemainsActive(t 
 	}
 	activeLease, obsoleteLease, unpinnedLease := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	var admission imageAdmission
-	require.NoError(t, shared.BindOperationSubstrateExecutor(settlement, b.authorizeStorageMutation, b.completeStorageMutation,
+	require.NoError(t, operationexecutor.Bind(settlement, b.authorizeStorageMutation, b.completeStorageMutation,
 		func(runner substratemutation.Runner, subject shared.OperationPhysicalSubject) func(context.Context) error {
 			ref := "example.invalid/active:1"
 			if subject.LeaseUUID() == obsoleteLease {

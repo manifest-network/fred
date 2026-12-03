@@ -10,6 +10,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 func TestPlacementPortsExposeOnlyConsumerOwnedAuthority(t *testing.T) {
@@ -183,7 +184,7 @@ func TestReconcilerConfigCannotSpliceStoreOrRegistry(t *testing.T) {
 }
 
 func TestManagerConfigCannotSpliceCallbackOrigin(t *testing.T) {
-	config := reflect.TypeOf(ManagerConfig{BillingPolicy: placement.NoBillingOnlySKUs()})
+	config := reflect.TypeOf(ManagerConfig{BillingPolicy: placementstore.NoBillingOnlySKUs()})
 	_, exposed := config.FieldByName("CallbackBaseURL")
 	assert.False(t, exposed,
 		"callback routes must come only from the factory bound to PlacementStore")

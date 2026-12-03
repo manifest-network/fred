@@ -123,8 +123,6 @@ const (
 // of the private variants below; callers can never manufacture an overlapping
 // aggregate state by combining independently decoded rows.
 type leaseMutationHead interface {
-	leaseUUID() string
-	headDigest() [sha256.Size]byte
 	headKind() leaseMutationHeadKind
 	isLeaseMutationHead()
 }
@@ -146,10 +144,6 @@ type maintenanceLeaseMutationHead struct {
 	claim MaintenanceIntentClaim
 }
 
-func (h maintenanceLeaseMutationHead) leaseUUID() string { return h.claim.LeaseUUID() }
-func (h maintenanceLeaseMutationHead) headDigest() [sha256.Size]byte {
-	return h.claim.digest
-}
 func (maintenanceLeaseMutationHead) headKind() leaseMutationHeadKind {
 	return leaseMutationHeadMaintenance
 }
@@ -159,20 +153,13 @@ type closeLeaseMutationHead struct {
 	claim CloseIntentClaim
 }
 
-func (h closeLeaseMutationHead) leaseUUID() string { return h.claim.LeaseUUID() }
-func (h closeLeaseMutationHead) headDigest() [sha256.Size]byte {
-	return h.claim.digest
-}
 func (closeLeaseMutationHead) headKind() leaseMutationHeadKind { return leaseMutationHeadClose }
 func (closeLeaseMutationHead) isLeaseMutationHead()            {}
 
 type closedLeaseMutationHead struct {
-	entry  closedLeaseTombstone
-	digest [sha256.Size]byte
+	entry closedLeaseTombstone
 }
 
-func (h closedLeaseMutationHead) leaseUUID() string             { return h.entry.LeaseUUID }
-func (h closedLeaseMutationHead) headDigest() [sha256.Size]byte { return h.digest }
 func (closedLeaseMutationHead) headKind() leaseMutationHeadKind { return leaseMutationHeadClosed }
 func (closedLeaseMutationHead) isLeaseMutationHead()            {}
 
@@ -292,7 +279,7 @@ func decodeLeaseMutationHead(key, value []byte) (leaseMutationHead, error) {
 		if len(payload) > maxCloseIntentEntryBytes {
 			return nil, fmt.Errorf("closed callback lease exceeds %d bytes", maxCloseIntentEntryBytes)
 		}
-		return closedLeaseMutationHead{entry: *stored.Closed, digest: digest}, nil
+		return closedLeaseMutationHead{entry: *stored.Closed}, nil
 	default:
 		return nil, fmt.Errorf("callback lease mutation head %q has invalid kind %q", key, stored.Kind)
 	}
@@ -323,7 +310,7 @@ func marshalLeaseMutationHead(head leaseMutationHead) ([]byte, error) {
 		entry := cloneCloseIntentEntry(current.claim.entry)
 		stored = storedLeaseMutationHead{Version: 1, Kind: leaseMutationHeadClose, Close: &entry}
 	case closedLeaseMutationHead:
-		if _, err := marshalClosedLeaseTombstone(current.entry); err != nil {
+		if err := checkClosedLeaseTombstoneEncoding(current.entry); err != nil {
 			return nil, err
 		}
 		entry := current.entry

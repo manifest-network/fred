@@ -36,7 +36,7 @@ func bindTestOperationMutation(
 
 func bindRefusingTestOperationMutation(t *testing.T, settlement *OperationSettlement) {
 	t.Helper()
-	err := BindOperationSubstrateExecutor(
+	err := bindOperationSubstrateExecutor(
 		settlement,
 		func(ctx context.Context, _ string) (context.Context, func(), error) {
 			return ctx, func() {}, nil
@@ -67,7 +67,7 @@ func newTestOperationMutation(
 			return NewOperationTargetReady(subject, ids, services)
 		}
 	}
-	return BindOperationSubstrateExecutor(
+	return bindOperationSubstrateExecutor(
 		settlement,
 		func(ctx context.Context, _ string) (context.Context, func(), error) {
 			return ctx, func() {}, nil

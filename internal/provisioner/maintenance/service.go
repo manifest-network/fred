@@ -56,31 +56,16 @@ const (
 	OutcomeInventoryReconciling
 )
 
+// Result is what a command came to. Outcome decides the tenant's answer;
+// the detail and the cause are filled by the service only.
 type Result struct {
-	outcome Outcome
+	Outcome Outcome
 	cause   error
 	detail  string
 }
 
-func (result Result) Outcome() Outcome { return result.outcome }
-func (result Result) Detail() string   { return result.detail }
-func (result Result) Cause() error     { return result.cause }
-
-// NewResult is a test-only constructor for cross-package API service fakes.
-// This deliberately supported exception preserves the closed, validated Result
-// contract without exposing its fields or weakening the consumer's service port.
-// It grants diagnostic output only, never settlement or mutation authority.
-func NewResult(outcome Outcome, cause error) Result {
-	switch outcome {
-	case OutcomeAccepted, OutcomeNotFound, OutcomeNoLongerActive, OutcomeForbidden,
-		OutcomeAlreadyInProgress, OutcomeCommandConflict, OutcomeBackendInvalidState,
-		OutcomeBackendValidation, OutcomeCapacityReserved, OutcomeServiceUnavailable, OutcomeInternalFailure,
-		OutcomeBackendLost, OutcomeExpired, OutcomeInventoryReconciling:
-		return Result{outcome: outcome, cause: cause}
-	default:
-		return Result{outcome: OutcomeInternalFailure, cause: errors.New("invalid maintenance result")}
-	}
-}
+func (result Result) Detail() string { return result.detail }
+func (result Result) Cause() error   { return result.cause }
 
 type OrderedEvents interface {
 	DispatchWithOrderedSettlement(
@@ -114,7 +99,7 @@ func NewService(cfg Config) (*Service, error) {
 
 func (service *Service) Execute(ctx context.Context, command Command) Result {
 	if service == nil || service.application == nil {
-		return Result{outcome: OutcomeInternalFailure, cause: errors.New("maintenance service is unavailable")}
+		return Result{Outcome: OutcomeInternalFailure, cause: errors.New("maintenance service is unavailable")}
 	}
 	kind := placement.MaintenanceCommandKind(0)
 	switch command.Kind {
@@ -127,7 +112,7 @@ func (service *Service) Execute(ctx context.Context, command Command) Result {
 		command.ID, command.LeaseUUID, command.Tenant, kind, command.Payload,
 	)
 	if err != nil {
-		return Result{outcome: OutcomeInternalFailure, cause: err}
+		return Result{Outcome: OutcomeInternalFailure, cause: err}
 	}
 	result := service.application.Execute(ctx, request)
 	return resultFromApplication(result)
@@ -166,7 +151,7 @@ func resultFromApplication(result placement.MaintenanceApplicationResult) Result
 		placement.MaintenanceApplicationInvalid:
 		outcome = OutcomeInternalFailure
 	}
-	return Result{outcome: outcome, cause: result.Err(), detail: result.Detail()}
+	return Result{Outcome: outcome, cause: result.Err(), detail: result.Detail()}
 }
 
 func (service *Service) RecoverPending(ctx context.Context) error {

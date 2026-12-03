@@ -41,7 +41,7 @@ func TestRolledBackUpdateThenFailureReprovisionsCommittedPayload(t *testing.T) {
 		ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant,
 		Kind: KindUpdate, Payload: []byte(`{"services":{"app":{"image":"example.invalid/app:bad"}}}`),
 	}
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 	require.Equal(t, oldPayload, payloads.lastWrite(), "202 must leave the committed payload intact")
 	completeUpdateForTest(t, store, command.ID, backend.CallbackStatusFailed)
 	require.NoError(t, service.RecoverPending(t.Context()))

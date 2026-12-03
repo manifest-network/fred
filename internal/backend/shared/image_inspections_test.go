@@ -90,7 +90,7 @@ func TestImageInspectionJournalCompensationOriginRequiresUndispatchedSource(t *t
 func startedInspectionOrigin(t *testing.T, stores operationHandoffStores) ImageInspectionOrigin {
 	t.Helper()
 	var origin ImageInspectionOrigin
-	require.NoError(t, BindOperationSubstrateExecutor(stores.settlement,
+	require.NoError(t, bindOperationSubstrateExecutor(stores.settlement,
 		func(ctx context.Context, _ string) (context.Context, func(), error) { return ctx, func() {}, nil },
 		func(context.Context, string, error) error { return nil },
 		func(runner substratemutation.Runner, subject OperationPhysicalSubject) func(context.Context) error {

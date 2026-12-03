@@ -31,6 +31,7 @@ import (
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 const (
@@ -136,7 +137,7 @@ func maintenanceCoordinatorWithRuntimeForTest(
 	require.NoError(t, err)
 	inventoryRuntime := newMaintenanceInventoryRuntime(backends)
 	control := maintenanceReconciliationChain{MaintenanceLeaseReader: leases}
-	execution, err := coordinator.BindBackendRuntime(inventoryRuntime, control, placement.NoBillingOnlySKUs())
+	execution, err := coordinator.BindBackendRuntime(inventoryRuntime, control, placementstore.NoBillingOnlySKUs())
 	require.NoError(t, err)
 	verifier, consumer := hmacauth.NewCallbackProofBoundary()
 	callbacks, err := execution.AuthenticatedCallbackCoordinator(consumer)
@@ -851,7 +852,7 @@ func TestConstructionRejectsRuntimeWhoseNamesDifferFromDurableTopology(t *testin
 	resolved := &fakeBackend{name: "backend-b"}
 	execution, err := coordinator.BindBackendRuntime(fakeRouter{backend: resolved},
 		maintenanceReconciliationChain{MaintenanceLeaseReader: testChain(testLeaseA)},
-		placement.NoBillingOnlySKUs(),
+		placementstore.NoBillingOnlySKUs(),
 	)
 	require.ErrorIs(t, err, placement.ErrInvalidBackendTopology)
 	assert.Nil(t, execution, "atomic binding cannot publish a partially authorized runtime")
@@ -936,7 +937,7 @@ func TestExecuteRequiresCurrentChainAuthorityBeforeAdmission(t *testing.T) {
 			result := service.Execute(t.Context(), Command{
 				ID: id, LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
 			})
-			assert.Equal(t, test.wantOutcome, result.Outcome())
+			assert.Equal(t, test.wantOutcome, result.Outcome)
 			assert.Zero(t, backendClient.restartCount())
 			_, found, lookupErr := store.LookupMaintenanceCommand(testLeaseA, id)
 			require.NoError(t, lookupErr)
@@ -984,7 +985,7 @@ func TestUnauthorizedColdCommandNeverAcquiresVictimLifecycleLane(t *testing.T) {
 
 	select {
 	case got := <-result:
-		assert.Equal(t, OutcomeForbidden, got.Outcome())
+		assert.Equal(t, OutcomeForbidden, got.Outcome)
 	case <-time.After(time.Second):
 		t.Fatal("unauthorized command did not return after chain authorization")
 	}
@@ -1036,8 +1037,8 @@ func TestConcurrentColdExecuteCoalescesExactCommand(t *testing.T) {
 		"an exact concurrent retry must share the admitting command's dispatch lane")
 
 	releaseOnce.Do(func() { close(release) })
-	assert.Equal(t, OutcomeAccepted, (<-firstDone).Outcome())
-	assert.Equal(t, OutcomeAccepted, (<-secondDone).Outcome())
+	assert.Equal(t, OutcomeAccepted, (<-firstDone).Outcome)
+	assert.Equal(t, OutcomeAccepted, (<-secondDone).Outcome)
 	assert.Equal(t, 1, backendClient.restartCount(),
 		"an exact concurrent retry must replay terminal state without redispatch")
 }
@@ -1084,14 +1085,14 @@ func TestConcurrentColdExecuteRejectsDivergentCommandOnSameLease(t *testing.T) {
 	}()
 	select {
 	case result := <-divergentDone:
-		assert.Equal(t, OutcomeAlreadyInProgress, result.Outcome())
+		assert.Equal(t, OutcomeAlreadyInProgress, result.Outcome)
 	case <-time.After(time.Second):
 		t.Fatal("divergent command waited behind work it cannot own")
 	}
 	assert.Equal(t, 1, backendClient.restartCount())
 
 	releaseOnce.Do(func() { close(release) })
-	assert.Equal(t, OutcomeAccepted, (<-firstDone).Outcome())
+	assert.Equal(t, OutcomeAccepted, (<-firstDone).Outcome)
 }
 
 func TestConcurrentColdExecuteAllowsUnrelatedBackendToProgress(t *testing.T) {
@@ -1147,7 +1148,7 @@ func TestConcurrentColdExecuteAllowsUnrelatedBackendToProgress(t *testing.T) {
 	}()
 	select {
 	case result := <-healthyDone:
-		assert.Equal(t, OutcomeAccepted, result.Outcome())
+		assert.Equal(t, OutcomeAccepted, result.Outcome)
 	case <-time.After(time.Second):
 		t.Fatal("an unrelated lease/backend was stalled by another command")
 	}
@@ -1155,7 +1156,7 @@ func TestConcurrentColdExecuteAllowsUnrelatedBackendToProgress(t *testing.T) {
 	assert.Equal(t, 1, blocked.restartCount())
 
 	releaseOnce.Do(func() { close(release) })
-	assert.Equal(t, OutcomeAccepted, (<-blockedDone).Outcome())
+	assert.Equal(t, OutcomeAccepted, (<-blockedDone).Outcome)
 }
 
 func TestAmbiguousRestartRehydratesClaimAndRecoversAfterProviderRestart(t *testing.T) {
@@ -1171,23 +1172,23 @@ func TestAmbiguousRestartRehydratesClaimAndRecoversAfterProviderRestart(t *testi
 	result := service.Execute(t.Context(), Command{
 		ID: id, LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
 	})
-	assert.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+	assert.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 	forbidden := service.Execute(t.Context(), Command{
 		ID: id, LeaseUUID: testLeaseA, Tenant: "different-tenant", Kind: KindRestart,
 	})
-	assert.Equal(t, OutcomeForbidden, forbidden.Outcome(),
+	assert.Equal(t, OutcomeForbidden, forbidden.Outcome,
 		"a pending retry is authorized by its immutable stored tenant")
 	conflict := service.Execute(t.Context(), Command{
 		ID: id, LeaseUUID: testLeaseA, Tenant: testTenant,
 		Kind: KindUpdate, Payload: []byte("different command"),
 	})
-	assert.Equal(t, OutcomeCommandConflict, conflict.Outcome(),
+	assert.Equal(t, OutcomeCommandConflict, conflict.Outcome,
 		"the same ID cannot be rebound to another kind or payload")
 	overtake := service.Execute(t.Context(), Command{
 		ID: requestID(t, testRequestB), LeaseUUID: testLeaseA,
 		Tenant: testTenant, Kind: KindRestart,
 	})
-	assert.Equal(t, OutcomeAlreadyInProgress, overtake.Outcome(),
+	assert.Equal(t, OutcomeAlreadyInProgress, overtake.Outcome,
 		"a different ID cannot overtake a durable pending command")
 	assert.Equal(t, 1, firstBackend.restartCount())
 	assertMaintenanceLaneHeld(t, firstRuntime, testLeaseA)
@@ -1207,7 +1208,7 @@ func TestAmbiguousRestartRehydratesClaimAndRecoversAfterProviderRestart(t *testi
 	replay := recovered.Execute(t.Context(), Command{
 		ID: id, LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
 	})
-	assert.Equal(t, OutcomeAccepted, replay.Outcome())
+	assert.Equal(t, OutcomeAccepted, replay.Outcome)
 	assert.Equal(t, 1, secondBackend.restartCount(), "terminal replay cannot dispatch again")
 }
 
@@ -1235,7 +1236,7 @@ func TestBackendMaintenancePanicIsAmbiguousAndRetainsPendingCommand(t *testing.T
 			}
 
 			result := service.Execute(t.Context(), command)
-			assert.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+			assert.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 			require.ErrorContains(t, result.Cause(), "panicked")
 			record, found, err := store.LookupMaintenanceCommand(testLeaseA, id)
 			require.NoError(t, err)
@@ -1275,7 +1276,7 @@ func TestRecoveryBackendPanicCannotBlockHealthyBackendLane(t *testing.T) {
 		{ID: idB, LeaseUUID: testLeaseB, Tenant: testTenant, Kind: KindRestart},
 	} {
 		require.Equal(t, OutcomeServiceUnavailable,
-			service.Execute(t.Context(), command).Outcome())
+			service.Execute(t.Context(), command).Outcome)
 	}
 
 	panicking := &fakeBackend{name: "backend-a", restart: func(backend.RestartRequest) error {
@@ -1327,7 +1328,7 @@ func TestPendingBackendOutageFencesOnlyItsLease(t *testing.T) {
 		ID: requestID(t, testRequestA), LeaseUUID: testLeaseA,
 		Tenant: testTenant, Kind: KindRestart,
 	})
-	require.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+	require.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 	require.NoError(t, store.Close())
 
 	reopened := reopenPlacementAuthority(t, path)
@@ -1349,7 +1350,7 @@ func TestPendingBackendOutageFencesOnlyItsLease(t *testing.T) {
 		ID: requestID(t, testRequestA), LeaseUUID: testLeaseB,
 		Tenant: testTenant, Kind: KindRestart,
 	})
-	assert.Equal(t, OutcomeAccepted, second.Outcome(),
+	assert.Equal(t, OutcomeAccepted, second.Outcome,
 		"a down node must not block another backend; IDs are lease-scoped")
 	assert.Equal(t, 2, downBackend.restartCount(), "recovery retries only the pinned node")
 	assert.Equal(t, 1, availableBackend.restartCount())
@@ -1372,7 +1373,7 @@ func TestRecoveryPreservesAmbiguousCommandWhenChainTemporarilyOmitsLease(t *test
 	result := service.Execute(t.Context(), Command{
 		ID: id, LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
 	})
-	require.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+	require.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 	require.Equal(t, 1, backendClient.restartCount())
 
 	delete(chain.leases, testLeaseA)
@@ -1397,7 +1398,7 @@ func TestRecoveryTimeoutBoundsContextAwareBackendAndRetainsPendingFence(t *testi
 	command := Command{
 		ID: id, LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
 	}
-	require.Equal(t, OutcomeServiceUnavailable, first.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeServiceUnavailable, first.Execute(t.Context(), command).Outcome)
 	require.NoError(t, store.Close())
 
 	reopened := reopenPlacementAuthority(t, path)
@@ -1459,7 +1460,7 @@ func TestRecoverySkipsLiveDispatchAndRecoversHealthyBackend(t *testing.T) {
 	idA, idB := requestID(t, testRequestA), requestID(t, testRequestB)
 	require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), Command{
 		ID: idB, LeaseUUID: testLeaseB, Tenant: testTenant, Kind: KindRestart,
-	}).Outcome())
+	}).Outcome)
 
 	// Keep A's request context independent of recovery's context, as it is for
 	// an API call overlapping the background worker. The backend honors it.
@@ -1525,7 +1526,7 @@ func TestRecoverySkipsLiveDispatchAndRecoversHealthyBackend(t *testing.T) {
 	}
 	cancelLive()
 	<-liveDone
-	assert.Equal(t, OutcomeServiceUnavailable, liveResult.Outcome())
+	assert.Equal(t, OutcomeServiceUnavailable, liveResult.Outcome)
 	assertMaintenanceLaneHeld(t, runtime, testLeaseA)
 }
 
@@ -1568,7 +1569,7 @@ func TestPendingRecoveryGivesEachBackendAnIndependentLane(t *testing.T) {
 			ID: requestIDs[index], LeaseUUID: leaseUUID,
 			Tenant: testTenant, Kind: KindRestart,
 		})
-		require.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+		require.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 	}
 	require.NoError(t, store.Close())
 
@@ -1652,7 +1653,7 @@ func preparePendingMaintenanceCommands(
 			ID: requestIDs[index], LeaseUUID: leaseUUID,
 			Tenant: leaseTenants[leaseUUID], Kind: KindRestart,
 		})
-		require.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+		require.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 	}
 	require.NoError(t, store.Close())
 	return path, leaseUUIDs, leaseTenants
@@ -1748,7 +1749,7 @@ func TestStartRecoversImmediatelyAndKeepsBackendOutageNonfatal(t *testing.T) {
 		ID: requestID(t, testRequestA), LeaseUUID: testLeaseA,
 		Tenant: testTenant, Kind: KindRestart,
 	}
-	require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), command).Outcome)
 
 	recoveryAttempted := make(chan struct{})
 	backendClient.mu.Lock()
@@ -1784,7 +1785,7 @@ func TestStartCancellationDoesNotWarnAboutIncompleteRecovery(t *testing.T) {
 	}}, nil, testLeaseA)
 	require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), Command{
 		ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
-	}).Outcome())
+	}).Outcome)
 
 	var logs bytes.Buffer
 	previous := slog.Default()
@@ -1812,7 +1813,7 @@ func TestStartPeriodicCancellationDoesNotWarnAboutIncompleteRecovery(t *testing.
 		}}, nil, testLeaseA)
 		require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), Command{
 			ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
-		}).Outcome())
+		}).Outcome)
 
 		var logs bytes.Buffer
 		previous := slog.Default()
@@ -1845,7 +1846,7 @@ func TestFirstDispatchRepeatsChainAuthorizationAfterDurableAdmission(t *testing.
 	result := service.Execute(t.Context(), Command{
 		ID: id, LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
 	})
-	assert.Equal(t, OutcomeNoLongerActive, result.Outcome())
+	assert.Equal(t, OutcomeNoLongerActive, result.Outcome)
 	assert.Zero(t, backendClient.restartCount(),
 		"a close racing admission must be observed before the first backend side effect")
 	receipt, found, err := store.LookupMaintenanceCommand(testLeaseA, id)
@@ -1869,35 +1870,35 @@ func TestConfirmedUpdatePersistsPayloadBeforeSettlementAndTerminalReplayIsReadOn
 	}
 
 	first := service.Execute(t.Context(), command)
-	assert.Equal(t, OutcomeAccepted, first.Outcome())
+	assert.Equal(t, OutcomeAccepted, first.Outcome)
 	assert.Equal(t, 1, backendClient.updateCount())
 	assert.Equal(t, 0, payloads.writeCount())
 	assertMaintenanceLaneHeld(t, runtime, testLeaseA)
-	assert.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+	assert.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 	assert.Zero(t, payloads.writeCount(), "accepted retries cannot promote an unconfirmed update")
 	completeUpdateForTest(t, store, id, backend.CallbackStatusSuccess)
-	assert.Equal(t, OutcomeInternalFailure, service.Execute(t.Context(), command).Outcome(),
+	assert.Equal(t, OutcomeInternalFailure, service.Execute(t.Context(), command).Outcome,
 		"confirmed update keeps its lane when payload persistence fails")
 	assertMaintenanceLaneHeld(t, runtime, testLeaseA)
 
 	second := service.Execute(t.Context(), command)
-	assert.Equal(t, OutcomeAccepted, second.Outcome())
+	assert.Equal(t, OutcomeAccepted, second.Outcome)
 	assert.Equal(t, 1, backendClient.updateCount(), "accepted update retry must finish only local persistence")
 	assert.Equal(t, 1, payloads.writeCount())
 
 	terminal := service.Execute(t.Context(), command)
-	assert.Equal(t, OutcomeAccepted, terminal.Outcome())
+	assert.Equal(t, OutcomeAccepted, terminal.Outcome)
 	assert.Equal(t, 1, backendClient.updateCount())
 	assert.Equal(t, 1, payloads.writeCount(), "terminal receipt replay cannot rewrite payload state")
 	unauthorized := command
 	unauthorized.Tenant = "different-tenant"
-	assert.Equal(t, OutcomeForbidden, service.Execute(t.Context(), unauthorized).Outcome(),
+	assert.Equal(t, OutcomeForbidden, service.Execute(t.Context(), unauthorized).Outcome,
 		"terminal replay must authenticate against the immutable stored tenant")
 	assert.Equal(t, 1, backendClient.updateCount())
 	assert.Equal(t, 1, payloads.writeCount())
 	divergent := command
 	divergent.Payload = []byte("different")
-	assert.Equal(t, OutcomeCommandConflict, service.Execute(t.Context(), divergent).Outcome())
+	assert.Equal(t, OutcomeCommandConflict, service.Execute(t.Context(), divergent).Outcome)
 }
 
 func TestOrderedStartPublicationUsesDurableDispatchDisposition(t *testing.T) {
@@ -1946,7 +1947,7 @@ func TestOrderedStartPublicationUsesDurableDispatchDisposition(t *testing.T) {
 				ID: requestID(t, testRequestA), LeaseUUID: testLeaseA,
 				Tenant: testTenant, Kind: KindUpdate, Payload: []byte("payload"),
 			})
-			assert.Equal(t, test.wantOutcome, result.Outcome())
+			assert.Equal(t, test.wantOutcome, result.Outcome)
 			require.True(t, events.called)
 			assert.Equal(t, testLeaseA, events.start.LeaseUUID)
 			assert.Equal(t, backend.ProvisionStatusUpdating, events.start.Status)
@@ -1976,7 +1977,7 @@ func TestAcceptedUpdatePayloadPersistenceRecoversAcrossProviderRestart(t *testin
 	}
 
 	result := first.Execute(t.Context(), command)
-	require.Equal(t, OutcomeAccepted, result.Outcome())
+	require.Equal(t, OutcomeAccepted, result.Outcome)
 	completeUpdateForTest(t, store, id, backend.CallbackStatusSuccess)
 	require.Error(t, first.RecoverPending(t.Context()), "confirmed payload failure remains recoverable")
 	assert.Equal(t, 1, firstBackend.updateCount())
@@ -2012,7 +2013,7 @@ func TestRecoveryTerminalizesPendingCommandWhenLeaseEnded(t *testing.T) {
 	result := service.Execute(t.Context(), Command{
 		ID: id, LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindRestart,
 	})
-	require.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+	require.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 	require.NoError(t, store.Close())
 
 	reopened := reopenPlacementAuthority(t, path)
@@ -2076,7 +2077,7 @@ func TestMaintenanceRefusalEvidenceControlsSettlement(t *testing.T) {
 			}
 
 			result := service.Execute(t.Context(), command)
-			assert.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+			assert.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 			receipt, found, err := store.LookupMaintenanceCommand(testLeaseA, id)
 			require.NoError(t, err)
 			require.True(t, found)
@@ -2088,7 +2089,7 @@ func TestMaintenanceRefusalEvidenceControlsSettlement(t *testing.T) {
 			}
 
 			replay := service.Execute(t.Context(), command)
-			assert.Equal(t, OutcomeServiceUnavailable, replay.Outcome())
+			assert.Equal(t, OutcomeServiceUnavailable, replay.Outcome)
 			wantCalls := 2
 			if test.settled {
 				wantCalls = 1
@@ -2133,12 +2134,12 @@ func TestLiveLeaseProviderReceiptNeverRedispatchesAnExactLateRetry(t *testing.T)
 		ID: requestID(t, testRequestA), LeaseUUID: testLeaseA,
 		Tenant: testTenant, Kind: KindRestart,
 	}
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 
 	clock.now = clock.now.Add(100 * 365 * 24 * time.Hour)
 	require.NoError(t, service.RecoverPending(t.Context()),
 		"an idle reclamation pass must preserve receipts for live authority")
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 	assert.Equal(t, 1, backendClient.restartCount(),
 		"an exact retry cannot become a new asynchronous backend request with age")
 	assert.Equal(t, 1, events.calls,
@@ -2184,10 +2185,10 @@ func TestLiveLeaseProviderReceiptPreventsLateUpdateFromOverwritingNewerPayload(t
 		ID: requestID(t, testRequestB), LeaseUUID: testLeaseA,
 		Tenant: testTenant, Kind: KindUpdate, Payload: []byte("payload-b"),
 	}
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), first).Outcome())
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), first).Outcome)
 	completeUpdateForTest(t, store, first.ID, backend.CallbackStatusSuccess)
 	require.NoError(t, service.RecoverPending(t.Context()))
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), second).Outcome())
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), second).Outcome)
 	completeUpdateForTest(t, store, second.ID, backend.CallbackStatusSuccess)
 	require.NoError(t, service.RecoverPending(t.Context()))
 	require.Equal(t, []byte("payload-b"), payloads.lastWrite())
@@ -2195,7 +2196,7 @@ func TestLiveLeaseProviderReceiptPreventsLateUpdateFromOverwritingNewerPayload(t
 	clock.now = clock.now.Add(100 * 365 * 24 * time.Hour)
 	require.NoError(t, service.RecoverPending(t.Context()))
 	result := service.Execute(t.Context(), first)
-	assert.Equal(t, OutcomeAccepted, result.Outcome(),
+	assert.Equal(t, OutcomeAccepted, result.Outcome,
 		"the provider's permanent live-lease receipt must replay the original outcome")
 	assert.Equal(t, []byte("payload-b"), payloads.lastWrite(),
 		"late update A must never overwrite the desired payload installed by B")
@@ -2216,7 +2217,7 @@ func TestRecoveryAndClientRetryShareOnePerCommandDispatchLane(t *testing.T) {
 		ID: requestID(t, testRequestA), LeaseUUID: testLeaseA,
 		Tenant: testTenant, Kind: KindRestart,
 	}
-	require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), command).Outcome)
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -2238,7 +2239,7 @@ func TestRecoveryAndClientRetryShareOnePerCommandDispatchLane(t *testing.T) {
 		"the retry must wait behind recovery rather than redispatch concurrently")
 	close(release)
 	require.NoError(t, <-recoveryDone)
-	assert.Equal(t, OutcomeAccepted, (<-retryDone).Outcome())
+	assert.Equal(t, OutcomeAccepted, (<-retryDone).Outcome)
 	assert.Equal(t, 2, backendClient.restartCount(),
 		"the waiter must observe terminal settlement instead of dispatching again")
 }

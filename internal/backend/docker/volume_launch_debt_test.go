@@ -15,6 +15,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/testsupport/operationexecutor"
 )
 
 type volumeDispatchHarness struct {
@@ -62,7 +63,7 @@ func newVolumeDispatchHarness(t *testing.T) *volumeDispatchHarness {
 		}
 		return b.authorizeStorageMutation(ctx, operation)
 	}
-	require.NoError(t, shared.BindOperationSubstrateExecutor(settlement, authorize, b.completeStorageMutation,
+	require.NoError(t, operationexecutor.Bind(settlement, authorize, b.completeStorageMutation,
 		func(runner substratemutation.Runner, subject shared.OperationPhysicalSubject) func(context.Context) error {
 			m := &storageMutations{runner: runner, operationSubject: subject, leaseUUID: subject.LeaseUUID(),
 				ops: storageMutationOperations{backend: b, compose: compose, docker: docker}}

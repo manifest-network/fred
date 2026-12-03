@@ -375,7 +375,7 @@ func TestIntegration_Reconciler_DetectsFailureWithoutRecoverState(t *testing.T) 
 	execution, err := coordinator.BindBackendRuntime(router, integrationProviderControlPlane{
 		ReconcilerChainClient: mockChain,
 		CallbackAcknowledger:  integrationAck2,
-	}, placement.NoBillingOnlySKUs())
+	}, placementstore.NoBillingOnlySKUs())
 	require.NoError(t, err)
 	callbackVerifier, callbackConsumer := hmacauth.NewCallbackProofBoundary()
 	callbackCoordinator, err := execution.AuthenticatedCallbackCoordinator(callbackConsumer)

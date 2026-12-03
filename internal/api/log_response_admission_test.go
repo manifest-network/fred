@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend"
-	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
@@ -50,7 +50,7 @@ func newLogAdmissionAPIWithChain(t *testing.T, timeout time.Duration, tenantRate
 	})
 	require.NoError(t, err)
 	server, err := NewServer(ServerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  testutil.ValidUUID2, Bech32Prefix: "manifest", RequestTimeout: timeout,
 		WriteTimeout: 7 * time.Second,
 		RateLimitRPS: 100, RateLimitBurst: 100, TenantRateLimitRPS: tenantRate, TenantRateLimitBurst: 100,

@@ -676,7 +676,7 @@ func TestServer_HealthNeverReturns503ThroughTheStack(t *testing.T) {
 
 	addr := freePort(t)
 	srv, err := NewServer(ServerConfig{
-		BillingPolicy:  placement.NoBillingOnlySKUs(),
+		BillingPolicy:  placementstore.NoBillingOnlySKUs(),
 		Addr:           addr,
 		ProviderUUID:   testutil.ValidUUID1,
 		Bech32Prefix:   "manifest",
@@ -5220,7 +5220,7 @@ func newRestoreAuthorityForTest(
 	policies ...*placement.BillingPolicy,
 ) (*placement.Store, *placement.ExecutionCoordinator) {
 	t.Helper()
-	policy := placement.NoBillingOnlySKUs()
+	policy := placementstore.NoBillingOnlySKUs()
 	if len(policies) != 0 {
 		policy = policies[0]
 	}
@@ -6134,7 +6134,7 @@ func TestRestoreAuthority_UnresolvableSourcePlacementCannotBeConstructed(t *test
 	_, err = coordinator.BindBackendRuntime(
 		router,
 		apiProviderControlPlane{ReconciliationChain: apiReconciliationChain{}},
-		placement.NoBillingOnlySKUs(),
+		placementstore.NoBillingOnlySKUs(),
 	)
 	require.ErrorContains(t, err, "does not match durable topology")
 }

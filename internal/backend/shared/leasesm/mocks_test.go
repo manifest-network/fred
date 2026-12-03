@@ -21,6 +21,7 @@ import (
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/maintenanceid"
 	"github.com/manifest-network/fred/internal/operationid"
+	"github.com/manifest-network/fred/internal/testsupport/operationexecutor"
 )
 
 func createdMaintenanceDispatch(
@@ -255,7 +256,7 @@ func bindLeaseSMOperationExecutor(
 	projection ...ReplaceSuccessProjection,
 ) {
 	t.Helper()
-	err := shared.BindOperationSubstrateExecutor(
+	err := operationexecutor.Bind(
 		settlement,
 		func(ctx context.Context, _ string) (context.Context, func(), error) {
 			return ctx, func() {}, nil

@@ -28,6 +28,7 @@ import (
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 const (
@@ -1600,7 +1601,7 @@ func createRepairCommandDatabase(t *testing.T, confirmed bool) string {
 	}
 	execution, err := coordinator.BindBackendRuntime(
 		repairAttemptRuntime{backend: inventoryClient}, repairAttemptLeaseReader{},
-		placement.NoBillingOnlySKUs(),
+		placementstore.NoBillingOnlySKUs(),
 	)
 	require.NoError(t, err)
 	reconciliation, err := execution.ReconciliationCoordinator(nil, nil)
@@ -1651,7 +1652,7 @@ func createAdoptedLeaseRepairCommandDatabase(t *testing.T) string {
 	}
 	execution, err := coordinator.BindBackendRuntime(
 		repairAttemptRuntime{backend: inventoryClient}, repairAttemptLeaseReader{},
-		placement.NoBillingOnlySKUs(),
+		placementstore.NoBillingOnlySKUs(),
 	)
 	require.NoError(t, err)
 	reconciliation, err := execution.ReconciliationCoordinator(nil, nil)
@@ -1861,7 +1862,7 @@ func newRepairReconciliation(
 	require.NoError(t, err)
 	coordinator, err := store.BindOperationCoordinator(nil)
 	require.NoError(t, err)
-	execution, err := coordinator.BindBackendRuntime(router, repairAttemptLeaseReader{}, placement.NoBillingOnlySKUs())
+	execution, err := coordinator.BindBackendRuntime(router, repairAttemptLeaseReader{}, placementstore.NoBillingOnlySKUs())
 	require.NoError(t, err)
 	reconciliation, err := execution.ReconciliationCoordinator(nil, nil)
 	require.NoError(t, err)

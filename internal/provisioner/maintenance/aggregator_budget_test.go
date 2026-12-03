@@ -80,7 +80,7 @@ func TestAggregatorConcurrentRolloutBorrowsMaintenanceBudget(t *testing.T) {
 				select {
 				case <-entered:
 				case result := <-results:
-					t.Fatalf("ordinary aggregator rollout was refused before dispatch: %v (%v)", result.Outcome(), result.Cause())
+					t.Fatalf("ordinary aggregator rollout was refused before dispatch: %v (%v)", result.Outcome, result.Cause())
 				case <-timeout.C:
 					t.Fatal("aggregator rollout was starved behind its own pending work")
 				}
@@ -89,7 +89,7 @@ func TestAggregatorConcurrentRolloutBorrowsMaintenanceBudget(t *testing.T) {
 			workers.Wait()
 			for range leases {
 				result := <-results
-				require.Equal(t, OutcomeAccepted, result.Outcome(), result.Cause())
+				require.Equal(t, OutcomeAccepted, result.Outcome, result.Cause())
 			}
 			require.Equal(t, leases/2, client.restartCount())
 			require.Equal(t, leases/2, client.updateCount())
@@ -108,12 +108,12 @@ func TestMaintenanceReservationProjectsTypedRetryWithoutDispatch(t *testing.T) {
 	service, commands := aggregatorMaintenanceService(t, tenants, client)
 	for _, command := range commands[:incumbentCommands-1] {
 		result := service.Execute(t.Context(), command)
-		require.Equal(t, OutcomeAccepted, result.Outcome(), result.Cause())
+		require.Equal(t, OutcomeAccepted, result.Outcome, result.Cause())
 	}
 	refused := service.Execute(t.Context(), commands[incumbentCommands-1])
-	require.Equal(t, OutcomeCapacityReserved, refused.Outcome(), refused.Cause())
+	require.Equal(t, OutcomeCapacityReserved, refused.Outcome, refused.Cause())
 	require.Equal(t, incumbentCommands-1, client.updateCount(), "reservation refusal must precede backend dispatch")
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), commands[incumbentCommands]).Outcome(), "a newcomer can consume the reserved opportunity")
-	require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), commands[incumbentCommands+1]).Outcome(), "finite global capacity still binds")
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), commands[0]).Outcome(), "exact admitted replay keeps its authority when full")
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), commands[incumbentCommands]).Outcome, "a newcomer can consume the reserved opportunity")
+	require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), commands[incumbentCommands+1]).Outcome, "finite global capacity still binds")
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), commands[0]).Outcome, "exact admitted replay keeps its authority when full")
 }

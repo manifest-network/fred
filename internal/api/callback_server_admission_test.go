@@ -13,7 +13,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/hmacauth"
-	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 const callbackAdmissionClientIP = "192.0.2.5"
@@ -22,7 +22,7 @@ func newCallbackAdmissionServer(t *testing.T) *Server {
 	t.Helper()
 	verifier, _ := hmacauth.NewCallbackProofBoundary()
 	server, err := NewServer(ServerConfig{
-		BillingPolicy: placement.NoBillingOnlySKUs(),
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:  "01234567-89ab-cdef-0123-456789abcdef",
 		Bech32Prefix:  "manifest", RateLimitRPS: 0.001, RateLimitBurst: 1,
 		TrustedProxies: []string{"127.0.0.1/32"},

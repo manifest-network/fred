@@ -37,7 +37,7 @@ func bindBlockingScopeRecoveryMutation(
 	proceed <-chan struct{},
 ) {
 	t.Helper()
-	err := BindOperationSubstrateExecutor(
+	err := bindOperationSubstrateExecutor(
 		settlement,
 		func(ctx context.Context, _ string) (context.Context, func(), error) {
 			return ctx, func() {}, nil

@@ -19,7 +19,7 @@ func TestSignedCompletionReleasesLaneBeforeRecoveryTick(t *testing.T) {
 				payloads := &fakePayloads{}
 				service, runtime := newTestServiceWithRuntime(t, store, &fakeBackend{}, payloads, testLeaseA)
 				command := Command{ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindUpdate, Payload: []byte("exact update")}
-				require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+				require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				done := make(chan error, 1)
@@ -49,7 +49,7 @@ func TestFailedConfirmedPayloadDoesNotSpinCompletionWake(t *testing.T) {
 		payloads := &fakePayloads{failures: 100}
 		service, runtime := newTestServiceWithRuntime(t, store, &fakeBackend{}, payloads, testLeaseA)
 		command := Command{ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant, Kind: KindUpdate, Payload: []byte("exact update")}
-		require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+		require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
