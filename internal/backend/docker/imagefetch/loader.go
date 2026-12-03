@@ -97,9 +97,17 @@ func (l *Loader) WithBudget(budget imagebudget.VerificationBudget) (*Loader, err
 // response-byte boundaries.
 type Option func(*Loader) error
 
-// WithRegistryTransport projects operator trust and routing settings into an
-// owned native transport. Fred controls HTTP protocol negotiation and replay;
-// custom TLS dialers cannot bypass that construction boundary.
+// WithRegistryTransport replaces the transport the loader's registry exchange
+// is built from. The exchange still owns HTTP protocol negotiation and replay:
+// the transport is cloned and restricted exactly as the default one is, and a
+// custom TLS dialer is refused because it would bypass that.
+//
+// The backend passes no option. Registry access uses the process's proxy
+// settings and the system's CA trust, and no operator setting changes either.
+// The option is only used in tests, which reach a local registry through it.
+// It stays in production code as Go's usual shape for a replaceable
+// transport, a default plus an option, and is exempted by name in
+// internal/testutil/no_test_only_code_test.go.
 func WithRegistryTransport(transport *http.Transport) Option {
 	return func(l *Loader) error {
 		exchange, err := newSingleRegistryExchange(transport)
