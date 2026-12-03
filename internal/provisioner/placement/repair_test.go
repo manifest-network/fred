@@ -31,7 +31,7 @@ func newProviderBoundRepairStore(t *testing.T, dbPath string) *Store {
 	require.NoError(t, InitializeFreshStoreContext(
 		t.Context(), freshTestPlan(t, dbPath, []string{"backend-a", "backend-b"}),
 	))
-	store, err := OpenStore(dbPath, freshTestProviderUUID)
+	store, err := OpenStore(dbPath, freshTestProviderUUID, time.Now)
 	require.NoError(t, err)
 	return store
 }
@@ -738,7 +738,7 @@ func TestAttemptRepairCandidateMatchesExplicitLegacyForPreservedLegacyOwner(t *t
 		repairLease: []byte(`{"backend":"backend-a","set_at":"2026-08-27T12:00:00Z"}`),
 	})
 	adoptV013PlacementsForTest(t, dbPath, freshTestProviderUUID, "backend-a")
-	store, err := OpenStore(dbPath, freshTestProviderUUID)
+	store, err := OpenStore(dbPath, freshTestProviderUUID, time.Now)
 	require.NoError(t, err)
 	requireTestAdmission(t, store)
 	operationID, err := operation.ParseID(repairOperation)
@@ -861,7 +861,7 @@ func TestAttemptRepairWriteFailureLeavesExactAttemptIntact(t *testing.T) {
 	dbPath, operationID := createRepairFixture(t, false)
 	db, err := bolt.Open(dbPath, 0o600, &bolt.Options{ReadOnly: true})
 	require.NoError(t, err)
-	store, err := loadStore(db)
+	store, err := loadStore(db, time.Now)
 	require.NoError(t, err)
 	sourceInfo, err := os.Stat(dbPath)
 	require.NoError(t, err)

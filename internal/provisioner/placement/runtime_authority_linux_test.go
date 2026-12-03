@@ -49,7 +49,7 @@ func TestOpenStoreRejectsInsecureAuthorityFile(t *testing.T) {
 			))
 			test.mutate(t, path)
 
-			store, err := OpenStore(path, freshTestProviderUUID)
+			store, err := OpenStore(path, freshTestProviderUUID, time.Now)
 			if store != nil {
 				_ = store.Close()
 			}
@@ -87,7 +87,7 @@ func TestRuntimeAuthorityRejectsPermissionLinkAndSymlinkDrift(t *testing.T) {
 			require.Equal(t, uint64(1), stat.Nlink)
 			require.Equal(t, os.FileMode(0o600), info.Mode())
 
-			store, err := OpenStore(path, freshTestProviderUUID)
+			store, err := OpenStore(path, freshTestProviderUUID, time.Now)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = store.Close() })
 			baseline := store.CurrentAdmissionBaseline()
@@ -124,7 +124,7 @@ func TestRuntimeAuthorityRenameOverOpenWithdrawsAdmissionBeforeWrite(t *testing.
 		))
 	}
 
-	store, err := OpenStore(authorityPath, freshTestProviderUUID)
+	store, err := OpenStore(authorityPath, freshTestProviderUUID, time.Now)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	baseline := store.CurrentAdmissionBaseline()
@@ -158,7 +158,7 @@ func TestRuntimeAuthorityRenameOverOpenWithdrawsAdmissionBeforeWrite(t *testing.
 		store.CurrentLifecycle("lease-after-path-replacement").Verdict())
 
 	require.NoError(t, store.Close())
-	replacement, err := OpenStore(authorityPath, freshTestProviderUUID)
+	replacement, err := OpenStore(authorityPath, freshTestProviderUUID, time.Now)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = replacement.Close() })
 	assert.Equal(t, StateAbsent, replacement.Lookup("lease-after-path-replacement").State(),
@@ -175,7 +175,7 @@ func TestRuntimeAuthorityHealthDetectsRenameOverOpen(t *testing.T) {
 		))
 	}
 
-	store, err := OpenStore(authorityPath, freshTestProviderUUID)
+	store, err := OpenStore(authorityPath, freshTestProviderUUID, time.Now)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	require.NoError(t, store.Healthy())

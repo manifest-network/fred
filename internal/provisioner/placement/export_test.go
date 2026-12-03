@@ -2,6 +2,7 @@ package placement
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
@@ -261,4 +262,10 @@ func NoBillingOnlySKUs() *BillingPolicy {
 		panic(err)
 	}
 	return policy
+}
+
+// WithClock replaces the clock a test store stamps its records with. Tests of
+// other packages pass theirs to internal/testsupport/placementstore.
+func WithClock(now func() time.Time) Option {
+	return func(s *Store) { s.now = now }
 }

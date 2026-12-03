@@ -318,7 +318,7 @@ func newStore(
 	// The package-local proof literal keeps that escape hatch test-only and
 	// explicit while production callers can obtain it only by verification.
 	return loadStoreWithExpectedAuthority(
-		db, nil, verifiedAuthoritySchema{db: db}, opts...,
+		db, nil, verifiedAuthoritySchema{db: db}, time.Now, opts...,
 	)
 }
 
@@ -344,7 +344,7 @@ func newTestStore(t *testing.T, opts ...Option) *Store {
 func TestOpenStoreIsExistingPreparedAndReadOnlyAtStartup(t *testing.T) {
 	t.Run("missing path is not created", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "missing.db")
-		_, err := OpenStore(path, freshTestProviderUUID)
+		_, err := OpenStore(path, freshTestProviderUUID, time.Now)
 		require.ErrorIs(t, err, os.ErrNotExist)
 		_, statErr := os.Stat(path)
 		require.ErrorIs(t, statErr, os.ErrNotExist)
@@ -353,7 +353,7 @@ func TestOpenStoreIsExistingPreparedAndReadOnlyAtStartup(t *testing.T) {
 	t.Run("empty file is not initialized", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "empty.db")
 		require.NoError(t, os.WriteFile(path, nil, 0o600))
-		_, err := OpenStore(path, freshTestProviderUUID)
+		_, err := OpenStore(path, freshTestProviderUUID, time.Now)
 		require.ErrorIs(t, err, ErrPreparationRequired)
 		info, statErr := os.Stat(path)
 		require.NoError(t, statErr)
@@ -375,7 +375,7 @@ func TestOpenStoreIsExistingPreparedAndReadOnlyAtStartup(t *testing.T) {
 		before, err := os.ReadFile(path)
 		require.NoError(t, err)
 
-		_, err = OpenStore(path, freshTestProviderUUID)
+		_, err = OpenStore(path, freshTestProviderUUID, time.Now)
 		require.ErrorIs(t, err, ErrPreparationRequired)
 		require.ErrorContains(t, err, "final 0.14 release")
 		after, readErr := os.ReadFile(path)
@@ -391,7 +391,7 @@ func TestOpenStoreIsExistingPreparedAndReadOnlyAtStartup(t *testing.T) {
 		before, err := os.ReadFile(path)
 		require.NoError(t, err)
 
-		opened, err := OpenStore(path, freshTestProviderUUID)
+		opened, err := OpenStore(path, freshTestProviderUUID, time.Now)
 		require.NoError(t, err)
 		require.NoError(t, opened.Close())
 		after, err := os.ReadFile(path)
@@ -405,7 +405,7 @@ func TestOpenStoreIsExistingPreparedAndReadOnlyAtStartup(t *testing.T) {
 		before, err := os.ReadFile(path)
 		require.NoError(t, err)
 
-		opened, err := OpenStore(path, freshTestProviderUUID)
+		opened, err := OpenStore(path, freshTestProviderUUID, time.Now)
 		require.ErrorContains(t, err, `duplicate placement metadata field "schema"`)
 		assert.Nil(t, opened)
 		after, readErr := os.ReadFile(path)
@@ -2942,7 +2942,10 @@ func TestStore_HealthCloseAndConstruction(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "placement db path is required")
 
-	s := newTestStore(t, WithClock(nil))
+	_, err = OpenStore(filepath.Join(t.TempDir(), "placements.db"), freshTestProviderUUID, nil)
+	require.ErrorContains(t, err, "placement store clock is required")
+
+	s := newTestStore(t)
 	requireConfirmedPlacement(t, s, "lease-1", "backend-a")
 	assert.False(t, s.Lookup("lease-1").SetAt.IsZero())
 	assert.NoError(t, s.Healthy())

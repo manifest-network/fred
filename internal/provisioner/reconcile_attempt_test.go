@@ -517,9 +517,9 @@ func TestFleet_ProviderRestartRedeliversPersistedAttemptAcrossHTTPBoundary(t *te
 	require.NoError(t, fleet.placement.Close())
 	callbackRoutes, err := placement.NewCallbackRouteFactory("http://fred.invalid")
 	require.NoError(t, err)
-	reopened, err := placementstore.NewStore(
+	reopened, err := placementstore.NewStoreWithClock(
 		fleet.placementPath,
-		placement.WithClock(func() time.Time { return time.Now().Add(-fleet.placementAge) }),
+		func() time.Time { return time.Now().Add(-fleet.placementAge) },
 		placement.WithCallbackRouteFactory(callbackRoutes),
 	)
 	require.NoError(t, err)
@@ -562,9 +562,9 @@ func TestReconciler_AcceptedOldAttemptGetsFreshCallbackTimeoutWindow(t *testing.
 	router := redeliveryRouter(t, backendA)
 	callbackRoutes, err := placement.NewCallbackRouteFactory("https://provider.example/callbacks/provision")
 	require.NoError(t, err)
-	store, err := placementstore.NewStore(
+	store, err := placementstore.NewStoreWithClock(
 		filepath.Join(t.TempDir(), "placements.db"),
-		placement.WithClock(func() time.Time { return time.Now().Add(-24 * time.Hour) }),
+		func() time.Time { return time.Now().Add(-24 * time.Hour) },
 		placement.WithCallbackRouteFactory(callbackRoutes),
 	)
 	require.NoError(t, err)
@@ -992,7 +992,7 @@ func TestReconciler_MalformedAttemptMetadataIsQuarantinedWithoutDispatch(t *test
 	routes, err := placement.NewCallbackRouteFactory("https://provider.example/callbacks/provision")
 	require.NoError(t, err)
 	store, err := placement.OpenStore(
-		dbPath, placementstore.ProviderUUID, placement.WithCallbackRouteFactory(routes),
+		dbPath, placementstore.ProviderUUID, time.Now, placement.WithCallbackRouteFactory(routes),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })

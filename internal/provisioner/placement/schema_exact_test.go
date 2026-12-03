@@ -3,6 +3,7 @@ package placement
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,7 +109,7 @@ func TestPlacementRuntimeRejectsUnknownRootsAndLegacyRows(t *testing.T) {
 			require.ErrorContains(t, store.Healthy(), test.want)
 			require.NoError(t, store.Close())
 
-			reopened, err := OpenStore(path, freshTestProviderUUID)
+			reopened, err := OpenStore(path, freshTestProviderUUID, time.Now)
 			assert.Nil(t, reopened)
 			require.ErrorContains(t, err, test.want)
 		})

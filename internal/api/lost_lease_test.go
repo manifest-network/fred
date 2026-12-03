@@ -61,7 +61,7 @@ func lostLeaseStore(t *testing.T, leaseUUID string) *placement.Store {
 
 	routes, err := placement.NewCallbackRouteFactory("https://fred.example.test")
 	require.NoError(t, err)
-	store, err := placement.OpenStore(dbPath, placementstore.ProviderUUID, placement.WithCallbackRouteFactory(routes))
+	store, err := placement.OpenStore(dbPath, placementstore.ProviderUUID, time.Now, placement.WithCallbackRouteFactory(routes))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	lostBackend, lost := store.Lookup(leaseUUID).LostBackend()

@@ -3,6 +3,7 @@ package placement
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,7 +81,7 @@ func TestPairedOverlapRecoversInheritedInventoryMarker(t *testing.T) {
 				interrupted.End()
 				if process == "reopened" {
 					require.NoError(t, store.Close())
-					store, err = OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(routes))
+					store, err = OpenStore(path, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(routes))
 					require.NoError(t, err)
 					coordinator = bind()
 				}

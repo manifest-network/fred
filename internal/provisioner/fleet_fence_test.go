@@ -55,9 +55,9 @@ func (f *fleet) restartFenced(fenced ...string) {
 	require.NoError(f.t, f.placement.Close())
 	callbackRoutes, err := placement.NewCallbackRouteFactory("http://fred.invalid")
 	require.NoError(f.t, err)
-	store, err := placementstore.NewStore(
+	store, err := placementstore.NewStoreWithClock(
 		f.placementPath,
-		placement.WithClock(func() time.Time { return time.Now().Add(-f.placementAge) }),
+		func() time.Time { return time.Now().Add(-f.placementAge) },
 		placement.WithCallbackRouteFactory(callbackRoutes),
 		placement.WithFencedBackends(fenced),
 	)

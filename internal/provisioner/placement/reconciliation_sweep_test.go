@@ -402,7 +402,7 @@ func TestUnsealedSweepEndRetainsDurableRecoveryRequirement(t *testing.T) {
 	require.NoError(t, store.Close())
 
 	reopened, err := OpenStore(
-		dbPath, freshTestProviderUUID, WithCallbackRouteFactory(routes),
+		dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(routes),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
@@ -854,7 +854,7 @@ func TestInterruptedProjectionSurvivesRestartAndWithdrawsDegradedRecordlessAdmis
 	_ = store.Close()
 
 	reopened, err := OpenStore(
-		dbPath, freshTestProviderUUID, WithCallbackRouteFactory(routes),
+		dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(routes),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
@@ -963,7 +963,7 @@ func TestFencedPositiveProjectionSurvivesRestartAndWithdrawsDegradedAdmission(t 
 	require.NoError(t, store.Close())
 
 	reopened, err := OpenStore(
-		dbPath, freshTestProviderUUID, WithCallbackRouteFactory(routes),
+		dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(routes),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
@@ -1680,7 +1680,7 @@ func TestInheritedInventoryRecoveryBlocksFreshSideEffectsButAllowsExactMaintenan
 			_ = store.Close()
 
 			reopened, err := OpenStore(
-				dbPath, freshTestProviderUUID, WithCallbackRouteFactory(routes),
+				dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(routes),
 			)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = reopened.Close() })

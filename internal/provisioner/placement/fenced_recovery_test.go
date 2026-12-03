@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +26,7 @@ func (fixture *reporterRecoveryFixture) reopenFenced(t *testing.T, fenced ...str
 	var err error
 	fixture.reopened, err = OpenStore(
 		fixture.dbPath, freshTestProviderUUID,
+		time.Now,
 		WithCallbackRouteFactory(fixture.routes), WithFencedBackends(fenced),
 	)
 	require.NoError(t, err)
@@ -127,6 +129,7 @@ func TestFencedBackendsMustBeActiveAndLeaveASurvivor(t *testing.T) {
 		"all fenced": {reporterRecoveryBackend, reporterSilentBackend},
 	} {
 		store, err := OpenStore(fixture.dbPath, freshTestProviderUUID,
+			time.Now,
 			WithCallbackRouteFactory(fixture.routes), WithFencedBackends(fenced))
 		require.ErrorIs(t, err, ErrInvalidBackendTopology, name)
 		require.Nil(t, store)
@@ -182,7 +185,7 @@ func TestUnprojectedFencedReportersMetadataValidation(t *testing.T) {
 
 func TestRetiringAnUnprojectedFencedReporterRecordsRecordlessUnproven(t *testing.T) {
 	fixture := newRetirementFixture(t)
-	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	require.NoError(t, store.db.Update(func(tx *bolt.Tx) error {
 		metadata, err := loadTopologyMetadata(tx)
@@ -208,7 +211,7 @@ func TestRetiringAnUnprojectedFencedReporterRecordsRecordlessUnproven(t *testing
 	require.NoError(t, repair.Sync())
 	require.NoError(t, repair.Close())
 
-	reopened, err := OpenStore(fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	reopened, err := OpenStore(fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	metadata := persistedTopologyMetadata(t, reopened)
@@ -229,6 +232,7 @@ func TestInProcessUntrackedChainRecordsNoFencedReporter(t *testing.T) {
 	requireAdmissionBaseline(t, store, reporterRecoveryBackend, reporterSilentBackend, fencedName)
 	require.NoError(t, store.Close())
 	fenced, err := OpenStore(dbPath, freshTestProviderUUID,
+		time.Now,
 		WithCallbackRouteFactory(routes), WithFencedBackends([]string{fencedName}))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = fenced.Close() })
@@ -398,6 +402,7 @@ func TestClassifyReportsWhatAFencedRestartWouldRecord(t *testing.T) {
 			// fenced members of fence_restart_would_record.
 			for _, fenced := range topology {
 				store, err := OpenStore(fixture.dbPath, freshTestProviderUUID,
+					time.Now,
 					WithCallbackRouteFactory(fixture.routes), WithFencedBackends([]string{fenced}))
 				require.NoError(t, err)
 				want := []string{}
@@ -437,6 +442,7 @@ func TestStoreOpenWarnsAboutInheritedFencedReporters(t *testing.T) {
 	} {
 		logs.Reset()
 		store, err := OpenStore(fixture.dbPath, freshTestProviderUUID,
+			time.Now,
 			WithCallbackRouteFactory(fixture.routes), WithFencedBackends([]string{test.fenced}))
 		require.NoError(t, err)
 		require.NoError(t, store.Close())

@@ -125,7 +125,7 @@ func TestGenerationAdoptionReplacesTheQuarantinedGeneration(t *testing.T) {
 	require.NoError(t, inspector.VerifyGenerationAdoptionPostcondition(candidate, result))
 	require.NoError(t, inspector.Close())
 
-	reopened, err := OpenStore(dbPath, freshTestProviderUUID)
+	reopened, err := OpenStore(dbPath, freshTestProviderUUID, time.Now)
 	require.NoError(t, err)
 	defer func() { _ = reopened.Close() }()
 	authorization := reopened.CurrentLifecycle(repairLease)
