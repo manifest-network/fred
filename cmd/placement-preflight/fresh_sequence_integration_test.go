@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -51,6 +52,7 @@ func TestIntegrationCommandFreshInitializeMultiBackendAndRestart(t *testing.T) {
 	for range 2 {
 		store, err := placement.OpenStore(
 			dbPath, "550e8400-e29b-41d4-a716-446655440000",
+			time.Now,
 		)
 		require.NoError(t, err)
 		require.NoError(t, store.VerifyBackendTopology([]string{"backend-a", "backend-b"}))

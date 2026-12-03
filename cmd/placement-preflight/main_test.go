@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -183,6 +184,7 @@ func TestRun_InitializeFreshStdoutFailureReportsPublishedAuthority(t *testing.T)
 
 	store, openErr := placement.OpenStore(
 		dbPath, "550e8400-e29b-41d4-a716-446655440000",
+		time.Now,
 	)
 	require.NoError(t, openErr)
 	require.NoError(t, store.Close())
@@ -238,7 +240,7 @@ func TestRun_InitializeFreshPublishesProofBoundStore(t *testing.T) {
 	info, err := os.Stat(dbPath)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	store, err := placement.OpenStore(dbPath, "550e8400-e29b-41d4-a716-446655440000")
+	store, err := placement.OpenStore(dbPath, "550e8400-e29b-41d4-a716-446655440000", time.Now)
 	require.NoError(t, err)
 	require.NoError(t, store.VerifyBackendTopology([]string{"backend-a"}))
 	assert.True(t, store.CurrentAdmissionBaseline().Valid())

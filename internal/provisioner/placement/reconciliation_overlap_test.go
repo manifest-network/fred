@@ -2,6 +2,7 @@ package placement
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -118,6 +119,7 @@ func TestCollectedInventoryCloseTransitionPreservesSiblingAuthority(t *testing.T
 				dbPath := store.db.Path()
 				require.NoError(t, store.Close())
 				reopened, openErr := OpenStore(dbPath, freshTestProviderUUID,
+					time.Now,
 					WithCallbackRouteFactory(testCallbackRoutes(t)))
 				require.NoError(t, openErr)
 				t.Cleanup(func() { require.NoError(t, reopened.Close()) })

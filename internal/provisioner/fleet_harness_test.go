@@ -899,9 +899,9 @@ func newFleet(t *testing.T, opts fleetOptions) *fleet {
 	f.placementPath = filepath.Join(t.TempDir(), "placements.db")
 	callbackRoutes, err := placement.NewCallbackRouteFactory("http://fred.invalid")
 	require.NoError(t, err)
-	ps, err := placementstore.NewStore(
+	ps, err := placementstore.NewStoreWithClock(
 		f.placementPath,
-		placement.WithClock(func() time.Time { return time.Now().Add(-age) }),
+		func() time.Time { return time.Now().Add(-age) },
 		placement.WithCallbackRouteFactory(callbackRoutes),
 	)
 	require.NoError(t, err)
@@ -1001,9 +1001,9 @@ func (f *fleet) restartReconciler() {
 
 	callbackRoutes, err := placement.NewCallbackRouteFactory("http://fred.invalid")
 	require.NoError(f.t, err)
-	store, err := placementstore.NewStore(
+	store, err := placementstore.NewStoreWithClock(
 		f.placementPath,
-		placement.WithClock(func() time.Time { return time.Now().Add(-f.placementAge) }),
+		func() time.Time { return time.Now().Add(-f.placementAge) },
 		placement.WithCallbackRouteFactory(callbackRoutes),
 	)
 	require.NoError(f.t, err)

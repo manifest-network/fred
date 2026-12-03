@@ -94,7 +94,7 @@ func OpenRepairInspector(dbPath, providerUUID string) (*RepairInspector, error) 
 	if err != nil {
 		return nil, err
 	}
-	store, err := loadStore(db)
+	store, err := loadStore(db, time.Now)
 	if err != nil {
 		_ = db.Close()
 		_ = authority.close()
@@ -395,7 +395,7 @@ func OpenAttemptRepair(dbPath, providerUUID string) (*AttemptRepair, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := loadStore(db)
+	store, err := loadStore(db, time.Now)
 	if err != nil {
 		_ = db.Close()
 		_ = authority.close()

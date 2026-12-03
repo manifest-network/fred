@@ -3,6 +3,7 @@ package placement
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,7 +44,7 @@ func TestPairedOverlapLegacyOwnerPreservesDurablePrincipal(t *testing.T) {
 	assert.Equal(t, capabilityBefore, store.lifecycleCache[fencedAvailabilityOwner])
 	assert.False(t, store.inventoryRecoveryRequired)
 	require.NoError(t, store.Close())
-	reopened, err := OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	reopened, err := OpenStore(path, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 	assert.Equal(t, StateConfirmed, reopened.Lookup(fencedAvailabilityOwner).State())

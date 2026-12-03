@@ -46,7 +46,7 @@ func adoptedLeaseStore(
 	routes, err := placement.NewCallbackRouteFactory("https://fred.example.test")
 	require.NoError(t, err)
 	store, err := placement.OpenStore(
-		dbPath, placementstore.ProviderUUID, placement.WithCallbackRouteFactory(routes),
+		dbPath, placementstore.ProviderUUID, time.Now, placement.WithCallbackRouteFactory(routes),
 	)
 	require.NoError(t, err)
 	require.Equal(t, placement.LifecycleVerdictLegacy,
@@ -55,7 +55,7 @@ func adoptedLeaseStore(
 	)
 	require.NoError(t, store.Close())
 	store, err = placement.OpenStore(
-		dbPath, placementstore.ProviderUUID, placement.WithCallbackRouteFactory(routes),
+		dbPath, placementstore.ProviderUUID, time.Now, placement.WithCallbackRouteFactory(routes),
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })

@@ -49,6 +49,26 @@ func NewStoreForProvider(
 	providerUUID string,
 	opts ...placement.Option,
 ) (*placement.Store, error) {
+	return newStore(dbPath, providerUUID, time.Now, opts...)
+}
+
+// NewStoreWithClock is NewStore with the clock that stamps the store's
+// records, for a fixture that needs them dated in the past or on a clock the
+// test moves.
+func NewStoreWithClock(
+	dbPath string,
+	now func() time.Time,
+	opts ...placement.Option,
+) (*placement.Store, error) {
+	return newStore(dbPath, ProviderUUID, now, opts...)
+}
+
+func newStore(
+	dbPath string,
+	providerUUID string,
+	now func() time.Time,
+	opts ...placement.Option,
+) (*placement.Store, error) {
 	callbackRoutes, err := placement.NewCallbackRouteFactory("https://provider.test/callback")
 	if err != nil {
 		return nil, err
@@ -57,7 +77,7 @@ func NewStoreForProvider(
 	// explicit test option follows this default and therefore remains able to
 	// select a scenario-specific origin without introducing a second issuer.
 	opts = append([]placement.Option{placement.WithCallbackRouteFactory(callbackRoutes)}, opts...)
-	store, err := placement.OpenStore(dbPath, providerUUID, opts...)
+	store, err := placement.OpenStore(dbPath, providerUUID, now, opts...)
 	if err == nil {
 		return store, nil
 	}
@@ -114,7 +134,7 @@ func NewStoreForProvider(
 		!errors.Is(err, placement.ErrPlacementStoreExists) {
 		return nil, err
 	}
-	return placement.OpenStore(dbPath, providerUUID, opts...)
+	return placement.OpenStore(dbPath, providerUUID, now, opts...)
 }
 
 // ConfigureBackendTopologyWithStorageIdentities converts concise fixture

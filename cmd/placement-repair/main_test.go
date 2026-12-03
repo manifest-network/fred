@@ -1158,7 +1158,7 @@ func TestRun_ApplySyncsClosesAndPreservesConfirmedOwnerBeforePass(t *testing.T) 
 	// A successful immediate writer open proves run released its exclusive lock
 	// before printing PASS. Reopening also proves the synced durable state, not
 	// merely the repair session's in-memory cache.
-	reopened, err := placement.OpenStore(dbPath, repairCommandProviderUUID)
+	reopened, err := placement.OpenStore(dbPath, repairCommandProviderUUID, time.Now)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	after := reopened.Lookup(repairCommandLease)
@@ -1194,7 +1194,7 @@ func TestRun_PostCommitVerdictFailureReportsCommittedAndRequiresInspection(t *te
 	require.NoError(t, readErr)
 	assert.Equal(t, before, backup,
 		"the rollback artifact must remain the exact pre-commit image")
-	reopened, openErr := placement.OpenStore(dbPath, repairCommandProviderUUID)
+	reopened, openErr := placement.OpenStore(dbPath, repairCommandProviderUUID, time.Now)
 	require.NoError(t, openErr)
 	t.Cleanup(func() { _ = reopened.Close() })
 	assert.Equal(t, placement.StateAbsent, reopened.Lookup(repairCommandLease).State(),
@@ -1580,7 +1580,7 @@ func TestRun_ResolveConflictAppliesSolePositiveOwner(t *testing.T) {
 	assert.Equal(t, before, backup,
 		"conflict repair backup must preserve the exact pre-mutation database bytes")
 
-	reopened, err := placement.OpenStore(dbPath, repairCommandProviderUUID)
+	reopened, err := placement.OpenStore(dbPath, repairCommandProviderUUID, time.Now)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	resolved := reopened.Lookup(repairCommandLease)
@@ -1743,6 +1743,7 @@ func createUntrustedPositiveRepairCommandDatabase(t *testing.T) string {
 	dbPath := createRepairCommandDatabase(t, true)
 	store, err := placement.OpenStore(
 		dbPath, repairCommandProviderUUID,
+		time.Now,
 		placement.WithCallbackRouteFactory(repairCallbackRouteFactory(t)),
 	)
 	require.NoError(t, err)
@@ -1907,6 +1908,7 @@ func initializeRepairPlacementStore(
 	require.NoError(t, placement.InitializeFreshStoreContext(t.Context(), plan))
 	store, err := placement.OpenStore(
 		dbPath, repairCommandProviderUUID,
+		time.Now,
 		placement.WithCallbackRouteFactory(repairCallbackRouteFactory(t)),
 	)
 	require.NoError(t, err)
@@ -1950,7 +1952,7 @@ func conflictRepairConfirmation(
 
 func repairAttemptOperationID(t *testing.T, dbPath string) operation.OperationID {
 	t.Helper()
-	store, err := placement.OpenStore(dbPath, repairCommandProviderUUID)
+	store, err := placement.OpenStore(dbPath, repairCommandProviderUUID, time.Now)
 	require.NoError(t, err)
 	id := store.Lookup(repairCommandLease).AttemptOperationID()
 	require.True(t, id.Valid())

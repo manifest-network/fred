@@ -95,7 +95,7 @@ func TestRestoredBackupAttestationForgetsOnlyAdmissionAndDrainEvidence(t *testin
 	require.NoError(t, inspector.VerifyRestoredBackupPostcondition(result))
 	require.NoError(t, inspector.Close())
 
-	store, err := OpenStore(dbPath, freshTestProviderUUID)
+	store, err := OpenStore(dbPath, freshTestProviderUUID, time.Now)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	assert.False(t, store.CurrentAdmissionBaseline().Valid(),
