@@ -667,58 +667,8 @@ func TestXFSLoadProjectIDsRejectsMalformedManagedEntry(t *testing.T) {
 
 // --- RenameVolume tests (Task 10) ------------------------------------------
 //
-// These tests exercise the shared descriptor-relative renameAtStorageRoot helper and the
-// per-backend RenameVolume wrappers. They avoid filesystem-specific
-// tooling (xfs_quota) by operating on plain
-// directories under t.TempDir() — the rename is an os.Rename on a managed root.
-
-func TestRenameAtStorageRoot_Idempotent(t *testing.T) {
-	root := t.TempDir()
-	oldName, err := parseManagedVolumeName("fred-550e8400-e29b-41d4-a716-446655440000-0")
-	require.NoError(t, err)
-	newName, err := parseManagedVolumeName("fred-550e8400-e29b-41d4-a716-446655440000-app-0")
-	require.NoError(t, err)
-	oldPath := oldName.hostPath(root)
-	newPath := newName.hostPath(root)
-	require.NoError(t, os.MkdirAll(oldPath, 0o755))
-
-	// First call: rename succeeds.
-	require.NoError(t, renameAtStorageRoot(context.Background(), root, oldName, newName))
-	_, err = os.Stat(newPath)
-	require.NoError(t, err, "new path should exist after rename")
-	_, err = os.Stat(oldPath)
-	require.True(t, os.IsNotExist(err), "old path should be gone after rename")
-
-	// Second call: old gone, new exists — idempotent no-op.
-	require.NoError(t, renameAtStorageRoot(context.Background(), root, oldName, newName))
-}
-
-func TestRenameAtStorageRoot_BothExistFails(t *testing.T) {
-	root := t.TempDir()
-	oldName, err := parseManagedVolumeName("fred-550e8400-e29b-41d4-a716-446655440000-0")
-	require.NoError(t, err)
-	newName, err := parseManagedVolumeName("fred-550e8400-e29b-41d4-a716-446655440000-app-0")
-	require.NoError(t, err)
-	oldPath := oldName.hostPath(root)
-	newPath := newName.hostPath(root)
-	require.NoError(t, os.MkdirAll(oldPath, 0o755))
-	require.NoError(t, os.MkdirAll(newPath, 0o755))
-
-	err = renameAtStorageRoot(context.Background(), root, oldName, newName)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "manual intervention required")
-}
-
-func TestRenameAtStorageRoot_NeitherExistsFails(t *testing.T) {
-	root := t.TempDir()
-	oldName, err := parseManagedVolumeName("fred-550e8400-e29b-41d4-a716-446655440000-0")
-	require.NoError(t, err)
-	newName, err := parseManagedVolumeName("fred-550e8400-e29b-41d4-a716-446655440000-app-0")
-	require.NoError(t, err)
-	err = renameAtStorageRoot(context.Background(), root, oldName, newName)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "neither")
-}
+// These tests exercise xfs RenameVolume. They avoid filesystem-specific
+// tooling (xfs_quota) by operating on plain directories under t.TempDir().
 
 // TestXFSVolumeManager_RenameVolume_UpdatesProjectIDMap pins the xfs-
 // specific behavior: after a rename, the in-memory volumeToID /
@@ -760,6 +710,26 @@ func TestXFSVolumeManager_RenameVolume_UpdatesProjectIDMap(t *testing.T) {
 
 	// Second invocation: idempotent — old path gone, new path exists.
 	require.NoError(t, mgr.RenameVolume(context.Background(), oldName, newName))
+}
+
+// A rename with neither name present has nothing to move and nothing to
+// confirm: it is an error, not an idempotent replay.
+func TestXFSVolumeManager_RenameVolume_NeitherExistsFails(t *testing.T) {
+	root := t.TempDir()
+	mgr := &xfsVolumeManager{
+		dataPath:   root,
+		logger:     slog.Default(),
+		activeIDs:  make(map[uint32]string),
+		volumeToID: make(map[string]uint32),
+	}
+
+	err := mgr.RenameVolume(context.Background(),
+		"fred-550e8400-e29b-41d4-a716-446655440000-0",
+		"fred-550e8400-e29b-41d4-a716-446655440000-app-0")
+	require.ErrorContains(t, err, "neither old")
+	entries, readErr := os.ReadDir(root)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries)
 }
 
 func TestXFSVolumeManager_RejectsTraversalAtEveryPathBoundary(t *testing.T) {
@@ -824,8 +794,8 @@ func TestXFSVolumeManager_DestroyRejectsManagedNameSymlink(t *testing.T) {
 }
 
 // TestXFSVolumeManager_RenameVolume_FailureLeavesMapUnchanged covers
-// the failure path of xfs RenameVolume: when renameAtStorageRoot
-// returns an error (e.g. neither path exists, or both exist), the
+// the failure path of xfs RenameVolume: when the rename is refused
+// (here because both paths exist), the
 // in-memory volumeToID / activeIDs maps must NOT be modified — a
 // partial map update on a failed rename would desynchronise the
 // in-memory state from the on-disk reality, and subsequent
@@ -842,7 +812,7 @@ func TestXFSVolumeManager_RenameVolume_FailureLeavesMapUnchanged(t *testing.T) {
 	const oldName = "fred-550e8400-e29b-41d4-a716-446655440000-0"
 	const newName = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
 	const projID = uint32(99)
-	// Both directories exist → renameAtStorageRoot refuses (manual intervention required).
+	// Both directories exist: the rename never merges or picks a winner.
 	require.NoError(t, os.MkdirAll(filepath.Join(root, oldName), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, newName), 0o755))
 	mgr.mu.Lock()
@@ -851,7 +821,7 @@ func TestXFSVolumeManager_RenameVolume_FailureLeavesMapUnchanged(t *testing.T) {
 	require.NoError(t, registerErr)
 
 	err := mgr.RenameVolume(context.Background(), oldName, newName)
-	require.Error(t, err, "rename of both-exist must fail")
+	require.ErrorContains(t, err, "manual intervention required", "rename of both-exist must fail")
 
 	// Maps must be unchanged: oldName still tracked, newName not.
 	mgr.mu.Lock()
