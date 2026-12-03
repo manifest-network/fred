@@ -971,6 +971,57 @@ func TestServiceAcceptedBindsOneIdentityAndAuthority(t *testing.T) {
 	requireSourceReusable(t, fixture, "probe-target")
 }
 
+// The service knows a restore by its target and source from the moment a
+// backend accepts it. While that restore runs, a repeat sent through Execute
+// is busy, and never reaches the backend a second time.
+func TestServiceRepeatedRestoreIsKnownByTargetAndSource(t *testing.T) {
+	fixture := newFixture(t, true)
+
+	_, repeated := fixture.service.RepeatedRestore(validCommand())
+	require.False(t, repeated, "nothing was restored yet")
+
+	require.Equal(t, OutcomeAccepted, fixture.service.Execute(t.Context(), validCommand()).Outcome)
+
+	result, repeated := fixture.service.RepeatedRestore(validCommand())
+	require.True(t, repeated)
+	assert.Equal(t, OutcomeAccepted, result.Outcome)
+	assert.Equal(t, testBackend, result.BackendName)
+
+	_, repeated = fixture.service.RepeatedRestore(Command{
+		TargetLeaseUUID: testTarget, Tenant: testTenant, SourceLeaseUUID: "another-source",
+	})
+	assert.False(t, repeated, "a restore from another source is another restore")
+	_, repeated = fixture.service.RepeatedRestore(Command{TargetLeaseUUID: testTarget, Tenant: testTenant})
+	assert.False(t, repeated, "a command that names no source repeats nothing")
+
+	assert.Equal(t, OutcomeTargetBusy, fixture.service.Execute(t.Context(), validCommand()).Outcome,
+		"the restore is still running")
+	assert.Equal(t, 1, fixture.backend.callCount())
+}
+
+// A restore whose backend answer never arrived stays an unresolved attempt
+// until its callback has been applied, and the callback makes the lease
+// ACTIVE a moment before that. A repeat that arrives in between must be told
+// to come back, not that the target cannot be restored into.
+func TestServiceRepeatedRestoreIsBusyWhileItsOutcomeIsUnresolved(t *testing.T) {
+	fixture := newFixture(t, true)
+	fixture.backend.err = context.DeadlineExceeded
+
+	require.Equal(t, OutcomeInternalFailure, fixture.service.Execute(t.Context(), validCommand()).Outcome)
+	require.Equal(t, placement.StateAttempting, fixture.store.Lookup(testTarget).State())
+
+	result, repeated := fixture.service.RepeatedRestore(validCommand())
+	require.True(t, repeated)
+	assert.Equal(t, OutcomeTargetBusy, result.Outcome)
+	assert.Equal(t, testBackend, result.BackendName)
+
+	_, repeated = fixture.service.RepeatedRestore(Command{
+		TargetLeaseUUID: testTarget, Tenant: testTenant, SourceLeaseUUID: "another-source",
+	})
+	assert.False(t, repeated, "an attempt from another source is another restore")
+	assert.Equal(t, 1, fixture.backend.callCount())
+}
+
 func TestServiceTwoConcurrentTargetsOneSourceDispatchesOnce(t *testing.T) {
 	fixture := newFixture(t, true)
 	secondTarget := "target-lease-2"

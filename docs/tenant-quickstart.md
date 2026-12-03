@@ -457,6 +457,12 @@ identifies conflicts known to the provider:
 - `target_busy`: the target already has work or durable placement evidence. Preserve it and inspect its status; allow pending recovery to finish before deciding whether to retry.
 - `target_not_pending`: the target's chain state is no longer `PENDING`, so restore cannot use it.
 
+If a restore request got no answer or an error, send it again with a fresh
+token. A repeat of a restore the provider's backend already accepted is
+answered `202 Accepted`, not `409`, even once the target is `ACTIVE`: the
+provider recognises the same target and source. Then check the target's
+status as after any `202`.
+
 A missing or unfamiliar `reason` does not justify automatically cancelling the
 target. Keep its UUID and check its status before taking another action.
 

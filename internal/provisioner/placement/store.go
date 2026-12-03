@@ -1818,6 +1818,51 @@ func (s *Store) Lookup(leaseUUID string) Placement {
 	return p
 }
 
+// RestoreRepeat is what the placement of a restore's target says about a
+// request for that same restore. The zero value is no evidence.
+type RestoreRepeat uint8
+
+const (
+	// RestoreRepeatNone: the target's placement does not come from a restore
+	// from that source.
+	RestoreRepeatNone RestoreRepeat = iota
+	// RestoreRepeatUnresolved: that restore was admitted and its outcome is
+	// not settled. This is also the state of a restore whose backend answer
+	// was lost, until its callback has been applied.
+	RestoreRepeatUnresolved
+	// RestoreRepeatAccepted: a backend accepted that restore. It does not say
+	// that the restore has finished, or that it succeeded.
+	RestoreRepeatAccepted
+)
+
+// restoreRepeat reports what leaseUUID's placement says about a restore from
+// sourceLeaseUUID, and the backend the placement names.
+//
+// A restore's attempt carries its kind and source. The placement is confirmed
+// when the backend accepts the restore, and the operation that confirmed a
+// placement stays on its row until a later attempt, a refusal or a repair
+// replaces it. So the evidence is durable and survives a restart.
+func (s *Store) restoreRepeat(leaseUUID, sourceLeaseUUID string) (string, RestoreRepeat) {
+	if sourceLeaseUUID == "" || s.reattestRuntimeAuthority() != nil {
+		return "", RestoreRepeatNone
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, exists := s.cache[leaseUUID]
+	if !exists || p.State() == StateUnusable ||
+		p.attemptOperationKind != operation.KindRestore ||
+		p.attemptRestoreSourceLeaseUUID != sourceLeaseUUID {
+		return "", RestoreRepeatNone
+	}
+	if p.Attempt != "" {
+		return p.Attempt, RestoreRepeatUnresolved
+	}
+	if p.State() != StateConfirmed {
+		return "", RestoreRepeatNone
+	}
+	return p.Backend, RestoreRepeatAccepted
+}
+
 // List returns a point-in-time copy of every cached placement, including
 // StateUnusable records. Mutating the returned map cannot affect the store.
 func (s *Store) List() map[string]Placement {

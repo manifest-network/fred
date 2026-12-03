@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- providerd answers a repeated restore as the restore it repeats. When a tenant sent `POST /v1/leases/{lease_uuid}/restore` again for a restore a backend had already accepted, for example after a `500` or a lost answer, and the restore had made the lease `ACTIVE`, the request was refused with `409` and `reason: target_not_pending`. No retry could clear that answer, and it said that a restore which had succeeded could not happen. Fred now recognises such a repeat by its target and source and answers `202 Accepted`, like the first request, without contacting a backend. While the first restore is still running the repeat gets `409` with `reason: target_busy`, as before. A restore into a target that was not restored from that source is refused as before.
 - docker-backend no longer loses a failed deploy when it stops or crashes right after reporting it. The backend reported a lease as `failed` before it recorded the result. A stop or crash in between left the operation pending: after the restart the lease read `provisioning` again, until `provision_timeout`. The failure is now recorded before it is reported, and a restart settles it at once with the same reason.
 ### Security
 

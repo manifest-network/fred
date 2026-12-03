@@ -153,6 +153,9 @@ func (service *Service) Execute(ctx context.Context, command Command) Result {
 		}
 		return service.accepted(command, backendName)
 	}
+	if execution.Disposition() == placement.RestoreApplicationAlreadyAccepted {
+		return service.repeated(command, backendName)
+	}
 	result := Result{BackendName: backendName, cause: execution.Err()}
 	switch disposition := execution.Disposition(); disposition {
 	case placement.RestoreApplicationBackendRejected:
@@ -179,8 +182,8 @@ func (service *Service) Execute(ctx context.Context, command Command) Result {
 // outcomeForDisposition is the total projection of every non-backend restore
 // disposition. Each one is named, and an unnamed value fails closed as an
 // internal failure, which the transport logs, rather than reaching a tenant as
-// an unexplained retryable answer (ENG-2161). Accepted and BackendRejected are
-// projected by Execute itself.
+// an unexplained retryable answer (ENG-2161). Accepted, AlreadyRestored and
+// BackendRejected are projected by Execute itself.
 func outcomeForDisposition(disposition placement.RestoreApplicationDisposition) Outcome {
 	switch disposition {
 	case placement.RestoreApplicationInvalid:
@@ -210,6 +213,48 @@ func outcomeForDisposition(disposition placement.RestoreApplicationDisposition) 
 	default:
 		return OutcomeInternalFailure
 	}
+}
+
+// RepeatedRestore reports whether command repeats a restore this provider
+// already holds, into the same target from the same source, and returns the
+// answer that repeat gets:
+//
+//   - accepted, when a backend accepted that restore;
+//   - target busy, when that restore is admitted and its outcome is not
+//     settled yet. The tenant repeats the request and gets one of the two.
+//
+// Nothing is dispatched and nothing is written.
+//
+// The caller must have authenticated the tenant against the target lease and
+// observed it ACTIVE, which a restore's target becomes only once the restore
+// succeeded. Execute cannot serve such a request: it admits a restore only
+// into a PENDING target.
+func (service *Service) RepeatedRestore(command Command) (Result, bool) {
+	request, err := placement.NewRestoreApplicationRequest(
+		command.TargetLeaseUUID, command.Tenant, command.SourceLeaseUUID,
+	)
+	if err != nil {
+		return Result{}, false
+	}
+	backendName, repeat := service.coordinator.RestoreRepeat(request)
+	switch repeat {
+	case placement.RestoreRepeatAccepted:
+		return service.repeated(command, backendName), true
+	case placement.RestoreRepeatUnresolved:
+		return Result{Outcome: OutcomeTargetBusy, BackendName: backendName}, true
+	default:
+		return Result{}, false
+	}
+}
+
+func (service *Service) repeated(command Command, backendName string) Result {
+	slog.Info("lease restore repeated after a backend accepted it; answered as accepted",
+		"lease_uuid", command.TargetLeaseUUID,
+		"from_lease", command.SourceLeaseUUID,
+		"tenant", command.Tenant,
+		"backend", backendName,
+	)
+	return Result{Outcome: OutcomeAccepted, BackendName: backendName}
 }
 
 func (service *Service) accepted(command Command, backendName string) Result {

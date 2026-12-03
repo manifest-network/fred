@@ -45,6 +45,12 @@ func (execute restoreServiceFunc) Execute(
 	return execute(ctx, command)
 }
 
+// RepeatedRestore reports no repeat: a test that needs one supplies its own
+// service.
+func (restoreServiceFunc) RepeatedRestore(restoreapp.Command) (restoreapp.Result, bool) {
+	return restoreapp.Result{}, false
+}
+
 // TestNewHandlers_AppliesWebSocketDefaults pins the WebSocket security
 // defaults set by NewHandlers. StreamLeaseEvents has a defensive fallback
 // that substitutes the production defaults and logs an slog.Error if either

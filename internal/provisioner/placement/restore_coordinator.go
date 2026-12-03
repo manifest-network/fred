@@ -49,6 +49,11 @@ const (
 	// lease this restore touches. Nothing was written, and that sweep's
 	// projection is the next event that can admit the restore (ENG-2161).
 	RestoreApplicationInventoryReconciling
+	// RestoreApplicationAlreadyAccepted: the request repeats a restore a
+	// backend has already accepted, into the same target from the same
+	// source. Nothing is dispatched; the tenant gets the answer the first
+	// request earned, which it may never have received.
+	RestoreApplicationAlreadyAccepted
 )
 
 // RestoreApplicationRequest carries only authenticated identities. It cannot
@@ -238,6 +243,11 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	// also fences inventory captured before those Registry claims existed.
 	source, err := authority.coordinator.store.reserveRestoreSource(request.sourceLeaseUUID)
 	if err != nil {
+		// A restore consumes its source, so a repeat of it can find none. It
+		// is answered as the restore it repeats, not as a missing source.
+		if repeated, ok := authority.repeatedAcceptedRestore(ctx, request); ok {
+			return repeated
+		}
 		return restoreAdmissionApplicationFailure(err)
 	}
 	defer authority.coordinator.store.releaseRestoreSource(source)
@@ -281,6 +291,9 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	targetClass := authority.coordinator.classify(targetLease)
 	if targetClass.BillingOnly() {
 		return RestoreApplicationResult{disposition: RestoreApplicationTargetBillingOnly}
+	}
+	if repeated, ok := authority.acceptedRestoreInto(request, targetLease); ok {
+		return repeated
 	}
 	if targetLease.State != billingtypes.LEASE_STATE_PENDING {
 		return RestoreApplicationResult{disposition: RestoreApplicationTargetNotPending}
@@ -391,6 +404,77 @@ func restoreClaimApplicationFailure(outcome operation.LeaseClaimOutcome, isSourc
 		disposition: RestoreApplicationServiceUnavailable,
 		err:         fmt.Errorf("claim restore lifecycle leases: outcome %d", outcome),
 	}
+}
+
+// acceptedRestoreInto reports whether the request repeats a restore a backend
+// has already accepted: the target's confirmed placement still carries the
+// operation that produced it, a restore from the same source. The caller
+// holds the target's lease claim, so that restore is no longer running here,
+// and has read targetLease as the authenticated tenant.
+//
+// A tenant repeats a restore when it got no answer, or an error, for one the
+// backend took: its answer can be lost on its way to the provider. Refusing
+// the repeat would tell the tenant that the restore cannot happen, so it gets
+// the first request's answer instead: accepted. As after any accepted
+// restore, the lease's status says how it ended.
+func (authority *RestoreCoordinator) acceptedRestoreInto(
+	request RestoreApplicationRequest,
+	targetLease *billingtypes.Lease,
+) (RestoreApplicationResult, bool) {
+	if targetLease == nil {
+		return RestoreApplicationResult{}, false
+	}
+	// The restored workload runs before the provider's acknowledgement is on
+	// chain, so the lease is pending for a moment after the restore is done.
+	// A lease in any other state is not the live product of a restore.
+	if targetLease.State != billingtypes.LEASE_STATE_PENDING &&
+		targetLease.State != billingtypes.LEASE_STATE_ACTIVE {
+		return RestoreApplicationResult{}, false
+	}
+	backendName, repeat := authority.RestoreRepeat(request)
+	if repeat != RestoreRepeatAccepted {
+		return RestoreApplicationResult{}, false
+	}
+	return RestoreApplicationResult{
+		disposition: RestoreApplicationAlreadyAccepted, backendName: backendName,
+	}, true
+}
+
+// RestoreRepeat reports what the placement of the request's target says about
+// a restore from the request's source, and the backend it names. It reads
+// durable placement state only: no chain read, no lease claim, no backend
+// call.
+//
+// It answers for a caller that has itself authenticated the tenant against
+// the target lease and observed it ACTIVE. A restore's target becomes active
+// only once the restore succeeded, so for such a caller Accepted means the
+// request repeats a restore that is done. Unresolved means the same restore
+// is still being settled: the success callback acknowledges the lease on
+// chain before it confirms the placement, so an ACTIVE target can still
+// carry the attempt for a moment.
+func (authority *RestoreCoordinator) RestoreRepeat(request RestoreApplicationRequest) (string, RestoreRepeat) {
+	if !authority.Valid() || !request.valid() {
+		return "", RestoreRepeatNone
+	}
+	return authority.coordinator.store.restoreRepeat(
+		request.targetLeaseUUID, request.sourceLeaseUUID,
+	)
+}
+
+// repeatedAcceptedRestore is acceptedRestoreInto for a caller that has not
+// read the target lease yet. A target it cannot read as the authenticated
+// tenant is no repeat.
+func (authority *RestoreCoordinator) repeatedAcceptedRestore(
+	ctx context.Context,
+	request RestoreApplicationRequest,
+) (RestoreApplicationResult, bool) {
+	target, exact := authority.readLease(
+		ctx, request.targetLeaseUUID, request.tenant,
+	).(observedExactLease)
+	if !exact {
+		return RestoreApplicationResult{}, false
+	}
+	return authority.acceptedRestoreInto(request, &target.lease)
 }
 
 func restoreAdmissionApplicationFailure(err error) RestoreApplicationResult {
