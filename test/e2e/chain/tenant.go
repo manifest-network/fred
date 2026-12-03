@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -271,20 +272,142 @@ func (tn *Tenant) restore(t *testing.T, sku, fromLeaseUUID string, manifest map[
 
 // maintain sends one restart or update. The idempotency key names the
 // command, so repeating the request while the lease is busy cannot run it
-// twice.
+// twice. A command the provider ended without running is replaced by a new
+// one: see maintenanceCommand.
 func (tn *Tenant) maintain(t *testing.T, leaseUUID, kind string, body []byte) {
 	t.Helper()
-	headers := map[string]string{"Idempotency-Key": uuid.NewString()}
+	lastRelease := func() (string, bool) { return tn.lastRelease(t.Context(), leaseUUID) }
+	// Read before the first attempt: anything appended later may be the
+	// command's own work.
+	command := newMaintenanceCommand(kind, lastRelease)
+	// The condition's goroutine can outlive a timed-out wait, so it does not
+	// log; the count is reported from the test's own goroutine.
+	var replaced atomic.Int32
+	defer func() {
+		if n := replaced.Load(); n > 0 {
+			t.Logf("%s of lease %s: %d command(s) ended without running and were replaced by a new one", kind, leaseUUID, n)
+		}
+	}()
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		token, err := tn.accessToken(t.Context(), leaseUUID)
 		if !assert.NoError(collect, err) {
 			return
 		}
+		headers := map[string]string{"Idempotency-Key": command.key}
 		status, answer, err := tn.request(t.Context(), http.MethodPost, "/v1/leases/"+leaseUUID+"/"+kind, token, headers, body)
-		if assert.NoError(collect, err) {
-			assert.Equal(collect, http.StatusAccepted, status, "%s answered: %s", kind, answer)
+		if !assert.NoError(collect, err) {
+			command.unanswered()
+			return
 		}
+		if command.answered(status, answer, lastRelease) {
+			replaced.Add(1)
+		}
+		assert.Equal(collect, http.StatusAccepted, status, "%s answered: %s", kind, answer)
 	}, time.Minute, 2*time.Second)
+}
+
+// maintenanceCommand is one restart or update as a tenant sends it: its
+// idempotency key, and whether a new command may take its place.
+//
+// One answer ends a command for good: 409 "invalid state". The provider
+// records it, and every repeat of the key gets it again. It has two causes
+// that the answer does not tell apart:
+//
+//   - The backend refused the command before running it. It does so for a
+//     command that arrives after the previous one finished and before the
+//     provider received that one's completion, although the lease already
+//     reads ready (ENG-2251). A tenant then has to send a new command.
+//   - The command ran and failed, and its completion reached the provider
+//     before the backend's acceptance did. A new command would run it again.
+//
+// The release history tells them apart. The backend appends a command's
+// release when it admits it, before it runs, and the last release of a
+// history is never removed. So a command did not run while the last release
+// is still the one the lease had before the command was first sent. Only
+// then is it replaced, and only while every answer to its key was a 409:
+// after any other answer, or none, it may have been applied.
+//
+// The status of the last release proves nothing by itself: after a failed
+// update the provider can deploy the lease again, and the history then ends
+// in an active release although the command ran. Once the history has moved,
+// by this command or by anything else, the key is kept for good.
+type maintenanceCommand struct {
+	kind string
+	key  string
+	// started names the last release before the first attempt. It is empty
+	// when the history could not be read, and the command is then never
+	// replaced.
+	started string
+	// replaceable is false once an answer or the history showed that the
+	// command may have been applied.
+	replaceable bool
+}
+
+// newMaintenanceCommand returns a command that has not been sent.
+// lastRelease names the last release of the lease's history.
+func newMaintenanceCommand(kind string, lastRelease func() (string, bool)) *maintenanceCommand {
+	started, known := lastRelease()
+	return &maintenanceCommand{kind: kind, key: uuid.NewString(), started: started, replaceable: known && started != ""}
+}
+
+// unanswered records an attempt whose answer never arrived.
+func (c *maintenanceCommand) unanswered() { c.replaceable = false }
+
+// answered records the provider's answer to an attempt. It reports whether
+// the command ended without running and was replaced: the next attempt then
+// carries a new key. lastRelease is asked only when the answer could end the
+// command.
+func (c *maintenanceCommand) answered(status int, answer string, lastRelease func() (string, bool)) bool {
+	if status != http.StatusConflict {
+		c.replaceable = false
+		return false
+	}
+	if !c.replaceable || !strings.Contains(answer, "invalid state for "+c.kind) {
+		return false
+	}
+	now, known := lastRelease()
+	if !known {
+		// An unreadable history proves nothing either way: the key is kept,
+		// and the next attempt, which gets the same answer, asks again.
+		return false
+	}
+	if now != c.started {
+		c.replaceable = false
+		return false
+	}
+	// Nothing was appended, so the new command starts from the same history.
+	c.key = uuid.NewString()
+	return true
+}
+
+// lastRelease reads a lease's release history as the tenant and names its
+// last release: the highest version and the time it was created, which a
+// release keeps for life. It reports false when the provider gave no history.
+func (tn *Tenant) lastRelease(ctx context.Context, leaseUUID string) (string, bool) {
+	token, err := tn.accessToken(ctx, leaseUUID)
+	if err != nil {
+		return "", false
+	}
+	status, answer, err := tn.request(ctx, http.MethodGet, "/v1/leases/"+leaseUUID+"/releases", token, nil, nil)
+	if err != nil || status != http.StatusOK {
+		return "", false
+	}
+	var history struct {
+		Releases []struct {
+			Version   int    `json:"version"`
+			CreatedAt string `json:"created_at"`
+		} `json:"releases"`
+	}
+	if json.Unmarshal([]byte(answer), &history) != nil || len(history.Releases) == 0 {
+		return "", false
+	}
+	last := history.Releases[0]
+	for _, entry := range history.Releases[1:] {
+		if entry.Version > last.Version {
+			last = entry
+		}
+	}
+	return strconv.Itoa(last.Version) + "@" + last.CreatedAt, true
 }
 
 // Read reads one of a lease's resources from the provider's API as its
