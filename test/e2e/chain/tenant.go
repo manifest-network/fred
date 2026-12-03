@@ -249,6 +249,22 @@ func (tn *Tenant) RestoreUnanswered(t *testing.T, sku, fromLeaseUUID string, man
 	})
 }
 
+// RestoreAnswerLost is Restore for a restore whose answer from the backend the
+// test loses: lost is the link losing it. The provider then does not know
+// what the backend did, and what it tells the tenant depends on timing: runs
+// have seen 202, and they have seen 500 followed by 409 "target_not_pending"
+// for every repeat, once the restore the provider could not see had made the
+// lease active (ENG-2236). That answer is not the subject of a test that
+// loses the backend's, so the request is repeated until the provider accepts
+// it or the answer has been lost, whichever comes first.
+func (tn *Tenant) RestoreAnswerLost(t *testing.T, sku, fromLeaseUUID string, manifest map[string]any, lost *e2e.LostResponse) string {
+	t.Helper()
+	return tn.restore(t, sku, fromLeaseUUID, manifest, func(collect *assert.CollectT, status int, answer string) {
+		assert.True(collect, status == http.StatusAccepted || lost.Lost(),
+			"the backend answered no restore for the link to lose; the provider answered %d: %s", status, answer)
+	})
+}
+
 // restore creates the lease to restore into and sends the restore until
 // done accepts the provider's answer. The source can still be owned by its
 // close, which the provider answers with a conflict, before it sends anything

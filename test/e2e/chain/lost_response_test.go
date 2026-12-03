@@ -103,7 +103,9 @@ func TestLostResponse_Create(t *testing.T) {
 
 // TestLostResponse_Restore loses the backend's answer to a restore, after
 // the restored workload runs. The target must become active on that one
-// workload and on the source's data.
+// workload and on the source's data. What the provider tells the tenant about
+// a restore it got no answer for is not asserted here: see RestoreAnswerLost
+// (ENG-2236).
 func TestLostResponse_Restore(t *testing.T) {
 	p, backend, link, tenant := lossy(t)
 	stateful := map[string]any{"image": e2e.RedisImage, "command": []string{"sleep", "3600"}}
@@ -115,7 +117,7 @@ func TestLostResponse_Restore(t *testing.T) {
 	var done container.InspectResponse
 	lost := link.LoseResponse("restore", func() bool { return oneReady(backend, &done) })
 	sent := time.Now()
-	target := tenant.Restore(t, p.SKUs.Stateful, source, stateful)
+	target := tenant.RestoreAnswerLost(t, p.SKUs.Stateful, source, stateful, lost)
 	lost.Require(t)
 
 	requireDoneOnce(t, p, backend, target, done, sent)

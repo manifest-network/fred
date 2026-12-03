@@ -215,6 +215,16 @@ func (r *LostResponse) Require(t *testing.T) {
 	require.True(t, r.reached, "the %s had not settled on the backend when its response was lost", r.operation)
 }
 
+// Lost reports whether the link has lost the response. It does not wait.
+func (r *LostResponse) Lost() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // record keeps a copy of a command on its way to the backend, under the last
 // element of its path. It reports false when the command cannot be read.
 func (l *Link) record(r *http.Request) bool {
