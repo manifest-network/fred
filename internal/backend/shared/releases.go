@@ -493,14 +493,9 @@ type ReleaseStoreInspection struct {
 	ActiveLeaseUUIDs map[string]struct{}
 }
 
-// InspectReleaseStoreReadOnly validates every durable history without
-// creating a database, bucket, binding, or cleanup goroutine.
-func InspectReleaseStoreReadOnly(dbPath string) (ReleaseStoreInspection, error) {
-	return inspectReleaseStoreReadOnlyFile(pathnameAuthoritativeStoreFile(dbPath))
-}
-
-// InspectBoundReleaseStoreReadOnly is the descriptor-relative form used by a
-// storage-lineage initialization after retaining the journal parent.
+// InspectBoundReleaseStoreReadOnly validates every durable history without
+// creating a database, bucket, binding, or cleanup goroutine. It reads through
+// the journal parent a storage-lineage initialization retained.
 func InspectBoundReleaseStoreReadOnly(
 	path *BoundAuthoritativeStorePath,
 ) (ReleaseStoreInspection, error) {

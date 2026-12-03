@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend"
-	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 func TestResolveCallbackApplicationTimeout_PreservesDeliveryDeadline(t *testing.T) {
@@ -65,7 +65,7 @@ func TestResolveCallbackApplicationTimeout_PreservesDeliveryDeadline(t *testing.
 
 func TestNewServer_RejectsCallbackApplicationTimeoutAtDeliveryDeadline(t *testing.T) {
 	server, err := NewServer(ServerConfig{
-		BillingPolicy:              placement.NoBillingOnlySKUs(),
+		BillingPolicy:              placementstore.NoBillingOnlySKUs(),
 		ProviderUUID:               "provider-1",
 		Bech32Prefix:               "manifest",
 		RateLimitRPS:               100,

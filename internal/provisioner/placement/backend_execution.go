@@ -90,9 +90,9 @@ func (execution *ExecutionCoordinator) bindPayloads(payloads *payload.Store) err
 }
 
 // BindBackendRuntime binds the physical backend runtime, the provider control
-// plane and the billing policy. The policy is required, and NoBillingOnlySKUs
-// is the explicit empty one: every purpose facet derived from this
-// coordinator classifies leases through it before it can mint a backend
+// plane and the billing policy. The policy is required, and one built from
+// an empty list is the explicit empty one: every purpose facet derived from
+// this coordinator classifies leases through it before it can mint a backend
 // request.
 func (coordinator *OperationCoordinator) BindBackendRuntime(
 	backends backendRuntime,

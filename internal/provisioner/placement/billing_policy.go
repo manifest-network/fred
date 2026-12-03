@@ -14,9 +14,9 @@ import (
 // service is delivered outside Fred. The policy is opaque and immutable, and
 // it is bound once into the ExecutionCoordinator, so the event provision,
 // reconciliation and restore facets all classify through the same instance.
-// Build it with NewBillingPolicy, or with NoBillingOnlySKUs when the provider
-// lists none. A nil policy classifies nothing, so it can neither deploy a
-// lease nor acknowledge one as billing-only.
+// Build it with NewBillingPolicy; an empty list is the policy of a provider
+// that lists none. A nil policy classifies nothing, so it can neither deploy
+// a lease nor acknowledge one as billing-only.
 type BillingPolicy struct {
 	billingOnly map[string]struct{}
 }
@@ -38,12 +38,6 @@ func NewBillingPolicy(billingOnlySKUs []string) (*BillingPolicy, error) {
 		set[sku] = struct{}{}
 	}
 	return &BillingPolicy{billingOnly: set}, nil
-}
-
-// NoBillingOnlySKUs returns the explicit empty policy: every lease is
-// deployable.
-func NoBillingOnlySKUs() *BillingPolicy {
-	return &BillingPolicy{billingOnly: map[string]struct{}{}}
 }
 
 func (p *BillingPolicy) valid() bool { return p != nil && p.billingOnly != nil }

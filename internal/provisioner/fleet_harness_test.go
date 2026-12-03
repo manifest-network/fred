@@ -1014,7 +1014,7 @@ func (f *fleet) restartReconciler() {
 	require.NoError(f.t, err)
 	policy := f.billingPolicy
 	if policy == nil {
-		policy = placement.NoBillingOnlySKUs()
+		policy = placementstore.NoBillingOnlySKUs()
 	}
 	f.execution = bindTestBackendRuntimeWithPolicy(f.t, f.coordinator, f.router, policy)
 	f.tracker.callbackStore = store

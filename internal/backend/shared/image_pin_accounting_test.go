@@ -74,7 +74,7 @@ func startedPinAccountingOrigin(t *testing.T, stores operationHandoffStores, spe
 	settlement, err := NewOperationSettlement(stores.callbacks, stores.releases)
 	require.NoError(t, err)
 	var origin ImageInspectionOrigin
-	require.NoError(t, BindOperationSubstrateExecutor(settlement,
+	require.NoError(t, bindOperationSubstrateExecutor(settlement,
 		func(ctx context.Context, _ string) (context.Context, func(), error) { return ctx, func() {}, nil },
 		func(context.Context, string, error) error { return nil },
 		func(runner substratemutation.Runner, subject OperationPhysicalSubject) func(context.Context) error {

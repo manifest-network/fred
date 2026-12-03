@@ -1,7 +1,6 @@
 package shared
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -88,11 +87,12 @@ func newClosedLeaseMutationHead(
 		CleanupOnly:      claim.CleanupOnly(),
 		ClosedAt:         closedAt,
 	}
-	data, err := marshalClosedLeaseTombstone(entry)
-	if err != nil {
+	// Marshalling validates the tombstone; the bytes are written later, from
+	// the head.
+	if _, err := marshalClosedLeaseTombstone(entry); err != nil {
 		return closedLeaseMutationHead{}, err
 	}
-	return closedLeaseMutationHead{entry: entry, digest: sha256.Sum256(data)}, nil
+	return closedLeaseMutationHead{entry: entry}, nil
 }
 
 // LookupClosedLeaseReceipts resolves only the requested lease heads in one

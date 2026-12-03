@@ -137,3 +137,13 @@ func ConfigureBackendTopologyWithStorageIdentities(
 	}
 	return store.ConfigureBackendTopologyWithCompleteObservations(names, observations)
 }
+
+// NoBillingOnlySKUs returns the policy of a provider that lists no
+// billing-only SKU: every lease is deployable.
+func NoBillingOnlySKUs() *placement.BillingPolicy {
+	policy, err := placement.NewBillingPolicy(nil)
+	if err != nil {
+		panic(err)
+	}
+	return policy
+}

@@ -20,12 +20,13 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/maintenanceid"
+	"github.com/manifest-network/fred/internal/testsupport/operationexecutor"
 )
 
 func journalLifecyclePendingError(t *testing.T) error {
 	t.Helper()
 	return journalPendingError(t, func(operations *shared.OperationSettlement, maintenance *shared.MaintenanceSettlement, candidate shared.OperationReleaseCandidate) error {
-		require.NoError(t, shared.BindOperationSubstrateExecutor(operations,
+		require.NoError(t, operationexecutor.Bind(operations,
 			func(ctx context.Context, _ string) (context.Context, func(), error) { return ctx, func() {}, nil },
 			func(context.Context, string, error) error { return nil },
 			func(runner substratemutation.Runner, _ shared.OperationPhysicalSubject) substratemutation.Runner {

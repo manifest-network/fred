@@ -116,6 +116,8 @@ var testSupportPackages = []string{
 	"internal/testutil",
 	"internal/chain/chaintest",
 	"internal/testsupport/backendclient",
+	"internal/testsupport/operationexecutor",
+	"internal/testsupport/placementstore",
 }
 
 // exemptDecls are individual production declarations the scan skips,

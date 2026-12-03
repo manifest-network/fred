@@ -43,7 +43,10 @@ func TestProvisionManifestAdmissionHTTPErrorContract(t *testing.T) {
 		return bucket.Put([]byte(handlerTestLeaseUUID), []byte(`{"broken"`))
 	}))
 	require.NoError(t, db.Close())
-	_, corruptionErr := shared.InspectReleaseStoreReadOnly(path)
+	bound, err := shared.BindAuthoritativeStorePath(path)
+	require.NoError(t, err)
+	_, corruptionErr := shared.InspectBoundReleaseStoreReadOnly(bound)
+	require.NoError(t, bound.Close())
 	require.Error(t, corruptionErr)
 	require.NotErrorIs(t, corruptionErr, backend.ErrValidation)
 

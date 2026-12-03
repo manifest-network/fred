@@ -251,3 +251,14 @@ func (s *Store) ScopeAdmission(
 ) (AdmissionScope, error) {
 	return s.scopeAdmission(baseline, backendNames)
 }
+
+// NoBillingOnlySKUs returns the policy of a provider that lists no
+// billing-only SKU: every lease is deployable. Tests of other packages have
+// the same helper in internal/testsupport/placementstore.
+func NoBillingOnlySKUs() *BillingPolicy {
+	policy, err := NewBillingPolicy(nil)
+	if err != nil {
+		panic(err)
+	}
+	return policy
+}

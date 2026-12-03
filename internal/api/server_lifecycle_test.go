@@ -15,6 +15,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/provisioner/payload"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 // freePort binds :0, extracts the port, and returns "127.0.0.1:<port>".
@@ -33,7 +34,7 @@ func newTestServer(t *testing.T, addr string) *Server {
 
 	s, err := NewServer(
 		ServerConfig{
-			BillingPolicy:  placement.NoBillingOnlySKUs(),
+			BillingPolicy:  placementstore.NoBillingOnlySKUs(),
 			Addr:           addr,
 			ProviderUUID:   "01234567-89ab-cdef-0123-456789abcdef",
 			Bech32Prefix:   "manifest",
@@ -154,7 +155,7 @@ func TestServer_ShutdownClosesTokenTracker(t *testing.T) {
 
 	s, err := NewServer(
 		ServerConfig{
-			BillingPolicy:      placement.NoBillingOnlySKUs(),
+			BillingPolicy:      placementstore.NoBillingOnlySKUs(),
 			Addr:               addr,
 			ProviderUUID:       "01234567-89ab-cdef-0123-456789abcdef",
 			Bech32Prefix:       "manifest",
@@ -199,7 +200,7 @@ func TestServer_HandlePayloadUpload(t *testing.T) {
 		addr := freePort(t)
 		s, err := NewServer(
 			ServerConfig{
-				BillingPolicy:  placement.NoBillingOnlySKUs(),
+				BillingPolicy:  placementstore.NoBillingOnlySKUs(),
 				Addr:           addr,
 				ProviderUUID:   "01234567-89ab-cdef-0123-456789abcdef",
 				Bech32Prefix:   "manifest",
@@ -237,7 +238,7 @@ func TestServer_HandlePayloadUpload(t *testing.T) {
 
 		s, err := NewServer(
 			ServerConfig{
-				BillingPolicy:  placement.NoBillingOnlySKUs(),
+				BillingPolicy:  placementstore.NoBillingOnlySKUs(),
 				Addr:           addr,
 				ProviderUUID:   "01234567-89ab-cdef-0123-456789abcdef",
 				Bech32Prefix:   "manifest",
@@ -397,7 +398,7 @@ func TestServer_StartBackground(t *testing.T) {
 
 		s, err := NewServer(
 			ServerConfig{
-				BillingPolicy:  placement.NoBillingOnlySKUs(),
+				BillingPolicy:  placementstore.NoBillingOnlySKUs(),
 				Addr:           addr,
 				ProviderUUID:   "01234567-89ab-cdef-0123-456789abcdef",
 				Bech32Prefix:   "manifest",

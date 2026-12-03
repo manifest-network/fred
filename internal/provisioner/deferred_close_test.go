@@ -24,6 +24,7 @@ import (
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/metrics"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 type deferredCloseBackend struct {
@@ -49,7 +50,7 @@ func newDeferredCloseFixture(t *testing.T, count int, closeCall func(context.Con
 	client := &deferredCloseBackend{mockManagerBackend: &mockManagerBackend{name: "backend-a"}, close: closeCall}
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{Backend: client, IsDefault: true}}})
 	require.NoError(t, err)
-	manager, err := newTestManager(t, ManagerConfig{BillingPolicy: placement.NoBillingOnlySKUs()}, router, &chaintest.MockClient{})
+	manager, err := newTestManager(t, ManagerConfig{BillingPolicy: placementstore.NoBillingOnlySKUs()}, router, &chaintest.MockClient{})
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -157,7 +158,7 @@ func TestManagerCloseEventDefersTransportLifecyclePendingWithoutPoisoning(t *tes
 	})
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{Backend: client, IsDefault: true}}})
 	require.NoError(t, err)
-	manager, err := newTestManager(t, ManagerConfig{BillingPolicy: placement.NoBillingOnlySKUs()}, router, &chaintest.MockClient{})
+	manager, err := newTestManager(t, ManagerConfig{BillingPolicy: placementstore.NoBillingOnlySKUs()}, router, &chaintest.MockClient{})
 	require.NoError(t, err)
 	inventoryReady.Store(true)
 	ctx, cancel := context.WithCancel(t.Context())

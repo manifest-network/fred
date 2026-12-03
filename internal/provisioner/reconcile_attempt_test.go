@@ -52,7 +52,7 @@ func redeliveryRequestSnapshot(
 	lease billingtypes.Lease,
 ) placement.BackendRequestSnapshot {
 	t.Helper()
-	deployable, ok := placement.NoBillingOnlySKUs().Classify(&lease).Deployable()
+	deployable, ok := placementstore.NoBillingOnlySKUs().Classify(&lease).Deployable()
 	require.True(t, ok)
 	snapshot, err := store.MintBackendRequestSnapshot(deployable)
 	require.NoError(t, err)
@@ -270,7 +270,7 @@ func redeliveryReconcilerWithPayload(
 	payloadStore *payload.Store,
 ) *Reconciler {
 	t.Helper()
-	return redeliveryReconcilerWithPolicy(t, store, router, chainClient, payloadStore, placement.NoBillingOnlySKUs(), nil)
+	return redeliveryReconcilerWithPolicy(t, store, router, chainClient, payloadStore, placementstore.NoBillingOnlySKUs(), nil)
 }
 
 // redeliveryReconcilerWithPolicy binds a fresh store's runtime with policy and,

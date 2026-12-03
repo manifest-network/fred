@@ -1153,7 +1153,7 @@ func TestReleaseInspectionIdentifiesLeaseForCorruptHistory(t *testing.T) {
 	}))
 	require.NoError(t, db.Close())
 
-	_, err = InspectReleaseStoreReadOnly(path)
+	_, err = inspectReleaseStoreForTest(t, path)
 	require.ErrorContains(t, err, leaseUUID)
 	require.ErrorContains(t, err, "release 1")
 }
@@ -1209,7 +1209,7 @@ func TestReleaseInspectionReportsLeasesWithAnActiveRelease(t *testing.T) {
 		{Version: 1, Manifest: manifestJSON, Image: "stack", Status: "failed", CreatedAt: created},
 	})
 
-	inspection, err := InspectReleaseStoreReadOnly(path)
+	inspection, err := inspectReleaseStoreForTest(t, path)
 	require.NoError(t, err)
 	require.True(t, inspection.IdentityBound)
 	require.Contains(t, inspection.ActiveLeaseUUIDs, activeLease)
@@ -1222,4 +1222,14 @@ func TestOpenExistingBoltDBReportsAMissingFile(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.Nil(t, db)
 	require.Nil(t, info)
+}
+
+// inspectReleaseStoreForTest inspects the journal at path as a storage-lineage
+// initialization does: through a retained parent directory.
+func inspectReleaseStoreForTest(t *testing.T, path string) (ReleaseStoreInspection, error) {
+	t.Helper()
+	bound, err := BindAuthoritativeStorePath(path)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, bound.Close()) }()
+	return InspectBoundReleaseStoreReadOnly(bound)
 }

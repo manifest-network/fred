@@ -25,6 +25,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/testsupport/operationexecutor"
 )
 
 // This fixture enters actual SDK Create/Inspect/Copy/Remove through the normal
@@ -198,7 +199,7 @@ func newInspectionHarnessWithClient(t *testing.T, build func(*inspectionDaemon) 
 	}
 	h.image, err = h.client.AdmitImage(t.Context(), imageReference)
 	require.NoError(t, err)
-	require.NoError(t, shared.BindOperationSubstrateExecutor(h.settlement,
+	require.NoError(t, operationexecutor.Bind(h.settlement,
 		h.backend.authorizeStorageMutation, h.backend.completeStorageMutation,
 		func(runner substratemutation.Runner, subject shared.OperationPhysicalSubject) func(context.Context) error {
 			h.origin = shared.ImageInspectionForOperation(subject)

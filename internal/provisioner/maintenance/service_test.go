@@ -31,6 +31,7 @@ import (
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 const (
@@ -136,7 +137,7 @@ func maintenanceCoordinatorWithRuntimeForTest(
 	require.NoError(t, err)
 	inventoryRuntime := newMaintenanceInventoryRuntime(backends)
 	control := maintenanceReconciliationChain{MaintenanceLeaseReader: leases}
-	execution, err := coordinator.BindBackendRuntime(inventoryRuntime, control, placement.NoBillingOnlySKUs())
+	execution, err := coordinator.BindBackendRuntime(inventoryRuntime, control, placementstore.NoBillingOnlySKUs())
 	require.NoError(t, err)
 	verifier, consumer := hmacauth.NewCallbackProofBoundary()
 	callbacks, err := execution.AuthenticatedCallbackCoordinator(consumer)
@@ -851,7 +852,7 @@ func TestConstructionRejectsRuntimeWhoseNamesDifferFromDurableTopology(t *testin
 	resolved := &fakeBackend{name: "backend-b"}
 	execution, err := coordinator.BindBackendRuntime(fakeRouter{backend: resolved},
 		maintenanceReconciliationChain{MaintenanceLeaseReader: testChain(testLeaseA)},
-		placement.NoBillingOnlySKUs(),
+		placementstore.NoBillingOnlySKUs(),
 	)
 	require.ErrorIs(t, err, placement.ErrInvalidBackendTopology)
 	assert.Nil(t, execution, "atomic binding cannot publish a partially authorized runtime")

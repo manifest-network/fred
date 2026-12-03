@@ -12,20 +12,28 @@ type EventPublisher interface {
 	PublishLeaseEvent(event chain.LeaseEvent) error
 }
 
+// EventSource is the chain subscription the bridge forwards from:
+// *chain.EventSubscriber in the daemon.
+type EventSource interface {
+	// Subscribe returns a channel that receives every event. It is closed
+	// when the source shuts down.
+	Subscribe() chan chain.LeaseEvent
+	// Unsubscribe ends a subscription and closes its channel.
+	Unsubscribe(chan chain.LeaseEvent)
+}
+
 // EventBridge bridges chain events to Watermill via the Manager.
-// It subscribes to the EventSubscriber and publishes to Watermill topics.
+// It subscribes to the EventSource and publishes to Watermill topics.
 type EventBridge struct {
-	subscriber *chain.EventSubscriber
+	subscriber EventSource
 	publisher  EventPublisher
-	ready      chan struct{}
 }
 
 // NewEventBridge creates a new event bridge.
-func NewEventBridge(subscriber *chain.EventSubscriber, publisher EventPublisher) *EventBridge {
+func NewEventBridge(subscriber EventSource, publisher EventPublisher) *EventBridge {
 	return &EventBridge{
 		subscriber: subscriber,
 		publisher:  publisher,
-		ready:      make(chan struct{}),
 	}
 }
 
@@ -37,7 +45,6 @@ func (b *EventBridge) Start(ctx context.Context) error {
 	// Subscribe to receive events (fan-out: each subscriber gets all events)
 	events := b.subscriber.Subscribe()
 	defer b.subscriber.Unsubscribe(events)
-	close(b.ready)
 
 	for {
 		select {
@@ -59,10 +66,4 @@ func (b *EventBridge) Start(ctx context.Context) error {
 			}
 		}
 	}
-}
-
-// Ready returns a channel that is closed when the bridge has subscribed and is
-// ready to forward events.
-func (b *EventBridge) Ready() <-chan struct{} {
-	return b.ready
 }
