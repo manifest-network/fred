@@ -153,14 +153,8 @@ func (service *Service) Execute(ctx context.Context, command Command) Result {
 		}
 		return service.accepted(command, backendName)
 	}
-	if execution.Disposition() == placement.RestoreApplicationAlreadyRestored {
-		slog.Info("lease restore repeated after it completed; answered as accepted",
-			"lease_uuid", command.TargetLeaseUUID,
-			"from_lease", command.SourceLeaseUUID,
-			"tenant", command.Tenant,
-			"backend", backendName,
-		)
-		return Result{Outcome: OutcomeAccepted, BackendName: backendName}
+	if execution.Disposition() == placement.RestoreApplicationAlreadyAccepted {
+		return service.repeated(command, backendName)
 	}
 	result := Result{BackendName: backendName, cause: execution.Err()}
 	switch disposition := execution.Disposition(); disposition {
@@ -219,6 +213,39 @@ func outcomeForDisposition(disposition placement.RestoreApplicationDisposition) 
 	default:
 		return OutcomeInternalFailure
 	}
+}
+
+// AcceptedRestore reports whether command repeats a restore a backend already
+// accepted, into the same target from the same source. It then returns the
+// answer of the restore it repeats. Nothing is dispatched and nothing is
+// written.
+//
+// The caller must have authenticated the tenant against the target lease and
+// observed it ACTIVE, which a restore's target becomes only once the restore
+// succeeded. Execute cannot serve such a request: it admits a restore only
+// into a PENDING target.
+func (service *Service) AcceptedRestore(command Command) (Result, bool) {
+	request, err := placement.NewRestoreApplicationRequest(
+		command.TargetLeaseUUID, command.Tenant, command.SourceLeaseUUID,
+	)
+	if err != nil {
+		return Result{}, false
+	}
+	backendName, completed := service.coordinator.AcceptedRestore(request)
+	if !completed {
+		return Result{}, false
+	}
+	return service.repeated(command, backendName), true
+}
+
+func (service *Service) repeated(command Command, backendName string) Result {
+	slog.Info("lease restore repeated after a backend accepted it; answered as accepted",
+		"lease_uuid", command.TargetLeaseUUID,
+		"from_lease", command.SourceLeaseUUID,
+		"tenant", command.Tenant,
+		"backend", backendName,
+	)
+	return Result{Outcome: OutcomeAccepted, BackendName: backendName}
 }
 
 func (service *Service) accepted(command Command, backendName string) Result {

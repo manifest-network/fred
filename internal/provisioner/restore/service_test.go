@@ -971,6 +971,34 @@ func TestServiceAcceptedBindsOneIdentityAndAuthority(t *testing.T) {
 	requireSourceReusable(t, fixture, "probe-target")
 }
 
+// The service knows a restore from the moment a backend accepts it, by its
+// target and source. While that restore runs, a repeat sent through Execute
+// is busy, and never reaches the backend a second time.
+func TestServiceAcceptedRestoreIsKnownByTargetAndSource(t *testing.T) {
+	fixture := newFixture(t, true)
+
+	_, accepted := fixture.service.AcceptedRestore(validCommand())
+	require.False(t, accepted, "nothing was restored yet")
+
+	require.Equal(t, OutcomeAccepted, fixture.service.Execute(t.Context(), validCommand()).Outcome)
+
+	result, accepted := fixture.service.AcceptedRestore(validCommand())
+	require.True(t, accepted)
+	assert.Equal(t, OutcomeAccepted, result.Outcome)
+	assert.Equal(t, testBackend, result.BackendName)
+
+	_, accepted = fixture.service.AcceptedRestore(Command{
+		TargetLeaseUUID: testTarget, Tenant: testTenant, SourceLeaseUUID: "another-source",
+	})
+	assert.False(t, accepted, "a restore from another source is another restore")
+	_, accepted = fixture.service.AcceptedRestore(Command{TargetLeaseUUID: testTarget, Tenant: testTenant})
+	assert.False(t, accepted, "a command that names no source repeats nothing")
+
+	assert.Equal(t, OutcomeTargetBusy, fixture.service.Execute(t.Context(), validCommand()).Outcome,
+		"the restore is still running")
+	assert.Equal(t, 1, fixture.backend.callCount())
+}
+
 func TestServiceTwoConcurrentTargetsOneSourceDispatchesOnce(t *testing.T) {
 	fixture := newFixture(t, true)
 	secondTarget := "target-lease-2"

@@ -40,7 +40,7 @@ func TestOutcomeForDisposition_EveryDeclaredDisposition(t *testing.T) {
 		// backend refusal is classified from the sealed refusal. Reaching the
 		// table with any of them is a wiring fault.
 		"RestoreApplicationAccepted":        {placement.RestoreApplicationAccepted, OutcomeInternalFailure},
-		"RestoreApplicationAlreadyRestored": {placement.RestoreApplicationAlreadyRestored, OutcomeInternalFailure},
+		"RestoreApplicationAlreadyAccepted": {placement.RestoreApplicationAlreadyAccepted, OutcomeInternalFailure},
 		"RestoreApplicationBackendRejected": {placement.RestoreApplicationBackendRejected, OutcomeInternalFailure},
 	}
 	declared := testutil.DeclaredConstantNames(t,

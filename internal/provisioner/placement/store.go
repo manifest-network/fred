@@ -1818,12 +1818,14 @@ func (s *Store) Lookup(leaseUUID string) Placement {
 	return p
 }
 
-// completedRestore reports the backend that holds leaseUUID when its confirmed
-// placement was produced by a restore from sourceLeaseUUID. The operation that
+// acceptedRestore reports the backend that holds leaseUUID when its confirmed
+// placement was produced by a restore from sourceLeaseUUID. A restore's
+// placement is confirmed when the backend accepts it, and the operation that
 // confirmed a placement stays on its row until a later attempt, a refusal or
-// a repair replaces it, so a match is durable evidence that exactly that
-// restore succeeded, and it survives a restart.
-func (s *Store) completedRestore(leaseUUID, sourceLeaseUUID string) (string, bool) {
+// a repair replaces it. A match is therefore durable evidence, surviving a
+// restart, that the backend accepted exactly that restore. It does not say
+// that the restore has finished, or that it succeeded.
+func (s *Store) acceptedRestore(leaseUUID, sourceLeaseUUID string) (string, bool) {
 	if sourceLeaseUUID == "" || s.reattestRuntimeAuthority() != nil {
 		return "", false
 	}

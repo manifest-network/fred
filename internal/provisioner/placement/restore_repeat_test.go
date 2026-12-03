@@ -14,36 +14,38 @@ import (
 )
 
 // A confirmed placement keeps the operation that produced it. That is what
-// lets the provider recognise a repeat of a restore it already completed.
-func TestStore_CompletedRestoreNamesTheRestoreThatConfirmedThePlacement(t *testing.T) {
+// lets the provider recognise a repeat of a restore a backend already
+// accepted.
+func TestStore_AcceptedRestoreNamesTheRestoreThatConfirmedThePlacement(t *testing.T) {
 	s := newRestoreTestStore(t)
 	operationID := requireOperationID(t, "8601")
 
-	_, completed := s.completedRestore("target", "source")
-	require.False(t, completed, "nothing was restored yet")
+	_, accepted := s.acceptedRestore("target", "source")
+	require.False(t, accepted, "nothing was restored yet")
 
 	claim, err := s.beginRestore(
 		s.CurrentAdmissionBaseline(), "source", "target", operationID,
 		testBackendRequestSnapshot(t), testCallbackPair(operationID),
 	)
 	require.NoError(t, err)
-	_, completed = s.completedRestore("target", "source")
-	require.False(t, completed, "an admitted restore is not a completed one")
+	_, accepted = s.acceptedRestore("target", "source")
+	require.False(t, accepted, "a restore the backend has not accepted yet")
 
+	// The placement is confirmed when the backend accepts the restore.
 	confirmed, err := s.confirmRestore(claim)
 	require.NoError(t, err)
 	require.True(t, confirmed)
 
-	backendName, completed := s.completedRestore("target", "source")
-	require.True(t, completed)
+	backendName, accepted := s.acceptedRestore("target", "source")
+	require.True(t, accepted)
 	assert.Equal(t, "backend-a", backendName)
 
-	_, completed = s.completedRestore("target", "another-source")
-	assert.False(t, completed, "a restore from another source is another restore")
-	_, completed = s.completedRestore("target", "")
-	assert.False(t, completed)
-	_, completed = s.completedRestore("source", "source")
-	assert.False(t, completed, "a placement no restore produced")
+	_, accepted = s.acceptedRestore("target", "another-source")
+	assert.False(t, accepted, "a restore from another source is another restore")
+	_, accepted = s.acceptedRestore("target", "")
+	assert.False(t, accepted)
+	_, accepted = s.acceptedRestore("source", "source")
+	assert.False(t, accepted, "a placement no restore produced")
 
 	refusedOperation := requireOperationID(t, "8602")
 	refusedClaim, err := s.beginRestore(
@@ -54,14 +56,14 @@ func TestStore_CompletedRestoreNamesTheRestoreThatConfirmedThePlacement(t *testi
 	refused, err := s.refuseRestore(refusedClaim)
 	require.NoError(t, err)
 	require.True(t, refused)
-	_, completed = s.completedRestore("refused-target", "source")
-	assert.False(t, completed, "a refused restore completed nothing")
+	_, accepted = s.acceptedRestore("refused-target", "source")
+	assert.False(t, accepted, "a refused restore was not accepted")
 }
 
-// A tenant repeats a restore when it got no answer, or an error, for one that
-// went through. The repeat must get the answer of the restore it repeats, not
+// A tenant repeats a restore when it got no answer, or an error, for one the
+// backend took. The repeat must get the answer of the restore it repeats, not
 // a refusal that says the restore cannot happen, and must not reach a backend.
-func TestRestoreApplicationRepeatedAfterItCompletedIsAnsweredAsAccepted(t *testing.T) {
+func TestRestoreApplicationRepeatedAfterABackendAcceptedItIsAnsweredAsAccepted(t *testing.T) {
 	const sourceLease = "71638ef8-1401-4f14-a355-1ae02afeb36b"
 	const targetLease = "81638ef8-1401-4f14-a355-1ae02afeb36b"
 	const otherSource = "91638ef8-1401-4f14-a355-1ae02afeb36b"
@@ -71,33 +73,33 @@ func TestRestoreApplicationRepeatedAfterItCompletedIsAnsweredAsAccepted(t *testi
 		targetState billingtypes.LeaseState
 		source      string
 		// sourceUnreservable makes the source's reservation fail, as it does
-		// once a completed restore has consumed the source. The repeat is then
+		// once a restore has consumed the source. The repeat is then
 		// recognised before the target lease is read for admission.
 		sourceUnreservable bool
 		want               RestoreApplicationDisposition
 	}{
 		{
 			name: "target active and the source cannot be reserved", targetState: billingtypes.LEASE_STATE_ACTIVE,
-			source: sourceLease, sourceUnreservable: true, want: RestoreApplicationAlreadyRestored,
+			source: sourceLease, sourceUnreservable: true, want: RestoreApplicationAlreadyAccepted,
 		},
 		{
 			name: "target closed since and the source cannot be reserved", targetState: billingtypes.LEASE_STATE_CLOSED,
 			source: sourceLease, sourceUnreservable: true, want: RestoreApplicationSourceBusy,
 		},
 		{
-			// Without the completed restore this is the plain refusal.
+			// Without an accepted restore from it this is the plain refusal.
 			name: "another source that is gone", targetState: billingtypes.LEASE_STATE_ACTIVE,
 			source: "a1638ef8-1401-4f14-a355-1ae02afeb36b", want: RestoreApplicationSourceNotFound,
 		},
 		{
 			// The usual repeat: the restore made the lease active.
 			name: "target active", targetState: billingtypes.LEASE_STATE_ACTIVE,
-			source: sourceLease, want: RestoreApplicationAlreadyRestored,
+			source: sourceLease, want: RestoreApplicationAlreadyAccepted,
 		},
 		{
 			// The workload runs before the acknowledgement is on chain.
 			name: "target still pending", targetState: billingtypes.LEASE_STATE_PENDING,
-			source: sourceLease, want: RestoreApplicationAlreadyRestored,
+			source: sourceLease, want: RestoreApplicationAlreadyAccepted,
 		},
 		{
 			name: "target closed since", targetState: billingtypes.LEASE_STATE_CLOSED,
@@ -162,7 +164,15 @@ func TestRestoreApplicationRepeatedAfterItCompletedIsAnsweredAsAccepted(t *testi
 
 			assert.Equal(t, tc.want, result.Disposition(), result.Err())
 			assert.Zero(t, calls.Load(), "a repeat must not reach the backend")
-			if tc.want == RestoreApplicationAlreadyRestored {
+
+			// The claim-free read the HTTP layer uses for an ACTIVE target
+			// knows the restore by its target and source alone.
+			backendName, accepted := authority.AcceptedRestore(request)
+			assert.Equal(t, tc.source == sourceLease, accepted)
+			if accepted {
+				assert.Equal(t, "backend-a", backendName)
+			}
+			if tc.want == RestoreApplicationAlreadyAccepted {
 				assert.Equal(t, "backend-a", result.BackendName())
 				assert.NoError(t, result.Err())
 			}

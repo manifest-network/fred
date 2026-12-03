@@ -107,6 +107,11 @@ type PayloadStoreHealth interface {
 // parse, invoke, and translate its typed outcome.
 type RestoreService interface {
 	Execute(ctx context.Context, command restoreapp.Command) restoreapp.Result
+	// AcceptedRestore reports whether command repeats a restore a backend
+	// already accepted, and returns the answer of that restore. The handler
+	// asks only for a target it authenticated and found ACTIVE, which a
+	// restore's target becomes once the restore succeeded.
+	AcceptedRestore(command restoreapp.Command) (restoreapp.Result, bool)
 }
 
 // MaintenanceService is the restart/update application boundary. It owns the
@@ -1165,6 +1170,15 @@ func (h *Handlers) RestoreLease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if auth.Lease.State != billingtypes.LEASE_STATE_PENDING {
+		// A restore makes its target ACTIVE. A tenant that got no answer, or
+		// an error, for one that went through repeats it, and must be told
+		// what the first request earned, not that the restore cannot happen.
+		// Every other request for a target that is not pending is refused
+		// before its body counts, as it always was.
+		if auth.Lease.State == billingtypes.LEASE_STATE_ACTIVE &&
+			h.answerRepeatedRestore(w, r, leaseUUID, auth.Token.Tenant) {
+			return
+		}
 		writeRestoreConflict(w, "lease is not pending; only a fresh lease can be restored into", "target_not_pending")
 		return
 	}
@@ -1201,6 +1215,40 @@ func (h *Handlers) RestoreLease(w http.ResponseWriter, r *http.Request) {
 		SourceLeaseUUID: body.FromLeaseUUID,
 	})
 	writeRestoreResult(r.Context(), w, leaseUUID, body.FromLeaseUUID, result)
+}
+
+// answerRepeatedRestore answers a restore request for an ACTIVE target when it
+// repeats a restore that already went through, and reports whether it did.
+// A body that does not name a usable source is no repeat: the caller then
+// gives the refusal an ACTIVE target has always had.
+func (h *Handlers) answerRepeatedRestore(
+	w http.ResponseWriter,
+	r *http.Request,
+	leaseUUID string,
+	tenant string,
+) bool {
+	if h.restoreService == nil {
+		return false
+	}
+	var body struct {
+		FromLeaseUUID string `json:"from_lease_uuid"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return false
+	}
+	if !config.IsValidUUID(body.FromLeaseUUID) || body.FromLeaseUUID == leaseUUID {
+		return false
+	}
+	result, repeated := h.restoreService.AcceptedRestore(restoreapp.Command{
+		TargetLeaseUUID: leaseUUID,
+		Tenant:          tenant,
+		SourceLeaseUUID: body.FromLeaseUUID,
+	})
+	if !repeated {
+		return false
+	}
+	writeRestoreResult(r.Context(), w, leaseUUID, body.FromLeaseUUID, result)
+	return true
 }
 
 // restoreResponse is the complete HTTP answer to one restore outcome. It is
