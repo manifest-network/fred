@@ -148,6 +148,10 @@ var exemptDecls = map[string]string{
 	// there, and an in-package test file cannot carry the option for the
 	// tests of another package.
 	"internal/backend/docker/imagefetch/loader.go:WithRegistryTransport": "the loader's replaceable transport, a default plus an option; tests of two packages reach a scripted registry through it",
+	// The placement store's clock has the same shape: time.Now unless an
+	// option replaces it. The daemon passes none. Tests of three packages
+	// date placements in the past or move time through it.
+	"internal/provisioner/placement/store.go:WithClock": "the store's replaceable clock, a default plus an option; tests of three packages control time through it",
 }
 
 func TestNoTestOnlyCodeInProductionFiles(t *testing.T) {

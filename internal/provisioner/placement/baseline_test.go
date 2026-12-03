@@ -308,7 +308,7 @@ func TestStore_CompleteTopologyObservationMakesEmptyAdditionRevertibleAcrossRest
 	assert.Equal(t, map[string]struct{}{"backend-a": {}, "backend-b": {}}, store.emptyInventoryBackends)
 	require.NoError(t, store.Close())
 
-	reopened, err := OpenStore(dbPath, freshTestProviderUUID, time.Now)
+	reopened, err := OpenStore(dbPath, freshTestProviderUUID)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	require.NoError(t, reopened.ConfigureBackendTopologyWithCompleteObservations(
@@ -461,7 +461,7 @@ func TestStore_BackendRemovalRequiresEmptyInventoryAndNoLifecycleAuthority(t *te
 		require.NotZero(t, pendingSweepID)
 		require.NoError(t, store.Close())
 
-		reopened, err := OpenStore(dbPath, freshTestProviderUUID, time.Now)
+		reopened, err := OpenStore(dbPath, freshTestProviderUUID)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = reopened.Close() })
 		err = reopened.ConfigureBackendTopologyWithCompleteObservations(

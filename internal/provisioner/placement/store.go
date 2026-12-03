@@ -1168,6 +1168,17 @@ type Store struct {
 // Option configures a Store at construction.
 type Option func(*Store)
 
+// WithClock replaces the clock that stamps the store's durable records. It
+// defaults to time.Now, and a nil clock keeps the default.
+//
+// The daemon passes no clock. The option is only used in tests, which date
+// records in the past or move time themselves. It stays in production code
+// as Go's usual shape for a replaceable clock, a default plus an option, and
+// is exempted by name in internal/testutil/no_test_only_code_test.go.
+func WithClock(now func() time.Time) Option {
+	return func(s *Store) { s.now = now }
+}
+
 // WithCallbackRouteFactory binds the sole validated callback origin to this
 // store for its entire lifetime. Every operation and lifecycle route is then
 // derived from the same construction-time authority; purpose facets cannot be
@@ -1207,12 +1218,7 @@ func canonicalLeaseUUID(value string) bool {
 // creating a file, bucket, schema, or migration write. Production startup uses
 // this boundary: an absent or empty database, or one still in the v0.13 layout,
 // fails before any durable byte can change.
-//
-// now is the clock that stamps durable records. The daemon passes time.Now.
-func OpenStore(dbPath, providerUUID string, now func() time.Time, opts ...Option) (*Store, error) {
-	if now == nil {
-		return nil, errors.New("placement store clock is required")
-	}
+func OpenStore(dbPath, providerUUID string, opts ...Option) (*Store, error) {
 	if dbPath == "" {
 		return nil, fmt.Errorf("placement db path is required")
 	}
@@ -1276,7 +1282,7 @@ func OpenStore(dbPath, providerUUID string, now func() time.Time, opts ...Option
 		return nil, fmt.Errorf("verify prepared placement db: %w", err)
 	}
 	store, err := loadStoreWithExpectedAuthority(
-		db, info, verifiedAuthoritySchema{db: db}, now, opts...,
+		db, info, verifiedAuthoritySchema{db: db}, opts...,
 	)
 	if err != nil {
 		return nil, err
@@ -1300,7 +1306,7 @@ type verifiedAuthoritySchema struct {
 	db *bolt.DB
 }
 
-func loadStore(db *bolt.DB, now func() time.Time, opts ...Option) (*Store, error) {
+func loadStore(db *bolt.DB, opts ...Option) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("placement db is required")
 	}
@@ -1308,7 +1314,7 @@ func loadStore(db *bolt.DB, now func() time.Time, opts ...Option) (*Store, error
 		return nil, err
 	}
 	return loadStoreWithExpectedAuthority(
-		db, nil, verifiedAuthoritySchema{db: db}, now, opts...,
+		db, nil, verifiedAuthoritySchema{db: db}, opts...,
 	)
 }
 
@@ -1316,15 +1322,10 @@ func loadStoreWithExpectedAuthority(
 	db *bolt.DB,
 	expected os.FileInfo,
 	verified verifiedAuthoritySchema,
-	now func() time.Time,
 	opts ...Option,
 ) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("placement db is required")
-	}
-	if now == nil {
-		_ = db.Close()
-		return nil, errors.New("placement store clock is required")
 	}
 	if verified.db != db {
 		_ = db.Close()
@@ -1416,7 +1417,7 @@ func loadStoreWithExpectedAuthority(
 		deleteRevisions:       make(map[string]uint64),
 		activeSnapshots:       make(map[uint64]uint64),
 		unprojectedPositives:  make(map[string]map[uint64]map[inventoryPositiveObservation]struct{}),
-		now:                   now,
+		now:                   time.Now,
 		revision:              revision,
 		authorityEpoch:        1,
 		providerUUID:          metadata.ProviderUUID,
@@ -1469,6 +1470,9 @@ func loadStoreWithExpectedAuthority(
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.now == nil {
+		s.now = time.Now
 	}
 	if err := s.validateFencedBackends(); err != nil {
 		_ = s.Close()

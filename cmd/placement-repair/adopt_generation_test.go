@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,7 +54,6 @@ func createGenerationQuarantineCommandDatabase(t *testing.T) string {
 
 	store, err := placement.OpenStore(
 		dbPath, repairCommandProviderUUID,
-		time.Now,
 		placement.WithCallbackRouteFactory(repairCallbackRouteFactory(t)),
 	)
 	require.NoError(t, err)
@@ -186,7 +184,6 @@ func TestRun_AdoptObservedGenerationApplies(t *testing.T) {
 
 	reopened, err := placement.OpenStore(
 		fixture.dbPath, repairCommandProviderUUID,
-		time.Now,
 		placement.WithCallbackRouteFactory(repairCallbackRouteFactory(t)),
 	)
 	require.NoError(t, err)

@@ -3,7 +3,6 @@ package placement
 import (
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,7 +98,6 @@ func TestLegacyUpgradeInventoryBootstrapsDurableRuntimePrincipal(t *testing.T) {
 	// disabling maintenance on backend-a.
 	reopened, err := OpenStore(
 		path, freshTestProviderUUID,
-		time.Now,
 		WithCallbackRouteFactory(testCallbackRoutes(t)),
 	)
 	require.NoError(t, err)

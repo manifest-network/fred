@@ -310,7 +310,7 @@ func TestPreparePlacementBackendsNonemptyAdditionCannotBeRemovedByConfigRevert(t
 	assert.Nil(t, reverted)
 	assert.Nil(t, entries)
 
-	inspector, inspectErr := placement.OpenStore(cfg.PlacementStoreDBPath, cfg.ProviderUUID, time.Now)
+	inspector, inspectErr := placement.OpenStore(cfg.PlacementStoreDBPath, cfg.ProviderUUID)
 	require.NoError(t, inspectErr)
 	t.Cleanup(func() { _ = inspector.Close() })
 	require.NoError(t, inspector.VerifyBackendTopology([]string{"backend-a", "backend-b"}),
