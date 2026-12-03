@@ -146,9 +146,11 @@ func TestRefusal_WhileTheProviderTakesStock(t *testing.T) {
 // in which the provider turns it away. While the source's close is still
 // stopping its workload, the source is busy. While the restore is under way,
 // a second one into the same lease finds the target busy, and an upload into
-// it is told that a restore owns the lease. Once the lease is active it is no
-// longer one that can be restored into. Each refusal names its reason, sends
-// nothing to the backend, and leaves the restore that is under way alone.
+// it is told that a restore owns the lease. Once the lease is active, the
+// same restore sent again is the one that went through, and is accepted again;
+// a restore from any other lease is told that an active lease cannot be
+// restored into. Each refusal names its reason, sends nothing to the backend,
+// and leaves the restore that is under way alone. Neither does the repeat.
 func TestRefusal_RestoreConflictsSayWhy(t *testing.T) {
 	// The source's workload ignores SIGTERM, so its close lasts the stop
 	// grace. It is gated, so a restore of it stays under way until the test
@@ -195,7 +197,21 @@ func TestRefusal_RestoreConflictsSayWhy(t *testing.T) {
 	openGate(t, backend, held)
 	settled := requireSettled(t, p, backend, target, held)
 	require.Equal(t, "kept\n", backend.Exec(t, settled.ID, "cat", "/data/sentinel"))
-	twice(http.StatusConflict, "target_not_pending", "into an active lease")
+	// The lease is active. A tenant that got no answer for its restore sends
+	// it again, and must be told what the first one earned, not that the
+	// restore cannot happen.
+	restores := p.Dispatched(t, backend, "restore")
+	for _, attempt := range []string{"first", "repeated"} {
+		answer := restore()
+		require.Equal(t, http.StatusAccepted, answer.Status, "%s repeat of the restore that went through: %s", attempt, answer.Body)
+	}
+	// A restore from another lease is a different request, and an active
+	// lease cannot be restored into.
+	for _, attempt := range []string{"first", "repeated"} {
+		answer := tenant.Ask(t, http.MethodPost, target, "restore", nil, RestoreFrom(t, uuid.NewString()))
+		requireRefused(t, answer, http.StatusConflict, "target_not_pending", attempt+" restore from another lease into an active lease")
+	}
+	require.Equal(t, restores, p.Dispatched(t, backend, "restore"), "a repeated or refused restore was sent to the backend")
 	requireUntouched(t, backend, target, settled)
 	require.Equal(t, []string{settled.ID}, backend.Started(t, target, asked), "the restore must have started one container, once")
 }
