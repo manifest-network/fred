@@ -1818,6 +1818,26 @@ func (s *Store) Lookup(leaseUUID string) Placement {
 	return p
 }
 
+// completedRestore reports the backend that holds leaseUUID when its confirmed
+// placement was produced by a restore from sourceLeaseUUID. The operation that
+// confirmed a placement stays on its row until a later attempt, a refusal or
+// a repair replaces it, so a match is durable evidence that exactly that
+// restore succeeded, and it survives a restart.
+func (s *Store) completedRestore(leaseUUID, sourceLeaseUUID string) (string, bool) {
+	if sourceLeaseUUID == "" || s.reattestRuntimeAuthority() != nil {
+		return "", false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, exists := s.cache[leaseUUID]
+	if !exists || p.State() != StateConfirmed || p.Attempt != "" ||
+		p.attemptOperationKind != operation.KindRestore ||
+		p.attemptRestoreSourceLeaseUUID != sourceLeaseUUID {
+		return "", false
+	}
+	return p.Backend, true
+}
+
 // List returns a point-in-time copy of every cached placement, including
 // StateUnusable records. Mutating the returned map cannot affect the store.
 func (s *Store) List() map[string]Placement {

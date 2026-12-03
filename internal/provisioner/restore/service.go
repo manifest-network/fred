@@ -153,6 +153,15 @@ func (service *Service) Execute(ctx context.Context, command Command) Result {
 		}
 		return service.accepted(command, backendName)
 	}
+	if execution.Disposition() == placement.RestoreApplicationAlreadyRestored {
+		slog.Info("lease restore repeated after it completed; answered as accepted",
+			"lease_uuid", command.TargetLeaseUUID,
+			"from_lease", command.SourceLeaseUUID,
+			"tenant", command.Tenant,
+			"backend", backendName,
+		)
+		return Result{Outcome: OutcomeAccepted, BackendName: backendName}
+	}
 	result := Result{BackendName: backendName, cause: execution.Err()}
 	switch disposition := execution.Disposition(); disposition {
 	case placement.RestoreApplicationBackendRejected:
@@ -179,8 +188,8 @@ func (service *Service) Execute(ctx context.Context, command Command) Result {
 // outcomeForDisposition is the total projection of every non-backend restore
 // disposition. Each one is named, and an unnamed value fails closed as an
 // internal failure, which the transport logs, rather than reaching a tenant as
-// an unexplained retryable answer (ENG-2161). Accepted and BackendRejected are
-// projected by Execute itself.
+// an unexplained retryable answer (ENG-2161). Accepted, AlreadyRestored and
+// BackendRejected are projected by Execute itself.
 func outcomeForDisposition(disposition placement.RestoreApplicationDisposition) Outcome {
 	switch disposition {
 	case placement.RestoreApplicationInvalid:

@@ -35,10 +35,12 @@ func TestOutcomeForDisposition_EveryDeclaredDisposition(t *testing.T) {
 		"RestoreApplicationTargetBillingOnly":    {placement.RestoreApplicationTargetBillingOnly, OutcomeTargetBillingOnly},
 		"RestoreApplicationTargetHasPayload":     {placement.RestoreApplicationTargetHasPayload, OutcomeTargetHasPayload},
 		"RestoreApplicationInventoryReconciling": {placement.RestoreApplicationInventoryReconciling, OutcomeInventoryReconciling},
-		// Execute projects these two itself, before this table: acceptance has
-		// no failure outcome, and a backend refusal is classified from the
-		// sealed refusal. Reaching the table with either is a wiring fault.
+		// Execute projects these three itself, before this table: acceptance,
+		// and the repeat of a completed restore, have no failure outcome, and a
+		// backend refusal is classified from the sealed refusal. Reaching the
+		// table with any of them is a wiring fault.
 		"RestoreApplicationAccepted":        {placement.RestoreApplicationAccepted, OutcomeInternalFailure},
+		"RestoreApplicationAlreadyRestored": {placement.RestoreApplicationAlreadyRestored, OutcomeInternalFailure},
 		"RestoreApplicationBackendRejected": {placement.RestoreApplicationBackendRejected, OutcomeInternalFailure},
 	}
 	declared := testutil.DeclaredConstantNames(t,

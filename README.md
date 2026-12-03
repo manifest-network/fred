@@ -1212,6 +1212,14 @@ API's numeric HTTP-status `code` and human-readable `error`:
 | `target_not_pending` | An authoritative target chain read found a state other than `PENDING` | Do not retry restore into this target; restore requires a fresh `PENDING` lease |
 | `target_has_payload` | The target already received a payload through `POST /data`, so Fred provisions it from that manifest | Do not retry restore into this target; restore into a fresh `PENDING` lease that receives no upload |
 
+A repeat of a restore that already went through is not a conflict. When the
+target was restored from the same source, the request is answered
+`202 Accepted` again, as the first one was, and nothing is sent to a backend.
+A client that got no answer, or an error, for a restore can therefore repeat
+it with a fresh bearer token: it gets `target_busy` while the restore runs and
+`202` once it is done. `target_not_pending` then means the target was not
+restored from that source.
+
 A generic backend `409` still omits `reason`: its refusal does not identify
 whether the source or target state caused the conflict. Missing or unrecognized
 reasons are not evidence that it is safe to cancel the target. Preserve its UUID

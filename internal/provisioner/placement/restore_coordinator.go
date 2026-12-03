@@ -49,6 +49,11 @@ const (
 	// lease this restore touches. Nothing was written, and that sweep's
 	// projection is the next event that can admit the restore (ENG-2161).
 	RestoreApplicationInventoryReconciling
+	// RestoreApplicationAlreadyRestored: the request repeats a restore this
+	// provider has already completed into the same target from the same
+	// source. Nothing is dispatched; the tenant gets the answer the first
+	// request earned, which it may never have received.
+	RestoreApplicationAlreadyRestored
 )
 
 // RestoreApplicationRequest carries only authenticated identities. It cannot
@@ -238,6 +243,12 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	// also fences inventory captured before those Registry claims existed.
 	source, err := authority.coordinator.store.reserveRestoreSource(request.sourceLeaseUUID)
 	if err != nil {
+		// A completed restore consumes its source, so a repeat of it finds
+		// none. It is answered as the restore it repeats, not as a missing
+		// source.
+		if repeated, ok := authority.repeatedCompletedRestore(ctx, request); ok {
+			return repeated
+		}
 		return restoreAdmissionApplicationFailure(err)
 	}
 	defer authority.coordinator.store.releaseRestoreSource(source)
@@ -281,6 +292,9 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	targetClass := authority.coordinator.classify(targetLease)
 	if targetClass.BillingOnly() {
 		return RestoreApplicationResult{disposition: RestoreApplicationTargetBillingOnly}
+	}
+	if repeated, ok := authority.completedRestoreInto(request, targetLease); ok {
+		return repeated
 	}
 	if targetLease.State != billingtypes.LEASE_STATE_PENDING {
 		return RestoreApplicationResult{disposition: RestoreApplicationTargetNotPending}
@@ -391,6 +405,57 @@ func restoreClaimApplicationFailure(outcome operation.LeaseClaimOutcome, isSourc
 		disposition: RestoreApplicationServiceUnavailable,
 		err:         fmt.Errorf("claim restore lifecycle leases: outcome %d", outcome),
 	}
+}
+
+// completedRestoreInto reports whether the request repeats a restore this
+// provider has already completed: the target's confirmed placement still
+// carries the operation that produced it, a restore from the same source.
+// The caller holds the target's lease claim, so no operation is in flight on
+// it, and has read targetLease as the authenticated tenant.
+//
+// A tenant repeats a restore when it got no answer, or an error, for one that
+// went through: the backend's answer can be lost on its way to the provider.
+// The repeat then finds the lease no longer pending and the source consumed.
+// Refusing it would tell the tenant that a restore which succeeded did not,
+// so it gets the first request's answer instead.
+func (authority *RestoreCoordinator) completedRestoreInto(
+	request RestoreApplicationRequest,
+	targetLease *billingtypes.Lease,
+) (RestoreApplicationResult, bool) {
+	if targetLease == nil {
+		return RestoreApplicationResult{}, false
+	}
+	// The restored workload runs before the provider's acknowledgement is on
+	// chain, so the lease is pending for a moment after the restore is done.
+	if targetLease.State != billingtypes.LEASE_STATE_PENDING &&
+		targetLease.State != billingtypes.LEASE_STATE_ACTIVE {
+		return RestoreApplicationResult{}, false
+	}
+	backendName, completed := authority.coordinator.store.completedRestore(
+		request.targetLeaseUUID, request.sourceLeaseUUID,
+	)
+	if !completed {
+		return RestoreApplicationResult{}, false
+	}
+	return RestoreApplicationResult{
+		disposition: RestoreApplicationAlreadyRestored, backendName: backendName,
+	}, true
+}
+
+// repeatedCompletedRestore is completedRestoreInto for a caller that has not
+// read the target lease yet. A target it cannot read as the authenticated
+// tenant is no repeat.
+func (authority *RestoreCoordinator) repeatedCompletedRestore(
+	ctx context.Context,
+	request RestoreApplicationRequest,
+) (RestoreApplicationResult, bool) {
+	target, exact := authority.readLease(
+		ctx, request.targetLeaseUUID, request.tenant,
+	).(observedExactLease)
+	if !exact {
+		return RestoreApplicationResult{}, false
+	}
+	return authority.completedRestoreInto(request, &target.lease)
 }
 
 func restoreAdmissionApplicationFailure(err error) RestoreApplicationResult {
