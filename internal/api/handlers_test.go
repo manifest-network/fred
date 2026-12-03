@@ -45,9 +45,9 @@ func (execute restoreServiceFunc) Execute(
 	return execute(ctx, command)
 }
 
-// AcceptedRestore reports no repeat: a test that needs one supplies its own
+// RepeatedRestore reports no repeat: a test that needs one supplies its own
 // service.
-func (restoreServiceFunc) AcceptedRestore(restoreapp.Command) (restoreapp.Result, bool) {
+func (restoreServiceFunc) RepeatedRestore(restoreapp.Command) (restoreapp.Result, bool) {
 	return restoreapp.Result{}, false
 }
 

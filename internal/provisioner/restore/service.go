@@ -215,27 +215,36 @@ func outcomeForDisposition(disposition placement.RestoreApplicationDisposition) 
 	}
 }
 
-// AcceptedRestore reports whether command repeats a restore a backend already
-// accepted, into the same target from the same source. It then returns the
-// answer of the restore it repeats. Nothing is dispatched and nothing is
-// written.
+// RepeatedRestore reports whether command repeats a restore this provider
+// already holds, into the same target from the same source, and returns the
+// answer that repeat gets:
+//
+//   - accepted, when a backend accepted that restore;
+//   - target busy, when that restore is admitted and its outcome is not
+//     settled yet. The tenant repeats the request and gets one of the two.
+//
+// Nothing is dispatched and nothing is written.
 //
 // The caller must have authenticated the tenant against the target lease and
 // observed it ACTIVE, which a restore's target becomes only once the restore
 // succeeded. Execute cannot serve such a request: it admits a restore only
 // into a PENDING target.
-func (service *Service) AcceptedRestore(command Command) (Result, bool) {
+func (service *Service) RepeatedRestore(command Command) (Result, bool) {
 	request, err := placement.NewRestoreApplicationRequest(
 		command.TargetLeaseUUID, command.Tenant, command.SourceLeaseUUID,
 	)
 	if err != nil {
 		return Result{}, false
 	}
-	backendName, completed := service.coordinator.AcceptedRestore(request)
-	if !completed {
+	backendName, repeat := service.coordinator.RestoreRepeat(request)
+	switch repeat {
+	case placement.RestoreRepeatAccepted:
+		return service.repeated(command, backendName), true
+	case placement.RestoreRepeatUnresolved:
+		return Result{Outcome: OutcomeTargetBusy, BackendName: backendName}, true
+	default:
 		return Result{}, false
 	}
-	return service.repeated(command, backendName), true
 }
 
 func (service *Service) repeated(command Command, backendName string) Result {

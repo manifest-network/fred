@@ -16,12 +16,13 @@ import (
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
-// repeatAwareRestoreService records what the handler asks the restore service
-// and knows one accepted restore.
+// repeatAwareRestoreService records what the handler asks the restore service.
+// It knows one restore a backend accepted, and one still being settled.
 type repeatAwareRestoreService struct {
-	acceptedTarget, acceptedSource string
-	executed                       []restoreapp.Command
-	asked                          []restoreapp.Command
+	target                           string
+	acceptedSource, unresolvedSource string
+	executed                         []restoreapp.Command
+	asked                            []restoreapp.Command
 }
 
 func (service *repeatAwareRestoreService) Execute(_ context.Context, command restoreapp.Command) restoreapp.Result {
@@ -29,24 +30,34 @@ func (service *repeatAwareRestoreService) Execute(_ context.Context, command res
 	return restoreapp.Result{Outcome: restoreapp.OutcomeAccepted, BackendName: "test-backend"}
 }
 
-func (service *repeatAwareRestoreService) AcceptedRestore(command restoreapp.Command) (restoreapp.Result, bool) {
+func (service *repeatAwareRestoreService) RepeatedRestore(command restoreapp.Command) (restoreapp.Result, bool) {
 	service.asked = append(service.asked, command)
-	if command.TargetLeaseUUID != service.acceptedTarget || command.SourceLeaseUUID != service.acceptedSource {
+	if command.TargetLeaseUUID != service.target {
 		return restoreapp.Result{}, false
 	}
-	return restoreapp.Result{Outcome: restoreapp.OutcomeAccepted, BackendName: "test-backend"}, true
+	switch command.SourceLeaseUUID {
+	case service.acceptedSource:
+		return restoreapp.Result{Outcome: restoreapp.OutcomeAccepted, BackendName: "test-backend"}, true
+	case service.unresolvedSource:
+		return restoreapp.Result{Outcome: restoreapp.OutcomeTargetBusy, BackendName: "test-backend"}, true
+	default:
+		return restoreapp.Result{}, false
+	}
 }
 
 // A restore makes its target ACTIVE. A tenant that got no answer, or an error,
 // for a restore that went through sends it again with a fresh token, and must
-// get the answer the first request earned: 202. Everything else sent to a
-// target that is not pending keeps the refusal it always had, and never
-// starts a restore.
+// get the answer the first request earned: 202. While the restore's own
+// callback is still being applied it gets the retryable target_busy.
+// Everything else sent to a target that is not pending keeps the refusal it
+// always had, and never starts a restore.
 func TestRestoreLease_RepeatOfAnAcceptedRestore(t *testing.T) {
 	const (
 		accepted   = `{"status":"provisioning"}`
 		notPending = `{"error":"lease is not pending; only a fresh lease can be restored into","code":409,"reason":"target_not_pending"}`
 	)
+	const busy = `{"error":"lease is already being provisioned or restored","code":409,"reason":"target_busy"}`
+	const unresolvedSource = "0fedcba9-8765-4321-0fed-cba987654321"
 	leaseUUID := testutil.ValidUUID1
 	providerUUID := testutil.ValidUUID2
 	otherSource := testutil.ValidUUID3
@@ -63,6 +74,13 @@ func TestRestoreLease_RepeatOfAnAcceptedRestore(t *testing.T) {
 			name: "the accepted restore, repeated", state: billingtypes.LEASE_STATE_ACTIVE,
 			body:     `{"from_lease_uuid":"` + fromLeaseUUID + `"}`,
 			wantCode: http.StatusAccepted, wantBody: accepted, wantAsked: true,
+		},
+		{
+			// The callback has made the lease ACTIVE and has not confirmed
+			// the placement yet.
+			name: "the same restore, still being settled", state: billingtypes.LEASE_STATE_ACTIVE,
+			body:     `{"from_lease_uuid":"` + unresolvedSource + `"}`,
+			wantCode: http.StatusConflict, wantBody: busy, wantAsked: true,
 		},
 		{
 			name: "a restore from another source", state: billingtypes.LEASE_STATE_ACTIVE,
@@ -103,7 +121,9 @@ func TestRestoreLease_RepeatOfAnAcceptedRestore(t *testing.T) {
 					}, nil
 				},
 			}
-			service := &repeatAwareRestoreService{acceptedTarget: leaseUUID, acceptedSource: fromLeaseUUID}
+			service := &repeatAwareRestoreService{
+				target: leaseUUID, acceptedSource: fromLeaseUUID, unresolvedSource: unresolvedSource,
+			}
 			handlers := NewHandlers(HandlersConfig{
 				Client:         chainClient,
 				RestoreService: service,

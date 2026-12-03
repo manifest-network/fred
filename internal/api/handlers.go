@@ -107,11 +107,12 @@ type PayloadStoreHealth interface {
 // parse, invoke, and translate its typed outcome.
 type RestoreService interface {
 	Execute(ctx context.Context, command restoreapp.Command) restoreapp.Result
-	// AcceptedRestore reports whether command repeats a restore a backend
-	// already accepted, and returns the answer of that restore. The handler
-	// asks only for a target it authenticated and found ACTIVE, which a
-	// restore's target becomes once the restore succeeded.
-	AcceptedRestore(command restoreapp.Command) (restoreapp.Result, bool)
+	// RepeatedRestore reports whether command repeats a restore the provider
+	// already holds, and returns the answer that repeat gets: accepted, or
+	// target busy while the restore's outcome is still being settled. The
+	// handler asks only for a target it authenticated and found ACTIVE, which
+	// a restore's target becomes once the restore succeeded.
+	RepeatedRestore(command restoreapp.Command) (restoreapp.Result, bool)
 }
 
 // MaintenanceService is the restart/update application boundary. It owns the
@@ -1218,9 +1219,12 @@ func (h *Handlers) RestoreLease(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerRepeatedRestore answers a restore request for an ACTIVE target when it
-// repeats a restore that already went through, and reports whether it did.
-// A body that does not name a usable source is no repeat: the caller then
-// gives the refusal an ACTIVE target has always had.
+// repeats a restore the provider already holds, and reports whether it did:
+// 202 when a backend accepted that restore, and the retryable target_busy
+// while the restore's own callback is still being applied, which makes the
+// lease ACTIVE a moment before the placement is confirmed. A body that does
+// not name a usable source is no repeat: the caller then gives the refusal an
+// ACTIVE target has always had.
 func (h *Handlers) answerRepeatedRestore(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1239,7 +1243,7 @@ func (h *Handlers) answerRepeatedRestore(
 	if !config.IsValidUUID(body.FromLeaseUUID) || body.FromLeaseUUID == leaseUUID {
 		return false
 	}
-	result, repeated := h.restoreService.AcceptedRestore(restoreapp.Command{
+	result, repeated := h.restoreService.RepeatedRestore(restoreapp.Command{
 		TargetLeaseUUID: leaseUUID,
 		Tenant:          tenant,
 		SourceLeaseUUID: body.FromLeaseUUID,

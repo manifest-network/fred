@@ -13,39 +13,42 @@ import (
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
-// A confirmed placement keeps the operation that produced it. That is what
-// lets the provider recognise a repeat of a restore a backend already
-// accepted.
-func TestStore_AcceptedRestoreNamesTheRestoreThatConfirmedThePlacement(t *testing.T) {
+// The placement of a restore's target carries the restore's kind and source,
+// as an unresolved attempt until the backend accepts it and on the confirmed
+// row afterwards. That is what lets the provider recognise a repeat.
+func TestStore_RestoreRepeatReadsTheRestoreOnTheTargetsPlacement(t *testing.T) {
 	s := newRestoreTestStore(t)
 	operationID := requireOperationID(t, "8601")
 
-	_, accepted := s.acceptedRestore("target", "source")
-	require.False(t, accepted, "nothing was restored yet")
+	_, repeat := s.restoreRepeat("target", "source")
+	require.Equal(t, RestoreRepeatNone, repeat, "nothing was restored yet")
 
 	claim, err := s.beginRestore(
 		s.CurrentAdmissionBaseline(), "source", "target", operationID,
 		testBackendRequestSnapshot(t), testCallbackPair(operationID),
 	)
 	require.NoError(t, err)
-	_, accepted = s.acceptedRestore("target", "source")
-	require.False(t, accepted, "a restore the backend has not accepted yet")
+	backendName, repeat := s.restoreRepeat("target", "source")
+	require.Equal(t, RestoreRepeatUnresolved, repeat, "admitted, and the backend has not answered")
+	assert.Equal(t, "backend-a", backendName)
+	_, repeat = s.restoreRepeat("target", "another-source")
+	assert.Equal(t, RestoreRepeatNone, repeat, "an attempt from another source is another restore")
 
 	// The placement is confirmed when the backend accepts the restore.
 	confirmed, err := s.confirmRestore(claim)
 	require.NoError(t, err)
 	require.True(t, confirmed)
 
-	backendName, accepted := s.acceptedRestore("target", "source")
-	require.True(t, accepted)
+	backendName, repeat = s.restoreRepeat("target", "source")
+	require.Equal(t, RestoreRepeatAccepted, repeat)
 	assert.Equal(t, "backend-a", backendName)
 
-	_, accepted = s.acceptedRestore("target", "another-source")
-	assert.False(t, accepted, "a restore from another source is another restore")
-	_, accepted = s.acceptedRestore("target", "")
-	assert.False(t, accepted)
-	_, accepted = s.acceptedRestore("source", "source")
-	assert.False(t, accepted, "a placement no restore produced")
+	_, repeat = s.restoreRepeat("target", "another-source")
+	assert.Equal(t, RestoreRepeatNone, repeat, "a restore from another source is another restore")
+	_, repeat = s.restoreRepeat("target", "")
+	assert.Equal(t, RestoreRepeatNone, repeat)
+	_, repeat = s.restoreRepeat("source", "source")
+	assert.Equal(t, RestoreRepeatNone, repeat, "a placement no restore produced")
 
 	refusedOperation := requireOperationID(t, "8602")
 	refusedClaim, err := s.beginRestore(
@@ -56,8 +59,8 @@ func TestStore_AcceptedRestoreNamesTheRestoreThatConfirmedThePlacement(t *testin
 	refused, err := s.refuseRestore(refusedClaim)
 	require.NoError(t, err)
 	require.True(t, refused)
-	_, accepted = s.acceptedRestore("refused-target", "source")
-	assert.False(t, accepted, "a refused restore was not accepted")
+	_, repeat = s.restoreRepeat("refused-target", "source")
+	assert.Equal(t, RestoreRepeatNone, repeat, "a refused restore left nothing")
 }
 
 // A tenant repeats a restore when it got no answer, or an error, for one the
@@ -167,10 +170,12 @@ func TestRestoreApplicationRepeatedAfterABackendAcceptedItIsAnsweredAsAccepted(t
 
 			// The claim-free read the HTTP layer uses for an ACTIVE target
 			// knows the restore by its target and source alone.
-			backendName, accepted := authority.AcceptedRestore(request)
-			assert.Equal(t, tc.source == sourceLease, accepted)
-			if accepted {
+			backendName, repeat := authority.RestoreRepeat(request)
+			if tc.source == sourceLease {
+				assert.Equal(t, RestoreRepeatAccepted, repeat)
 				assert.Equal(t, "backend-a", backendName)
+			} else {
+				assert.Equal(t, RestoreRepeatNone, repeat)
 			}
 			if tc.want == RestoreApplicationAlreadyAccepted {
 				assert.Equal(t, "backend-a", result.BackendName())

@@ -431,8 +431,8 @@ func (authority *RestoreCoordinator) acceptedRestoreInto(
 		targetLease.State != billingtypes.LEASE_STATE_ACTIVE {
 		return RestoreApplicationResult{}, false
 	}
-	backendName, completed := authority.AcceptedRestore(request)
-	if !completed {
+	backendName, repeat := authority.RestoreRepeat(request)
+	if repeat != RestoreRepeatAccepted {
 		return RestoreApplicationResult{}, false
 	}
 	return RestoreApplicationResult{
@@ -440,20 +440,23 @@ func (authority *RestoreCoordinator) acceptedRestoreInto(
 	}, true
 }
 
-// AcceptedRestore reports the backend that holds the request's target when
-// the target's confirmed placement was produced by a restore from the
-// request's source. It reads durable placement state only: no chain read, no
-// lease claim, no backend call.
+// RestoreRepeat reports what the placement of the request's target says about
+// a restore from the request's source, and the backend it names. It reads
+// durable placement state only: no chain read, no lease claim, no backend
+// call.
 //
 // It answers for a caller that has itself authenticated the tenant against
 // the target lease and observed it ACTIVE. A restore's target becomes active
-// only after the restore succeeded, so for such a caller a match means the
-// request repeats a restore that is done.
-func (authority *RestoreCoordinator) AcceptedRestore(request RestoreApplicationRequest) (string, bool) {
+// only once the restore succeeded, so for such a caller Accepted means the
+// request repeats a restore that is done. Unresolved means the same restore
+// is still being settled: the success callback acknowledges the lease on
+// chain before it confirms the placement, so an ACTIVE target can still
+// carry the attempt for a moment.
+func (authority *RestoreCoordinator) RestoreRepeat(request RestoreApplicationRequest) (string, RestoreRepeat) {
 	if !authority.Valid() || !request.valid() {
-		return "", false
+		return "", RestoreRepeatNone
 	}
-	return authority.coordinator.store.acceptedRestore(
+	return authority.coordinator.store.restoreRepeat(
 		request.targetLeaseUUID, request.sourceLeaseUUID,
 	)
 }
