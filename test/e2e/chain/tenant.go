@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,18 +273,46 @@ func (tn *Tenant) restore(t *testing.T, sku, fromLeaseUUID string, manifest map[
 // maintain sends one restart or update. The idempotency key names the
 // command, so repeating the request while the lease is busy cannot run it
 // twice.
+//
+// One answer ends a command for good: "invalid state". The provider records
+// it, and every repeat of the key gets it again. The backend also gives it to
+// a command that arrives after the previous one finished and before the
+// provider received that one's completion, although the lease already reads
+// ready (ENG-2251). A tenant then has to send a new command, and so does
+// maintain, but only while every answer to the key was a 409: such a command
+// did not succeed, so its successor cannot apply it twice. After any other
+// answer, or none, the key is kept.
 func (tn *Tenant) maintain(t *testing.T, leaseUUID, kind string, body []byte) {
 	t.Helper()
-	headers := map[string]string{"Idempotency-Key": uuid.NewString()}
+	key := uuid.NewString()
+	onlyRefused := true
+	// The condition's goroutine can outlive a timed-out wait, so it does not
+	// log; the count is reported from the test's own goroutine.
+	var replaced atomic.Int32
+	defer func() {
+		if n := replaced.Load(); n > 0 {
+			t.Logf("%s of lease %s: %d command(s) were refused for good and replaced by a new one", kind, leaseUUID, n)
+		}
+	}()
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		token, err := tn.accessToken(t.Context(), leaseUUID)
 		if !assert.NoError(collect, err) {
 			return
 		}
+		headers := map[string]string{"Idempotency-Key": key}
 		status, answer, err := tn.request(t.Context(), http.MethodPost, "/v1/leases/"+leaseUUID+"/"+kind, token, headers, body)
-		if assert.NoError(collect, err) {
-			assert.Equal(collect, http.StatusAccepted, status, "%s answered: %s", kind, answer)
+		if !assert.NoError(collect, err) {
+			onlyRefused = false
+			return
 		}
+		switch {
+		case status != http.StatusConflict:
+			onlyRefused = false
+		case onlyRefused && strings.Contains(answer, "invalid state for "+kind):
+			key = uuid.NewString()
+			replaced.Add(1)
+		}
+		assert.Equal(collect, http.StatusAccepted, status, "%s answered: %s", kind, answer)
 	}, time.Minute, 2*time.Second)
 }
 
