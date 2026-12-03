@@ -272,48 +272,114 @@ func (tn *Tenant) restore(t *testing.T, sku, fromLeaseUUID string, manifest map[
 
 // maintain sends one restart or update. The idempotency key names the
 // command, so repeating the request while the lease is busy cannot run it
-// twice.
-//
-// One answer ends a command for good: "invalid state". The provider records
-// it, and every repeat of the key gets it again. The backend also gives it to
-// a command that arrives after the previous one finished and before the
-// provider received that one's completion, although the lease already reads
-// ready (ENG-2251). A tenant then has to send a new command, and so does
-// maintain, but only while every answer to the key was a 409: such a command
-// did not succeed, so its successor cannot apply it twice. After any other
-// answer, or none, the key is kept.
+// twice. A command the provider ended without running is replaced by a new
+// one: see maintenanceCommand.
 func (tn *Tenant) maintain(t *testing.T, leaseUUID, kind string, body []byte) {
 	t.Helper()
-	key := uuid.NewString()
-	onlyRefused := true
+	command := newMaintenanceCommand(kind)
 	// The condition's goroutine can outlive a timed-out wait, so it does not
 	// log; the count is reported from the test's own goroutine.
 	var replaced atomic.Int32
 	defer func() {
 		if n := replaced.Load(); n > 0 {
-			t.Logf("%s of lease %s: %d command(s) were refused for good and replaced by a new one", kind, leaseUUID, n)
+			t.Logf("%s of lease %s: %d command(s) ended without running and were replaced by a new one", kind, leaseUUID, n)
 		}
 	}()
+	lastRelease := func() (string, bool) { return tn.lastReleaseStatus(t.Context(), leaseUUID) }
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		token, err := tn.accessToken(t.Context(), leaseUUID)
 		if !assert.NoError(collect, err) {
 			return
 		}
-		headers := map[string]string{"Idempotency-Key": key}
+		headers := map[string]string{"Idempotency-Key": command.key}
 		status, answer, err := tn.request(t.Context(), http.MethodPost, "/v1/leases/"+leaseUUID+"/"+kind, token, headers, body)
 		if !assert.NoError(collect, err) {
-			onlyRefused = false
+			command.unanswered()
 			return
 		}
-		switch {
-		case status != http.StatusConflict:
-			onlyRefused = false
-		case onlyRefused && strings.Contains(answer, "invalid state for "+kind):
-			key = uuid.NewString()
+		if command.answered(status, answer, lastRelease) {
 			replaced.Add(1)
 		}
 		assert.Equal(collect, http.StatusAccepted, status, "%s answered: %s", kind, answer)
 	}, time.Minute, 2*time.Second)
+}
+
+// maintenanceCommand is one restart or update as a tenant sends it: its
+// idempotency key, and whether a new command may take its place.
+//
+// One answer ends a command for good: 409 "invalid state". The provider
+// records it, and every repeat of the key gets it again. It has two causes
+// that the answer does not tell apart:
+//
+//   - The backend refused the command before running it. It does so for a
+//     command that arrives after the previous one finished and before the
+//     provider received that one's completion, although the lease already
+//     reads ready (ENG-2251). A tenant then has to send a new command.
+//   - The command ran and failed, and its completion reached the provider
+//     before the backend's acceptance did. A new command would run it again.
+//
+// The release history tells them apart. A command that ran left a release
+// after the active one, failed or still deploying. So a command is replaced
+// only when the history ends in the active release, and only while every
+// answer to its key was a 409: after any other answer, or none, it may have
+// been applied, and the key is kept.
+//
+// A history that ends in an earlier command's failed release cannot be told
+// from the second cause, so the key is kept there too and the wait times out.
+type maintenanceCommand struct {
+	kind        string
+	key         string
+	onlyRefused bool
+}
+
+func newMaintenanceCommand(kind string) *maintenanceCommand {
+	return &maintenanceCommand{kind: kind, key: uuid.NewString(), onlyRefused: true}
+}
+
+// unanswered records an attempt whose answer never arrived.
+func (c *maintenanceCommand) unanswered() { c.onlyRefused = false }
+
+// answered records the provider's answer to an attempt. It reports whether
+// the command ended without running and was replaced: the next attempt then
+// carries a new key. lastRelease reads the status of the last release of the
+// lease's history, and is asked only when the answer could end the command.
+func (c *maintenanceCommand) answered(status int, answer string, lastRelease func() (string, bool)) bool {
+	if status != http.StatusConflict {
+		c.onlyRefused = false
+		return false
+	}
+	if !c.onlyRefused || !strings.Contains(answer, "invalid state for "+c.kind) {
+		return false
+	}
+	// An unreadable history proves nothing: the key is kept, and the next
+	// attempt, which gets the same answer, asks again.
+	if last, ok := lastRelease(); !ok || last != "active" {
+		return false
+	}
+	c.key = uuid.NewString()
+	return true
+}
+
+// lastReleaseStatus reads, as the tenant, the status of the last release of
+// a lease's history. It reports false when the provider gave no history.
+func (tn *Tenant) lastReleaseStatus(ctx context.Context, leaseUUID string) (string, bool) {
+	token, err := tn.accessToken(ctx, leaseUUID)
+	if err != nil {
+		return "", false
+	}
+	status, answer, err := tn.request(ctx, http.MethodGet, "/v1/leases/"+leaseUUID+"/releases", token, nil, nil)
+	if err != nil || status != http.StatusOK {
+		return "", false
+	}
+	var history struct {
+		Releases []struct {
+			Status string `json:"status"`
+		} `json:"releases"`
+	}
+	if json.Unmarshal([]byte(answer), &history) != nil || len(history.Releases) == 0 {
+		return "", false
+	}
+	return history.Releases[len(history.Releases)-1].Status, true
 }
 
 // Read reads one of a lease's resources from the provider's API as its
