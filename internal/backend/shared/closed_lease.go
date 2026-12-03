@@ -87,9 +87,7 @@ func newClosedLeaseMutationHead(
 		CleanupOnly:      claim.CleanupOnly(),
 		ClosedAt:         closedAt,
 	}
-	// Marshalling validates the tombstone; the bytes are written later, from
-	// the head.
-	if _, err := marshalClosedLeaseTombstone(entry); err != nil {
+	if err := checkClosedLeaseTombstoneEncoding(entry); err != nil {
 		return closedLeaseMutationHead{}, err
 	}
 	return closedLeaseMutationHead{entry: entry}, nil
@@ -156,18 +154,21 @@ func closedLeaseTombstoneMatchesProbe(
 		entry.BackendStorageID == probe.storageID.String()
 }
 
-func marshalClosedLeaseTombstone(entry closedLeaseTombstone) ([]byte, error) {
+// checkClosedLeaseTombstoneEncoding validates a tombstone and proves that it
+// encodes within the entry limit. The bytes are not kept: a tombstone is
+// written as part of its mutation head.
+func checkClosedLeaseTombstoneEncoding(entry closedLeaseTombstone) error {
 	if err := validateClosedLeaseTombstone(entry, entry.LeaseUUID); err != nil {
-		return nil, err
+		return err
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
-		return nil, fmt.Errorf("marshal closed callback lease: %w", err)
+		return fmt.Errorf("marshal closed callback lease: %w", err)
 	}
 	if len(data) > maxCloseIntentEntryBytes {
-		return nil, fmt.Errorf("closed callback lease exceeds %d bytes", maxCloseIntentEntryBytes)
+		return fmt.Errorf("closed callback lease exceeds %d bytes", maxCloseIntentEntryBytes)
 	}
-	return data, nil
+	return nil
 }
 
 func validateClosedLeaseTombstone(entry closedLeaseTombstone, leaseUUID string) error {

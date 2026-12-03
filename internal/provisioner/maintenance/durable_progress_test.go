@@ -28,7 +28,7 @@ func TestAmbiguousMaintenanceCircuitOpenReplayRemainsPending(t *testing.T) {
 				command.Payload = []byte(`services: {app: {image: alpine}}`)
 			}
 			for range 6 {
-				require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), command).Outcome())
+				require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), command).Outcome)
 			}
 			require.Equal(t, 5, calls(), "the sixth retry must exercise the real HTTP circuit breaker")
 			receipt, found, err := store.LookupMaintenanceCommand(testLeaseA, command.ID)
@@ -67,7 +67,7 @@ func TestFirstMaintenanceAttemptWithOpenCircuitRemainsPendingAndRecovers(t *test
 				command.Payload = []byte("deferred update payload")
 			}
 			for range 2 {
-				require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), command).Outcome())
+				require.Equal(t, OutcomeServiceUnavailable, service.Execute(t.Context(), command).Outcome)
 			}
 			assert.Equal(t, 5, calls(), "neither the first attempt nor its retry reached the backend")
 			receipt, found, err := store.LookupMaintenanceCommand(testLeaseA, command.ID)
@@ -77,7 +77,7 @@ func TestFirstMaintenanceAttemptWithOpenCircuitRemainsPendingAndRecovers(t *test
 			assertMaintenanceLaneHeld(t, runtime, testLeaseA)
 			other := command
 			other.ID = requestID(t, testRequestB)
-			assert.Equal(t, OutcomeAlreadyInProgress, service.Execute(t.Context(), other).Outcome(),
+			assert.Equal(t, OutcomeAlreadyInProgress, service.Execute(t.Context(), other).Outcome,
 				"a new idempotency key conflicts while the first command remains recoverable")
 			// Replacing the failed connection models the backend becoming
 			// available without relying on a circuit-breaker wall-clock timeout.
@@ -90,7 +90,7 @@ func TestFirstMaintenanceAttemptWithOpenCircuitRemainsPendingAndRecovers(t *test
 				require.NoError(t, service.RecoverPending(t.Context()))
 			}
 			assertMaintenanceLaneReleased(t, runtime, testLeaseA)
-			assert.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+			assert.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 			assert.Equal(t, 1, acceptedCalls(), "same-key terminal replay is read-only")
 		})
 	}
@@ -109,7 +109,7 @@ func TestAcceptedUpdateRecoveryIsIndependentOfBackendAvailability(t *testing.T) 
 	require.NoError(t, err)
 	command := Command{ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant,
 		Kind: KindUpdate, Payload: []byte(`services: {app: {image: alpine:3.23}}`)}
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 	completeUpdateForTest(t, store, command.ID, backend.CallbackStatusSuccess)
 	require.Error(t, service.RecoverPending(t.Context()), "confirmed payload failure must remain recoverable")
 	require.Equal(t, 1, acceptedCalls())
@@ -148,7 +148,7 @@ func TestAcceptedUpdateTerminalLeaseRecoverySurvivesFailedSettlementAndRestart(t
 	require.NoError(t, err)
 	command := Command{ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant,
 		Kind: KindUpdate, Payload: []byte("accepted payload before terminal observation")}
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 	state = billingtypes.LEASE_STATE_CLOSED
 	require.Error(t, service.RecoverPending(t.Context()), "failed terminal receipt must keep its live fence")
 	assertMaintenanceLaneHeld(t, runtime, testLeaseA)
@@ -198,7 +198,7 @@ func TestAcceptedUpdatePayloadCommitBeforeReceiptFailureRecoversLocally(t *testi
 	service := newTestService(t, store, backendClient, payloads, testLeaseA)
 	command := Command{ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant,
 		Kind: KindUpdate, Payload: []byte("accepted exact bytes")}
-	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeAccepted, service.Execute(t.Context(), command).Outcome)
 	completeUpdateForTest(t, store, command.ID, backend.CallbackStatusSuccess)
 	require.Error(t, service.RecoverPending(t.Context()), "receipt commit fails after confirmed payload persistence")
 	require.Equal(t, command.Payload, committed)
@@ -226,7 +226,7 @@ func TestUpdateAcceptanceJournalFailurePreservesDeliveryOnRestart(t *testing.T) 
 	service := newTestService(t, store, backendClient, payloads, testLeaseA)
 	command := Command{ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant,
 		Kind: KindUpdate, Payload: []byte("accepted before phase commit")}
-	require.Equal(t, OutcomeInternalFailure, service.Execute(t.Context(), command).Outcome())
+	require.Equal(t, OutcomeInternalFailure, service.Execute(t.Context(), command).Outcome)
 	assert.Zero(t, payloads.writeCount(), "uncommitted acceptance cannot mint local completion authority")
 
 	reopened := reopenPlacementAuthority(t, path)

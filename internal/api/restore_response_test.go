@@ -160,7 +160,7 @@ func TestMaintenanceHandlers_EveryDeclaredOutcomeIsTranslated(t *testing.T) {
 		"translate every declared maintenance outcome")
 	for name, outcome := range outcomes {
 		service := maintenanceServiceFunc(func(context.Context, maintenanceapp.Command) maintenanceapp.Result {
-			return maintenanceapp.NewResult(outcome, nil)
+			return maintenanceapp.Result{Outcome: outcome}
 		})
 		response, _ := maintenanceRequest(t, http.MethodPost, "restart", "",
 			"550e8400-e29b-41d4-a716-446655440000", service)
@@ -168,9 +168,17 @@ func TestMaintenanceHandlers_EveryDeclaredOutcomeIsTranslated(t *testing.T) {
 		assert.Equal(t, failsAsInternal, response.Code == http.StatusInternalServerError, "%s answered %d", name, response.Code)
 	}
 
+	// An outcome the handler does not know is a server error, never a success.
+	undeclared := maintenanceServiceFunc(func(context.Context, maintenanceapp.Command) maintenanceapp.Result {
+		return maintenanceapp.Result{Outcome: maintenanceapp.Outcome(255)}
+	})
+	response, _ := maintenanceRequest(t, http.MethodPost, "restart", "",
+		"550e8400-e29b-41d4-a716-446655440000", undeclared)
+	assert.Equal(t, http.StatusInternalServerError, response.Code, "an undeclared outcome")
+
 	for _, kind := range []struct{ path, body string }{{"restart", ""}, {"update", `{"payload":"dGVzdA=="}`}} {
 		service := maintenanceServiceFunc(func(context.Context, maintenanceapp.Command) maintenanceapp.Result {
-			return maintenanceapp.NewResult(maintenanceapp.OutcomeInventoryReconciling, nil)
+			return maintenanceapp.Result{Outcome: maintenanceapp.OutcomeInventoryReconciling}
 		})
 		response, _ := maintenanceRequest(t, http.MethodPost, kind.path, kind.body,
 			"550e8400-e29b-41d4-a716-446655440000", service)

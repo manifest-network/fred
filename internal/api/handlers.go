@@ -1419,7 +1419,7 @@ func (h *Handlers) writeMaintenanceResult(
 		operationName = "update"
 		statusText = "updating"
 	}
-	switch result.Outcome() {
+	switch result.Outcome {
 	case maintenanceapp.OutcomeAccepted:
 		writeJSON(w, map[string]string{"status": statusText}, http.StatusAccepted)
 	case maintenanceapp.OutcomeNotFound:
@@ -1463,7 +1463,7 @@ func (h *Handlers) writeMaintenanceResult(
 		slog.Error("maintenance command failed", "error", result.Cause(), "lease_uuid", leaseUUID, "kind", operationName)
 		writeError(w, errMsgInternalServerError, http.StatusInternalServerError)
 	default:
-		slog.Error("maintenance service returned unknown outcome", "outcome", result.Outcome(), "lease_uuid", leaseUUID)
+		slog.Error("maintenance service returned unknown outcome", "outcome", result.Outcome, "lease_uuid", leaseUUID)
 		writeError(w, errMsgInternalServerError, http.StatusInternalServerError)
 	}
 }

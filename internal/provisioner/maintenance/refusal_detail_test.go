@@ -20,7 +20,7 @@ func TestUpdateValidationDetailSurvivesExactReplayAndReopen(t *testing.T) {
 	const want = "services.web.image: registry is not allowed"
 	for range 2 {
 		result := service.Execute(t.Context(), command)
-		require.Equal(t, OutcomeBackendValidation, result.Outcome(), result.Cause())
+		require.Equal(t, OutcomeBackendValidation, result.Outcome, result.Cause())
 		assert.Equal(t, want, result.Detail())
 	}
 	assert.Equal(t, 1, calls(), "exact replay must use the recorded refusal")
@@ -29,7 +29,7 @@ func TestUpdateValidationDetailSurvivesExactReplayAndReopen(t *testing.T) {
 	t.Cleanup(func() { _ = reopened.Close() })
 	recovered := newTestService(t, reopened, client, &fakePayloads{}, testLeaseA)
 	result := recovered.Execute(t.Context(), command)
-	require.Equal(t, OutcomeBackendValidation, result.Outcome(), result.Cause())
+	require.Equal(t, OutcomeBackendValidation, result.Outcome, result.Cause())
 	assert.Equal(t, want, result.Detail())
 	assert.Equal(t, 1, calls(), "reopened receipt must not contact the backend")
 }
@@ -51,7 +51,7 @@ func TestAmbiguousUpdateResponseCannotExposeTenantDetail(t *testing.T) {
 				ID: requestID(t, testRequestA), LeaseUUID: testLeaseA, Tenant: testTenant,
 				Kind: KindUpdate, Payload: []byte("manifest"),
 			})
-			assert.Equal(t, OutcomeServiceUnavailable, result.Outcome())
+			assert.Equal(t, OutcomeServiceUnavailable, result.Outcome)
 			assert.Empty(t, result.Detail())
 		})
 	}

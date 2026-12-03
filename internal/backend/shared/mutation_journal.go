@@ -310,7 +310,7 @@ func marshalLeaseMutationHead(head leaseMutationHead) ([]byte, error) {
 		entry := cloneCloseIntentEntry(current.claim.entry)
 		stored = storedLeaseMutationHead{Version: 1, Kind: leaseMutationHeadClose, Close: &entry}
 	case closedLeaseMutationHead:
-		if _, err := marshalClosedLeaseTombstone(current.entry); err != nil {
+		if err := checkClosedLeaseTombstoneEncoding(current.entry); err != nil {
 			return nil, err
 		}
 		entry := current.entry
