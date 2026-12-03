@@ -19,6 +19,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/hmacauth"
+	"github.com/manifest-network/fred/internal/mockbackend"
 )
 
 const (
@@ -51,12 +52,12 @@ func signedTestRequest(method, target string, body []byte) *http.Request {
 	return request
 }
 
-// newTestServer wires a real MockBackend behind a MockBackendServer for handler
+// newTestServer wires a real mock backend behind a MockBackendServer for handler
 // testing. Provisions are seeded via the backend's Provision API so they live in
 // the same in-memory state the handler queries.
 func newTestServer(t *testing.T, leases []string) *MockBackendServer {
 	t.Helper()
-	mb := backend.NewMockBackend(backend.MockBackendConfig{Name: "mock"})
+	mb := mockbackend.New(mockbackend.Config{Name: "mock"})
 	for _, uuid := range leases {
 		require.NoError(t, mb.Provision(context.Background(), backend.ProvisionRequest{
 			LeaseUUID:    uuid,

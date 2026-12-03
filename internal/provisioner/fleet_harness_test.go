@@ -44,6 +44,7 @@ import (
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/hmacauth"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/payload"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
 	"github.com/manifest-network/fred/internal/testsupport/placementstore"
@@ -109,12 +110,12 @@ const (
 )
 
 // fakeBackendServer is one backend in the harness: a real HTTP server speaking
-// the backend contract, with state supplied by backend.MockBackend so the
+// the backend contract, with state supplied by mockbackend.Backend so the
 // lifecycle semantics (already-provisioned, not-provisioned, status) are the
 // production ones rather than a second implementation that can drift.
 type fakeBackendServer struct {
 	name string
-	mock *backend.MockBackend
+	mock *mockbackend.Backend
 	srv  *httptest.Server
 
 	mu                sync.Mutex
@@ -141,7 +142,7 @@ func newFakeBackendServer(t testing.TB, name string) *fakeBackendServer {
 
 	f := &fakeBackendServer{
 		name:              name,
-		mock:              backend.NewMockBackend(backend.MockBackendConfig{Name: name}),
+		mock:              mockbackend.New(mockbackend.Config{Name: name}),
 		fault:             faultNone,
 		provisionCalls:    make(map[string]int),
 		provisionRequests: make(map[string]backend.ProvisionRequest),

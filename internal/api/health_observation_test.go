@@ -16,10 +16,11 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/metrics"
+	"github.com/manifest-network/fred/internal/mockbackend"
 )
 
 type observedHealthBackend struct {
-	*backend.MockBackend
+	*mockbackend.Backend
 	probe func(context.Context) error
 }
 
@@ -29,8 +30,8 @@ func TestHealthCheckMeasuresCompletedProbeDurations(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const chainDelay, backendDelay = 11 * time.Millisecond, 37 * time.Millisecond
 		b := &observedHealthBackend{
-			MockBackend: backend.NewMockBackend(backend.MockBackendConfig{Name: "timed-health"}),
-			probe:       func(context.Context) error { time.Sleep(backendDelay); return nil },
+			Backend: mockbackend.New(mockbackend.Config{Name: "timed-health"}),
+			probe:   func(context.Context) error { time.Sleep(backendDelay); return nil },
 		}
 		router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{Backend: b, IsDefault: true}}})
 		require.NoError(t, err)
@@ -50,8 +51,8 @@ func TestHealthCheckMeasuresCompletedProbeDurations(t *testing.T) {
 func TestHealthCheckPreservesCompletedChainFailureAcrossLaterCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &observedHealthBackend{
-			MockBackend: backend.NewMockBackend(backend.MockBackendConfig{Name: "late-cancel-health"}),
-			probe:       func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+			Backend: mockbackend.New(mockbackend.Config{Name: "late-cancel-health"}),
+			probe:   func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
 		}
 		router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{Backend: b, IsDefault: true}}})
 		require.NoError(t, err)

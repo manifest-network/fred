@@ -15,6 +15,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/metrics"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
 	"github.com/manifest-network/fred/internal/testsupport/placementstore"
@@ -133,8 +134,8 @@ type timeoutTestHarness struct {
 func newTimeoutTestHarness(t *testing.T) *timeoutTestHarness {
 	t.Helper()
 	clients := map[string]backend.Backend{
-		"backend-a":    backend.NewMockBackend(backend.MockBackendConfig{Name: "backend-a"}),
-		"test-backend": backend.NewMockBackend(backend.MockBackendConfig{Name: "test-backend"}),
+		"backend-a":    mockbackend.New(mockbackend.Config{Name: "backend-a"}),
+		"test-backend": mockbackend.New(mockbackend.Config{Name: "test-backend"}),
 	}
 	backends := &timeoutBackendRuntime{selected: "test-backend", backends: clients}
 	store := newTestPlacementAuthority(t)

@@ -58,6 +58,7 @@ import (
 	"github.com/manifest-network/fred/internal/callbackurl"
 	"github.com/manifest-network/fred/internal/config"
 	"github.com/manifest-network/fred/internal/hmacauth"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/tlsconfig"
 )
 
@@ -117,7 +118,7 @@ func main() {
 	}
 
 	// Create mock backend
-	mockBackend := backend.NewMockBackend(backend.MockBackendConfig{
+	mockBackend := mockbackend.New(mockbackend.Config{
 		Name:           name,
 		ProvisionDelay: delay,
 	})
@@ -226,7 +227,7 @@ func mockServerTLS(certFile, keyFile string) (*tls.Config, error) {
 
 // MockBackendServer wraps the mock backend with HTTP handlers.
 type MockBackendServer struct {
-	backend        *backend.MockBackend
+	backend        *mockbackend.Backend
 	httpClient     *http.Client
 	callbackSecret string // HMAC secret for verifying requests and signing callbacks
 	name           string // backend name, set on callback payloads for per-backend metrics
@@ -602,7 +603,7 @@ func (s *MockBackendServer) handleListRetentions(w http.ResponseWriter, r *http.
 
 // handleStats serves GET /stats, the load snapshot the router uses to pick the
 // least-loaded backend. A snapshot set programmatically is returned as-is; with
-// none set MockBackend reports nil and this synthesizes a zero-valued snapshot,
+// none set the mock backend reports nil and this synthesizes a zero-valued snapshot,
 // which fred reads as "no usable signal" (LoadStats.CPUAllocatedRatio ok=false)
 // and which leaves the backend out of the load comparison. That is the honest
 // answer for a backend with no real capacity; what it is not is a 404, which
@@ -664,7 +665,7 @@ func (s *MockBackendServer) handleHealth(w http.ResponseWriter, r *http.Request)
 	json.NewEncoder(w).Encode(map[string]string{"status": "healthy"})
 }
 
-// handleCallback is called by MockBackend when provisioning completes.
+// handleCallback is called by the mock backend when provisioning completes.
 // It looks up the callback URL for the lease and sends the callback.
 func (s *MockBackendServer) handleCallback(payload backend.CallbackPayload) {
 	s.callbackURLsMu.Lock()

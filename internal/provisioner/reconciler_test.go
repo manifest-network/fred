@@ -27,6 +27,7 @@ import (
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/metrics"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/payload"
@@ -367,7 +368,7 @@ type mockReconcilerBackend struct {
 
 func testBackendStorageID(name string) backendidentity.ID {
 	// Keep custom reconciler doubles on the same deterministic identity lineage as
-	// backend.MockBackend so a mixed test topology cannot manufacture drift.
+	// mockbackend.Backend so a mixed test topology cannot manufacture drift.
 	digest := sha256.Sum256([]byte("fred-mock-backend-storage:" + name))
 	digest[6] = (digest[6] & 0x0f) | 0x40
 	digest[8] = (digest[8] & 0x3f) | 0x80
@@ -7544,11 +7545,11 @@ func TestReconciler_doStartProvisioning_HonorsPlacement(t *testing.T) {
 
 // --- Placement pruning tests (ENG-333) ---
 
-// statsErrRetentionBackend wraps MockBackend to make ListRetentions fail,
+// statsErrRetentionBackend wraps the mock backend to make ListRetentions fail,
 // exercising the "this record's backend did not answer /retentions → no prune"
 // gate.
 type statsErrRetentionBackend struct {
-	*backend.MockBackend
+	*mockbackend.Backend
 }
 
 func (b *statsErrRetentionBackend) ListRetentions(context.Context) ([]backend.RetainedLease, error) {
@@ -7574,7 +7575,7 @@ func newCleanupTestReconciler(
 	entries := make([]backend.BackendEntry, 0, len(backendNames))
 	for i, backendName := range backendNames {
 		entries = append(entries, backend.BackendEntry{
-			Backend:   backend.NewMockBackend(backend.MockBackendConfig{Name: backendName}),
+			Backend:   mockbackend.New(mockbackend.Config{Name: backendName}),
 			IsDefault: i == 0,
 		})
 	}
@@ -7956,7 +7957,7 @@ func TestReconciler_PrunesOrphanedPlacement(t *testing.T) {
 	ps.setWithTime("gone-lease", "backend-a", time.Now().Add(-time.Hour))
 	ps.Set("retained-1", "backend-a")
 
-	mb := backend.NewMockBackend(backend.MockBackendConfig{Name: "backend-a"})
+	mb := mockbackend.New(mockbackend.Config{Name: "backend-a"})
 	mb.SetRetentions([]backend.RetainedLease{{LeaseUUID: "retained-1"}})
 	// ListProvisions returns empty — gone-lease has no active provision.
 
@@ -8033,7 +8034,7 @@ func TestReconciler_DoesNotPruneOnIncompleteRetentions(t *testing.T) {
 	ps.Set("gone-lease", "backend-a")
 
 	failing := &statsErrRetentionBackend{
-		MockBackend: backend.NewMockBackend(backend.MockBackendConfig{Name: "backend-a"}),
+		Backend: mockbackend.New(mockbackend.Config{Name: "backend-a"}),
 	}
 
 	router, err := backend.NewRouter(backend.RouterConfig{
@@ -8111,7 +8112,7 @@ func TestReconciler_SyncsPlacementFromRetentions(t *testing.T) {
 	// Setup: A backend with a retained lease. Chain returns no leases (so the
 	// retained UUID cannot come from active-provision syncing — it must come
 	// from the new fetchAllRetentions path).
-	mb := backend.NewMockBackend(backend.MockBackendConfig{Name: "backend-a"})
+	mb := mockbackend.New(mockbackend.Config{Name: "backend-a"})
 	mb.SetRetentions([]backend.RetainedLease{{LeaseUUID: "retained-1"}})
 	// ListProvisions returns empty (no active provisions) so "retained-1"
 	// can only appear in the placement store via the retentions path.
@@ -8136,7 +8137,7 @@ func TestReconciler_SyncsPlacementFromRetentions(t *testing.T) {
 // listRetentionsPanicBackend panics in ListRetentions, exercising the
 // fetchAllRetentions panic-recovery path.
 type listRetentionsPanicBackend struct {
-	*backend.MockBackend
+	*mockbackend.Backend
 }
 
 func (b *listRetentionsPanicBackend) ListRetentions(context.Context) ([]backend.RetainedLease, error) {
@@ -8155,7 +8156,7 @@ func TestReconciler_RetentionFetchPanic_RecordsMetric(t *testing.T) {
 	// crash) AND counted in ReconcilerPanicsTotal, like every other recovered
 	// panic site (fetch_provisions / process_lease / process_orphan).
 	mb := &listRetentionsPanicBackend{
-		MockBackend: backend.NewMockBackend(backend.MockBackendConfig{Name: "backend-a"}),
+		Backend: mockbackend.New(mockbackend.Config{Name: "backend-a"}),
 	}
 	router, err := backend.NewRouter(backend.RouterConfig{
 		Backends: []backend.BackendEntry{{Backend: mb, IsDefault: true}},
@@ -8178,8 +8179,8 @@ func TestReconciler_RetentionFetchPanic_RecordsMetric(t *testing.T) {
 // (naive routing would pick it), but the source lease is retained only on b2,
 // so placement[source] must resolve to b2 (ENG-333).
 func TestRestoreAffinity_EndToEnd_MultiBackend(t *testing.T) {
-	b1 := backend.NewMockBackend(backend.MockBackendConfig{Name: "b1"})
-	b2 := backend.NewMockBackend(backend.MockBackendConfig{Name: "b2"})
+	b1 := mockbackend.New(mockbackend.Config{Name: "b1"})
+	b2 := mockbackend.New(mockbackend.Config{Name: "b2"})
 
 	// b2 retains the source lease; b1 retains nothing.
 	b2.SetRetentions([]backend.RetainedLease{{LeaseUUID: "source"}})

@@ -23,6 +23,7 @@ import (
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/hmacauth"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner"
 	"github.com/manifest-network/fred/internal/provisioner/callbackwire"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
@@ -424,8 +425,8 @@ func TestCallbackOrdering_ExactCompletionPrecedesLifecycleObservation(t *testing
 		},
 	}
 
-	mockBackend := apiAmbiguousProvisionBackend{Backend: backend.NewMockBackend(
-		backend.MockBackendConfig{Name: backendName},
+	mockBackend := apiAmbiguousProvisionBackend{Backend: mockbackend.New(
+		mockbackend.Config{Name: backendName},
 	)}
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{
 		Backend:   mockBackend,
@@ -676,11 +677,11 @@ func TestCallbackOutboxReplay_SettlesDurableAttemptAcrossBothProcessRestarts(t *
 	))
 	seedCoordinator, err := placementStore1.BindOperationCoordinator(nil)
 	require.NoError(t, err)
-	seedBackendA := apiAmbiguousProvisionBackend{Backend: backend.NewMockBackend(
-		backend.MockBackendConfig{Name: backendA},
+	seedBackendA := apiAmbiguousProvisionBackend{Backend: mockbackend.New(
+		mockbackend.Config{Name: backendA},
 	)}
-	seedBackendB := apiAmbiguousProvisionBackend{Backend: backend.NewMockBackend(
-		backend.MockBackendConfig{Name: backendB},
+	seedBackendB := apiAmbiguousProvisionBackend{Backend: mockbackend.New(
+		mockbackend.Config{Name: backendB},
 	)}
 	seedRouter, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{
 		{Backend: seedBackendA, Match: backend.MatchCriteria{SKUs: []string{"sku-a"}}, IsDefault: true},
@@ -787,8 +788,8 @@ func TestCallbackOutboxReplay_SettlesDurableAttemptAcrossBothProcessRestarts(t *
 		},
 	}
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{
-		{Backend: backend.NewMockBackend(backend.MockBackendConfig{Name: backendA}), IsDefault: true},
-		{Backend: backend.NewMockBackend(backend.MockBackendConfig{Name: backendB})},
+		{Backend: mockbackend.New(mockbackend.Config{Name: backendA}), IsDefault: true},
+		{Backend: mockbackend.New(mockbackend.Config{Name: backendB})},
 	}})
 	require.NoError(t, err)
 	manager, err := provisioner.NewManager(provisioner.ManagerConfig{

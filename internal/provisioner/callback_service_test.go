@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/testutil"
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
@@ -193,8 +194,8 @@ func prepareCallbackOperationForTest(
 	t.Helper()
 	return prepareCallbackOperationWithBackendForTest(
 		t, store, token,
-		callbackAmbiguousProvisionBackend{Backend: backend.NewMockBackend(
-			backend.MockBackendConfig{Name: token.backendName},
+		callbackAmbiguousProvisionBackend{Backend: mockbackend.New(
+			mockbackend.Config{Name: token.backendName},
 		)},
 	)
 }
@@ -206,7 +207,7 @@ func bindCallbackObservationRuntimeForTest(
 ) {
 	t.Helper()
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{
-		Backend:   backend.NewMockBackend(backend.MockBackendConfig{Name: backendName}),
+		Backend:   mockbackend.New(mockbackend.Config{Name: backendName}),
 		IsDefault: true,
 	}}})
 	require.NoError(t, err)
@@ -267,8 +268,8 @@ func callbackProvisionCoordinator(
 ) *placement.ProvisionCoordinator {
 	t.Helper()
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{
-		Backend: callbackAmbiguousProvisionBackend{Backend: backend.NewMockBackend(
-			backend.MockBackendConfig{Name: backendName},
+		Backend: callbackAmbiguousProvisionBackend{Backend: mockbackend.New(
+			mockbackend.Config{Name: backendName},
 		)},
 		IsDefault: true,
 	}}})
@@ -412,7 +413,7 @@ func TestNewCallbackService_RequiresCompleteAuthority(t *testing.T) {
 	coordinator, err := store.BindOperationCoordinator(nil)
 	require.NoError(t, err)
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{
-		Backend:   backend.NewMockBackend(backend.MockBackendConfig{Name: "backend-a"}),
+		Backend:   mockbackend.New(mockbackend.Config{Name: "backend-a"}),
 		IsDefault: true,
 	}}})
 	require.NoError(t, err)
@@ -1365,10 +1366,10 @@ func TestCallbackService_PlacementConflictWithdrawsLifecycleObservationAuthority
 	coordinator, err := store.BindOperationCoordinator(nil)
 	require.NoError(t, err)
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{
-		{Backend: callbackAmbiguousProvisionBackend{Backend: backend.NewMockBackend(
-			backend.MockBackendConfig{Name: "backend-a"},
+		{Backend: callbackAmbiguousProvisionBackend{Backend: mockbackend.New(
+			mockbackend.Config{Name: "backend-a"},
 		)}, IsDefault: true},
-		{Backend: backend.NewMockBackend(backend.MockBackendConfig{Name: "backend-b"})},
+		{Backend: mockbackend.New(mockbackend.Config{Name: "backend-b"})},
 	}})
 	require.NoError(t, err)
 	operationID = beginTestNewPlacementAttempt(
@@ -1910,8 +1911,8 @@ func TestCallbackService_RegistryBackedRestoreFencesRecoveredCallback(t *testing
 	armTestPlacementTopology(t, store, []string{"backend-a"})
 	coordinator := bindTestOperationCoordinator(t, store)
 	router, err := backend.NewRouter(backend.RouterConfig{Backends: []backend.BackendEntry{{
-		Backend: callbackAmbiguousRestoreBackend{Backend: backend.NewMockBackend(
-			backend.MockBackendConfig{Name: "backend-a"},
+		Backend: callbackAmbiguousRestoreBackend{Backend: mockbackend.New(
+			mockbackend.Config{Name: "backend-a"},
 		)},
 		IsDefault: true,
 	}}})

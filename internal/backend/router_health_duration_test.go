@@ -12,7 +12,7 @@ import (
 )
 
 type timedHealthBackend struct {
-	*MockBackend
+	*routedBackend
 	outcome string
 }
 
@@ -32,7 +32,7 @@ func TestRouterHealthProbeDurationIncludesFailureAndPanic(t *testing.T) {
 	for _, outcome := range []string{"success", "failure", "panic"} {
 		t.Run(outcome, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				b := &timedHealthBackend{MockBackend: NewMockBackend(MockBackendConfig{Name: "timed"}), outcome: outcome}
+				b := &timedHealthBackend{routedBackend: newRoutedBackend("timed"), outcome: outcome}
 				router, err := NewRouter(RouterConfig{Backends: []BackendEntry{{Backend: b, IsDefault: true}}})
 				require.NoError(t, err)
 				results, healthy := router.HealthCheck(t.Context())
