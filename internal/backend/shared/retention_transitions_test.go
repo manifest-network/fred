@@ -219,18 +219,16 @@ func TestRollbackRestoring_ReturnsTheSourceToActive(t *testing.T) {
 	assert.Equal(t, before, rawRetentionRow(t, s, sized.OriginalLeaseUUID),
 		"a caller cannot replace recorded sizing")
 
-	// A row retained without sizing takes the caller's with its activation.
+	// A restoring row without sizing predates the 0.14 line, and startup
+	// refuses it. A caller cannot size it either.
 	unsized := seedBoundRetention(t, s, "rollback-unsized", func(e *RetentionEntry) { e.ResourceProfiles = nil })
 	unsizedProof, err := claimRestoringForTest(s, unsized, testLeaseUUID("rollback-unsized-destination"))
 	require.NoError(t, err)
-	profiles := testResourceProfilesForItems(unsized.Items)
-	_, err = s.RollbackRestoring(unsizedProof, profiles)
-	require.NoError(t, err)
-	got, err = s.Get(unsized.OriginalLeaseUUID)
-	require.NoError(t, err)
-	require.NotNil(t, got)
-	assert.Equal(t, RetentionStatusActive, got.Status)
-	assert.Equal(t, profiles, got.ResourceProfiles)
+	before = rawRetentionRow(t, s, unsized.OriginalLeaseUUID)
+	_, err = s.RollbackRestoring(unsizedProof, testResourceProfilesForItems(unsized.Items))
+	require.ErrorContains(t, err, "differ from durable")
+	assert.Equal(t, before, rawRetentionRow(t, s, unsized.OriginalLeaseUUID),
+		"a caller cannot size a row that recorded none")
 }
 
 // TestDeleteRestoring_RemovesTheRowAndItsIndexEntry: the exact proof removes
