@@ -219,9 +219,12 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 	// claim, recovery could observe a Pending intent, a synchronous capacity
 	// refusal could settle it before any projection exists, and recovery could
 	// then publish a synthetic Provisioning lease from authority that is already
-	// terminal. The claim ends as soon as either the fresh candidate is visible or
-	// an existing failed predecessor has been snapshotted; slow teardown and
-	// worker execution remain outside the recovery gate.
+	// terminal. For a fresh candidate the claim lasts until its reservation pins
+	// the lease's capacity or its refusal is settled: a recovery pass between the
+	// two would rebuild an unpinned allocation from the Pending intent, which no
+	// refusal path releases (ENG-2259). Restore holds its claim the same way. For
+	// a replacement the claim ends once the failed predecessor is snapshotted, so
+	// its slow validation, teardown and worker execution stay outside the gate.
 	b.recoverySnapshotMu.RLock()
 	recoveryBridgeHeld := true
 	defer func() {
@@ -301,10 +304,10 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 		b.provisions[req.LeaseUUID] = candidate
 	}
 	b.provisionsMu.Unlock()
-	b.recoverySnapshotMu.RUnlock()
-	recoveryBridgeHeld = false
 
 	if oldProvision != nil {
+		b.recoverySnapshotMu.RUnlock()
+		recoveryBridgeHeld = false
 		predecessorUnchanged := func() bool {
 			b.provisionsMu.RLock()
 			defer b.provisionsMu.RUnlock()
@@ -397,6 +400,12 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 			b.removeProvision(req.LeaseUUID)
 		}
 		return b.refuseOperationIntent(intent, fmt.Errorf("%w: %w", backend.ErrInsufficientResources, err))
+	}
+	if recoveryBridgeHeld {
+		// The reservation now pins the fresh lease's capacity, which a recovery
+		// reset keeps, so recovery may observe the lease from here on.
+		b.recoverySnapshotMu.RUnlock()
+		recoveryBridgeHeld = false
 	}
 
 	rollbackUnacceptedProvision := func(cause error) error {

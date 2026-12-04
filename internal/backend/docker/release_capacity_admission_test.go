@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -212,5 +213,88 @@ func TestRestoreReleaseCapacityRefusalPrecedesSubstrateMutation(t *testing.T) {
 	_, reserved := b.provisions[destinationLease]
 	b.provisionsMu.RUnlock()
 	assert.False(t, reserved)
+	assertCapacityRefusalSettled(t, callbacks)
+}
+
+// poolRefusingSettlement refuses every provision reservation, as a full pool
+// does, and holds the refused admission until the test releases it.
+type poolRefusingSettlement struct {
+	operationSettlementService
+	refused chan struct{}
+	release chan struct{}
+}
+
+func (s *poolRefusingSettlement) ReserveProvisionResources(
+	*shared.ResourcePool, shared.OperationIntentClaim,
+) (shared.ProvisionAdmission, error) {
+	close(s.refused)
+	<-s.release
+	return shared.ProvisionAdmission{}, errors.New("insufficient resources for provision reservation")
+}
+
+// A fresh provision the pool refuses publishes its projection before the
+// refusal, while its intent is still Pending. A recovery pass that ran in that
+// window rebuilt the lease's allocation from the intent and kept it after the
+// refusal removed the projection, so the backend held capacity for a lease it
+// had refused (ENG-2259).
+func TestProvisionPoolRefusalCannotRaceRecoveryPublication(t *testing.T) {
+	b := newBackendForProvisionTest(t, &mockDockerClient{
+		ListManagedContainersFn: func(context.Context) ([]ContainerInfo, error) {
+			return nil, nil
+		},
+	}, nil)
+	callbacks := attachCapacityAdmissionCallbackStore(t, b)
+	settlement := &poolRefusingSettlement{
+		operationSettlementService: b.operationSettlement,
+		refused:                    make(chan struct{}),
+		release:                    make(chan struct{}),
+	}
+	b.operationSettlement = settlement
+	spec := dockerOperationIntentSpec(t, b.storageIdentity)
+
+	provisionDone := make(chan error, 1)
+	go func() {
+		provisionDone <- b.Provision(context.Background(), backend.ProvisionRequest{
+			LeaseUUID:            spec.LeaseUUID,
+			Tenant:               spec.Tenant,
+			ProviderUUID:         spec.ProviderUUID,
+			Items:                spec.Items,
+			CallbackURL:          spec.CallbackURL,
+			LifecycleCallbackURL: spec.LifecycleCallbackURL,
+			Payload:              spec.Manifest,
+		})
+	}()
+	select {
+	case <-settlement.refused:
+	case <-time.After(time.Second):
+		t.Fatal("provision did not reach the pool reservation")
+	}
+
+	// Recovery must not observe the refused admission between its reservation
+	// attempt and its settled refusal.
+	recoveryDone := make(chan error, 1)
+	go func() { recoveryDone <- b.recoverState(context.Background()) }()
+	select {
+	case err := <-recoveryDone:
+		require.NoError(t, err)
+		assert.Fail(t, "recovery crossed an unsettled pool refusal")
+		recoveryDone <- nil
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	close(settlement.release)
+	require.ErrorIs(t, <-provisionDone, backend.ErrInsufficientResources)
+	require.NoError(t, <-recoveryDone)
+	require.NoError(t, b.recoverState(context.Background()))
+
+	b.provisionsMu.RLock()
+	_, phantom := b.provisions[spec.LeaseUUID]
+	b.provisionsMu.RUnlock()
+	assert.False(t, phantom, "a refused provision must not reappear as a recovered pending projection")
+	stats := b.pool.Stats()
+	assert.Zero(t, stats.AllocationCount, "a refused provision must hold no capacity")
+	assert.Zero(t, stats.AllocatedCPU)
+	assert.Zero(t, stats.AllocatedMemoryMB)
+	assert.Zero(t, stats.AllocatedDiskMB)
 	assertCapacityRefusalSettled(t, callbacks)
 }
