@@ -60,6 +60,13 @@ func sampleEntry(orig string) RetentionEntry {
 	}
 }
 
+// sizedEntry is sampleEntry with the resource snapshot every close records.
+func sizedEntry(orig string) RetentionEntry {
+	entry := sampleEntry(orig)
+	entry.ResourceProfiles = sampleResourceProfiles()
+	return entry
+}
+
 func sampleResourceProfiles() []SKUResourceSnapshot {
 	return []SKUResourceSnapshot{{SKU: "sku-1", CPUCores: 1, MemoryMB: 512, DiskMB: 1024}}
 }
@@ -496,6 +503,7 @@ func TestPutActiveMerged_AbsentWritesFresh(t *testing.T) {
 		Tenant:              "tenant-a",
 		ProviderUUID:        "prov-1",
 		Items:               []backend.LeaseItem{{SKU: "sku-1", Quantity: 1}},
+		ResourceProfiles:    sampleResourceProfiles(),
 		StackManifest:       &manifest.StackManifest{},
 		CallbackURL:         "https://example.com/cb",
 		RetainedVolumeNames: []string{"fred-retained-lease-1-app-0"},
@@ -528,6 +536,8 @@ func TestPutActiveMerged_ActiveMergesAndPreservesCreatedAtGen(t *testing.T) {
 	require.NoError(t, s.putForTest(RetentionEntry{
 		OriginalLeaseUUID:   "lease-1",
 		Tenant:              "tenant-a",
+		Items:               []backend.LeaseItem{{SKU: "sku-1", Quantity: 1}},
+		ResourceProfiles:    sampleResourceProfiles(),
 		Status:              RetentionStatusActive,
 		RetainedVolumeNames: []string{"a"},
 		Generation:          3,
@@ -539,6 +549,8 @@ func TestPutActiveMerged_ActiveMergesAndPreservesCreatedAtGen(t *testing.T) {
 	base := RetentionEntry{
 		OriginalLeaseUUID:   "lease-1",
 		Tenant:              "tenant-a",
+		Items:               []backend.LeaseItem{{SKU: "sku-1", Quantity: 1}},
+		ResourceProfiles:    sampleResourceProfiles(),
 		Status:              RetentionStatusActive,
 		RetainedVolumeNames: []string{"a", "b"},
 		Generation:          0,
@@ -572,36 +584,64 @@ func TestPutActiveMerged_ResourceProfilesPersistUpgradeAndPreserve(t *testing.T)
 		require.Equal(t, sampleResourceProfiles(), got.ResourceProfiles)
 	})
 
-	t.Run("new exact retry upgrades legacy row", func(t *testing.T) {
+	t.Run("a retry carrying the stored snapshot keeps it", func(t *testing.T) {
 		s := newTestRetentionStore(t)
-		legacy := sampleEntry("lease-upgrade")
-		require.Empty(t, legacy.ResourceProfiles)
-		require.NoError(t, s.putForTest(legacy))
-
-		retry := sampleEntry(legacy.OriginalLeaseUUID)
-		retry.ResourceProfiles = sampleResourceProfiles()
-		ok, err := s.putActiveMergedForTest(retry)
-		require.NoError(t, err)
-		require.True(t, ok)
-		got, err := s.Get(legacy.OriginalLeaseUUID)
-		require.NoError(t, err)
-		require.Equal(t, sampleResourceProfiles(), got.ResourceProfiles)
-	})
-
-	t.Run("legacy retry preserves stored exact authority", func(t *testing.T) {
-		s := newTestRetentionStore(t)
-		stored := sampleEntry("lease-preserve")
-		stored.ResourceProfiles = sampleResourceProfiles()
+		stored := sizedEntry("lease-retry")
 		require.NoError(t, s.putForTest(stored))
 
-		retry := sampleEntry(stored.OriginalLeaseUUID)
-		require.Empty(t, retry.ResourceProfiles)
-		ok, err := s.putActiveMergedForTest(retry)
+		ok, err := s.putActiveMergedForTest(sizedEntry(stored.OriginalLeaseUUID))
 		require.NoError(t, err)
 		require.True(t, ok)
 		got, err := s.Get(stored.OriginalLeaseUUID)
 		require.NoError(t, err)
 		require.Equal(t, sampleResourceProfiles(), got.ResourceProfiles)
+	})
+}
+
+// Every close records the snapshot it froze. A write without one, or onto a
+// stored row without one (which startup refuses), is refused and changes
+// nothing: retained bytes are never sized from a retry or a default.
+func TestPutActiveMerged_RequiresTheResourceSnapshot(t *testing.T) {
+	t.Run("a write without a snapshot is not persisted", func(t *testing.T) {
+		s := newTestRetentionStore(t)
+		base := sampleEntry("lease-unsized-write")
+		require.Empty(t, base.ResourceProfiles)
+		ok, err := s.putActiveMergedForTest(base)
+		require.ErrorContains(t, err, "incoming snapshot is required")
+		assert.False(t, ok)
+		got, readErr := s.Get(base.OriginalLeaseUUID)
+		require.NoError(t, readErr)
+		assert.Nil(t, got)
+	})
+
+	t.Run("a retry without a snapshot does not overwrite a sized row", func(t *testing.T) {
+		s := newTestRetentionStore(t)
+		stored := sizedEntry("lease-unsized-retry")
+		require.NoError(t, s.putForTest(stored))
+		before, err := s.getRaw(stored.OriginalLeaseUUID)
+		require.NoError(t, err)
+
+		ok, err := s.putActiveMergedForTest(sampleEntry(stored.OriginalLeaseUUID))
+		require.ErrorContains(t, err, "incoming snapshot is required")
+		assert.False(t, ok)
+		after, readErr := s.getRaw(stored.OriginalLeaseUUID)
+		require.NoError(t, readErr)
+		assert.Equal(t, before, after)
+	})
+
+	t.Run("a stored row without a snapshot is not sized by a retry", func(t *testing.T) {
+		s := newTestRetentionStore(t)
+		stored := sampleEntry("lease-unsized-row")
+		require.NoError(t, s.putForTest(stored))
+		before, err := s.getRaw(stored.OriginalLeaseUUID)
+		require.NoError(t, err)
+
+		ok, err := s.putActiveMergedForTest(sizedEntry(stored.OriginalLeaseUUID))
+		require.ErrorContains(t, err, "differs from stored immutable snapshot")
+		assert.False(t, ok)
+		after, readErr := s.getRaw(stored.OriginalLeaseUUID)
+		require.NoError(t, readErr)
+		assert.Equal(t, before, after)
 	})
 }
 
@@ -656,7 +696,7 @@ func TestPutActiveMerged_RejectsResourceProfileDivergenceAndMalformedSnapshots(t
 		retry := sampleEntry(stored.OriginalLeaseUUID)
 		retry.ResourceProfiles = sampleResourceProfiles()
 		ok, err := s.putActiveMergedForTest(retry)
-		require.ErrorContains(t, err, "stored snapshot")
+		require.ErrorContains(t, err, "differs from stored immutable snapshot")
 		assert.False(t, ok)
 		after, readErr := s.getRaw(stored.OriginalLeaseUUID)
 		require.NoError(t, readErr)
@@ -714,6 +754,8 @@ func TestPutActiveMerged_ActivePreservesStoredManifestWhenBaseNil(t *testing.T) 
 	require.NoError(t, s.putForTest(RetentionEntry{
 		OriginalLeaseUUID: "lease-1",
 		Tenant:            "tenant-a",
+		Items:             []backend.LeaseItem{{SKU: "sku-1", Quantity: 1}},
+		ResourceProfiles:  sampleResourceProfiles(),
 		Status:            RetentionStatusActive,
 		StackManifest: &manifest.StackManifest{
 			Services: map[string]*manifest.Manifest{
@@ -729,6 +771,8 @@ func TestPutActiveMerged_ActivePreservesStoredManifestWhenBaseNil(t *testing.T) 
 	base := RetentionEntry{
 		OriginalLeaseUUID:   "lease-1",
 		Tenant:              "tenant-a",
+		Items:               []backend.LeaseItem{{SKU: "sku-1", Quantity: 1}},
+		ResourceProfiles:    sampleResourceProfiles(),
 		Status:              RetentionStatusActive,
 		StackManifest:       nil,
 		RetainedVolumeNames: []string{"vol-a", "vol-b"},
@@ -1191,7 +1235,7 @@ func TestPartition_EmptyOmittedFromStoredBytes(t *testing.T) {
 	require.NotContains(t, string(raw), `"partition"`)
 
 	// Same pin for the close path's actual write primitive.
-	merged := sampleEntry("orig-2")
+	merged := sizedEntry("orig-2")
 	ok, err := s.putActiveMergedForTest(merged)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -1241,13 +1285,13 @@ func TestPartition_OldBinaryRewriteDropsLabel(t *testing.T) {
 // extractor is degradation, never tenant intent.
 func TestPutActiveMerged_PreservesPartitionOnNilManifestRetry(t *testing.T) {
 	s := newTestRetentionStore(t)
-	first := sampleEntry("orig-guard")
+	first := sizedEntry("orig-guard")
 	first.Partition = "cust-a"
 	ok, err := s.putActiveMergedForTest(first)
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	retry := sampleEntry("orig-guard")
+	retry := sizedEntry("orig-guard")
 	retry.StackManifest = nil // hydration failed on the retry
 	retry.Partition = ""      // extractor had no input → collapsed
 	ok, err = s.putActiveMergedForTest(retry)
@@ -1265,14 +1309,14 @@ func TestPutActiveMerged_PreservesPartitionOnNilManifestRetry(t *testing.T) {
 // (operator disabled the source / tenant removed the label via update).
 func TestPutActiveMerged_RestampsPartitionWhenManifestPresent(t *testing.T) {
 	s := newTestRetentionStore(t)
-	first := sampleEntry("orig-restamp")
+	first := sizedEntry("orig-restamp")
 	first.Partition = "cust-a"
 	ok, err := s.putActiveMergedForTest(first)
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	retry := sampleEntry("orig-restamp") // sampleEntry sets a non-nil StackManifest
-	retry.Partition = ""                 // successful re-extraction yielded default
+	retry := sizedEntry("orig-restamp") // sampleEntry sets a non-nil StackManifest
+	retry.Partition = ""                // successful re-extraction yielded default
 	ok, err = s.putActiveMergedForTest(retry)
 	require.NoError(t, err)
 	require.True(t, ok)

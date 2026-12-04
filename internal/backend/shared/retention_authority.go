@@ -682,8 +682,8 @@ func (s *RetentionStore) RollbackRestoring(
 				oldE.OriginalLeaseUUID, err,
 			)
 		}
-		if len(oldE.ResourceProfiles) > 0 &&
-			!slices.Equal(oldE.ResourceProfiles, resourceProfiles) {
+		// The restoring row carries the snapshot its source froze at close.
+		if !slices.Equal(oldE.ResourceProfiles, resourceProfiles) {
 			return fmt.Errorf(
 				"rollback resource profiles differ from durable retention record %q",
 				oldE.OriginalLeaseUUID,

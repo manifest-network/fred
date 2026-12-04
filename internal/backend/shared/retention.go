@@ -796,43 +796,21 @@ func (s *RetentionStore) putActiveMerged(
 }
 
 // mergeRetentionResourceProfiles applies the retry-safe resource-authority
-// rule. A legacy row may be upgraded by a new exact snapshot, and a retry that
-// lacks the optional field preserves an already-exact stored snapshot. Two
-// exact snapshots must be identical: silently repricing a retained footprint
-// would make accounting depend on retry order.
+// rule. Every retained row records the exact snapshot its close froze, so the
+// incoming snapshot is required, and a retry must carry the stored one: a
+// different snapshot would make the retained footprint depend on retry order.
+// A row without one predates the 0.14 line, and startup refuses it.
 func mergeRetentionResourceProfiles(base *RetentionEntry, stored *RetentionEntry) error {
-	if len(base.ResourceProfiles) > 0 {
-		if err := ValidateSKUResourceSnapshot(base.Items, base.ResourceProfiles); err != nil {
-			return fmt.Errorf("incoming snapshot: %w", err)
-		}
+	if len(base.ResourceProfiles) == 0 {
+		return errors.New("incoming snapshot is required")
 	}
-	if stored == nil {
-		base.ResourceProfiles = CloneSKUResourceSnapshot(base.ResourceProfiles)
-		return nil
+	if err := ValidateSKUResourceSnapshot(base.Items, base.ResourceProfiles); err != nil {
+		return fmt.Errorf("incoming snapshot: %w", err)
 	}
-	if len(stored.ResourceProfiles) > 0 {
-		if err := ValidateSKUResourceSnapshot(stored.Items, stored.ResourceProfiles); err != nil {
-			return fmt.Errorf("stored snapshot: %w", err)
-		}
+	if stored != nil && !slices.Equal(base.ResourceProfiles, stored.ResourceProfiles) {
+		return errors.New("incoming snapshot differs from stored immutable snapshot")
 	}
-
-	switch {
-	case len(stored.ResourceProfiles) == 0:
-		// A new writer may safely backfill a legacy record from the close claim.
-		base.ResourceProfiles = CloneSKUResourceSnapshot(base.ResourceProfiles)
-	case len(base.ResourceProfiles) == 0:
-		// A partial retry must never erase already-persisted sizing authority.
-		base.ResourceProfiles = CloneSKUResourceSnapshot(stored.ResourceProfiles)
-	case !slices.Equal(base.ResourceProfiles, stored.ResourceProfiles):
-		return fmt.Errorf("incoming snapshot differs from stored immutable snapshot")
-	default:
-		base.ResourceProfiles = CloneSKUResourceSnapshot(base.ResourceProfiles)
-	}
-	if len(base.ResourceProfiles) > 0 {
-		if err := ValidateSKUResourceSnapshot(base.Items, base.ResourceProfiles); err != nil {
-			return fmt.Errorf("merged snapshot: %w", err)
-		}
-	}
+	base.ResourceProfiles = CloneSKUResourceSnapshot(base.ResourceProfiles)
 	return nil
 }
 
