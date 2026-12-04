@@ -2006,9 +2006,12 @@ from a proven safe snapshot under the rollback rules below.
 
 #### Backup and rollback
 
-Restore a placement database only from a stopped-process backup, and only if
-you can also prove no chain or backend lifecycle state changed after that
-snapshot. Otherwise forward-fix.
+A placement database is restored with `providerd` stopped, from a
+stopped-process backup or an [online snapshot](#online-snapshots), and attested
+before `providerd` first starts on it: see
+[Restoring an older placement backup](#restoring-an-older-placement-backup).
+Attestation handles leases created, closed or re-provisioned after the copy was
+taken.
 
 The backend storage-lineage seal has its own rollback boundary. Roll Docker's
 marker pair, `callbacks.db`, `releases.db`, `retention.db`, and substrate back as
