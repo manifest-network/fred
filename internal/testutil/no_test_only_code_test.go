@@ -62,6 +62,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,15 +110,24 @@ var testOnlyDocPhrases = []string{
 
 // testSupportPackages are directories whose entire purpose is to support
 // tests. They are imported only from _test.go files and appear in no
-// binary's dependency graph (asserted by TestNoTestSupportPackageInBinary
-// -- see the assertion at the bottom of this file), so a test-only
-// declaration there is by design, not a leak.
+// released binary's dependency graph (asserted by
+// TestNoTestSupportPackageInBinary -- see the assertion at the bottom of this
+// file), so a test-only declaration there is by design, not a leak.
 var testSupportPackages = []string{
 	"internal/testutil",
 	"internal/chain/chaintest",
+	"internal/mockbackend",
 	"internal/testsupport/backendclient",
 	"internal/testsupport/operationexecutor",
 	"internal/testsupport/placementstore",
+}
+
+// devBinaryImports are the test-support packages a development binary is
+// built from, keyed by the binary's directory. The Makefile builds
+// mock-backend for local stacks and E2E; no release carries it, so linking
+// the mock backend there puts no test-only code in a released binary.
+var devBinaryImports = map[string][]string{
+	"cmd/mock-backend": {"internal/mockbackend"},
 }
 
 // exemptDecls are individual production declarations the scan skips,
@@ -129,16 +139,7 @@ var testSupportPackages = []string{
 // Scoped to named declarations rather than whole files on purpose: a new
 // test-shaped accessor added next to an exempt one is still caught.
 // The scan also rejects exemptions that name no declaration or match no rule.
-var exemptDecls = map[string]string{
-	// MockBackend is the implementation behind the cmd/mock-backend binary
-	// (Makefile builds and installs it), and these two accessors
-	// are driven from tests in OTHER packages -- internal/provisioner's
-	// fleet harness calls SetProvisionStatus and Clear. Go test-package
-	// visibility does not cross package boundaries, so neither can live in an
-	// internal/backend/*_test.go file.
-	"internal/backend/mock.go:SetProvisionStatus": "driven by internal/provisioner's fleet harness",
-	"internal/backend/mock.go:Clear":              "driven by internal/provisioner's fleet harness",
-}
+var exemptDecls = map[string]string{}
 
 func TestNoTestOnlyCodeInProductionFiles(t *testing.T) {
 	root := repoRoot(t)
@@ -195,13 +196,24 @@ func TestNoTestSupportPackageInBinary(t *testing.T) {
 			for _, imp := range file.Imports {
 				path := strings.Trim(imp.Path.Value, `"`)
 				for _, pkg := range testSupportPackages {
-					if strings.HasSuffix(path, "/"+pkg) {
+					if strings.HasSuffix(path, "/"+pkg) && !devBinaryMayImport(rel, pkg) {
 						t.Errorf("%s imports test-support package %s from a production file", rel, path)
 					}
 				}
 			}
 		})
 	}
+}
+
+// devBinaryMayImport reports whether rel is a file of a development binary
+// that is built from the test-support package pkg.
+func devBinaryMayImport(rel, pkg string) bool {
+	for dir, allowed := range devBinaryImports {
+		if strings.HasPrefix(filepath.ToSlash(rel), dir+"/") && slices.Contains(allowed, pkg) {
+			return true
+		}
+	}
+	return false
 }
 
 // TestTestOnlyRules pins the matching rules against synthetic sources, so

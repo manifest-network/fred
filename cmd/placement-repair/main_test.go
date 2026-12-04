@@ -26,6 +26,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
 	"github.com/manifest-network/fred/internal/testsupport/placementstore"
@@ -1850,7 +1851,7 @@ func newRepairReconciliation(
 	inventories := make(map[string]*repairInventoryBackend, len(backendNames))
 	for index, backendName := range backendNames {
 		client := &repairInventoryBackend{
-			Backend:   backend.NewMockBackend(backend.MockBackendConfig{Name: backendName}),
+			Backend:   mockbackend.New(mockbackend.Config{Name: backendName}),
 			storageID: repairBackendStorageID(t, backendName),
 		}
 		inventories[backendName] = client

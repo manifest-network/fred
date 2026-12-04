@@ -176,7 +176,7 @@ func TestRouteForProvisionNeverSelectsAFencedBackend(t *testing.T) {
 	t.Parallel()
 
 	fenced := newNamedFencedClientForTest(t, "fenced")
-	live := NewMockBackend(MockBackendConfig{Name: "live"}) // no stats: round-robin
+	live := newRoutedBackend("live") // no stats: round-robin
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: fenced, Match: MatchCriteria{SKUs: []string{"shared", "fenced-only"}}},
 		{Backend: live, Match: MatchCriteria{SKUs: []string{"shared"}}, IsDefault: true},
@@ -215,7 +215,7 @@ func TestRouteForProvisionSkipsAFencedDefault(t *testing.T) {
 	t.Parallel()
 
 	fenced := newNamedFencedClientForTest(t, "fenced-default")
-	live := NewMockBackend(MockBackendConfig{Name: "live"})
+	live := newRoutedBackend("live")
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: fenced, IsDefault: true},
 		{Backend: live, Match: MatchCriteria{SKUs: []string{"s"}}},
@@ -244,7 +244,7 @@ func TestFencedGaugeAndHealthReportTheFence(t *testing.T) {
 	require.InDelta(t, 0.0, promtestutil.ToFloat64(gauge.WithLabelValues("live")), 0)
 
 	router, err := NewRouter(RouterConfig{
-		Backends:       []BackendEntry{{Backend: fenced, IsDefault: true}, {Backend: NewMockBackend(MockBackendConfig{Name: "mock"})}},
+		Backends:       []BackendEntry{{Backend: fenced, IsDefault: true}, {Backend: newRoutedBackend("mock")}},
 		BackendHealthy: healthy,
 	})
 	require.NoError(t, err)
@@ -264,8 +264,8 @@ func TestRouteForProvisionAmongKeepsSilenceSemanticsBesideAFence(t *testing.T) {
 	t.Parallel()
 
 	fenced := newNamedFencedClientForTest(t, "fenced")
-	silent := NewMockBackend(MockBackendConfig{Name: "silent"})
-	def := NewMockBackend(MockBackendConfig{Name: "default"})
+	silent := newRoutedBackend("silent")
+	def := newRoutedBackend("default")
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: fenced, Match: MatchCriteria{SKUs: []string{"shared"}}},
 		{Backend: silent, Match: MatchCriteria{SKUs: []string{"shared"}}},

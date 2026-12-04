@@ -1,4 +1,8 @@
-package backend
+// Package mockbackend is the in-memory backend behind the mock-backend
+// development binary, and the fake backend that tests of other packages
+// drive. No released binary links it: the mock-backend binary is built for
+// local stacks and E2E only.
+package mockbackend
 
 import (
 	"context"
@@ -8,12 +12,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/manifest-network/fred/internal/backend"
+
 	"github.com/manifest-network/fred/internal/backendidentity"
 )
 
-// MockBackend is an in-memory backend for testing.
+// Backend is an in-memory backend for testing.
 // It simulates provisioning with configurable delays.
-type MockBackend struct {
+type Backend struct {
 	name string
 
 	// Configuration
@@ -24,14 +30,14 @@ type MockBackend struct {
 	mu         sync.Mutex
 
 	// Callbacks to simulate async provisioning
-	callbackFunc func(CallbackPayload)
+	callbackFunc func(backend.CallbackPayload)
 
 	// loadStats is returned by GetLoadStats. nil = simulate a backend that
 	// exposes no usable load signal (exercises the router's round-robin fallback).
-	loadStats *LoadStats
+	loadStats *backend.LoadStats
 
 	// retentions is returned by ListRetentions. nil/empty = no retained leases.
-	retentions []RetainedLease
+	retentions []backend.RetainedLease
 
 	// Failure injection: returned verbatim by GetLoadStats when non-nil, so a
 	// test can simulate a backend that answers some calls and fails others.
@@ -46,21 +52,21 @@ type mockProvision struct {
 	ProviderUUID string
 	Tenant       string
 	SKU          string
-	Quantity     int             // Number of units provisioned
-	Status       ProvisionStatus // see ProvisionStatus* constants
+	Quantity     int                     // Number of units provisioned
+	Status       backend.ProvisionStatus // see ProvisionStatus* constants
 	CreatedAt    time.Time
 	Payload      []byte
 	PayloadHash  string
 }
 
-// MockBackendConfig configures a mock backend.
-type MockBackendConfig struct {
+// Config configures a mock backend.
+type Config struct {
 	Name           string
 	ProvisionDelay time.Duration // Simulated provisioning time
 }
 
-// NewMockBackend creates a new mock backend for testing.
-func NewMockBackend(cfg MockBackendConfig) *MockBackend {
+// New creates a new mock backend for testing.
+func New(cfg Config) *Backend {
 	name := cfg.Name
 	if name == "" {
 		name = "mock"
@@ -74,7 +80,7 @@ func NewMockBackend(cfg MockBackendConfig) *MockBackend {
 	if err != nil {
 		panic("derive mock backend storage identity: " + err.Error())
 	}
-	return &MockBackend{
+	return &Backend{
 		name:           name,
 		provisionDelay: cfg.ProvisionDelay,
 		provisions:     make(map[string]*mockProvision),
@@ -84,7 +90,7 @@ func NewMockBackend(cfg MockBackendConfig) *MockBackend {
 
 // SetCallbackFunc sets the function to call when provisioning completes.
 // This simulates the backend calling fred's callback endpoint.
-func (m *MockBackend) SetCallbackFunc(fn func(CallbackPayload)) {
+func (m *Backend) SetCallbackFunc(fn func(backend.CallbackPayload)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.callbackFunc = fn
@@ -92,7 +98,7 @@ func (m *MockBackend) SetCallbackFunc(fn func(CallbackPayload)) {
 
 // SetLoadStats configures the snapshot returned by GetLoadStats. Pass nil to
 // simulate a backend with no usable load signal.
-func (m *MockBackend) SetLoadStats(stats *LoadStats) {
+func (m *Backend) SetLoadStats(stats *backend.LoadStats) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.loadStats = stats
@@ -106,7 +112,7 @@ func (m *MockBackend) SetLoadStats(stats *LoadStats) {
 // comparison, and round-robin is reached only when NO candidate has usable
 // stats (router.go RouteForProvision). Use this to exercise the error path
 // itself, not to produce a different routing outcome.
-func (m *MockBackend) SetGetLoadStatsErr(err error) {
+func (m *Backend) SetGetLoadStatsErr(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.loadStatsErr = err
@@ -114,7 +120,7 @@ func (m *MockBackend) SetGetLoadStatsErr(err error) {
 
 // GetLoadStats returns the configured load snapshot (a copy, so callers cannot
 // mutate mock state), or (nil, nil) when unset.
-func (m *MockBackend) GetLoadStats(_ context.Context) (*LoadStats, error) {
+func (m *Backend) GetLoadStats(_ context.Context) (*backend.LoadStats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.loadStatsErr != nil {
@@ -128,7 +134,7 @@ func (m *MockBackend) GetLoadStats(_ context.Context) (*LoadStats, error) {
 }
 
 // SetRetentions configures the slice returned by ListRetentions.
-func (m *MockBackend) SetRetentions(r []RetainedLease) {
+func (m *Backend) SetRetentions(r []backend.RetainedLease) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.retentions = r
@@ -136,34 +142,34 @@ func (m *MockBackend) SetRetentions(r []RetainedLease) {
 
 // ListRetentions returns the configured retained leases (a copy), or an empty
 // non-nil slice when unset.
-func (m *MockBackend) ListRetentions(_ context.Context) ([]RetainedLease, error) {
+func (m *Backend) ListRetentions(_ context.Context) ([]backend.RetainedLease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]RetainedLease, len(m.retentions))
+	out := make([]backend.RetainedLease, len(m.retentions))
 	copy(out, m.retentions)
 	return out, nil
 }
 
-func (m *MockBackend) ListRetentionsWithIdentity(
+func (m *Backend) ListRetentionsWithIdentity(
 	ctx context.Context,
-) ([]RetainedLease, backendidentity.ID, error) {
+) ([]backend.RetainedLease, backendidentity.ID, error) {
 	retentions, err := m.ListRetentions(ctx)
 	return retentions, m.storageID, err
 }
 
 // Name returns the backend's name.
-func (m *MockBackend) Name() string {
+func (m *Backend) Name() string {
 	return m.name
 }
 
 // Provision simulates starting a provision operation.
-func (m *MockBackend) Provision(ctx context.Context, req ProvisionRequest) error {
+func (m *Backend) Provision(ctx context.Context, req backend.ProvisionRequest) error {
 	m.mu.Lock()
 
 	// Check if already provisioned
 	if _, exists := m.provisions[req.LeaseUUID]; exists {
 		m.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrAlreadyProvisioned, req.LeaseUUID)
+		return fmt.Errorf("%w: %s", backend.ErrAlreadyProvisioned, req.LeaseUUID)
 	}
 
 	// Create provision record
@@ -173,7 +179,7 @@ func (m *MockBackend) Provision(ctx context.Context, req ProvisionRequest) error
 		Tenant:       req.Tenant,
 		SKU:          req.RoutingSKU(),
 		Quantity:     req.TotalQuantity(),
-		Status:       ProvisionStatusProvisioning,
+		Status:       backend.ProvisionStatusProvisioning,
 		CreatedAt:    time.Now(),
 		Payload:      req.Payload,
 		PayloadHash:  req.PayloadHash,
@@ -198,14 +204,14 @@ func (m *MockBackend) Provision(ctx context.Context, req ProvisionRequest) error
 				m.mu.Unlock()
 				return // Deprovisioned while provisioning
 			}
-			p.Status = ProvisionStatusReady
+			p.Status = backend.ProvisionStatusReady
 			m.mu.Unlock()
 
 			// Send callback
 			if callbackFn != nil {
-				callbackFn(CallbackPayload{
+				callbackFn(backend.CallbackPayload{
 					LeaseUUID: req.LeaseUUID,
-					Status:    CallbackStatusSuccess,
+					Status:    backend.CallbackStatusSuccess,
 					Backend:   m.name,
 				})
 			}
@@ -216,24 +222,24 @@ func (m *MockBackend) Provision(ctx context.Context, req ProvisionRequest) error
 }
 
 // GetInfo returns mock lease information including connection details.
-func (m *MockBackend) GetInfo(ctx context.Context, leaseUUID string) (*LeaseInfo, error) {
+func (m *Backend) GetInfo(ctx context.Context, leaseUUID string) (*backend.LeaseInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	provision, exists := m.provisions[leaseUUID]
 	if !exists {
-		return nil, ErrNotProvisioned
+		return nil, backend.ErrNotProvisioned
 	}
 
-	if provision.Status != ProvisionStatusReady {
-		return nil, ErrNotProvisioned
+	if provision.Status != backend.ProvisionStatusReady {
+		return nil, backend.ErrNotProvisioned
 	}
 
 	// Generate deterministic connection details from UUID
 	hash := sha256.Sum256([]byte(leaseUUID))
 	hostSuffix := hex.EncodeToString(hash[:4])
 
-	info := LeaseInfo{
+	info := backend.LeaseInfo{
 		Host:     fmt.Sprintf("mock-%s.example.com", hostSuffix),
 		Protocol: "https",
 		Metadata: map[string]string{
@@ -248,7 +254,7 @@ func (m *MockBackend) GetInfo(ctx context.Context, leaseUUID string) (*LeaseInfo
 }
 
 // Deprovision removes a provision.
-func (m *MockBackend) Deprovision(ctx context.Context, leaseUUID string) error {
+func (m *Backend) Deprovision(ctx context.Context, leaseUUID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -257,10 +263,10 @@ func (m *MockBackend) Deprovision(ctx context.Context, leaseUUID string) error {
 }
 
 // provisionInfoFrom builds a ProvisionInfo from a stored mockProvision,
-// populating every field MockBackend tracks. Centralized so ListProvisions
+// populating every field Backend tracks. Centralized so ListProvisions
 // and LookupProvisions stay in sync.
-func provisionInfoFrom(p *mockProvision) ProvisionInfo {
-	return ProvisionInfo{
+func provisionInfoFrom(p *mockProvision) backend.ProvisionInfo {
+	return backend.ProvisionInfo{
 		LeaseUUID:    p.LeaseUUID,
 		ProviderUUID: p.ProviderUUID,
 		Tenant:       p.Tenant,
@@ -272,11 +278,11 @@ func provisionInfoFrom(p *mockProvision) ProvisionInfo {
 }
 
 // ListProvisions returns all provisions.
-func (m *MockBackend) ListProvisions(ctx context.Context) ([]ProvisionInfo, error) {
+func (m *Backend) ListProvisions(ctx context.Context) ([]backend.ProvisionInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	result := make([]ProvisionInfo, 0, len(m.provisions))
+	result := make([]backend.ProvisionInfo, 0, len(m.provisions))
 	for _, p := range m.provisions {
 		result = append(result, provisionInfoFrom(p))
 	}
@@ -284,20 +290,20 @@ func (m *MockBackend) ListProvisions(ctx context.Context) ([]ProvisionInfo, erro
 	return result, nil
 }
 
-func (m *MockBackend) ListProvisionsWithIdentity(
+func (m *Backend) ListProvisionsWithIdentity(
 	ctx context.Context,
-) ([]ProvisionInfo, backendidentity.ID, error) {
+) ([]backend.ProvisionInfo, backendidentity.ID, error) {
 	provisions, err := m.ListProvisions(ctx)
 	return provisions, m.storageID, err
 }
 
 // LookupProvisions returns provision info for the requested lease UUIDs.
 // Missing leases are absent from the returned slice.
-func (m *MockBackend) LookupProvisions(ctx context.Context, uuids []string) ([]ProvisionInfo, error) {
+func (m *Backend) LookupProvisions(ctx context.Context, uuids []string) ([]backend.ProvisionInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	result := make([]ProvisionInfo, 0, len(uuids))
+	result := make([]backend.ProvisionInfo, 0, len(uuids))
 	for _, uuid := range uuids {
 		if p, ok := m.provisions[uuid]; ok {
 			result = append(result, provisionInfoFrom(p))
@@ -309,26 +315,26 @@ func (m *MockBackend) LookupProvisions(ctx context.Context, uuids []string) ([]P
 
 // Health always reports healthy: the mock holds its state in memory and has
 // no dependency that can be unreachable.
-func (m *MockBackend) Health(ctx context.Context) error {
+func (m *Backend) Health(ctx context.Context) error {
 	return nil
 }
 
 // RefreshState is a no-op for mock backend.
-func (m *MockBackend) RefreshState(ctx context.Context) error {
+func (m *Backend) RefreshState(ctx context.Context) error {
 	return nil
 }
 
 // GetProvision returns status information for a single provision (Backend interface).
-func (m *MockBackend) GetProvision(ctx context.Context, leaseUUID string) (*ProvisionInfo, error) {
+func (m *Backend) GetProvision(ctx context.Context, leaseUUID string) (*backend.ProvisionInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	p, exists := m.provisions[leaseUUID]
 	if !exists {
-		return nil, ErrNotProvisioned
+		return nil, backend.ErrNotProvisioned
 	}
 
-	return &ProvisionInfo{
+	return &backend.ProvisionInfo{
 		LeaseUUID:    p.LeaseUUID,
 		ProviderUUID: p.ProviderUUID,
 		Tenant:       p.Tenant,
@@ -338,69 +344,69 @@ func (m *MockBackend) GetProvision(ctx context.Context, leaseUUID string) (*Prov
 }
 
 // GetLogs returns empty logs for mock backend (Backend interface).
-func (m *MockBackend) GetLogs(ctx context.Context, leaseUUID string, tail int) (map[string]string, error) {
+func (m *Backend) GetLogs(ctx context.Context, leaseUUID string, tail int) (map[string]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if _, exists := m.provisions[leaseUUID]; !exists {
-		return nil, ErrNotProvisioned
+		return nil, backend.ErrNotProvisioned
 	}
 
 	return map[string]string{"0": "mock log output\n"}, nil
 }
 
 // Restart is a no-op for mock backend.
-func (m *MockBackend) Restart(ctx context.Context, req RestartRequest) error {
+func (m *Backend) Restart(ctx context.Context, req backend.RestartRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if _, exists := m.provisions[req.LeaseUUID]; !exists {
-		return ErrNotProvisioned
+		return backend.ErrNotProvisioned
 	}
 	return nil
 }
 
 // Update is a no-op for mock backend.
-func (m *MockBackend) Update(ctx context.Context, req UpdateRequest) error {
+func (m *Backend) Update(ctx context.Context, req backend.UpdateRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if _, exists := m.provisions[req.LeaseUUID]; !exists {
-		return ErrNotProvisioned
+		return backend.ErrNotProvisioned
 	}
 	return nil
 }
 
 // Restore is a no-op for mock backend — returns ErrNotRetained unless the
 // source lease exists in the provisions map (simulating "has retained data").
-func (m *MockBackend) Restore(ctx context.Context, req RestoreRequest) error {
+func (m *Backend) Restore(ctx context.Context, req backend.RestoreRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if _, exists := m.provisions[req.FromLeaseUUID]; !exists {
-		return ErrNotRetained
+		return backend.ErrNotRetained
 	}
 	return nil
 }
 
 // ReconcileCustomDomain is a no-op for mock backend.
-func (m *MockBackend) ReconcileCustomDomain(ctx context.Context, leaseUUID string, items []LeaseItem) error {
+func (m *Backend) ReconcileCustomDomain(ctx context.Context, leaseUUID string, items []backend.LeaseItem) error {
 	return nil
 }
 
 // GetReleases returns empty releases for mock backend.
-func (m *MockBackend) GetReleases(ctx context.Context, leaseUUID string) ([]ReleaseInfo, error) {
+func (m *Backend) GetReleases(ctx context.Context, leaseUUID string) ([]backend.ReleaseInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if _, exists := m.provisions[leaseUUID]; !exists {
-		return nil, ErrNotProvisioned
+		return nil, backend.ErrNotProvisioned
 	}
 	return nil, nil
 }
 
 // SetProvisionStatus manually sets a provision's status (for testing).
-func (m *MockBackend) SetProvisionStatus(leaseUUID string, status ProvisionStatus) {
+func (m *Backend) SetProvisionStatus(leaseUUID string, status backend.ProvisionStatus) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -410,7 +416,7 @@ func (m *MockBackend) SetProvisionStatus(leaseUUID string, status ProvisionStatu
 }
 
 // Clear removes all provisions (for testing).
-func (m *MockBackend) Clear() {
+func (m *Backend) Clear() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

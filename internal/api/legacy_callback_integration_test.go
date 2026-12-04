@@ -17,6 +17,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/hmacauth"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
 	"github.com/manifest-network/fred/internal/testsupport/placementstore"
@@ -80,7 +81,7 @@ func TestAdoptedLease_LegacyCallbackCrossesSignedHTTPAndManager(t *testing.T) {
 		"the adopted lease must hold tokenless lifecycle authority",
 	)
 
-	backendNode := backend.NewMockBackend(backend.MockBackendConfig{Name: backendName})
+	backendNode := mockbackend.New(mockbackend.Config{Name: backendName})
 	router, err := backend.NewRouter(backend.RouterConfig{
 		Backends: []backend.BackendEntry{{Backend: backendNode, IsDefault: true}},
 	})

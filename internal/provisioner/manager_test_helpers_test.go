@@ -18,6 +18,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/payload"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
@@ -1279,7 +1280,7 @@ func seedTestTypedConfirmedPlacements(
 	entries := make([]backend.BackendEntry, 0, len(backendNames))
 	for index, backendName := range backendNames {
 		entries = append(entries, backend.BackendEntry{
-			Backend:   backend.NewMockBackend(backend.MockBackendConfig{Name: backendName}),
+			Backend:   mockbackend.New(mockbackend.Config{Name: backendName}),
 			IsDefault: index == 0,
 		})
 	}

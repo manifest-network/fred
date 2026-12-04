@@ -25,9 +25,9 @@ func (backend routerNamedBackend) Name() string { return backend.name }
 
 func TestRouter_Route(t *testing.T) {
 	// Create mock backends
-	batchBackend := NewMockBackend(MockBackendConfig{Name: "batch"})
-	gpuBackend := NewMockBackend(MockBackendConfig{Name: "gpu"})
-	vmBackend := NewMockBackend(MockBackendConfig{Name: "vm"})
+	batchBackend := newRoutedBackend("batch")
+	gpuBackend := newRoutedBackend("gpu")
+	vmBackend := newRoutedBackend("vm")
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -71,8 +71,8 @@ func TestRouter_Route(t *testing.T) {
 }
 
 func TestRouter_ExactSKUMatch(t *testing.T) {
-	specialBackend := NewMockBackend(MockBackendConfig{Name: "special"})
-	defaultBackend := NewMockBackend(MockBackendConfig{Name: "default"})
+	specialBackend := newRoutedBackend("special")
+	defaultBackend := newRoutedBackend("default")
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -114,8 +114,8 @@ func TestRouter_NoBackends(t *testing.T) {
 }
 
 func TestRouter_MultipleDefaults(t *testing.T) {
-	backend1 := NewMockBackend(MockBackendConfig{Name: "b1"})
-	backend2 := NewMockBackend(MockBackendConfig{Name: "b2"})
+	backend1 := newRoutedBackend("b1")
+	backend2 := newRoutedBackend("b2")
 
 	_, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -127,8 +127,8 @@ func TestRouter_MultipleDefaults(t *testing.T) {
 }
 
 func TestRouter_ImplicitDefault(t *testing.T) {
-	backend1 := NewMockBackend(MockBackendConfig{Name: "first"})
-	backend2 := NewMockBackend(MockBackendConfig{Name: "second"})
+	backend1 := newRoutedBackend("first")
+	backend2 := newRoutedBackend("second")
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -143,8 +143,8 @@ func TestRouter_ImplicitDefault(t *testing.T) {
 }
 
 func TestRouter_Backends(t *testing.T) {
-	backend1 := NewMockBackend(MockBackendConfig{Name: "b1"})
-	backend2 := NewMockBackend(MockBackendConfig{Name: "b2"})
+	backend1 := newRoutedBackend("b1")
+	backend2 := newRoutedBackend("b2")
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -159,8 +159,8 @@ func TestRouter_Backends(t *testing.T) {
 }
 
 func TestRouter_GetBackendByName(t *testing.T) {
-	backend1 := NewMockBackend(MockBackendConfig{Name: "backend-one"})
-	backend2 := NewMockBackend(MockBackendConfig{Name: "backend-two"})
+	backend1 := newRoutedBackend("backend-one")
+	backend2 := newRoutedBackend("backend-two")
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -181,7 +181,7 @@ func TestRouter_GetBackendByName(t *testing.T) {
 }
 
 func TestRouter_HasBackendDoesNotExposeClient(t *testing.T) {
-	backend1 := NewMockBackend(MockBackendConfig{Name: "backend-one"})
+	backend1 := newRoutedBackend("backend-one")
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{{Backend: backend1}},
 	})
@@ -195,8 +195,8 @@ func TestRouter_HasBackendDoesNotExposeClient(t *testing.T) {
 }
 
 func TestRouter_NilBackend(t *testing.T) {
-	validBackend := NewMockBackend(MockBackendConfig{Name: "valid"})
-	var typedNilBackend *MockBackend
+	validBackend := newRoutedBackend("valid")
+	var typedNilBackend *routedBackend
 
 	tests := []struct {
 		name     string
@@ -255,7 +255,7 @@ func TestRouter_RejectsInvalidAndDuplicateBackendNames(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("invalid %q", test.name), func(t *testing.T) {
 			invalid := routerNamedBackend{
-				Backend: NewMockBackend(MockBackendConfig{Name: "delegate"}),
+				Backend: newRoutedBackend("delegate"),
 				name:    test.name,
 			}
 			_, err := NewRouter(RouterConfig{Backends: []BackendEntry{
@@ -269,8 +269,8 @@ func TestRouter_RejectsInvalidAndDuplicateBackendNames(t *testing.T) {
 
 	t.Run("duplicate name", func(t *testing.T) {
 		_, err := NewRouter(RouterConfig{Backends: []BackendEntry{
-			{Backend: NewMockBackend(MockBackendConfig{Name: "same"})},
-			{Backend: NewMockBackend(MockBackendConfig{Name: "same"})},
+			{Backend: newRoutedBackend("same")},
+			{Backend: newRoutedBackend("same")},
 		}})
 
 		require.EqualError(t, err, `duplicate backend name "same"`)
@@ -278,9 +278,9 @@ func TestRouter_RejectsInvalidAndDuplicateBackendNames(t *testing.T) {
 }
 
 func TestRouter_RouteAll(t *testing.T) {
-	backendA := NewMockBackend(MockBackendConfig{Name: "backend-a"})
-	backendB := NewMockBackend(MockBackendConfig{Name: "backend-b"})
-	backendC := NewMockBackend(MockBackendConfig{Name: "backend-c"})
+	backendA := newRoutedBackend("backend-a")
+	backendB := newRoutedBackend("backend-b")
+	backendC := newRoutedBackend("backend-c")
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -309,7 +309,7 @@ func TestRouter_RouteAll(t *testing.T) {
 }
 
 func TestRouter_RouteAll_RejectsDuplicateRegistration(t *testing.T) {
-	backendA := NewMockBackend(MockBackendConfig{Name: "shared"})
+	backendA := newRoutedBackend("shared")
 
 	_, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -320,19 +320,19 @@ func TestRouter_RouteAll_RejectsDuplicateRegistration(t *testing.T) {
 	require.EqualError(t, err, `duplicate backend name "shared"`)
 }
 
-// unhealthyMockBackend is a mock backend that returns an error on Health check.
-type unhealthyMockBackend struct {
-	*MockBackend
+// unhealthyRoutedBackend is a mock backend that returns an error on Health check.
+type unhealthyRoutedBackend struct {
+	*routedBackend
 	healthErr error
 }
 
-func (u *unhealthyMockBackend) Health(ctx context.Context) error {
+func (u *unhealthyRoutedBackend) Health(ctx context.Context) error {
 	return u.healthErr
 }
 
 func TestRouter_HealthCheck_AllHealthy(t *testing.T) {
-	backend1 := NewMockBackend(MockBackendConfig{Name: "backend-1"})
-	backend2 := NewMockBackend(MockBackendConfig{Name: "backend-2"})
+	backend1 := newRoutedBackend("backend-1")
+	backend2 := newRoutedBackend("backend-2")
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -355,10 +355,10 @@ func TestRouter_HealthCheck_AllHealthy(t *testing.T) {
 }
 
 func TestRouter_HealthCheck_OneUnhealthy(t *testing.T) {
-	healthyBackend := NewMockBackend(MockBackendConfig{Name: "healthy"})
-	unhealthyBackend := &unhealthyMockBackend{
-		MockBackend: NewMockBackend(MockBackendConfig{Name: "unhealthy"}),
-		healthErr:   errors.New("connection refused"),
+	healthyBackend := newRoutedBackend("healthy")
+	unhealthyBackend := &unhealthyRoutedBackend{
+		routedBackend: newRoutedBackend("unhealthy"),
+		healthErr:     errors.New("connection refused"),
 	}
 
 	router, err := NewRouter(RouterConfig{
@@ -391,13 +391,13 @@ func TestRouter_HealthCheck_OneUnhealthy(t *testing.T) {
 }
 
 func TestRouter_HealthCheck_AllUnhealthy(t *testing.T) {
-	backend1 := &unhealthyMockBackend{
-		MockBackend: NewMockBackend(MockBackendConfig{Name: "backend-1"}),
-		healthErr:   errors.New("timeout"),
+	backend1 := &unhealthyRoutedBackend{
+		routedBackend: newRoutedBackend("backend-1"),
+		healthErr:     errors.New("timeout"),
 	}
-	backend2 := &unhealthyMockBackend{
-		MockBackend: NewMockBackend(MockBackendConfig{Name: "backend-2"}),
-		healthErr:   errors.New("service unavailable"),
+	backend2 := &unhealthyRoutedBackend{
+		routedBackend: newRoutedBackend("backend-2"),
+		healthErr:     errors.New("service unavailable"),
 	}
 
 	router, err := NewRouter(RouterConfig{
@@ -421,7 +421,7 @@ func TestRouter_HealthCheck_AllUnhealthy(t *testing.T) {
 }
 
 func TestRouter_HealthCheck_ContextCancellation(t *testing.T) {
-	backend := NewMockBackend(MockBackendConfig{Name: "test"})
+	backend := newRoutedBackend("test")
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -434,19 +434,19 @@ func TestRouter_HealthCheck_ContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	// MockBackend.Health ignores context, so this should still work
+	// routedBackend.Health ignores context, so this should still work
 	// But we're testing the API accepts a context
 	results, allHealthy := router.HealthCheck(ctx)
 
-	// MockBackend always returns healthy since it doesn't check context
+	// routedBackend always returns healthy since it doesn't check context
 	assert.True(t, allHealthy)
 
 	require.Len(t, results, 1)
 }
 
 func TestRouter_HealthCheck_SetsBackendHealthyGauge(t *testing.T) {
-	healthy := NewMockBackend(MockBackendConfig{Name: "healthy-be"})
-	unhealthy := &unhealthyBackend{MockBackend: NewMockBackend(MockBackendConfig{Name: "sick-be"})}
+	healthy := newRoutedBackend("healthy-be")
+	unhealthy := &unhealthyBackend{routedBackend: newRoutedBackend("sick-be")}
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -466,7 +466,7 @@ func TestRouter_HealthCheck_SetsBackendHealthyGauge(t *testing.T) {
 }
 
 func TestRouter_HealthCheck_SkipsGaugeOnContextCancellation(t *testing.T) {
-	be := &contextAwareBackend{MockBackend: NewMockBackend(MockBackendConfig{Name: "ctx-be"})}
+	be := &contextAwareBackend{routedBackend: newRoutedBackend("ctx-be")}
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
@@ -517,8 +517,8 @@ func TestRouter_HealthCheck_ProbesConcurrently(t *testing.T) {
 	var entries []BackendEntry
 	for i := range backendCount {
 		be := &slowBackend{
-			MockBackend: NewMockBackend(MockBackendConfig{Name: fmt.Sprintf("slow-%d", i)}),
-			delay:       probeDelay,
+			routedBackend: newRoutedBackend(fmt.Sprintf("slow-%d", i)),
+			delay:         probeDelay,
 		}
 		entries = append(entries, BackendEntry{Backend: be, IsDefault: i == 0})
 	}
@@ -549,8 +549,8 @@ func TestRouter_HealthCheck_PreservesOrderUnderConcurrency(t *testing.T) {
 	var entries []BackendEntry
 	for i, d := range delays {
 		be := &slowBackend{
-			MockBackend: NewMockBackend(MockBackendConfig{Name: fmt.Sprintf("ordered-%d", i)}),
-			delay:       d,
+			routedBackend: newRoutedBackend(fmt.Sprintf("ordered-%d", i)),
+			delay:         d,
 		}
 		entries = append(entries, BackendEntry{Backend: be, IsDefault: i == 0})
 	}
@@ -574,7 +574,7 @@ func TestRouter_HealthCheck_PreservesOrderUnderConcurrency(t *testing.T) {
 // (the status code no longer does). Only a CANCELED probe is excluded, which
 // TestRouter_HealthCheck_SkipsGaugeOnContextCancellation covers.
 func TestRouter_HealthCheck_RecordsGaugeOnDeadlineExceeded(t *testing.T) {
-	be := &contextAwareBackend{MockBackend: NewMockBackend(MockBackendConfig{Name: "deadline-be"})}
+	be := &contextAwareBackend{routedBackend: newRoutedBackend("deadline-be")}
 
 	router, err := NewRouter(RouterConfig{
 		Backends:       []BackendEntry{{Backend: be, IsDefault: true}},
@@ -610,8 +610,8 @@ func TestRouter_HealthCheck_RecoversPanickingProbe(t *testing.T) {
 
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
-			{Backend: &panickingBackend{MockBackend: NewMockBackend(MockBackendConfig{Name: "boom-be"})}, IsDefault: true},
-			{Backend: NewMockBackend(MockBackendConfig{Name: "fine-be"})},
+			{Backend: &panickingBackend{routedBackend: newRoutedBackend("boom-be")}, IsDefault: true},
+			{Backend: newRoutedBackend("fine-be")},
 		},
 		HealthProbePanics: panics,
 	})
@@ -636,10 +636,10 @@ func TestRouter_HealthCheck_RecoversPanickingProbe(t *testing.T) {
 	assert.Equal(t, 1.0, promtestutil.ToFloat64(panics))
 }
 
-// slowBackend wraps MockBackend and blocks in Health() for a fixed delay,
+// slowBackend wraps routedBackend and blocks in Health() for a fixed delay,
 // standing in for a backend that accepts the connection but is slow to answer.
 type slowBackend struct {
-	*MockBackend
+	*routedBackend
 	delay time.Duration
 }
 
@@ -656,9 +656,9 @@ func (s *slowBackend) Name() string {
 	return s.name
 }
 
-// panickingBackend wraps MockBackend and panics in Health().
+// panickingBackend wraps routedBackend and panics in Health().
 type panickingBackend struct {
-	*MockBackend
+	*routedBackend
 }
 
 func (p *panickingBackend) Health(ctx context.Context) error {
@@ -669,9 +669,9 @@ func (p *panickingBackend) Name() string {
 	return p.name
 }
 
-// unhealthyBackend wraps MockBackend but returns an error from Health().
+// unhealthyBackend wraps routedBackend but returns an error from Health().
 type unhealthyBackend struct {
-	*MockBackend
+	*routedBackend
 }
 
 func (u *unhealthyBackend) Health(ctx context.Context) error {
@@ -682,9 +682,9 @@ func (u *unhealthyBackend) Name() string {
 	return u.name
 }
 
-// contextAwareBackend wraps MockBackend but returns ctx.Err() when the context is done.
+// contextAwareBackend wraps routedBackend but returns ctx.Err() when the context is done.
 type contextAwareBackend struct {
-	*MockBackend
+	*routedBackend
 }
 
 func (c *contextAwareBackend) Health(ctx context.Context) error {
@@ -698,9 +698,9 @@ func (c *contextAwareBackend) Name() string {
 	return c.name
 }
 
-func newLeastLoadedRouter(t *testing.T, ratios map[string]float64) (*Router, map[string]*MockBackend) {
+func newLeastLoadedRouter(t *testing.T, ratios map[string]float64) (*Router, map[string]*routedBackend) {
 	t.Helper()
-	backends := make(map[string]*MockBackend, len(ratios))
+	backends := make(map[string]*routedBackend, len(ratios))
 	var entries []BackendEntry
 	first := true
 	// Deterministic order for IsDefault assignment.
@@ -709,7 +709,7 @@ func newLeastLoadedRouter(t *testing.T, ratios map[string]float64) (*Router, map
 		if !ok {
 			continue
 		}
-		mb := NewMockBackend(MockBackendConfig{Name: name})
+		mb := newRoutedBackend(name)
 		mb.SetLoadStats(&LoadStats{TotalCPUCores: 100, AllocatedCPUCores: r * 100})
 		backends[name] = mb
 		entries = append(entries, BackendEntry{
@@ -753,8 +753,8 @@ func TestRouter_RouteForProvision_TieBrokenByInFlight(t *testing.T) {
 }
 
 func TestRouter_RouteForProvision_SingleAndNoMatch(t *testing.T) {
-	b1 := NewMockBackend(MockBackendConfig{Name: "b1"})
-	def := NewMockBackend(MockBackendConfig{Name: "def"})
+	b1 := newRoutedBackend("b1")
+	def := newRoutedBackend("def")
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: def, Match: MatchCriteria{SKUs: []string{"other"}}, IsDefault: true},
 		{Backend: b1, Match: MatchCriteria{SKUs: []string{"s"}}},
@@ -765,8 +765,8 @@ func TestRouter_RouteForProvision_SingleAndNoMatch(t *testing.T) {
 }
 
 func TestRouter_RouteForProvision_FallbackToRoundRobinWhenNoStats(t *testing.T) {
-	b1 := NewMockBackend(MockBackendConfig{Name: "b1"}) // no SetLoadStats → nil
-	b2 := NewMockBackend(MockBackendConfig{Name: "b2"})
+	b1 := newRoutedBackend("b1") // no SetLoadStats → nil
+	b2 := newRoutedBackend("b2")
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: b1, Match: MatchCriteria{SKUs: []string{"s"}}, IsDefault: true},
 		{Backend: b2, Match: MatchCriteria{SKUs: []string{"s"}}},
@@ -780,12 +780,12 @@ func TestRouter_RouteForProvision_FallbackToRoundRobinWhenNoStats(t *testing.T) 
 	assert.Greater(t, seen["b2"], 0)
 }
 
-// statsErrBackend wraps a MockBackend to make GetLoadStats fail or block on the
+// statsErrBackend wraps a routedBackend to make GetLoadStats fail or block on the
 // context, exercising RouteForProvision's degraded paths (a real backend's
 // GetLoadStats can return ErrCircuitOpen / a transport error / a deadline error;
-// MockBackend alone never can). Test-only; no production code changes.
+// routedBackend alone never can). Test-only; no production code changes.
 type statsErrBackend struct {
-	*MockBackend
+	*routedBackend
 	err      error // returned from GetLoadStats when non-nil
 	blockCtx bool  // when true, GetLoadStats waits for ctx and returns ctx.Err()
 }
@@ -801,11 +801,11 @@ func (b *statsErrBackend) GetLoadStats(ctx context.Context) (*LoadStats, error) 
 func TestRouter_RouteForProvision_PartialFailurePicksHealthy(t *testing.T) {
 	// One candidate's stats error out; the only usable candidate must be chosen
 	// (NOT round-robin fallback) even though its ratio is high.
-	good := NewMockBackend(MockBackendConfig{Name: "good"})
+	good := newRoutedBackend("good")
 	good.SetLoadStats(&LoadStats{TotalCPUCores: 10, AllocatedCPUCores: 9}) // ratio 0.9, but only usable one
 	bad := &statsErrBackend{
-		MockBackend: NewMockBackend(MockBackendConfig{Name: "bad"}),
-		err:         errors.New("circuit open"),
+		routedBackend: newRoutedBackend("bad"),
+		err:           errors.New("circuit open"),
 	}
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: good, Match: MatchCriteria{SKUs: []string{"s"}}, IsDefault: true},
@@ -820,8 +820,8 @@ func TestRouter_RouteForProvision_PartialFailurePicksHealthy(t *testing.T) {
 
 func TestRouter_RouteForProvision_AllErrorsFallBackAndCount(t *testing.T) {
 	fallback := prometheus.NewCounter(prometheus.CounterOpts{Name: "test_routing_fallback_total", Help: "test"})
-	b1 := &statsErrBackend{MockBackend: NewMockBackend(MockBackendConfig{Name: "b1"}), err: errors.New("boom")}
-	b2 := &statsErrBackend{MockBackend: NewMockBackend(MockBackendConfig{Name: "b2"}), err: errors.New("boom")}
+	b1 := &statsErrBackend{routedBackend: newRoutedBackend("b1"), err: errors.New("boom")}
+	b2 := &statsErrBackend{routedBackend: newRoutedBackend("b2"), err: errors.New("boom")}
 	router, err := NewRouter(RouterConfig{
 		Backends: []BackendEntry{
 			{Backend: b1, Match: MatchCriteria{SKUs: []string{"s"}}, IsDefault: true},
@@ -843,9 +843,9 @@ func TestRouter_RouteForProvision_TimeoutExcludesSlowBackend(t *testing.T) {
 	// A backend that never returns stats within the deadline is excluded; the
 	// fast healthy backend is chosen. Deterministic via a short caller deadline
 	// (which dominates statsFetchTimeout) — no sleeps.
-	good := NewMockBackend(MockBackendConfig{Name: "good"})
+	good := newRoutedBackend("good")
 	good.SetLoadStats(&LoadStats{TotalCPUCores: 10, AllocatedCPUCores: 5})
-	slow := &statsErrBackend{MockBackend: NewMockBackend(MockBackendConfig{Name: "slow"}), blockCtx: true}
+	slow := &statsErrBackend{routedBackend: newRoutedBackend("slow"), blockCtx: true}
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: good, Match: MatchCriteria{SKUs: []string{"s"}}, IsDefault: true},
 		{Backend: slow, Match: MatchCriteria{SKUs: []string{"s"}}},
@@ -886,13 +886,13 @@ func TestRouter_RouteForProvision_ConcurrentBurstSpread(t *testing.T) {
 }
 
 func TestRouter_RouteForProvisionAmong_ExcludesDownIneligibleBackend(t *testing.T) {
-	downMock := NewMockBackend(MockBackendConfig{Name: "down"})
+	downMock := newRoutedBackend("down")
 	downMock.SetLoadStats(&LoadStats{TotalCPUCores: 100, AllocatedCPUCores: 1})
-	down := &unhealthyBackend{MockBackend: downMock}
+	down := &unhealthyBackend{routedBackend: downMock}
 
-	eligibleBusy := NewMockBackend(MockBackendConfig{Name: "eligible-busy"})
+	eligibleBusy := newRoutedBackend("eligible-busy")
 	eligibleBusy.SetLoadStats(&LoadStats{TotalCPUCores: 100, AllocatedCPUCores: 80})
-	eligibleLeastLoaded := NewMockBackend(MockBackendConfig{Name: "eligible-least-loaded"})
+	eligibleLeastLoaded := newRoutedBackend("eligible-least-loaded")
 	eligibleLeastLoaded.SetLoadStats(&LoadStats{TotalCPUCores: 100, AllocatedCPUCores: 20})
 
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
@@ -913,9 +913,9 @@ func TestRouter_RouteForProvisionAmong_ExcludesDownIneligibleBackend(t *testing.
 }
 
 func TestRouter_RouteForProvisionAmong_FallbackNeverEscapesEligibleSet(t *testing.T) {
-	excludedDefault := NewMockBackend(MockBackendConfig{Name: "excluded-default"})
-	eligibleA := NewMockBackend(MockBackendConfig{Name: "eligible-a"})
-	eligibleB := NewMockBackend(MockBackendConfig{Name: "eligible-b"})
+	excludedDefault := newRoutedBackend("excluded-default")
+	eligibleA := newRoutedBackend("eligible-a")
+	eligibleB := newRoutedBackend("eligible-b")
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: excludedDefault, Match: MatchCriteria{SKUs: []string{"s"}}, IsDefault: true},
 		{Backend: eligibleA, Match: MatchCriteria{SKUs: []string{"s"}}},
@@ -937,8 +937,8 @@ func TestRouter_RouteForProvisionAmong_FallbackNeverEscapesEligibleSet(t *testin
 }
 
 func TestRouter_RouteForProvisionAmong_DefaultMustBeEligible(t *testing.T) {
-	matching := NewMockBackend(MockBackendConfig{Name: "matching"})
-	fallback := NewMockBackend(MockBackendConfig{Name: "fallback"})
+	matching := newRoutedBackend("matching")
+	fallback := newRoutedBackend("fallback")
 	router, err := NewRouter(RouterConfig{Backends: []BackendEntry{
 		{Backend: matching, Match: MatchCriteria{SKUs: []string{"s"}}},
 		{Backend: fallback, Match: MatchCriteria{SKUs: []string{"other"}}, IsDefault: true},

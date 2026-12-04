@@ -12,6 +12,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/metrics"
+	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
 	"github.com/manifest-network/fred/internal/testsupport/placementstore"
@@ -99,28 +100,28 @@ func (router *mockBackendRouter) HasBackend(name string) bool {
 }
 
 type orchestratorBackend struct {
-	*backend.MockBackend
+	*mockbackend.Backend
 	mu               sync.Mutex
 	provisionCalls   []backend.ProvisionRequest
 	deprovisionCalls []string
 }
 
 func newOrchestratorBackend(name string) *orchestratorBackend {
-	return &orchestratorBackend{MockBackend: backend.NewMockBackend(backend.MockBackendConfig{Name: name})}
+	return &orchestratorBackend{Backend: mockbackend.New(mockbackend.Config{Name: name})}
 }
 
 func (client *orchestratorBackend) Provision(ctx context.Context, request backend.ProvisionRequest) error {
 	client.mu.Lock()
 	client.provisionCalls = append(client.provisionCalls, request)
 	client.mu.Unlock()
-	return client.MockBackend.Provision(ctx, request)
+	return client.Backend.Provision(ctx, request)
 }
 
 func (client *orchestratorBackend) Deprovision(ctx context.Context, leaseUUID string) error {
 	client.mu.Lock()
 	client.deprovisionCalls = append(client.deprovisionCalls, leaseUUID)
 	client.mu.Unlock()
-	return client.MockBackend.Deprovision(ctx, leaseUUID)
+	return client.Backend.Deprovision(ctx, leaseUUID)
 }
 
 func newApplicationOrchestrator(
