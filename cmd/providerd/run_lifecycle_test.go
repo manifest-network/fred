@@ -236,7 +236,7 @@ func TestRunLifecycleCancellationJoinsRealRuntime(t *testing.T) {
 			require.Zero(t, chainServer.broadcasts.Load(), "an empty fleet must never produce chain writes")
 			_, err = httpClient.Get("http://" + apiAddress + "/health")
 			require.Error(t, err, "joined shutdown must close tenant/callback ingress")
-			store, err := placement.OpenStore(cfg.PlacementStoreDBPath, cfg.ProviderUUID, time.Now)
+			store, err := placement.OpenStore(cfg.PlacementStoreDBPath, cfg.ProviderUUID)
 			require.NoError(t, err, "joined shutdown must release placement authority")
 			require.NoError(t, store.Close())
 		})

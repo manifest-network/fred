@@ -6,7 +6,6 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
@@ -39,7 +38,7 @@ func (fixture *reporterRecoveryFixture) reopen(t *testing.T) {
 	}
 	var err error
 	fixture.reopened, err = OpenStore(
-		fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(fixture.routes),
+		fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(fixture.routes),
 	)
 	require.NoError(t, err)
 	store := fixture.reopened

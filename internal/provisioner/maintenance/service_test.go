@@ -306,7 +306,7 @@ func (emptyChainProof) TotalLeases() int        { return 0 }
 func (emptyChainProof) BlockingLeaseCount() int { return 0 }
 
 func newPlacementAuthority(t *testing.T, leases ...string) (*placement.Store, string) {
-	return newPlacementAuthorityWithClock(t, leases, time.Now)
+	return newPlacementAuthorityWithOptions(t, leases)
 }
 
 func reopenPlacementAuthority(t *testing.T, path string) *placement.Store {
@@ -314,39 +314,29 @@ func reopenPlacementAuthority(t *testing.T, path string) *placement.Store {
 	routes, err := placement.NewCallbackRouteFactory("https://provider.test")
 	require.NoError(t, err)
 	store, err := placement.OpenStore(
-		path, testProviderUUID, time.Now, placement.WithCallbackRouteFactory(routes),
+		path, testProviderUUID, placement.WithCallbackRouteFactory(routes),
 	)
 	require.NoError(t, err)
 	return store
 }
 
-// newPlacementAuthorityWithClock opens the authority with the clock that
-// stamps its records.
-func newPlacementAuthorityWithClock(
+func newPlacementAuthorityWithOptions(
 	t *testing.T,
 	leases []string,
-	now func() time.Time,
+	options ...placement.Option,
 ) (*placement.Store, string) {
 	t.Helper()
 	leaseBackends := make(map[string]string, len(leases))
 	for _, leaseUUID := range leases {
 		leaseBackends[leaseUUID] = "backend-a"
 	}
-	return newPlacementAuthorityForTopologyWithClock(t, leaseBackends, now)
+	return newPlacementAuthorityForTopology(t, leaseBackends, options...)
 }
 
 func newPlacementAuthorityForTopology(
 	t *testing.T,
 	leaseBackends map[string]string,
-) (*placement.Store, string) {
-	t.Helper()
-	return newPlacementAuthorityForTopologyWithClock(t, leaseBackends, time.Now)
-}
-
-func newPlacementAuthorityForTopologyWithClock(
-	t *testing.T,
-	leaseBackends map[string]string,
-	now func() time.Time,
+	options ...placement.Option,
 ) (*placement.Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "placements.db")
@@ -392,7 +382,8 @@ func newPlacementAuthorityForTopologyWithClock(
 	require.NoError(t, placement.InitializeFreshStoreContext(t.Context(), plan))
 	routes, err := placement.NewCallbackRouteFactory("https://provider.test")
 	require.NoError(t, err)
-	store, err := placement.OpenStore(path, testProviderUUID, now, placement.WithCallbackRouteFactory(routes))
+	options = append(options, placement.WithCallbackRouteFactory(routes))
+	store, err := placement.OpenStore(path, testProviderUUID, options...)
 	require.NoError(t, err)
 	maintenanceSeedPlans.Store(store, maintenanceSeedPlan{
 		backendNames: slices.Clone(backendNames), inventories: inventories,
@@ -2111,7 +2102,9 @@ func TestMaintenanceRefusalEvidenceControlsSettlement(t *testing.T) {
 
 func TestLiveLeaseProviderReceiptNeverRedispatchesAnExactLateRetry(t *testing.T) {
 	clock := &fakeMaintenanceClock{now: time.Date(2026, time.September, 3, 12, 0, 0, 0, time.UTC)}
-	store, _ := newPlacementAuthorityWithClock(t, []string{testLeaseA}, clock.Now)
+	store, _ := newPlacementAuthorityWithOptions(
+		t, []string{testLeaseA}, placement.WithClock(clock.Now),
+	)
 	var (
 		backendMu       sync.Mutex
 		backendReceipts = make(map[maintenanceid.ID]struct{})
@@ -2159,7 +2152,9 @@ func TestLiveLeaseProviderReceiptNeverRedispatchesAnExactLateRetry(t *testing.T)
 
 func TestLiveLeaseProviderReceiptPreventsLateUpdateFromOverwritingNewerPayload(t *testing.T) {
 	clock := &fakeMaintenanceClock{now: time.Date(2026, time.September, 3, 12, 0, 0, 0, time.UTC)}
-	store, _ := newPlacementAuthorityWithClock(t, []string{testLeaseA}, clock.Now)
+	store, _ := newPlacementAuthorityWithOptions(
+		t, []string{testLeaseA}, placement.WithClock(clock.Now),
+	)
 	var (
 		backendMu       sync.Mutex
 		backendReceipts = make(map[maintenanceid.ID]struct{})

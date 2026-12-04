@@ -2,7 +2,6 @@ package placement
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -126,7 +125,7 @@ func TestPairedOverlapPreservesOnlyRepresentedOwner(t *testing.T) {
 				assert.NoError(t, err)
 				path := fixture.store.db.Path()
 				require.NoError(t, fixture.store.Close())
-				reopened, openErr := OpenStore(path, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
+				reopened, openErr := OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 				require.NoError(t, openErr)
 				t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 				assert.Equal(t, StateConfirmed, reopened.Lookup(leaseUUID).State())

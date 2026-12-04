@@ -2,7 +2,6 @@ package placement
 
 import (
 	"testing"
-	"time"
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 	"github.com/stretchr/testify/require"
@@ -87,7 +86,7 @@ func TestSoleCandidateQuarantinePrunesOnlyAfterExactTerminalAbsence(t *testing.T
 				sweep.End()
 				path := store.db.Path()
 				require.NoError(t, store.Close())
-				reopened, err := OpenStore(path, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
+				reopened, err := OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 				require.NoError(t, err)
 				defer func() { require.NoError(t, reopened.Close()) }()
 				require.Equal(t, StateAbsent, reopened.Lookup(reconciliationSweepLease).State())

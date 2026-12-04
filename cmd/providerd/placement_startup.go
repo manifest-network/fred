@@ -87,7 +87,6 @@ func preparePlacementBackends(
 	store, err := placement.OpenStore(
 		cfg.PlacementStoreDBPath,
 		cfg.ProviderUUID,
-		time.Now,
 		placement.WithCallbackRouteFactory(callbackRoutes),
 		placement.WithFencedBackends(cfg.FencedBackendNames()),
 	)

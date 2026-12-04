@@ -139,7 +139,20 @@ var devBinaryImports = map[string][]string{
 // Scoped to named declarations rather than whole files on purpose: a new
 // test-shaped accessor added next to an exempt one is still caught.
 // The scan also rejects exemptions that name no declaration or match no rule.
-var exemptDecls = map[string]string{}
+var exemptDecls = map[string]string{
+	// The image loader's transport is a default plus an option, which is how
+	// Go's registry clients make it replaceable. The backend passes none.
+	// About a hundred tests of the docker backend reach a scripted registry
+	// through it: malformed manifests, faults, redirects, pipes in virtual
+	// time. The black-box suite cannot serve those, so they cannot move
+	// there, and an in-package test file cannot carry the option for the
+	// tests of another package.
+	"internal/backend/docker/imagefetch/loader.go:WithRegistryTransport": "the loader's replaceable transport, a default plus an option; tests of two packages reach a scripted registry through it",
+	// The placement store's clock has the same shape: time.Now unless an
+	// option replaces it. The daemon passes none. Tests of three packages
+	// date placements in the past or move time through it.
+	"internal/provisioner/placement/store.go:WithClock": "the store's replaceable clock, a default plus an option; tests of three packages control time through it",
+}
 
 func TestNoTestOnlyCodeInProductionFiles(t *testing.T) {
 	root := repoRoot(t)

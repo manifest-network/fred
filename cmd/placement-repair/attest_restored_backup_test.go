@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,7 +107,7 @@ func TestRun_AttestRestoredBackupApplyClearsEvidenceOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, restored, backup, "the exact rollback image is the restored copy")
 
-	store, err := placement.OpenStore(dbPath, repairCommandProviderUUID, time.Now)
+	store, err := placement.OpenStore(dbPath, repairCommandProviderUUID)
 	require.NoError(t, err)
 	assert.False(t, store.CurrentAdmissionBaseline().Valid())
 	require.NoError(t, store.Close())

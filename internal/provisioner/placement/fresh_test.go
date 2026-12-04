@@ -44,7 +44,7 @@ func TestInitializeFreshStorePublishesPreparedAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 
-	store, err := OpenStore(path, freshTestProviderUUID, time.Now)
+	store, err := OpenStore(path, freshTestProviderUUID)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	require.NoError(t, store.VerifyBackendTopology([]string{"backend-a", "backend-b"}))
@@ -60,11 +60,11 @@ func TestOpenStoreBindsAuthorityToFreshProofProvider(t *testing.T) {
 		t.Context(), freshTestPlan(t, path, []string{"backend-a"}),
 	))
 	otherProvider := "1e1698c3-a922-460a-8296-70efdbc03032"
-	store, err := OpenStore(path, otherProvider, time.Now)
+	store, err := OpenStore(path, otherProvider)
 	require.ErrorIs(t, err, ErrProviderAuthorityMismatch)
 	require.Nil(t, store)
 
-	store, err = OpenStore(path, freshTestProviderUUID, time.Now)
+	store, err = OpenStore(path, freshTestProviderUUID)
 	require.NoError(t, err)
 	require.NoError(t, store.VerifyProviderUUID(freshTestProviderUUID))
 	require.ErrorIs(t, store.VerifyProviderUUID(otherProvider), ErrProviderAuthorityMismatch)
@@ -121,7 +121,7 @@ func TestInitializeFreshStorePublicationRaceHasOneWinner(t *testing.T) {
 	require.Equal(t, 1, successes)
 	require.Equal(t, 1, existsFailures)
 
-	store, err := OpenStore(path, freshTestProviderUUID, time.Now)
+	store, err := OpenStore(path, freshTestProviderUUID)
 	require.NoError(t, err)
 	require.NoError(t, store.Close())
 }
@@ -578,7 +578,7 @@ func TestInitializeFreshStorePublicationCannotMoveIntoReplacementParent(t *testi
 		"descriptor-relative publication must not overwrite or enter the replacement")
 
 	publishedPath := filepath.Join(movedPath, filepath.Base(dbPath))
-	store, openErr := OpenStore(publishedPath, freshTestProviderUUID, time.Now)
+	store, openErr := OpenStore(publishedPath, freshTestProviderUUID)
 	require.NoError(t, openErr)
 	require.NoError(t, store.Close())
 }

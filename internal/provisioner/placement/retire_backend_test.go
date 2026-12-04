@@ -343,7 +343,7 @@ func TestBackendRetirementClosesOnlyWhatTheRetiredBackendOwned(t *testing.T) {
 	require.NoError(t, inspector.VerifyBackendRetirementPostcondition(result))
 	require.NoError(t, inspector.Close())
 
-	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	owned := store.Lookup(fixture.owned)
@@ -412,7 +412,7 @@ func retiredFixtureStore(t *testing.T) (*Store, retirementFixture) {
 	require.NoError(t, err)
 	require.NoError(t, repair.Sync())
 	require.NoError(t, repair.Close())
-	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	return store, fixture
@@ -546,7 +546,7 @@ func TestRetirementLeavesAnUnknownOwnerQuarantineOperatorOnly(t *testing.T) {
 	require.NoError(t, inspector.VerifyBackendRetirementPostcondition(result))
 	require.NoError(t, inspector.Close())
 
-	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	kept := store.Lookup(quarantined)
@@ -593,7 +593,7 @@ func TestRetirementRecordsAMigratedRowWithoutSetAtAsLost(t *testing.T) {
 	require.NoError(t, inspector.VerifyBackendRetirementPostcondition(result))
 	require.NoError(t, inspector.Close())
 
-	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	lost := store.Lookup(migrated)
@@ -723,7 +723,7 @@ func TestRetirementQuarantinesAnAttemptOnlyCapability(t *testing.T) {
 	fixture := newRetirementFixture(t)
 	const attempted = "00000000-0000-4000-8000-000000000407"
 	attemptOperation := requireOperationID(t, "407")
-	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	store, err := OpenStore(fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	baseline := store.CurrentAdmissionBaseline()
 	require.True(t, baseline.Valid())
@@ -770,7 +770,7 @@ func TestRetirementQuarantinesAnAttemptOnlyCapability(t *testing.T) {
 	require.NoError(t, inspector.VerifyBackendRetirementPostcondition(result))
 	require.NoError(t, inspector.Close())
 
-	store, err = OpenStore(fixture.dbPath, freshTestProviderUUID, time.Now, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	store, err = OpenStore(fixture.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	kept := store.Lookup(attempted)
