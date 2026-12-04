@@ -1437,8 +1437,8 @@ re-attested. Back up and restore the marker pair, complete authoritative-store
 set, and substrate together; a
 matching complete snapshot retains the same lineage, so fence the original
 before starting its restored copy.
-See [Deployment](DEPLOYMENT.md#upgrading-from-v013x) for what a v0.13 cutover
-left behind and how adopted leases behave.
+See [Deployment](DEPLOYMENT.md#storage-lineage-adopted-leases-and-placement-repair)
+for what a v0.13 cutover left behind and how adopted leases behave.
 
 **Idempotency:**
 If a callback is received for a lease that has already been processed (no longer in-flight),
