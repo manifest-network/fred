@@ -15,10 +15,8 @@ import (
 // keeping request- and store-derived strings out of filesystem and dataset
 // mutation sinks until their complete on-disk grammar has been proved.
 //
-// Both live and retained names carry a canonical lease UUID. The trailing
-// shape is either the current service-aware form ({service}-{index}) or the
-// v0.13 migration form ({index}); the latter can still be present on a stopped
-// host during an upgrade even though current code never creates it.
+// Both live and retained names carry a canonical lease UUID followed by the
+// service and the instance index: fred-[retained-]{lease}-{service}-{index}.
 type managedVolumeName storagePathComponent
 
 func parseManagedVolumeName(value string) (managedVolumeName, error) {
@@ -46,15 +44,15 @@ func parseManagedVolumeName(value string) (managedVolumeName, error) {
 		return "", fmt.Errorf("managed volume name %q has invalid lease UUID %q", value, leaseUUID)
 	}
 
-	// v0.13 names end directly in the instance index. Current names include a
-	// DNS-label-safe service first. Parse from the right because service names
-	// may themselves contain dashes.
-	serviceName, indexText := "", suffix
-	if dash := strings.LastIndexByte(suffix, '-'); dash >= 0 {
-		serviceName, indexText = suffix[:dash], suffix[dash+1:]
-		if !isManagedVolumeServiceName(serviceName) {
-			return "", fmt.Errorf("managed volume name %q has invalid service name %q", value, serviceName)
-		}
+	// A DNS-label-safe service precedes the instance index. Parse from the
+	// right because service names may themselves contain dashes.
+	dash := strings.LastIndexByte(suffix, '-')
+	if dash < 0 {
+		return "", fmt.Errorf("managed volume name %q has no service name", value)
+	}
+	serviceName, indexText := suffix[:dash], suffix[dash+1:]
+	if !isManagedVolumeServiceName(serviceName) {
+		return "", fmt.Errorf("managed volume name %q has invalid service name %q", value, serviceName)
 	}
 	if !isManagedVolumeInstanceIndex(indexText) {
 		return "", fmt.Errorf("managed volume name %q has invalid instance index %q", value, indexText)

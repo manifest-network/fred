@@ -684,8 +684,8 @@ func TestXFSVolumeManager_RenameVolume_UpdatesProjectIDMap(t *testing.T) {
 		volumeToID: make(map[string]uint32),
 	}
 
-	const oldName = "fred-550e8400-e29b-41d4-a716-446655440000-0"
-	const newName = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
+	const oldName = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
+	const newName = "fred-retained-550e8400-e29b-41d4-a716-446655440000-app-0"
 	const projID = uint32(42)
 	require.NoError(t, os.MkdirAll(filepath.Join(root, oldName), 0o755))
 	require.NoError(t, writeProjectIDFile(filepath.Join(root, oldName), projID))
@@ -724,8 +724,8 @@ func TestXFSVolumeManager_RenameVolume_NeitherExistsFails(t *testing.T) {
 	}
 
 	err := mgr.RenameVolume(context.Background(),
-		"fred-550e8400-e29b-41d4-a716-446655440000-0",
-		"fred-550e8400-e29b-41d4-a716-446655440000-app-0")
+		"fred-550e8400-e29b-41d4-a716-446655440000-app-0",
+		"fred-retained-550e8400-e29b-41d4-a716-446655440000-app-0")
 	require.ErrorContains(t, err, "neither old")
 	entries, readErr := os.ReadDir(root)
 	require.NoError(t, readErr)
@@ -809,8 +809,8 @@ func TestXFSVolumeManager_RenameVolume_FailureLeavesMapUnchanged(t *testing.T) {
 		volumeToID: make(map[string]uint32),
 	}
 
-	const oldName = "fred-550e8400-e29b-41d4-a716-446655440000-0"
-	const newName = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
+	const oldName = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
+	const newName = "fred-retained-550e8400-e29b-41d4-a716-446655440000-app-0"
 	const projID = uint32(99)
 	// Both directories exist: the rename never merges or picks a winner.
 	require.NoError(t, os.MkdirAll(filepath.Join(root, oldName), 0o755))
