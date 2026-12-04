@@ -1448,9 +1448,12 @@ Upgrade a v0.13 provider to the final 0.14 release first, with that release's
 binaries and its copy of this guide, then upgrade from 0.14 as described under
 [Upgrades](#upgrades).
 
-The rest of this section is reference, not procedure. It describes what that
-0.14 cutover left behind and how leases adopted from v0.13 behave, because such
-leases still exist.
+### Storage lineage, adopted leases and placement repair
+
+This section is reference, not procedure. It describes what a backend's sealed
+storage lineage requires, what the 0.14 cutover left behind and how leases
+adopted from v0.13 behave (such leases still exist), and the offline placement
+tools.
 
 #### What the 0.14 cutover left in the placement database
 
@@ -1618,21 +1621,10 @@ snapshot that includes both markers and complete Docker data or cluster state
 intentionally retains the same UUID. Fence the original node or cluster before
 starting the restored clone, and never copy markers onto replacement storage.
 
-v0.13.0 allowed an explicit
-`callback_max_age: 0`; before restarting each upgraded backend, replace that
-value with a positive duration because the current Docker backend rejects
-zero at startup. If the key is omitted, the `24h` default remains in effect and
-no config edit is needed. A v0.13.0 backend can accept the new additive request
-fields, but it does not persist the separate typed
-`lifecycle_callback_url`; leaving one in the fleet would keep suppressing later
-restart/update completion, runtime-failure, deprovisioned, and retained
-observations after the exact provision/restore operation expires. The same
-ordering installs the new
-two-minute-fifteen-second callback delivery deadline before providerd begins
-using synchronous application with its two-minute budget; an old ten-second
-sender must not be the durability owner during that cutover. The new sender
-shares that one deadline across all delivery attempts and backoff, leaving the
-durable FIFO head for the 30-second replay loop when the budget ends. Slow HTTP
+The backend's callback sender has a two-minute-fifteen-second delivery
+deadline, longer than providerd's two-minute synchronous application budget.
+It shares that one deadline across all delivery attempts and backoff, leaving
+the durable FIFO head for the 30-second replay loop when the budget ends. Slow HTTP
 failures and black-holed requests therefore cannot block one lease for three
 consecutive full application budgets. Operation, maintenance, and lifecycle
 completion paths never perform that HTTP chain inline: after atomically queueing
@@ -1683,65 +1675,21 @@ environmental errors and do not become a misleading schema verdict.
 `-timeout`; supervise blocking filesystem I/O externally. If cancellation is
 observed before reporting, the command emits no stale safe report.
 
-#### After the cutover
+#### Inventory projection and leases adopted from v0.13
 
-After preparation, replace v0.13.0 and start exactly one new providerd. Do not
-run the two providerd versions concurrently. Existing stack-form v0.13 tenant
-containers whose complete authority passes the checks above are not restarted
-or moved merely for this upgrade. A service-name-less pre-stack cohort is not
-supported and must be resolved before sealing; the upgraded backend will not
-stop, rename, or recreate it. Keep provider and
-tenant ingress fenced until backend startup and the chain/workload placement
-proof succeed. Provider startup reconciliation then validates backend inventory
-against the migrated placement index before it enables new lifecycle side
-effects. It cannot reconstruct a missing legacy lifecycle binding.
-
-The upgraded backends still expose HMAC-authenticated legacy mutation paths.
-Those paths do not carry the new storage identity, so fencing the stopped v0.13
-provider and replacing its global key with the unique `K_i` set are security
-boundaries, not mere housekeeping. After the new provider is healthy, revoke
-its predecessor's mTLS credential too; do not leave a bootable old provider
-with any current per-backend key or transport credential.
-
-Keep tenant API ingress out of the load balancer until all of these hold from
-the same new process:
-
-1. `GET /readyz` returns 200 **and its top-level `status` is `healthy`**. HTTP
-   200 alone is insufficient because a remote dependency failure is `degraded`
-   and deliberately also maps to 200.
-2. The response reports `checks.placement_inventory.status=healthy`, plus
-   healthy chain and configured-backend checks.
-3. `fred_reconciler_sweep_complete == 1` after that health sample.
-4. Every backend has finished a runtime refresh
-   ([OPERATIONS.md, Runtime refresh](OPERATIONS.md#runtime-refresh)). Until a
-   carried-over lease's containers are recreated, it keeps its shared tenant
-   network and the earlier seccomp profile. After `POST /runtime_refresh`, poll
-   `GET /runtime_refresh` until `!active && in_flight == 0`, classify every
-   `failed` row, and confirm that `shared_network_leases` is empty.
-
-Update every tenant client/library that calls restart or update before reopening
-that ingress. Both endpoints now require exactly one canonical UUIDv4
-`Idempotency-Key`; a client creates it once per logical command and preserves
-it across HTTP retries (while continuing to mint a fresh ADR-036 bearer token
-per attempt). An old client without the header fails closed with `400` and
-cannot trigger backend work.
-
-The callback path itself must remain reachable while this cutover gate is
-closed. This first complete projection is mandatory for a v0.13.0 placement
-database (and for any new or topology-changed database) before degraded
-admission is safe. Once established, `placement_inventory` is a durable baseline
+A first complete inventory projection is mandatory for a new or
+topology-changed placement database before degraded admission is safe. Once established, `placement_inventory` is a durable baseline
 bound to the configured backend identities and survives provider restarts and
 transient inventory outages.
 
-That same first complete projection establishes the durable tenant/provider
-runtime principal needed to restart or update each migrated v0.13 owner. Fred
-accepts it only from the identity-verified owner whose backend storage identity
-and legacy lifecycle observation match the prepared placement row; tenant API
-input cannot provide or repair this authority, and a partial inventory cannot
-bootstrap it. Keep restart/update ingress closed until the complete projection
-has succeeded. The principal then survives restart and partial sweeps, so a
-later transient outage of some other backend does not disable maintenance on
-the available owner.
+The first complete projection after the 0.14 cutover established the durable
+tenant/provider runtime principal needed to restart or update each owner
+migrated from v0.13. Fred accepts it only from the identity-verified owner whose
+backend storage identity and legacy lifecycle observation match the prepared
+placement row; tenant API input cannot provide or repair this authority, and a
+partial inventory cannot bootstrap it. The principal survives restart and
+partial sweeps, so a transient outage of some other backend does not disable
+maintenance on the available owner.
 
 After bootstrap, `fred_reconciler_sweep_complete` is only a last-sweep
 observation. During a partial sweep, the reconciler may place genuinely new
@@ -1752,8 +1700,8 @@ witness: it requires the same durable topology baseline, live-routes within that
 topology using backend stats, and records its exact write-ahead attempt before
 dispatch. Inventory silence never clears an attempt or conflict in either path.
 
-The callback protocol can preserve state inherited from v0.13.0, but this does
-not make a mixed-version rollout supported. The stopped cutover to 0.14 sealed
+The callback protocol preserves state inherited from v0.13.0. The stopped
+cutover to 0.14 sealed
 each backend's storage identity over a drained legacy callback outbox and
 migrated each confirmed placement as an explicitly legacy owner. A backend on
 this line still serves a workload adopted that way: it reads the operationless
@@ -1767,9 +1715,8 @@ Compatibility preserves existing containers, reads, legacy lifecycle
 observations, and identity-preserving maintenance; it does not admit new
 tokenless work. Every new provision or restore requires exactly one canonical
 UUIDv4 `operation_id` in its completion URL before backend operation admission,
-including restore from a legacy retained source. An old provider or manually
-constructed tokenless request is rejected with `400`; do not reopen new-work
-ingress until the upgraded provider is running. An omitted
+including restore from a legacy retained source. A manually constructed
+tokenless request is rejected with `400`. An omitted
 `lifecycle_callback_url` remains valid only when the backend can derive the
 matching typed route from that operation URL. “Tokenless” describes absent
 callback identity, not absent authentication: HMAC verification remains
@@ -1791,14 +1738,6 @@ active callbackless pre-label cohort cannot be assigned provider callback
 authority safely and was rejected by the 0.14 line's stopped adoption;
 callbackless historical cleanup/close evidence remains readable but never
 authorizes zero-survivor recovery or maintenance.
-
-Do not interpret that installation order as permission to roll the fleet. A
-v0.13.0 backend does not understand `lifecycle_callback_url`; if paired with a
-new provider it reuses the now-expired operation URL for later restart, failure,
-and teardown observations. Stop and drain the old fleet, upgrade and restart all
-backends with the new per-backend keys, verify that they recovered their
-existing provisions, complete offline placement preparation, and only then
-start the new providerd.
 
 New exact completion URLs add a canonical UUIDv4 `operation_id`; current
 lifecycle URLs add a separately typed `lifecycle_id`. Backends must continue
@@ -2065,18 +2004,11 @@ Retain both the live file and the tool-created backup until that inspection and
 storage-health investigation establish the actual durable result. Restore only
 from a proven safe snapshot under the rollback rules below.
 
-> **Rollback boundary:** the stopped v0.13.0 backup is the only supported direct
-> downgrade point. Preparation itself writes the new schema, provider binding,
-> and backend identity pins; v0.13 therefore requires restoring the emitted
-> backup even before the new daemon starts. Once the new providerd starts,
-> startup reconciliation may persist new placement facts or issue side effects
-> before tenant traffic is accepted. Never open a
-> placement database touched by the new version with v0.13.0; the old reader does
-> not understand unresolved attempts, conflict quarantine, or operation IDs and a
-> later old-version write can silently discard those safety facts. To roll back,
-> stop the new process and restore the pre-upgrade backup only if you can also
-> prove no chain or backend lifecycle state changed after that snapshot. Otherwise
-> forward-fix.
+#### Backup and rollback
+
+Restore a placement database only from a stopped-process backup, and only if
+you can also prove no chain or backend lifecycle state changed after that
+snapshot. Otherwise forward-fix.
 
 The backend storage-lineage seal has its own rollback boundary. Roll Docker's
 marker pair, `callbacks.db`, `releases.db`, `retention.db`, and substrate back as
@@ -2133,21 +2065,18 @@ maintenance start; it does not pause other leases.
 The queue retries during runtime as well as at startup. Corruption below an
 identifiable lease bucket stops that lease without blocking unrelated lease
 replay, but remains visible through unhealthy backend status and is never
-silently deleted by replay or TTL cleanup. v0.13.0 intentionally ignores the v2
-bucket. Rolling only the backend binary back does not create a replay loop, but
-v2 callbacks remain undelivered until the new binary is restored. Preserve the
+silently deleted by replay or TTL cleanup. Preserve the
 current `callbacks.db` and matching `releases.db` if they must survive for later
-forward recovery; restoring the pre-upgrade snapshot discards accepted
+forward recovery; restoring an earlier snapshot discards accepted
 operation/maintenance intents, close finalizers, and callbacks recorded after
-that snapshot. v0.13 understands none of the new intent buckets or v2
-deliveries. A pending operation intent may describe substrate work whose
+that snapshot. A pending operation intent may describe substrate work whose
 callback was never enqueued; a terminal operation row may be the only exact
 restore-handback or idempotency decision even after its callback was delivered;
 a pending maintenance intent may identify a target
 generation that is partial or already committed; a pending close may own
 teardown that is already partial; and a pending exact completion may be Fred's
 only settlement evidence. Any one is a reason to forward-fix rather than
-downgrade.
+restore an older snapshot.
 
 Treat `retention.db` and `releases.db` as the same restore-ownership boundary.
 A `restoring` source row fences Provision, Restore, Update, and custom-domain
@@ -2186,10 +2115,6 @@ replacement token; a later exact typed operation may safely establish new
 authority. Do not assume an older Fred can safely read a file after a newer
 version has written it. Follow the release-specific notes and take a
 stopped-process backup before upgrading.
-
-> **Upgrading an XFS backend from before ENG-454/ENG-459:** it may carry orphaned XFS project-quota table entries left by volumes destroyed under the older build. New leaks are prevented going forward, but pre-existing entries are not swept automatically — `xfs_quota report -p` is filesystem-global, so Fred cannot distinguish its own orphaned entries from live foreign project limits. Clear each stale project ID with a one-time manual `xfs_quota -x -c 'limit -p bhard=0 bsoft=0 ihard=0 isoft=0 <projid>' <mount>` (matching what `Destroy` does).
->
-> **Downgrading after ENG-548:** once a volume has been provisioned with an inode limit (`ihard`), rolling back to a pre-ENG-548 binary — whose `Destroy` clears only `bhard`/`bsoft` — leaves `ihard` in place, silently reintroducing the ENG-459 stuck-entry leak. `fred_docker_backend_volume_quota_clear_failed_total` will **not** fire in this case, since the old binary's partial clear still reports success, so the alert-driven runbook above won't catch the regression. The remedy is the same ENG-459 operator sweep, using the four-limit clear command above.
 
 ---
 
