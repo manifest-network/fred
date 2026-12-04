@@ -1365,9 +1365,11 @@ Never before `backends`: the endpoint ships with the new release.
 
 **How:**
 
-1. `POST /runtime_refresh` on each backend (HMAC, as for `/restart`; the
-   storage-bound form is `POST /_fred/storage/{storage_id}/runtime_refresh`).
-   `202` starts a run, `409` means one is already active, `403` means
+1. `POST /_fred/storage/{storage_id}/runtime_refresh` on each backend (HMAC,
+   as for `/restart`). `{storage_id}` is the backend's storage identity: its
+   `X-Fred-Backend-Storage-ID` response header, or `storage_id` in its
+   `.fred-backend-storage-identity.json` marker. The bare
+   `POST /runtime_refresh` is not served. `202` starts a run, `409` means one is already active, `403` means
    `runtime_refresh_max_concurrency: 0`, `503` means the inventory or storage
    identity could not be verified and nothing started.
 2. Poll `GET /runtime_refresh` until `!active && in_flight == 0`. A `503` is

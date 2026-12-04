@@ -8,8 +8,8 @@ import (
 
 // ResponseMiddleware exposes id on every response and rejects a present
 // expected-ID query unless it is exactly one canonical matching UUIDv4. An
-// absent parameter remains valid on compatibility/read routes; the supported
-// v0.13 cutover is stopped and never relies on mixed-version mutation traffic.
+// absent parameter remains valid on read routes; mutations name the identity
+// in their path, which RequireBoundPath checks.
 func ResponseMiddleware(id ID, next http.Handler) (http.Handler, error) {
 	if !id.Valid() {
 		return nil, ErrInvalidID

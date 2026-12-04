@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,8 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/manifest-network/fred/internal/backend/docker"
 )
 
 // ownPrefix is the namespace+subsystem every collector this binary owns is
@@ -48,14 +45,14 @@ var sharedFamilies = map[string]bool{
 //
 // The check is an allowlist rather than a denylist of those 27 on purpose: the
 // defect was never about those specific names, it was about anything at all
-// crossing the fred<->backend boundary. NewServer(nil, ...) is safe because the
+// crossing the fred<->backend boundary. A test handler is enough because the
 // /metrics route touches no backend.
 //
 // A gauge at 0 is what makes this worth a test. `fred_signer_pool_lane_count < 3`
 // matched three docker-backends and missed the one host with a signer pool —
 // wrong in both directions at once, and silent.
 func TestMetricSurfaceIsBackendOwned(t *testing.T) {
-	h := NewServer(nil, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize).Handler()
+	h := newTestHandler()
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	rec := httptest.NewRecorder()

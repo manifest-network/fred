@@ -509,10 +509,17 @@ func NewIdentityBoundServer(
 	if !ok {
 		return nil, errors.New("backend does not support runtime storage identity verification")
 	}
-	server := NewServer(b, requestKeys, logger, maxRequestBodySize)
-	server.storageIdentity = storageID
-	server.identityVerifier = verifier
-	return server, nil
+	if maxRequestBodySize <= 0 {
+		maxRequestBodySize = docker.DefaultMaxRequestBodySize
+	}
+	return &Server{
+		backend:            b,
+		requestKeys:        requestKeys,
+		logger:             logger,
+		maxRequestBodySize: maxRequestBodySize,
+		storageIdentity:    storageID,
+		identityVerifier:   verifier,
+	}, nil
 }
 
 func validateMutatingLeaseUUID(field, value string) error {
@@ -525,82 +532,55 @@ func validateMutatingLeaseUUID(field, value string) error {
 	return nil
 }
 
-// NewServer creates a new HTTP server for the Docker backend. maxRequestBodySize
-// caps inbound request bodies; a non-positive value falls back to
-// docker.DefaultMaxRequestBodySize. (ENG-448 / F42)
-func NewServer(b backendService, requestKeys hmacauth.VerifyKeys, logger *slog.Logger, maxRequestBodySize int64) *Server {
-	if maxRequestBodySize <= 0 {
-		maxRequestBodySize = docker.DefaultMaxRequestBodySize
-	}
-	return &Server{
-		backend:            b,
-		requestKeys:        requestKeys,
-		logger:             logger,
-		maxRequestBodySize: maxRequestBodySize,
-	}
-}
-
-// Handler returns the HTTP handler for the server.
+// Handler returns the HTTP handler for the server. Every mutation is served
+// only under the storage-identity-bound prefix, so a request must name the
+// storage it is for and one that names another gets a 404 before any side
+// effect. Reads stay at bare paths; they carry the identity as a query
+// parameter, which ResponseMiddleware checks when present.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	authMw := newHMACAuthMiddleware(s.requestKeys, s.logger, s.maxRequestBodySize)
 	protected := func(handler http.Handler) http.Handler {
-		if !s.storageIdentity.Valid() {
-			return authMw(handler)
-		}
 		return authMw(s.verifyStorageIdentity(handler))
 	}
-	mux.Handle("POST /provision", protected(http.HandlerFunc(s.handleProvision)))
-	mux.Handle("POST /deprovision", s.deprovisionEndpoint(protected))
 	mux.Handle("GET /info/{lease_uuid}", protected(http.HandlerFunc(s.handleGetInfo)))
 	mux.Handle("GET /logs/{lease_uuid}", protected(backend.NewLogsHandler(http.HandlerFunc(s.handleGetLogs), 30*time.Second, 30*time.Second)))
 	mux.Handle("GET /provisions/{lease_uuid}", protected(http.HandlerFunc(s.handleGetProvision)))
 	mux.Handle("GET /provisions", protected(http.HandlerFunc(s.handleListProvisions)))
-	mux.Handle("POST /restart", protected(http.HandlerFunc(s.handleRestart)))
-	mux.Handle("POST /update", protected(http.HandlerFunc(s.handleUpdate)))
-	mux.Handle("POST /restore", protected(http.HandlerFunc(s.handleRestore)))
 	mux.Handle("GET /retentions", protected(http.HandlerFunc(s.handleListRetentions)))
-	mux.Handle("POST /reconcile_custom_domain", protected(http.HandlerFunc(s.handleReconcileCustomDomain)))
 	mux.Handle("GET /releases/{lease_uuid}", protected(http.HandlerFunc(s.handleGetReleases)))
-	mux.Handle("POST /runtime_refresh", protected(http.HandlerFunc(s.handleStartRuntimeRefresh)))
 	mux.Handle("GET /runtime_refresh", protected(http.HandlerFunc(s.handleGetRuntimeRefresh)))
 
 	// Operational endpoints — no auth required (monitoring, health checks).
-	if s.storageIdentity.Valid() {
-		mux.Handle("GET /health", s.observeHealth(s.verifyStorageIdentity(http.HandlerFunc(s.handleHealth))))
-		mux.Handle("GET /stats", s.verifyStorageIdentity(http.HandlerFunc(s.handleStats)))
-	} else {
-		mux.Handle("GET /health", s.observeHealth(http.HandlerFunc(s.handleHealth)))
-		mux.HandleFunc("GET /stats", s.handleStats)
-	}
+	mux.Handle("GET /health", s.observeHealth(s.verifyStorageIdentity(http.HandlerFunc(s.handleHealth))))
+	mux.Handle("GET /stats", s.verifyStorageIdentity(http.HandlerFunc(s.handleStats)))
 	mux.Handle("GET /metrics", promhttp.Handler())
 
-	if s.storageIdentity.Valid() {
-		bind := func(handler http.Handler) http.Handler {
-			bound, err := backendidentity.RequireBoundPath(s.storageIdentity, protected(handler))
-			if err != nil {
-				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					http.Error(w, "backend storage identity unavailable", http.StatusServiceUnavailable)
-				})
-			}
-			return bound
+	bind := func(handler http.Handler) http.Handler {
+		bound, err := backendidentity.RequireBoundPath(s.storageIdentity, protected(handler))
+		if err != nil {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "backend storage identity unavailable", http.StatusServiceUnavailable)
+			})
 		}
-		prefix := backendidentity.BoundPathPrefix + "{storage_id}"
-		mux.Handle("POST "+prefix+"/provision", bind(http.HandlerFunc(s.handleProvision)))
-		mux.Handle("POST "+prefix+"/deprovision", s.deprovisionEndpoint(bind))
-		mux.Handle("POST "+prefix+"/restart", bind(http.HandlerFunc(s.handleRestart)))
-		mux.Handle("POST "+prefix+"/update", bind(http.HandlerFunc(s.handleUpdate)))
-		mux.Handle("POST "+prefix+"/restore", bind(http.HandlerFunc(s.handleRestore)))
-		mux.Handle("POST "+prefix+"/reconcile_custom_domain", bind(http.HandlerFunc(s.handleReconcileCustomDomain)))
-		mux.Handle("POST "+prefix+"/runtime_refresh", bind(http.HandlerFunc(s.handleStartRuntimeRefresh)))
-		identityHandler, err := backendidentity.ResponseMiddleware(s.storageIdentity, mux)
-		if err == nil {
-			return identityHandler
-		}
+		return bound
 	}
-
-	return mux
+	prefix := backendidentity.BoundPathPrefix + "{storage_id}"
+	mux.Handle("POST "+prefix+"/provision", bind(http.HandlerFunc(s.handleProvision)))
+	mux.Handle("POST "+prefix+"/deprovision", s.deprovisionEndpoint(bind))
+	mux.Handle("POST "+prefix+"/restart", bind(http.HandlerFunc(s.handleRestart)))
+	mux.Handle("POST "+prefix+"/update", bind(http.HandlerFunc(s.handleUpdate)))
+	mux.Handle("POST "+prefix+"/restore", bind(http.HandlerFunc(s.handleRestore)))
+	mux.Handle("POST "+prefix+"/reconcile_custom_domain", bind(http.HandlerFunc(s.handleReconcileCustomDomain)))
+	mux.Handle("POST "+prefix+"/runtime_refresh", bind(http.HandlerFunc(s.handleStartRuntimeRefresh)))
+	identityHandler, err := backendidentity.ResponseMiddleware(s.storageIdentity, mux)
+	if err != nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "backend storage identity unavailable", http.StatusServiceUnavailable)
+		})
+	}
+	return identityHandler
 }
 
 func (s *Server) verifyStorageIdentity(next http.Handler) http.Handler {

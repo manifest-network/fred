@@ -56,9 +56,9 @@ func TestStartRuntimeRefreshStatusMapping(t *testing.T) {
 				}
 				return runtimeRefreshTestStatus(), nil
 			}}
-			handler := NewServer(mock, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize).Handler()
+			handler := newMockHandler(mock)
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, "/runtime_refresh", nil))
+			handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, testBoundPath("runtime_refresh"), nil))
 			assert.Equal(t, tt.wantCode, response.Code, response.Body.String())
 			assert.Equal(t, 1, calls)
 			if tt.err == nil {
@@ -76,15 +76,15 @@ func TestStartRuntimeRefreshTakesNoParameters(t *testing.T) {
 		calls++
 		return runtimeRefreshTestStatus(), nil
 	}}
-	handler := NewServer(mock, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize).Handler()
+	handler := newMockHandler(mock)
 	for _, body := range []string{`{}`, " {} \n"} {
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, "/runtime_refresh", []byte(body)))
+		handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, testBoundPath("runtime_refresh"), []byte(body)))
 		assert.Equal(t, http.StatusAccepted, response.Code, body)
 	}
 	for _, body := range []string{`{"max_concurrency":8}`, `[]`, `{} {}`, `not json`} {
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, "/runtime_refresh", []byte(body)))
+		handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, testBoundPath("runtime_refresh"), []byte(body)))
 		assert.Equal(t, http.StatusBadRequest, response.Code, body)
 	}
 	assert.Equal(t, 2, calls, "a refused body never starts a run")
@@ -92,11 +92,14 @@ func TestStartRuntimeRefreshTakesNoParameters(t *testing.T) {
 
 func TestRuntimeRefreshRoutesRequireAuthentication(t *testing.T) {
 	mock := &mockBackend{}
-	handler := NewServer(mock, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize).Handler()
-	for _, method := range []string{http.MethodPost, http.MethodGet} {
+	handler := newMockHandler(mock)
+	for _, request := range []*http.Request{
+		httptest.NewRequest(http.MethodPost, testBoundPath("runtime_refresh"), nil),
+		httptest.NewRequest(http.MethodGet, "/runtime_refresh", nil),
+	} {
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequest(method, "/runtime_refresh", nil))
-		assert.Equal(t, http.StatusUnauthorized, response.Code, method)
+		handler.ServeHTTP(response, request)
+		assert.Equal(t, http.StatusUnauthorized, response.Code, request.Method)
 	}
 }
 
@@ -104,7 +107,7 @@ func TestGetRuntimeRefreshStatus(t *testing.T) {
 	mock := &mockBackend{RuntimeRefreshStatusFunc: func(context.Context) (docker.RuntimeRefreshStatus, error) {
 		return runtimeRefreshTestStatus(), nil
 	}}
-	handler := NewServer(mock, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize).Handler()
+	handler := newMockHandler(mock)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodGet, "/runtime_refresh", nil))
 	require.Equal(t, http.StatusOK, response.Code)
@@ -132,7 +135,7 @@ func TestGetRuntimeRefreshStatus(t *testing.T) {
 		return docker.RuntimeRefreshStatus{}, errors.New("docker unavailable")
 	}}
 	response = httptest.NewRecorder()
-	NewServer(failing, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize).Handler().
+	newMockHandler(failing).
 		ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodGet, "/runtime_refresh", nil))
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code, "an unreadable inventory is never reported as zero stale leases")
 }
@@ -159,36 +162,37 @@ func TestRuntimeRefreshRoutesBindStorageIdentity(t *testing.T) {
 	require.NoError(t, err)
 	handler := server.Handler()
 
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, signedRuntimeRefreshRequest(method,
-			"/runtime_refresh?"+backendidentity.QueryParameter+"="+storageID.String(), nil))
-		assert.Less(t, response.Code, 300, method)
-		assert.Equal(t, storageID.String(), response.Header().Get(backendidentity.ResponseHeader), method)
-
-		response = httptest.NewRecorder()
-		handler.ServeHTTP(response, signedRuntimeRefreshRequest(method,
-			"/runtime_refresh?"+backendidentity.QueryParameter+"="+other, nil))
-		assert.Equal(t, http.StatusConflict, response.Code, "%s naming another storage identity is refused", method)
-	}
-	assert.Equal(t, 1, starts, "a request for another storage identity never starts a run")
-
-	// The storage-bound mutation route requires the identity in its path.
+	// The status read stays at its bare path and checks a named identity.
 	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodGet,
+		"/runtime_refresh?"+backendidentity.QueryParameter+"="+storageID.String(), nil))
+	assert.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, storageID.String(), response.Header().Get(backendidentity.ResponseHeader))
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodGet,
+		"/runtime_refresh?"+backendidentity.QueryParameter+"="+other, nil))
+	assert.Equal(t, http.StatusConflict, response.Code, "a read naming another storage identity is refused")
+
+	// Starting a run requires the identity in its path.
+	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost,
 		backendidentity.BoundPathPrefix+storageID.String()+"/runtime_refresh", nil))
 	assert.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+	assert.Equal(t, storageID.String(), response.Header().Get(backendidentity.ResponseHeader))
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost,
 		backendidentity.BoundPathPrefix+other+"/runtime_refresh", nil))
 	assert.Equal(t, http.StatusNotFound, response.Code)
-	assert.Equal(t, 2, starts)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, "/runtime_refresh", nil))
+	assert.Equal(t, http.StatusMethodNotAllowed, response.Code, "the bare path serves only the status read")
+	assert.Equal(t, 1, starts, "only the request naming this storage identity in its path starts a run")
 
 	// Without runtime identity attestation nothing is served.
 	unverified := &mockBackend{VerifyStorageIdentityFunc: func(context.Context) error { return errors.New("drift") }}
 	server, err = NewIdentityBoundServer(unverified, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize, storageID)
 	require.NoError(t, err)
 	response = httptest.NewRecorder()
-	server.Handler().ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, "/runtime_refresh", nil))
+	server.Handler().ServeHTTP(response, signedRuntimeRefreshRequest(http.MethodPost, testBoundPath("runtime_refresh"), nil))
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code)
 }

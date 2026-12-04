@@ -63,7 +63,7 @@ func TestProvisionManifestAdmissionHTTPErrorContract(t *testing.T) {
 			mock := &mockBackend{ProvisionFunc: func(context.Context, backend.ProvisionRequest) error { return tc.err }}
 			body := fmt.Sprintf(`{"lease_uuid":%q,"callback_url":"http://localhost/callbacks/provision","items":[{"sku":"small","quantity":1}]}`, handlerTestLeaseUUID)
 			response := httptest.NewRecorder()
-			newMockHandler(mock).ServeHTTP(response, signedPostRequest("/provision", body))
+			newMockHandler(mock).ServeHTTP(response, signedPostRequest(testBoundPath("provision"), body))
 			require.Equal(t, tc.code, response.Code)
 			var envelope ErrorResponse
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))

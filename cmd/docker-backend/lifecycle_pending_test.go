@@ -137,7 +137,7 @@ func TestLifecyclePendingServerRejectsUnprovenErrors(t *testing.T) {
 	} {
 		mock := &mockBackend{DeprovisionFunc: func(context.Context, string) error { return failure }}
 		response := httptest.NewRecorder()
-		newMockHandler(mock).ServeHTTP(response, signedPostRequest("/deprovision", fmt.Sprintf(`{"lease_uuid":%q}`, handlerTestLeaseUUID)))
+		newMockHandler(mock).ServeHTTP(response, signedPostRequest(testBoundPath("deprovision"), fmt.Sprintf(`{"lease_uuid":%q}`, handlerTestLeaseUUID)))
 		require.Equal(t, http.StatusInternalServerError, response.Code)
 		require.NotContains(t, response.Body.String(), backend.CodeLifecyclePending)
 	}
