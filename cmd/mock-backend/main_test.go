@@ -130,8 +130,6 @@ func TestMockBackend_HandlerAuthenticatesContractRoutesAndKeepsOperationalRoutes
 		method string
 		target string
 	}{
-		{http.MethodPost, "/provision"},
-		{http.MethodPost, "/deprovision"},
 		{http.MethodGet, "/info/" + testUUID1},
 		{http.MethodGet, "/logs/" + testUUID1},
 		{http.MethodGet, "/provisions"},
@@ -171,10 +169,29 @@ func TestMockBackend_HandlerRejectsUnsignedMutationWithoutSideEffect(t *testing.
 	const leaseUUID = "550e8400-e29b-41d4-a716-446655440000"
 	body := []byte(`{"lease_uuid":"` + leaseUUID + `","tenant":"tenant","provider_uuid":"provider","items":[{"sku":"test","quantity":1}],"callback_url":"http://fred.local/callbacks/provision"}`)
 
+	boundProvision, err := backendidentity.BoundPath(srv.storageID, "/provision")
+	require.NoError(t, err)
+
 	response := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/provision", bytes.NewReader(body)))
+	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, boundProvision, bytes.NewReader(body)))
 
 	require.Equal(t, http.StatusUnauthorized, response.Code, response.Body.String())
+	_, err = srv.backend.GetProvision(context.Background(), leaseUUID)
+	assert.ErrorIs(t, err, backend.ErrNotProvisioned)
+}
+
+// Side effects are served only under the identity-bound prefix: a signed
+// request to a bare mutation path is not a route and changes nothing.
+func TestMockBackend_BareMutationPathsAreNotServed(t *testing.T) {
+	srv := newTestServer(t, nil)
+	const leaseUUID = "550e8400-e29b-41d4-a716-446655440000"
+	body := []byte(`{"lease_uuid":"` + leaseUUID + `","tenant":"tenant","provider_uuid":"provider","items":[{"sku":"test","quantity":1}],"callback_url":"http://fred.local/callbacks/provision"}`)
+
+	for _, path := range []string{"/provision", "/deprovision"} {
+		response := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(response, signedTestRequest(http.MethodPost, path, body))
+		assert.Equal(t, http.StatusNotFound, response.Code, path)
+	}
 	_, err := srv.backend.GetProvision(context.Background(), leaseUUID)
 	assert.ErrorIs(t, err, backend.ErrNotProvisioned)
 }
@@ -182,7 +199,9 @@ func TestMockBackend_HandlerRejectsUnsignedMutationWithoutSideEffect(t *testing.
 func TestMockBackend_HandlerCapsAuthenticatedRequestBodies(t *testing.T) {
 	srv := newTestServer(t, nil)
 	body := bytes.Repeat([]byte{'x'}, int(mockBackendMaxRequestBodySize)+1)
-	request := httptest.NewRequest(http.MethodPost, "/provision", bytes.NewReader(body))
+	boundProvision, err := backendidentity.BoundPath(srv.storageID, "/provision")
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, boundProvision, bytes.NewReader(body))
 	request.Header.Set(hmacauth.SignatureHeader, "present-but-invalid")
 	response := httptest.NewRecorder()
 

@@ -239,10 +239,10 @@ type MockBackendServer struct {
 	callbackURLsMu sync.Mutex
 }
 
-// Handler exposes both the legacy read/side-effect paths used by an older
-// provider and the upgraded-only identity-bound side-effect paths used by a
-// current provider. The response header and optional expected-ID query let the
-// provider prove every observation came from this configured mock lineage.
+// Handler serves reads at their bare paths and side effects only under the
+// identity-bound prefix, as docker-backend does. The response header and
+// optional expected-ID query let the provider prove every observation came
+// from this configured mock lineage.
 //
 // The mock keeps its resources in memory and is development-only. Operators
 // must persist MOCK_BACKEND_STORAGE_ID alongside its deployment configuration;
@@ -252,9 +252,7 @@ func (s *MockBackendServer) Handler() http.Handler {
 	protected := func(handler http.Handler) http.Handler {
 		return s.authenticate(handler)
 	}
-	mux.Handle("POST /provision", protected(http.HandlerFunc(s.handleProvision)))
 	mux.Handle("GET /info/{lease_uuid}", protected(http.HandlerFunc(s.handleGetInfo)))
-	mux.Handle("POST /deprovision", protected(http.HandlerFunc(s.handleDeprovision)))
 	mux.Handle("GET /provisions", protected(http.HandlerFunc(s.handleListProvisions)))
 	mux.Handle("GET /provisions/{lease_uuid}", protected(http.HandlerFunc(s.handleGetProvision)))
 	mux.Handle("GET /retentions", protected(http.HandlerFunc(s.handleListRetentions)))

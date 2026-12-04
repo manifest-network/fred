@@ -181,19 +181,31 @@ func TestVerifySignature(t *testing.T) {
 	})
 }
 
-// newTestHandler creates a Handler backed by a nil docker.Backend.
+// testStorageIdentity is the storage identity every test server is bound to.
+var testStorageIdentity = func() backendidentity.ID {
+	id, err := backendidentity.Parse("a8ff9194-0f55-4a31-854e-5f63b236ef3b")
+	if err != nil {
+		panic(err)
+	}
+	return id
+}()
+
+// testBoundPath is the path providerd sends a mutation to: under the bound
+// prefix, naming the test server's storage identity.
+func testBoundPath(operation string) string {
+	return backendidentity.BoundPathPrefix + testStorageIdentity.String() + "/" + operation
+}
+
+// newTestHandler creates a Handler whose backend answers only the storage
+// identity check.
 //
-// This is intentional: tests for middleware (HMAC auth) and parameter validation
-// (tail limits) exercise code paths that reject requests before calling backend
-// methods. For tests where validation passes, use assert.Panics to verify the
-// request reached the backend (which will panic on nil dereference).
-//
-// This pattern avoids the complexity of mocking a full docker.Backend for tests
-// that don't need it. If a handler change causes unexpected panics, it means
-// the change touched the backend in a path that previously didn't.
+// Tests for middleware (HMAC auth) and parameter validation (tail limits)
+// exercise code paths that reject requests before calling backend methods. For
+// tests where validation passes, use assert.Panics to verify the request
+// reached the backend: every other mockBackend method panics when it is not
+// configured.
 func newTestHandler() http.Handler {
-	s := NewServer(nil, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize)
-	return s.Handler()
+	return newMockHandler(&mockBackend{})
 }
 
 func TestGetLogs_TailExceedsMax(t *testing.T) {
@@ -347,7 +359,7 @@ func TestStats_NoAuthRequired(t *testing.T) {
 func TestRestart_RequiresAuth(t *testing.T) {
 	handler := newTestHandler()
 
-	req := httptest.NewRequest("POST", "/restart", strings.NewReader(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","callback_url":"http://localhost/callbacks/provision"}`))
+	req := httptest.NewRequest("POST", testBoundPath("restart"), strings.NewReader(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","callback_url":"http://localhost/callbacks/provision"}`))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -359,7 +371,7 @@ func TestRestart_MissingLeaseUUID(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"callback_url":"http://localhost/callbacks/provision"}`)
-	req := httptest.NewRequest("POST", "/restart", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restart"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -373,7 +385,7 @@ func TestRestart_MissingCallbackURL(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","maintenance_id":"6ba7b811-9dad-41d1-80b4-00c04fd430c8"}`)
-	req := httptest.NewRequest("POST", "/restart", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restart"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -386,7 +398,7 @@ func TestRestart_MissingCallbackURL(t *testing.T) {
 func TestRestart_MissingMaintenanceID(t *testing.T) {
 	handler := newTestHandler()
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","callback_url":"http://localhost/callbacks/provision"}`)
-	req := httptest.NewRequest("POST", "/restart", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restart"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
@@ -398,7 +410,7 @@ func TestRestart_InvalidCallbackURL(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","maintenance_id":"6ba7b811-9dad-41d1-80b4-00c04fd430c8","callback_url":"ftp://invalid/callbacks/provision"}`)
-	req := httptest.NewRequest("POST", "/restart", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restart"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -412,7 +424,7 @@ func TestRestart_PassesValidation(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","maintenance_id":"6ba7b811-9dad-41d1-80b4-00c04fd430c8","callback_url":"http://localhost/callbacks/provision"}`)
-	req := httptest.NewRequest("POST", "/restart", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restart"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -425,7 +437,7 @@ func TestRestart_PassesValidation(t *testing.T) {
 func TestReconcileCustomDomain_RequiresAuth(t *testing.T) {
 	handler := newTestHandler()
 
-	req := httptest.NewRequest("POST", "/reconcile_custom_domain", strings.NewReader(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000"}`))
+	req := httptest.NewRequest("POST", testBoundPath("reconcile_custom_domain"), strings.NewReader(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000"}`))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -437,7 +449,7 @@ func TestReconcileCustomDomain_MissingLeaseUUID(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{}`)
-	req := httptest.NewRequest("POST", "/reconcile_custom_domain", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("reconcile_custom_domain"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -451,7 +463,7 @@ func TestReconcileCustomDomain_InvalidJSON(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`not json`)
-	req := httptest.NewRequest("POST", "/reconcile_custom_domain", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("reconcile_custom_domain"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -483,7 +495,7 @@ func TestReconcileCustomDomain_DispatchesToBackendAndReturns204(t *testing.T) {
 	}
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","items":[{"sku":"docker-small","quantity":1,"service_name":"web","custom_domain":"foo.example.com"}]}`)
-	req := httptest.NewRequest("POST", "/reconcile_custom_domain", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("reconcile_custom_domain"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 	w := httptest.NewRecorder()
 
@@ -508,7 +520,7 @@ func TestReconcileCustomDomain_BackendErrorReturns500(t *testing.T) {
 	}
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000"}`)
-	req := httptest.NewRequest("POST", "/reconcile_custom_domain", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("reconcile_custom_domain"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 	w := httptest.NewRecorder()
 
@@ -530,7 +542,7 @@ func TestReconcileCustomDomain_NotProvisionedReturns404(t *testing.T) {
 	}
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000"}`)
-	req := httptest.NewRequest("POST", "/reconcile_custom_domain", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("reconcile_custom_domain"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 	w := httptest.NewRecorder()
 
@@ -552,7 +564,7 @@ func TestReconcileCustomDomain_InvalidStateReturns409(t *testing.T) {
 	}
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000"}`)
-	req := httptest.NewRequest("POST", "/reconcile_custom_domain", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("reconcile_custom_domain"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 	w := httptest.NewRecorder()
 
@@ -567,7 +579,7 @@ func TestReconcileCustomDomain_InvalidStateReturns409(t *testing.T) {
 func TestUpdate_RequiresAuth(t *testing.T) {
 	handler := newTestHandler()
 
-	req := httptest.NewRequest("POST", "/update", strings.NewReader(`{}`))
+	req := httptest.NewRequest("POST", testBoundPath("update"), strings.NewReader(`{}`))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -578,7 +590,7 @@ func TestUpdate_MissingLeaseUUID(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"callback_url":"http://localhost/callbacks/provision","payload":"eyJpbWFnZSI6Im5naW54In0="}`)
-	req := httptest.NewRequest("POST", "/update", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("update"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -592,7 +604,7 @@ func TestUpdate_MissingCallbackURL(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","maintenance_id":"6ba7b811-9dad-41d1-80b4-00c04fd430c8","payload":"eyJpbWFnZSI6Im5naW54In0="}`)
-	req := httptest.NewRequest("POST", "/update", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("update"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -605,7 +617,7 @@ func TestUpdate_MissingCallbackURL(t *testing.T) {
 func TestUpdate_MissingMaintenanceID(t *testing.T) {
 	handler := newTestHandler()
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","callback_url":"http://localhost/callbacks/provision","payload":"eyJpbWFnZSI6Im5naW54In0="}`)
-	req := httptest.NewRequest("POST", "/update", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("update"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
@@ -617,7 +629,7 @@ func TestUpdate_MissingPayload(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","maintenance_id":"6ba7b811-9dad-41d1-80b4-00c04fd430c8","callback_url":"http://localhost/callbacks/provision"}`)
-	req := httptest.NewRequest("POST", "/update", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("update"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -631,7 +643,7 @@ func TestUpdate_InvalidCallbackURL(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","maintenance_id":"6ba7b811-9dad-41d1-80b4-00c04fd430c8","callback_url":"ftp://invalid","payload":"eyJpbWFnZSI6Im5naW54In0="}`)
-	req := httptest.NewRequest("POST", "/update", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("update"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -645,7 +657,7 @@ func TestUpdate_PassesValidation(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"lease_uuid":"550e8400-e29b-41d4-a716-446655440000","maintenance_id":"6ba7b811-9dad-41d1-80b4-00c04fd430c8","callback_url":"http://localhost/callbacks/provision","payload":"eyJpbWFnZSI6Im5naW54In0="}`)
-	req := httptest.NewRequest("POST", "/update", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("update"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -860,9 +872,17 @@ func (m *mockBackend) Stats() shared.ResourceStats {
 	return m.StatsFunc()
 }
 
-// newMockHandler creates a Handler backed by the given mockBackend.
+// newMockHandler creates a Handler backed by the given mockBackend, bound to
+// testStorageIdentity as production binds its server. Its storage identity
+// check passes unless the test configures one.
 func newMockHandler(mb *mockBackend) http.Handler {
-	s := NewServer(mb, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize)
+	if mb.VerifyStorageIdentityFunc == nil {
+		mb.VerifyStorageIdentityFunc = func(context.Context) error { return nil }
+	}
+	s, err := NewIdentityBoundServer(mb, testRequestKeys, slog.Default(), docker.DefaultMaxRequestBodySize, testStorageIdentity)
+	if err != nil {
+		panic(err)
+	}
 	return s.Handler()
 }
 
@@ -888,19 +908,35 @@ func TestMutatingHandlersRejectNoncanonicalLeaseUUIDBeforeDispatch(t *testing.T)
 		path string
 		body string
 	}{
-		{"provision", "/provision", `{"lease_uuid":"lease-1","callback_url":"http://localhost/callbacks/provision","items":[{"sku":"docker-micro","quantity":1}]}`},
-		{"deprovision", "/deprovision", `{"lease_uuid":"lease-1"}`},
-		{"restart", "/restart", `{"lease_uuid":"lease-1","callback_url":"http://localhost/callbacks/provision"}`},
-		{"update", "/update", `{"lease_uuid":"lease-1","callback_url":"http://localhost/callbacks/provision","payload":"e30="}`},
-		{"reconcile custom domain", "/reconcile_custom_domain", `{"lease_uuid":"lease-1"}`},
-		{"restore target", "/restore", fmt.Sprintf(`{"lease_uuid":"lease-1","from_lease_uuid":%q,"callback_url":"http://localhost/callbacks/provision"}`, sourceUUID)},
-		{"restore source", "/restore", fmt.Sprintf(`{"lease_uuid":%q,"from_lease_uuid":"lease-1","callback_url":"http://localhost/callbacks/provision"}`, handlerTestLeaseUUID)},
+		{"provision", testBoundPath("provision"), `{"lease_uuid":"lease-1","callback_url":"http://localhost/callbacks/provision","items":[{"sku":"docker-micro","quantity":1}]}`},
+		{"deprovision", testBoundPath("deprovision"), `{"lease_uuid":"lease-1"}`},
+		{"restart", testBoundPath("restart"), `{"lease_uuid":"lease-1","callback_url":"http://localhost/callbacks/provision"}`},
+		{"update", testBoundPath("update"), `{"lease_uuid":"lease-1","callback_url":"http://localhost/callbacks/provision","payload":"e30="}`},
+		{"reconcile custom domain", testBoundPath("reconcile_custom_domain"), `{"lease_uuid":"lease-1"}`},
+		{"restore target", testBoundPath("restore"), fmt.Sprintf(`{"lease_uuid":"lease-1","from_lease_uuid":%q,"callback_url":"http://localhost/callbacks/provision"}`, sourceUUID)},
+		{"restore source", testBoundPath("restore"), fmt.Sprintf(`{"lease_uuid":%q,"from_lease_uuid":"lease-1","callback_url":"http://localhost/callbacks/provision"}`, handlerTestLeaseUUID)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
 			newTestHandler().ServeHTTP(response, signedPostRequest(test.path, test.body))
 			assert.Equal(t, http.StatusBadRequest, response.Code)
 			assert.Contains(t, response.Body.String(), "canonical non-nil UUID")
+		})
+	}
+}
+
+// A mutation is served only under the storage-identity-bound prefix. The bare
+// paths a v0.13 provider used are not routes: a signed request to one is
+// refused by the router and never reaches the backend, whose unconfigured
+// methods would panic.
+func TestBareMutationPathsAreNotServed(t *testing.T) {
+	for _, operation := range []string{
+		"provision", "deprovision", "restart", "update", "restore", "reconcile_custom_domain", "runtime_refresh",
+	} {
+		t.Run(operation, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			newTestHandler().ServeHTTP(response, signedPostRequest("/"+operation, `{"lease_uuid":"`+handlerTestLeaseUUID+`"}`))
+			assert.Contains(t, []int{http.StatusNotFound, http.StatusMethodNotAllowed}, response.Code, response.Body.String())
 		})
 	}
 }
@@ -918,7 +954,7 @@ func TestHandleProvision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/provision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("provision"), validBody))
 
 		assert.Equal(t, http.StatusAccepted, w.Code)
 		var resp backend.ProvisionResponse
@@ -933,7 +969,7 @@ func TestHandleProvision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/provision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("provision"), validBody))
 
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.Contains(t, w.Body.String(), "already provisioned")
@@ -946,7 +982,7 @@ func TestHandleProvision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/provision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("provision"), validBody))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		var errResp ErrorResponse
@@ -961,7 +997,7 @@ func TestHandleProvision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/provision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("provision"), validBody))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		var errResp ErrorResponse
@@ -976,7 +1012,7 @@ func TestHandleProvision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/provision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("provision"), validBody))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		var errResp ErrorResponse
@@ -991,7 +1027,7 @@ func TestHandleProvision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/provision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("provision"), validBody))
 
 		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		var resp ErrorResponse
@@ -1006,7 +1042,7 @@ func TestHandleProvision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/provision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("provision"), validBody))
 
 		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		var resp ErrorResponse
@@ -1021,7 +1057,7 @@ func TestHandleProvision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/provision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("provision"), validBody))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -1038,7 +1074,7 @@ func TestHandleDeprovision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/deprovision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("deprovision"), validBody))
 
 		assert.Equal(t, http.StatusOK, w.Code)
 		var resp StatusResponse
@@ -1053,7 +1089,7 @@ func TestHandleDeprovision(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/deprovision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("deprovision"), validBody))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -1071,7 +1107,7 @@ func TestHandleDeprovision(t *testing.T) {
 		}
 		started := time.Now()
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/deprovision", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("deprovision"), validBody))
 		finished := time.Now()
 
 		require.Equal(t, http.StatusOK, w.Code)
@@ -1081,11 +1117,11 @@ func TestHandleDeprovision(t *testing.T) {
 	})
 
 	// The budget starts before the storage identity check, so a request queued
-	// behind a slow verification still answers in time, on either route.
+	// behind a slow verification still answers in time.
 	t.Run("budget covers the storage identity check", func(t *testing.T) {
 		identity, err := backendidentity.Parse("a8ff9194-0f55-4a31-854e-5f63b236ef3b")
 		require.NoError(t, err)
-		for _, path := range []string{"/deprovision", backendidentity.BoundPathPrefix + identity.String() + "/deprovision"} {
+		for _, path := range []string{backendidentity.BoundPathPrefix + identity.String() + "/deprovision"} {
 			var deadline time.Time
 			var bounded bool
 			mb := &mockBackend{
@@ -1410,7 +1446,7 @@ func TestHandleRestart(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restart", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restart"), validBody))
 
 		assert.Equal(t, http.StatusAccepted, w.Code)
 		var resp StatusResponse
@@ -1423,7 +1459,7 @@ func TestHandleRestart(t *testing.T) {
 			return backend.ErrInsufficientResources
 		}}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restart", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restart"), validBody))
 		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		var response ErrorResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
@@ -1437,7 +1473,7 @@ func TestHandleRestart(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restart", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restart"), validBody))
 
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
@@ -1449,7 +1485,7 @@ func TestHandleRestart(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restart", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restart"), validBody))
 
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid state for restart")
@@ -1462,7 +1498,7 @@ func TestHandleRestart(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restart", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restart"), validBody))
 
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.JSONEq(t, `{"error":"restart is older than the lease's retained maintenance history","code":"maintenance_expired"}`, w.Body.String())
@@ -1475,7 +1511,7 @@ func TestHandleRestart(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restart", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restart"), validBody))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid lifecycle callback URL")
@@ -1488,7 +1524,7 @@ func TestHandleRestart(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restart", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restart"), validBody))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -1506,7 +1542,7 @@ func TestHandleUpdate(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/update", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("update"), validBody))
 
 		assert.Equal(t, http.StatusAccepted, w.Code)
 		var resp StatusResponse
@@ -1519,7 +1555,7 @@ func TestHandleUpdate(t *testing.T) {
 			return backend.ErrInsufficientResources
 		}}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/update", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("update"), validBody))
 		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		var response ErrorResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
@@ -1533,7 +1569,7 @@ func TestHandleUpdate(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/update", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("update"), validBody))
 
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
@@ -1545,7 +1581,7 @@ func TestHandleUpdate(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/update", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("update"), validBody))
 
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid state for update")
@@ -1558,7 +1594,7 @@ func TestHandleUpdate(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/update", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("update"), validBody))
 
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.JSONEq(t, `{"error":"update is older than the lease's retained maintenance history","code":"maintenance_expired"}`, w.Body.String())
@@ -1571,7 +1607,7 @@ func TestHandleUpdate(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/update", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("update"), validBody))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		var errResp ErrorResponse
@@ -1586,7 +1622,7 @@ func TestHandleUpdate(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/update", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("update"), validBody))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		var errResp ErrorResponse
@@ -1601,7 +1637,7 @@ func TestHandleUpdate(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/update", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("update"), validBody))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -1844,11 +1880,11 @@ func TestHMACMiddleware_RejectsCrossEndpointReplay(t *testing.T) {
 	body := []byte(`{"lease_uuid":"lease-replay-1","callback_url":"http://localhost/callbacks/provision","items":[{"sku":"docker-micro","quantity":1}]}`)
 
 	// Sign for the source endpoint.
-	srcReq := httptest.NewRequest("POST", "/provision", bytes.NewReader(body))
+	srcReq := httptest.NewRequest("POST", testBoundPath("provision"), bytes.NewReader(body))
 	srcSig := hmacauth.Sign(testSecret, srcReq.Method, srcReq.URL.RequestURI(), body)
 
 	// Replay the same signature against a different endpoint with the same body.
-	replayReq := httptest.NewRequest("POST", "/deprovision", bytes.NewReader(body))
+	replayReq := httptest.NewRequest("POST", testBoundPath("deprovision"), bytes.NewReader(body))
 	replayReq.Header.Set(hmacauth.SignatureHeader, srcSig)
 
 	w := httptest.NewRecorder()
@@ -1899,11 +1935,11 @@ func TestHMACMiddleware_RejectsCrossMethodReplay(t *testing.T) {
 
 	body := []byte(`{"lease_uuid":"lease-replay-2","callback_url":"http://localhost/callbacks/provision","items":[{"sku":"docker-micro","quantity":1}]}`)
 
-	srcReq := httptest.NewRequest("POST", "/provision", bytes.NewReader(body))
+	srcReq := httptest.NewRequest("POST", testBoundPath("provision"), bytes.NewReader(body))
 	srcSig := hmacauth.Sign(testSecret, srcReq.Method, srcReq.URL.RequestURI(), body)
 
 	// Replay with a different method on the same path/body.
-	replayReq := httptest.NewRequest("PUT", "/provision", bytes.NewReader(body))
+	replayReq := httptest.NewRequest("PUT", testBoundPath("provision"), bytes.NewReader(body))
 	replayReq.Header.Set(hmacauth.SignatureHeader, srcSig)
 
 	w := httptest.NewRecorder()
@@ -1919,7 +1955,7 @@ func TestHMACMiddleware_RejectsCrossMethodReplay(t *testing.T) {
 func TestRestore_RequiresAuth(t *testing.T) {
 	handler := newTestHandler()
 
-	req := httptest.NewRequest("POST", "/restore",
+	req := httptest.NewRequest("POST", testBoundPath("restore"),
 		strings.NewReader(`{"lease_uuid":"new-1","from_lease_uuid":"old-1","callback_url":"http://localhost/callbacks/provision"}`))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
@@ -1932,7 +1968,7 @@ func TestRestore_MissingLeaseUUID(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(`{"from_lease_uuid":"old-1","callback_url":"http://localhost/callbacks/provision"}`)
-	req := httptest.NewRequest("POST", "/restore", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restore"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -1946,7 +1982,7 @@ func TestRestore_MissingFromLeaseUUID(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(fmt.Sprintf(`{"lease_uuid":%q,"callback_url":"http://localhost/callbacks/provision"}`, handlerTestLeaseUUID))
-	req := httptest.NewRequest("POST", "/restore", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restore"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -1960,7 +1996,7 @@ func TestRestore_MissingCallbackURL(t *testing.T) {
 	handler := newTestHandler()
 
 	body := []byte(fmt.Sprintf(`{"lease_uuid":%q,"from_lease_uuid":%q}`, handlerTestLeaseUUID, "6ba7b811-9dad-41d1-80b4-00c04fd430c8"))
-	req := httptest.NewRequest("POST", "/restore", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restore"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -1975,7 +2011,7 @@ func TestRestore_InvalidCallbackURL(t *testing.T) {
 
 	body := []byte(fmt.Sprintf(`{"lease_uuid":%q,"from_lease_uuid":%q,"callback_url":"ftp://invalid/callbacks/provision"}`,
 		handlerTestLeaseUUID, "6ba7b811-9dad-41d1-80b4-00c04fd430c8"))
-	req := httptest.NewRequest("POST", "/restore", bytes.NewReader(body))
+	req := httptest.NewRequest("POST", testBoundPath("restore"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.Sign(testSecret, req.Method, req.URL.RequestURI(), body))
 
 	w := httptest.NewRecorder()
@@ -2050,7 +2086,7 @@ func TestHandleRestore(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restore", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restore"), validBody))
 
 		assert.Equal(t, http.StatusAccepted, w.Code)
 		var resp StatusResponse
@@ -2065,7 +2101,7 @@ func TestHandleRestore(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restore", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restore"), validBody))
 
 		assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
 		assert.Contains(t, w.Body.String(), "no retained data")
@@ -2078,7 +2114,7 @@ func TestHandleRestore(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restore", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restore"), validBody))
 
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid state for restore")
@@ -2091,7 +2127,7 @@ func TestHandleRestore(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restore", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restore"), validBody))
 
 		assert.Equal(t, http.StatusConflict, w.Code)
 		assert.Contains(t, w.Body.String(), "already provisioned")
@@ -2111,7 +2147,7 @@ func TestHandleRestore(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restore", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restore"), validBody))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
@@ -2123,7 +2159,7 @@ func TestHandleRestore(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restore", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restore"), validBody))
 
 		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "insufficient resources")
@@ -2140,7 +2176,7 @@ func TestHandleRestore(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restore", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restore"), validBody))
 
 		assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
 		var resp ErrorResponse
@@ -2156,7 +2192,7 @@ func TestHandleRestore(t *testing.T) {
 			},
 		}
 		w := httptest.NewRecorder()
-		newMockHandler(mb).ServeHTTP(w, signedPostRequest("/restore", validBody))
+		newMockHandler(mb).ServeHTTP(w, signedPostRequest(testBoundPath("restore"), validBody))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})

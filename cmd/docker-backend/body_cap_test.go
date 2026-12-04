@@ -26,7 +26,7 @@ func TestHMACMiddleware_EnforcesConfiguredBodyCap(t *testing.T) {
 		t.Helper()
 		mw := newHMACAuthMiddleware(testRequestKeys, slog.Default(), capBytes)
 		h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
-		req := httptest.NewRequest(http.MethodPost, "/provision", bytes.NewReader(make([]byte, bodyLen)))
+		req := httptest.NewRequest(http.MethodPost, testBoundPath("provision"), bytes.NewReader(make([]byte, bodyLen)))
 		req.Header.Set(hmacauth.SignatureHeader, "present-but-invalid") // non-empty → reaches the body read
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -50,9 +50,12 @@ func TestHMACMiddleware_EnforcesConfiguredBodyCap(t *testing.T) {
 	}
 }
 
-// TestNewServer_NonPositiveBodyCapDefaults: a zero/negative cap falls back to
-// the package default rather than disabling the limit.
-func TestNewServer_NonPositiveBodyCapDefaults(t *testing.T) {
-	require.Equal(t, docker.DefaultMaxRequestBodySize, NewServer(nil, testRequestKeys, slog.Default(), 0).maxRequestBodySize)
-	require.Equal(t, docker.DefaultMaxRequestBodySize, NewServer(nil, testRequestKeys, slog.Default(), -1).maxRequestBodySize)
+// TestNewIdentityBoundServer_NonPositiveBodyCapDefaults: a zero/negative cap
+// falls back to the package default rather than disabling the limit.
+func TestNewIdentityBoundServer_NonPositiveBodyCapDefaults(t *testing.T) {
+	for _, limit := range []int64{0, -1} {
+		server, err := NewIdentityBoundServer(&mockBackend{}, testRequestKeys, slog.Default(), limit, testStorageIdentity)
+		require.NoError(t, err)
+		require.Equal(t, docker.DefaultMaxRequestBodySize, server.maxRequestBodySize, limit)
+	}
 }

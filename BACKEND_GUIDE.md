@@ -185,17 +185,11 @@ The HTTP contract is:
   intent/finalizer for strict restart recovery. Preserve both the raw mutation
   error and the postcheck error (for example with `errors.Join`). A failed
   precheck alone is a refusal because the raw mutator never ran.
-- Keep any legacy side-effect paths isolated from the identity-bound namespace;
-  they are not a supported mixed-version rollout route. The documented v0.13
-  cutover drains pending work, including every legacy callback outbox, while
-  the old provider still runs, then stops the old provider and every backend,
-  rotates to unique per-backend keys, seals storage identity, starts the upgraded
-  backends, and only then starts the upgraded provider. A new provider never
-  chooses the old paths. Do not configure a proxy to rewrite or fan out the
-  upgraded namespace to a legacy mutation path. Fred also refuses HTTP
-  redirects rather than replaying a signed request body at another URI or host.
-  A later release can remove the compatibility paths once no supported upgrade
-  starts from v0.13.
+- Serve side effects only in the identity-bound namespace. `providerd` never
+  sends a mutation to a bare `/{operation}` path, and the bundled backends do
+  not serve one. Do not configure a proxy to rewrite or fan out the namespace
+  to another path. Fred also refuses HTTP redirects rather than replaying a
+  signed request body at another URI or host.
 
 The response header is an assertion, not a response signature. Fred's request
 HMAC authenticates Fred to the backend but cannot authenticate the backend's
@@ -373,9 +367,8 @@ Do include what lets a tenant *fix* the request — the offending manifest field
 The endpoint headings below use the short operation names to keep the payload
 contract readable. On the current protocol, `providerd` sends every mutating
 `POST` to `/_fred/storage/{storage-id}/{operation}`: `provision`, `deprovision`,
-`restart`, `update`, `restore`, and `reconcile_custom_domain`. The unbound
-`/{operation}` forms are v0.13 compatibility routes only; a current `providerd`
-never calls them. Read endpoints keep their unbound paths. Every request, mutating
+`restart`, `update`, `restore`, and `reconcile_custom_domain`; it never calls
+a bare `/{operation}` path. Read endpoints keep their unbound paths. Every request, mutating
 or not, carries the pinned identity as the HMAC-covered `backend_storage_id`
 query parameter.
 
@@ -1942,9 +1935,7 @@ Before deploying your backend:
       `/_fred/storage/{storage-id}/{provision|deprovision|restart|update|restore|reconcile_custom_domain}`;
       read routes `/info/{lease_uuid}`, `/logs/{lease_uuid}`,
       `/provisions/{lease_uuid}`, `/provisions`, `/retentions`, and
-      `/releases/{lease_uuid}`; plus `/health`. Unbound mutation paths, if kept
-      for v0.13 upgrade compatibility, are isolated and never selected by a
-      current provider
+      `/releases/{lease_uuid}`; plus `/health`. No bare mutation path is served
 - [ ] **Inbound `X-Fred-Signature` verified on all contract endpoints** (401 on missing/invalid; only `/health`, `/stats`, `/metrics` are exempt)
 - [ ] Provision returns 202 and works asynchronously
 - [ ] New provision/restore admission requires a canonical UUIDv4 operation

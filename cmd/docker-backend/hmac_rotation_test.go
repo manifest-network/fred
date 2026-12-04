@@ -61,7 +61,7 @@ func (p providerRotationConfig) callbackKeys(t *testing.T) hmacauth.VerifyKeys {
 func requestAccepted(t *testing.T, provider providerRotationConfig, backend backendRotationConfig) bool {
 	t.Helper()
 	body := []byte(`{"lease_uuid":"` + rotationLeaseUUID + `"}`)
-	req := httptest.NewRequest(http.MethodPost, "/restart", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, testBoundPath("restart"), bytes.NewReader(body))
 	req.Header.Set(hmacauth.SignatureHeader, hmacauth.SignRequest(provider.current, req, body))
 	recorder := httptest.NewRecorder()
 	backend.requestHandler(t).ServeHTTP(recorder, req)

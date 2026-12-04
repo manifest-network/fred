@@ -141,7 +141,7 @@ func TestOperationCompletionPendingHTTPContract(t *testing.T) {
 				}
 				body := fmt.Sprintf(`{"lease_uuid":%q,"from_lease_uuid":"6ba7b811-9dad-41d1-80b4-00c04fd430c8","callback_url":"http://localhost/callbacks/provision","items":[{"sku":"small","quantity":1}]}`, handlerTestLeaseUUID)
 				response := httptest.NewRecorder()
-				newMockHandler(mock).ServeHTTP(response, signedPostRequest("/"+operation, body))
+				newMockHandler(mock).ServeHTTP(response, signedPostRequest(testBoundPath(operation), body))
 				require.Equal(t, tc.status, response.Code)
 				var envelope ErrorResponse
 				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &envelope))

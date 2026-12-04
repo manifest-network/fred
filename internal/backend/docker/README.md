@@ -1653,7 +1653,7 @@ does not shorten or extend backend-to-Fred callback delivery.
 
 ## HTTP API
 
-All authenticated endpoints require an `X-Fred-Signature` HMAC-SHA256 header (see [Signing](#signing)). Request bodies are limited to 2 MiB by default (`DefaultMaxRequestBodySize`), configurable via `max_request_body_size` (env `DOCKER_BACKEND_MAX_REQUEST_BODY_SIZE`). All JSON responses use `Content-Type: application/json`. Errors return `{"error": "message"}`.
+All authenticated endpoints require an `X-Fred-Signature` HMAC-SHA256 header (see [Signing](#signing)). The headings below use short operation names. Every mutation, `POST /provision` through `POST /runtime_refresh`, is served only at `/_fred/storage/{storage_id}/{operation}`, where `{storage_id}` is the backend's storage identity; a request naming another identity gets `404` before any side effect, and the bare `/{operation}` path is not served. Reads keep their bare paths. Request bodies are limited to 2 MiB by default (`DefaultMaxRequestBodySize`), configurable via `max_request_body_size` (env `DOCKER_BACKEND_MAX_REQUEST_BODY_SIZE`). All JSON responses use `Content-Type: application/json`. Errors return `{"error": "message"}`.
 
 ### `POST /provision` (authenticated)
 
@@ -1956,9 +1956,8 @@ Ready lease with a container created under an older
 [runtime contract](#runtime-contract), with the same release, volumes and
 lease, so the lease runs under the current one. Nothing starts a run
 automatically. Protected like `/restart` (HMAC, runtime storage-identity
-verification, `backend_storage_id` query and `X-Fred-Backend-Storage-ID`
-response header); the storage-bound form is
-`POST /_fred/storage/{storage_id}/runtime_refresh`. The body must be empty or
+verification, `X-Fred-Backend-Storage-ID` response header), and served only
+as `POST /_fred/storage/{storage_id}/runtime_refresh`. The body must be empty or
 `{}`: concurrency is the `runtime_refresh_max_concurrency` configuration
 (default 4; `0` disables the endpoint).
 

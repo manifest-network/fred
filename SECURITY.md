@@ -168,7 +168,7 @@ need to correlate one operation across components.
 
 ### Backend Authentication (HMAC-SHA256)
 
-Fred authenticates requests to backends using the same HMAC-SHA256 scheme. The docker-backend verifies these signatures via auth middleware on all contract endpoints: the storage-identity-bound mutation routes `POST /_fred/storage/{storage-id}/{provision|deprovision|restart|update|restore|reconcile_custom_domain}`, which are the only mutation paths providerd calls; their unbound v0.13 compatibility forms (`POST /provision` and so on); the operator's runtime refresh, `POST /_fred/storage/{storage-id}/runtime_refresh`, `POST /runtime_refresh` and `GET /runtime_refresh`; and `GET /info/{lease_uuid}`, `GET /logs/{lease_uuid}`, `GET /provisions`, `GET /provisions/{lease_uuid}`, `GET /retentions`, `GET /releases/{lease_uuid}`. The monitoring endpoints `GET /health`, `GET /stats`, and `GET /metrics` are unauthenticated: providerd signs its `/health` and `/stats` requests, but the backend does not verify them.
+Fred authenticates requests to backends using the same HMAC-SHA256 scheme. The docker-backend verifies these signatures via auth middleware on all contract endpoints: the storage-identity-bound mutation routes `POST /_fred/storage/{storage-id}/{provision|deprovision|restart|update|restore|reconcile_custom_domain}`, which are the only mutation paths it serves; the operator's runtime refresh, `POST /_fred/storage/{storage-id}/runtime_refresh` and `GET /runtime_refresh`; and `GET /info/{lease_uuid}`, `GET /logs/{lease_uuid}`, `GET /provisions`, `GET /provisions/{lease_uuid}`, `GET /retentions`, `GET /releases/{lease_uuid}`. The monitoring endpoints `GET /health`, `GET /stats`, and `GET /metrics` are unauthenticated: providerd signs its `/health` and `/stats` requests, but the backend does not verify them.
 
 **Implementation:** `cmd/docker-backend/main.go` (auth middleware), `internal/hmacauth/`
 
@@ -336,9 +336,10 @@ identity. Identity-bearing inventory responses must agree on that UUID across
 all pages and both `/provisions` and `/retentions`. Once pinned, every request
 includes the HMAC-covered `backend_storage_id` query, and all side effects use
 only `/_fred/storage/{uuid}/...`; upgraded backends validate that path before
-body decode or mutation. The client never follows redirects. A trusted proxy must
-not internally rewrite that upgraded-only namespace onto a legacy mutating
-route, because an internal rewrite is not an HTTP redirect Fred can reject.
+body decode or mutation, and serve no bare mutation path. The client never
+follows redirects. A trusted proxy must not internally rewrite that namespace
+onto another route, because an internal rewrite is not an HTTP redirect Fred
+can reject.
 
 `X-Fred-Backend-Storage-ID` is not cryptographic proof by itself. Request HMAC
 authenticates Fred to a backend; it does not sign the backend's response.
@@ -437,15 +438,11 @@ The storage-identity initializer
 rejects either XFS stage form without mutation. Failure or ambiguity preserves the evidence
 and prevents readiness.
 
-Bundled backends retain old HMAC-authenticated, identity-unbound mutation paths
-as a bounded v0.13 compatibility surface, but the supported upgrade never sends
-traffic through them. Drain pending work, stop the old provider and all
-backends, fence the old host, rotate to unique per-backend credentials, seal
-storage identity, and only then start the upgraded fleet. A stale provider that
-still has a valid current HMAC and mTLS credential could invoke an old path, so
-revoke the old credentials and do not expose those paths through a proxy. The
-identity-bound namespace is the only mutation path selected by the upgraded
-provider.
+Bundled backends serve every mutation only in the identity-bound namespace.
+A request must name the storage identity it is for, so one that reaches a
+backend whose storage was replaced, restored from a clone or misrouted is
+refused with `404` before any side effect, even when it carries valid
+credentials.
 
 The reverse hop carries the same identity in the HMAC-covered callback JSON.
 New outbox rows capture it immutably when the completion is enqueued, and replay
