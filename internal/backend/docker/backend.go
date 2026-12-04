@@ -23,7 +23,6 @@ import (
 	"github.com/manifest-network/fred/internal/backend/docker/imageexec"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/leasesm"
-	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 	"github.com/manifest-network/fred/internal/backendidentity"
 )
 
@@ -1110,14 +1109,13 @@ type storageIdentityEvidenceClient interface {
 
 // managedVolumeEvidenceAuthority is the exact volume-name authority one
 // retained lease's item topology can grant. Physical volume presence is
-// legitimately a subset: v0.13 created a host volume only when an image VOLUME
-// or writable-path probe needed one. Keeping quantities as bounds, rather than
+// legitimately a subset: a host volume exists only when an image VOLUME or
+// writable-path probe needed one. Keeping quantities as bounds, rather than
 // materializing every possible name, also keeps stopped-store inspection
 // proportional to journal size when a record carries a large valid quantity.
 type managedVolumeEvidenceAuthority struct {
 	leaseUUID         string
 	serviceQuantities map[string]int
-	legacyAppQuantity int
 }
 
 func managedVolumeEvidenceAuthorityForLease(
@@ -1154,11 +1152,6 @@ func managedVolumeEvidenceAuthorityForLease(
 		}
 		result.serviceQuantities[item.ServiceName] = item.Quantity
 	}
-	if len(normalized) == 1 && normalized[0].ServiceName == manifest.DefaultServiceName {
-		// This is the only topology the pre-service on-disk form could
-		// represent. Multi-service names must carry their service explicitly.
-		result.legacyAppQuantity = normalized[0].Quantity
-	}
 	return result, nil
 }
 
@@ -1167,7 +1160,6 @@ type managedVolumeEvidenceIdentity struct {
 	serviceName string
 	instance    int
 	retained    bool
-	legacyV013  bool
 }
 
 // managedVolumeEvidenceIdentityFromName accepts only a parsed token. Its
@@ -1181,28 +1173,20 @@ func managedVolumeEvidenceIdentityFromName(name managedVolumeName) managedVolume
 		remainder = strings.TrimPrefix(value, retainedVolumePrefix)
 	}
 	leaseUUID, suffix := remainder[:36], remainder[37:]
-	serviceName, indexText := "", suffix
-	legacyV013 := true
-	if dash := strings.LastIndexByte(suffix, '-'); dash >= 0 {
-		serviceName, indexText = suffix[:dash], suffix[dash+1:]
-		legacyV013 = false
-	}
+	dash := strings.LastIndexByte(suffix, '-')
+	serviceName, indexText := suffix[:dash], suffix[dash+1:]
 	instance, _ := strconv.Atoi(indexText)
 	return managedVolumeEvidenceIdentity{
 		leaseUUID:   leaseUUID,
 		serviceName: serviceName,
 		instance:    instance,
 		retained:    retained,
-		legacyV013:  legacyV013,
 	}
 }
 
 func (a managedVolumeEvidenceAuthority) containsIdentity(identity managedVolumeEvidenceIdentity) bool {
 	if identity.leaseUUID != a.leaseUUID {
 		return false
-	}
-	if identity.legacyV013 {
-		return identity.instance < a.legacyAppQuantity
 	}
 	quantity, exists := a.serviceQuantities[identity.serviceName]
 	return exists && identity.instance < quantity

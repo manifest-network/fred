@@ -137,8 +137,6 @@ func TestParseManagedVolumeName_RequiresCanonicalIdentity(t *testing.T) {
 		"fred-" + leaseUUID + "-app-0",
 		"fred-" + leaseUUID + "-api-worker-12",
 		"fred-retained-" + leaseUUID + "-app-0",
-		"fred-" + leaseUUID + "-0", // stopped v0.13 upgrade
-		"fred-retained-" + leaseUUID + "-0",
 	} {
 		value := value
 		t.Run("accept_"+value, func(t *testing.T) {
@@ -151,6 +149,9 @@ func TestParseManagedVolumeName_RequiresCanonicalIdentity(t *testing.T) {
 
 	for _, value := range []string{
 		"other-" + leaseUUID + "-app-0",
+		// The v0.13 form ended in the index, with no service name.
+		"fred-" + leaseUUID + "-0",
+		"fred-retained-" + leaseUUID + "-0",
 		"fred-550E8400-E29B-41D4-A716-446655440000-app-0",
 		"fred-00000000-0000-0000-0000-000000000000-app-0",
 		"fred-" + leaseUUID,
@@ -398,8 +399,8 @@ func TestStorageMutationGuard_ManagerRenameAmbiguityLatchesBackendAfterSuccessfu
 
 	err = b.mutationAdapter().renameVolume(
 		context.Background(),
-		"fred-550e8400-e29b-41d4-a716-446655440000-0",
 		"fred-550e8400-e29b-41d4-a716-446655440000-app-0",
+		"fred-retained-550e8400-e29b-41d4-a716-446655440000-app-0",
 	)
 	require.ErrorIs(t, err, backendidentity.ErrMutationOutcomeAmbiguous)
 	require.ErrorIs(t, err, mutationCause)

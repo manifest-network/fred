@@ -102,7 +102,7 @@ func TestLeaseUUIDFromVolumeName(t *testing.T) {
 	}{
 		{"fred-" + u + "-app-0", u, true},
 		{"fred-" + u + "-web-1-0", u, true}, // hyphenated service name
-		{"fred-" + u + "-0", u, true},       // canonical v0.13 migration name
+		{"fred-" + u + "-0", "", false},     // v0.13 form: no service name
 		{"fred-" + u + "-", "", false},      // missing service + idx
 		{"fred-" + u + "-foo", "", false},   // missing numeric idx
 		{"fred-" + u + "-app-x", "", false}, // non-numeric idx

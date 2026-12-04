@@ -432,8 +432,8 @@ func TestXFSPublishStageIsNoReplaceAndRereadsAmbiguousResult(t *testing.T) {
 
 func TestCommitXFSVolumeRenameClassifiesPostSyscallOutcomes(t *testing.T) {
 	const (
-		oldName = "fred-550e8400-e29b-41d4-a716-446655440000-0"
-		newName = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
+		oldName = "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
+		newName = "fred-retained-550e8400-e29b-41d4-a716-446655440000-app-0"
 		projID  = uint32(42)
 	)
 
