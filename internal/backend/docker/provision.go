@@ -421,7 +421,7 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 			// Abort the reservation rather than leave it pinned with no owner. The
 			// intent stays Pending, so durable recovery rebuilds its envelope and
 			// owns the outcome.
-			cause :=errors.New("candidate provision substrate exists before worker admission")
+			cause := errors.New("candidate provision substrate exists before worker admission")
 			if abortErr := admission.Abort(); abortErr != nil {
 				cause = errors.Join(cause, abortErr)
 			}
