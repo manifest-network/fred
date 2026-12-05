@@ -183,11 +183,31 @@ func TestProvisionRetryPoolRefusalCannotRaceRecoveryPublication(t *testing.T) {
 	assertRefusedRetryHoldsNoCapacity(t, b, leaseUUID, before)
 }
 
+// pausingIntentRefusalSettlement holds the next durable refusal of an
+// operation intent, once armed, until the test releases it.
+type pausingIntentRefusalSettlement struct {
+	operationSettlementService
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *pausingIntentRefusalSettlement) RefuseOperationExecution(
+	candidate shared.OperationReleaseCandidate,
+) (shared.OperationExecutionFailure, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		close(s.entered)
+		<-s.release
+	}
+	return s.operationSettlementService.RefuseOperationExecution(candidate)
+}
+
 // A retry's predecessor validation runs outside recovery exclusion, so a
 // recovery pass can run while it waits on Docker. The retry's reservation pins
-// the lease's capacity across that wait, and its refusal releases the
-// reservation and settles together, so recovery never rebuilds an allocation
-// from the Pending intent that the refusal would leave behind.
+// the lease's capacity across that wait. Its refusal then releases the
+// reservation and settles inside one recovery claim, so recovery never sees the
+// intent Pending with the reservation gone and never rebuilds an allocation
+// that the refusal would leave behind.
 func TestProvisionRetryValidationRefusalCannotRaceRecoveryPublication(t *testing.T) {
 	const leaseUUID = "550e8400-e29b-41d4-a716-446655440196"
 	mock := &mockDockerClient{PullImageFn: func(context.Context, string, time.Duration) error {
@@ -196,6 +216,12 @@ func TestProvisionRetryValidationRefusalCannotRaceRecoveryPublication(t *testing
 	payload := validManifestJSON("nginx:latest")
 	b := newNeverRanFailedLease(t, mock, leaseUUID, payload)
 	before := b.pool.Stats()
+	settlement := &pausingIntentRefusalSettlement{
+		operationSettlementService: b.operationSettlement,
+		entered:                    make(chan struct{}),
+		release:                    make(chan struct{}),
+	}
+	b.operationSettlement = settlement
 
 	// Block the retry's predecessor inventory, which is the next listing, then
 	// fail it. Recovery's own listings pass through.
@@ -231,8 +257,27 @@ func TestProvisionRetryValidationRefusalCannotRaceRecoveryPublication(t *testing
 		t.Fatal("recovery waited on predecessor validation")
 	}
 
+	// Fail the validation, and hold the refusal after the reservation is
+	// released but before the intent is settled.
+	settlement.armed.Store(true)
 	close(release)
+	select {
+	case <-settlement.entered:
+	case <-time.After(time.Second):
+		t.Fatal("the refusal did not reach its durable settlement")
+	}
+	go func() { recoveryDone <- b.recoverState(t.Context()) }()
+	select {
+	case err := <-recoveryDone:
+		require.NoError(t, err)
+		assert.Fail(t, "recovery crossed a released reservation before its refusal settled")
+		recoveryDone <- nil
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	close(settlement.release)
 	require.ErrorContains(t, <-provisionDone, "inspect failed provision predecessor")
+	require.NoError(t, <-recoveryDone)
 	assertRefusedRetryHoldsNoCapacity(t, b, leaseUUID, before)
 }
 
