@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,20 +17,11 @@ import (
 	"github.com/manifest-network/fred/internal/backendidentity"
 )
 
-func TestProvisionRetryWithoutCommittedReleaseReservesResources(t *testing.T) {
-	const leaseUUID = "550e8400-e29b-41d4-a716-446655440191"
-	pullFails := true
-	mock := &mockDockerClient{
-		InspectContainerFn: func(_ context.Context, id string) (*ContainerInfo, error) {
-			return &ContainerInfo{ContainerID: id, Status: "running"}, nil
-		},
-		PullImageFn: func(context.Context, string, time.Duration) error {
-			if pullFails {
-				return errors.New("image is unavailable")
-			}
-			return nil
-		},
-	}
+// newNeverRanFailedLease provisions leaseUUID with mock, whose image pull must
+// fail, and waits until the lease is Failed with no committed release, no
+// allocation and no undelivered callback.
+func newNeverRanFailedLease(t *testing.T, mock *mockDockerClient, leaseUUID string, payload []byte) *Backend {
+	t.Helper()
 	b := newBackendForProvisionTest(t, mock, nil)
 	b.cfg.StartupVerifyDuration = time.Millisecond
 	rebuildCallbackSender(b, &http.Client{Transport: dockerReplayRoundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -40,7 +32,6 @@ func TestProvisionRetryWithoutCommittedReleaseReservesResources(t *testing.T) {
 		b.stopCancel()
 		b.wg.Wait()
 	})
-	payload := validManifestJSON("nginx:latest")
 	req := newProvisionRequest(leaseUUID, "tenant-a", "docker-small", 1, payload)
 	require.NoError(t, b.Provision(t.Context(), req))
 	awaitProvisionWorkerQuiescence(t, b, leaseUUID)
@@ -55,8 +46,28 @@ func TestProvisionRetryWithoutCommittedReleaseReservesResources(t *testing.T) {
 		pending, err := b.callbackStore.ListPending()
 		return err == nil && len(pending) == 0
 	}, provisionFlowTimeout, time.Millisecond, "the first failure callback must finish before a successor is admitted")
+	return b
+}
 
-	pullFails = false
+func TestProvisionRetryWithoutCommittedReleaseReservesResources(t *testing.T) {
+	const leaseUUID = "550e8400-e29b-41d4-a716-446655440191"
+	var pullFails atomic.Bool
+	pullFails.Store(true)
+	mock := &mockDockerClient{
+		InspectContainerFn: func(_ context.Context, id string) (*ContainerInfo, error) {
+			return &ContainerInfo{ContainerID: id, Status: "running"}, nil
+		},
+		PullImageFn: func(context.Context, string, time.Duration) error {
+			if pullFails.Load() {
+				return errors.New("image is unavailable")
+			}
+			return nil
+		},
+	}
+	payload := validManifestJSON("nginx:latest")
+	b := newNeverRanFailedLease(t, mock, leaseUUID, payload)
+
+	pullFails.Store(false)
 	retry := newProvisionRequest(leaseUUID, "tenant-a", "docker-small", 1, payload)
 	require.NoError(t, b.Provision(t.Context(), retry))
 	awaitProvisionWorkerQuiescence(t, b, leaseUUID)
@@ -66,7 +77,7 @@ func TestProvisionRetryWithoutCommittedReleaseReservesResources(t *testing.T) {
 	containers, err := b.docker.ListManagedContainersStrict(t.Context())
 	require.NoError(t, err)
 	require.NotEmpty(t, containers)
-	active, err = b.releaseStore.LatestActive(leaseUUID)
+	active, err := b.releaseStore.LatestActive(leaseUUID)
 	require.NoError(t, err)
 	require.NotNil(t, active)
 	allocation := b.pool.GetAllocation(leaseUUID + "-app-0")
@@ -75,6 +86,154 @@ func TestProvisionRetryWithoutCommittedReleaseReservesResources(t *testing.T) {
 	assert.Equal(t, active.ResourceProfiles[0].CPUCores, allocation.CPUCores)
 	assert.Equal(t, active.ResourceProfiles[0].MemoryMB, allocation.MemoryMB)
 	assert.Positive(t, b.pool.Stats().AllocatedCPU)
+}
+
+// pausingRefusalSettlement runs the real provision reservation and holds a
+// refused admission until the test releases it.
+type pausingRefusalSettlement struct {
+	operationSettlementService
+	refused chan struct{}
+	release chan struct{}
+}
+
+func (s *pausingRefusalSettlement) ReserveProvisionResources(
+	pool *shared.ResourcePool, claim shared.OperationIntentClaim,
+) (shared.ProvisionAdmission, error) {
+	admission, err := s.operationSettlementService.ReserveProvisionResources(pool, claim)
+	if err != nil {
+		close(s.refused)
+		<-s.release
+	}
+	return admission, err
+}
+
+// assertRefusedRetryHoldsNoCapacity runs further recovery passes, then
+// requires the pool to equal before and the retried lease to stay Failed
+// with its refusal settled.
+func assertRefusedRetryHoldsNoCapacity(t *testing.T, b *Backend, leaseUUID string, before shared.ResourceStats) {
+	t.Helper()
+	for range 3 {
+		require.NoError(t, b.recoverState(t.Context()))
+	}
+	assert.Equal(t, before, b.pool.Stats(), "a refused retry must hold no capacity")
+	failed, err := b.GetProvision(t.Context(), leaseUUID)
+	require.NoError(t, err)
+	assert.Equal(t, backend.ProvisionStatusFailed, failed.Status)
+	claims, err := b.operationSettlement.ListOperationIntents()
+	require.NoError(t, err)
+	assert.Empty(t, claims, "the refusal must settle the retry's intent")
+}
+
+// A retry of a lease whose first attempt never ran has no committed release,
+// so after a refusal no durable authority represents the lease's capacity. A
+// recovery pass between the retry's reservation attempt and its settled
+// refusal rebuilt an allocation from the Pending intent, and recovery kept it
+// for as long as the Failed lease existed (ENG-2259).
+func TestProvisionRetryPoolRefusalCannotRaceRecoveryPublication(t *testing.T) {
+	const (
+		leaseUUID = "550e8400-e29b-41d4-a716-446655440194"
+		otherUUID = "550e8400-e29b-41d4-a716-446655440195"
+	)
+	mock := &mockDockerClient{PullImageFn: func(context.Context, string, time.Duration) error {
+		return errors.New("image is unavailable")
+	}}
+	payload := validManifestJSON("nginx:latest")
+	b := newNeverRanFailedLease(t, mock, leaseUUID, payload)
+
+	// Leave half of the retry's request free, so the real pool refuses it.
+	small := b.cfg.SKUProfiles["docker-small"]
+	total := b.pool.Stats()
+	require.NoError(t, b.pool.TryAllocateResolved(otherUUID+"-app-0", "tenant-b", shared.SKUResourceSnapshot{
+		SKU:      "docker-small",
+		CPUCores: total.TotalCPU - small.CPUCores/2,
+		MemoryMB: total.TotalMemoryMB - small.MemoryMB/2,
+		DiskMB:   total.TotalDiskMB - small.DiskMB/2,
+	}))
+	before := b.pool.Stats()
+	settlement := &pausingRefusalSettlement{
+		operationSettlementService: b.operationSettlement,
+		refused:                    make(chan struct{}),
+		release:                    make(chan struct{}),
+	}
+	b.operationSettlement = settlement
+
+	provisionDone := make(chan error, 1)
+	go func() {
+		provisionDone <- b.Provision(t.Context(), newProvisionRequest(leaseUUID, "tenant-a", "docker-small", 1, payload))
+	}()
+	select {
+	case <-settlement.refused:
+	case <-time.After(time.Second):
+		t.Fatal("the retry did not reach the pool reservation")
+	}
+
+	recoveryDone := make(chan error, 1)
+	go func() { recoveryDone <- b.recoverState(t.Context()) }()
+	select {
+	case err := <-recoveryDone:
+		require.NoError(t, err)
+		assert.Fail(t, "recovery crossed an unsettled pool refusal")
+		recoveryDone <- nil
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	close(settlement.release)
+	require.ErrorIs(t, <-provisionDone, backend.ErrInsufficientResources)
+	require.NoError(t, <-recoveryDone)
+	assertRefusedRetryHoldsNoCapacity(t, b, leaseUUID, before)
+}
+
+// A retry's predecessor validation runs outside recovery exclusion, so a
+// recovery pass can run while it waits on Docker. The retry's reservation pins
+// the lease's capacity across that wait, and its refusal releases the
+// reservation and settles together, so recovery never rebuilds an allocation
+// from the Pending intent that the refusal would leave behind.
+func TestProvisionRetryValidationRefusalCannotRaceRecoveryPublication(t *testing.T) {
+	const leaseUUID = "550e8400-e29b-41d4-a716-446655440196"
+	mock := &mockDockerClient{PullImageFn: func(context.Context, string, time.Duration) error {
+		return errors.New("image is unavailable")
+	}}
+	payload := validManifestJSON("nginx:latest")
+	b := newNeverRanFailedLease(t, mock, leaseUUID, payload)
+	before := b.pool.Stats()
+
+	// Block the retry's predecessor inventory, which is the next listing, then
+	// fail it. Recovery's own listings pass through.
+	var blockNext atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	inventory := mock.ListManagedContainersFn
+	mock.ListManagedContainersFn = func(ctx context.Context) ([]ContainerInfo, error) {
+		if blockNext.CompareAndSwap(true, false) {
+			close(entered)
+			<-release
+			return nil, errors.New("docker inventory is unavailable")
+		}
+		return inventory(ctx)
+	}
+	blockNext.Store(true)
+
+	provisionDone := make(chan error, 1)
+	go func() {
+		provisionDone <- b.Provision(t.Context(), newProvisionRequest(leaseUUID, "tenant-a", "docker-small", 1, payload))
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("the retry did not reach its predecessor validation")
+	}
+	recoveryDone := make(chan error, 1)
+	go func() { recoveryDone <- b.recoverState(t.Context()) }()
+	select {
+	case err := <-recoveryDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("recovery waited on predecessor validation")
+	}
+
+	close(release)
+	require.ErrorContains(t, <-provisionDone, "inspect failed provision predecessor")
+	assertRefusedRetryHoldsNoCapacity(t, b, leaseUUID, before)
 }
 
 func TestProvisionReplacementRefusesBeforePredecessorTeardown(t *testing.T) {

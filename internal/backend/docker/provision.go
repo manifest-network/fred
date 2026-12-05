@@ -214,17 +214,19 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 		return err
 	}
 
-	// Bridge the durable acceptance row to a volatile projection while excluding
-	// recoverState's inventory/publication snapshot. Without this short read-side
-	// claim, recovery could observe a Pending intent, a synchronous capacity
-	// refusal could settle it before any projection exists, and recovery could
-	// then publish a synthetic Provisioning lease from authority that is already
-	// terminal. For a fresh candidate the claim lasts until its reservation pins
-	// the lease's capacity or its refusal is settled: a recovery pass between the
-	// two would rebuild an unpinned allocation from the Pending intent, which no
-	// refusal path releases (ENG-2259). Restore holds its claim the same way. For
-	// a replacement the claim ends once the failed predecessor is snapshotted, so
-	// its slow validation, teardown and worker execution stay outside the gate.
+	// Bridge the durable acceptance row to a pinned reservation while excluding
+	// recoverState's inventory/publication snapshot. While the intent is Pending
+	// and no reservation pins the lease's capacity, recovery rebuilds the lease's
+	// allocation from the intent, unpinned, and publishes a synthetic Provisioning
+	// projection for a lease that has none. A refusal that settles after that
+	// rebuild leaves the allocation in place, because a recovery reset keeps an
+	// owner it can no longer represent (ENG-2259), and can leave the synthetic
+	// projection published from authority that is already terminal. The claim
+	// therefore lasts until the reservation pins the lease's capacity or the
+	// refusal is settled, for a fresh candidate and a replacement alike; restore
+	// holds its claim the same way. A later refusal re-enters the claim to release
+	// the reservation and settle the refusal together, so slow predecessor
+	// validation and the actor wait stay outside it.
 	b.recoverySnapshotMu.RLock()
 	recoveryBridgeHeld := true
 	defer func() {
@@ -306,14 +308,6 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 	b.provisionsMu.Unlock()
 
 	if oldProvision != nil {
-		b.recoverySnapshotMu.RUnlock()
-		recoveryBridgeHeld = false
-		predecessorUnchanged := func() bool {
-			b.provisionsMu.RLock()
-			defer b.provisionsMu.RUnlock()
-			return b.provisions[req.LeaseUUID] == oldProvision &&
-				provisionMatchesRecovered(oldProvision, oldSnapshot)
-		}
 		if oldSnapshot.Tenant != req.Tenant || oldSnapshot.ProviderUUID != req.ProviderUUID {
 			return b.refuseOperationIntent(intent, fmt.Errorf(
 				"failed provision predecessor belongs to a different tenant or provider",
@@ -327,6 +321,50 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 				"rebuild failed provision predecessor allocation: %w", predecessorErr,
 			))
 		}
+	}
+	// One atomic, claim-bound reservation covers both fresh and replacement
+	// work. Its conservative envelope retains predecessor capacity until exact
+	// terminal settlement; a hold or capacity refusal happens before predecessor
+	// validation and any teardown.
+	admission, err := b.operationSettlement.ReserveProvisionResources(b.pool, intent)
+	if err != nil {
+		if oldProvision == nil {
+			b.removeProvision(req.LeaseUUID)
+		}
+		return b.refuseOperationIntent(intent, fmt.Errorf("%w: %w", backend.ErrInsufficientResources, err))
+	}
+	// The reservation now pins the lease's capacity, which a recovery reset
+	// keeps, so recovery may observe the lease from here on.
+	b.recoverySnapshotMu.RUnlock()
+	recoveryBridgeHeld = false
+
+	// refuseReservedProvision releases the reservation and settles the refusal
+	// under one recovery claim: a recovery pass between the two would rebuild an
+	// unpinned allocation from the still-Pending intent. A failed Abort means a
+	// worker owns the admission, so the intent is kept for that worker's outcome.
+	// A replacement has not crossed Started, so its failed predecessor and that
+	// predecessor's allocation are unchanged. An actor that rejects the command
+	// has already aborted the admission itself, so that path still leaves a gap
+	// before the refusal settles (ENG-2261).
+	refuseReservedProvision := func(cause error) error {
+		b.recoverySnapshotMu.RLock()
+		defer b.recoverySnapshotMu.RUnlock()
+		if abortErr := admission.Abort(); abortErr != nil {
+			return errors.Join(cause, abortErr)
+		}
+		if oldProvision == nil {
+			b.removeProvision(req.LeaseUUID)
+		}
+		return b.refuseOperationIntent(intent, cause)
+	}
+
+	if oldProvision != nil {
+		predecessorUnchanged := func() bool {
+			b.provisionsMu.RLock()
+			defer b.provisionsMu.RUnlock()
+			return b.provisions[req.LeaseUUID] == oldProvision &&
+				provisionMatchesRecovered(oldProvision, oldSnapshot)
+		}
 		// The predecessor projection and pool reservation remain authoritative while
 		// its exact cohort is torn down. The candidate intent is already durable, so
 		// any incomplete teardown becomes an outcome ambiguity: stop this backend and
@@ -336,7 +374,7 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 		containers, inventoryErr := b.listManagedContainersStrictForRecovery(inventoryCtx)
 		if inventoryErr != nil {
 			cancelInventory()
-			return b.refuseOperationIntent(intent, fmt.Errorf("inspect failed provision predecessor: %w", inventoryErr))
+			return refuseReservedProvision(fmt.Errorf("inspect failed provision predecessor: %w", inventoryErr))
 		}
 		var active *shared.Release
 		if b.releaseStore != nil {
@@ -344,7 +382,7 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 			active, releaseErr = b.releaseStore.LatestActive(req.LeaseUUID)
 			if releaseErr != nil {
 				cancelInventory()
-				return b.refuseOperationIntent(intent, fmt.Errorf("read failed provision predecessor release: %w", releaseErr))
+				return refuseReservedProvision(fmt.Errorf("read failed provision predecessor release: %w", releaseErr))
 			}
 		}
 		if activeIdentity, hasActiveIdentity := runtimeIdentityForRelease(active); hasActiveIdentity {
@@ -355,7 +393,7 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 				)
 				if err != nil {
 					cancelInventory()
-					return b.refuseOperationIntent(intent, fmt.Errorf(
+					return refuseReservedProvision(fmt.Errorf(
 						"validate failed provision predecessor callback pair: %w", err,
 					))
 				}
@@ -367,7 +405,7 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 				oldSnapshot.CallbackURL != activeIdentity.CallbackURL() ||
 				oldLifecycleURL != activeIdentity.LifecycleCallbackURL() {
 				cancelInventory()
-				return b.refuseOperationIntent(intent, fmt.Errorf(
+				return refuseReservedProvision(fmt.Errorf(
 					"active provision predecessor identity differs from the live projection",
 				))
 			}
@@ -377,49 +415,23 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 		)
 		cancelInventory()
 		if classifyErr != nil {
-			return b.refuseOperationIntent(intent, fmt.Errorf("validate failed provision predecessor: %w", classifyErr))
+			return refuseReservedProvision(fmt.Errorf("validate failed provision predecessor: %w", classifyErr))
 		}
 		if classification.hasCurrent {
-			return b.latchAmbiguousOperationOutcome(
-				"validate replacement provision predecessor",
-				errors.New("candidate provision substrate exists before worker admission"),
-			)
+			// Abort the reservation rather than leave it pinned with no owner. The
+			// intent stays Pending, so durable recovery rebuilds its envelope and
+			// owns the outcome.
+			cause :=errors.New("candidate provision substrate exists before worker admission")
+			if abortErr := admission.Abort(); abortErr != nil {
+				cause = errors.Join(cause, abortErr)
+			}
+			return b.latchAmbiguousOperationOutcome("validate replacement provision predecessor", cause)
 		}
 		if !predecessorUnchanged() {
-			return b.refuseOperationIntent(intent, errors.New(
+			return refuseReservedProvision(errors.New(
 				"failed provision predecessor changed during read-only validation",
 			))
 		}
-	}
-	// One atomic, claim-bound reservation covers both fresh and replacement
-	// work. Its conservative envelope retains predecessor capacity until exact
-	// terminal settlement; a hold or capacity refusal happens before any teardown.
-	admission, err := b.operationSettlement.ReserveProvisionResources(b.pool, intent)
-	if err != nil {
-		if oldProvision == nil {
-			b.removeProvision(req.LeaseUUID)
-		}
-		return b.refuseOperationIntent(intent, fmt.Errorf("%w: %w", backend.ErrInsufficientResources, err))
-	}
-	if recoveryBridgeHeld {
-		// The reservation now pins the fresh lease's capacity, which a recovery
-		// reset keeps, so recovery may observe the lease from here on.
-		b.recoverySnapshotMu.RUnlock()
-		recoveryBridgeHeld = false
-	}
-
-	rollbackUnacceptedProvision := func(cause error) error {
-		if abortErr := admission.Abort(); abortErr != nil {
-			return errors.Join(cause, abortErr)
-		}
-		if oldProvision == nil {
-			b.removeProvision(req.LeaseUUID)
-			return b.refuseOperationIntent(intent, cause)
-		}
-
-		// A rejected actor command has not crossed Started, so the failed
-		// predecessor and its pool reservation are still untouched.
-		return b.refuseOperationIntent(intent, cause)
 	}
 
 	// Update the reservation with full details now that validation passed. Items
@@ -455,7 +467,7 @@ func (b *Backend) Provision(ctx context.Context, request backend.ProvisionReques
 	case asyncAcceptanceUnknown:
 		return fmt.Errorf("provision acceptance is unknown; durable recovery retained: %s", err.Error())
 	case asyncAcceptanceRejected:
-		return rollbackUnacceptedProvision(err)
+		return refuseReservedProvision(err)
 	default:
 		return fmt.Errorf("invalid provision acceptance state %d", acceptance)
 	}
