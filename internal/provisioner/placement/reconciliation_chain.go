@@ -78,8 +78,10 @@ func (authority *ReconciliationCoordinator) CollectChainInventory(
 }
 
 // ReadLease performs an observational exact read through the same chain
-// capability that produced the sweep inventory. Callers remain responsible for
-// applying their operation-specific timeout.
+// capability that produced the sweep inventory. A lease the chain does not know
+// is a nil lease and no error; every other read without an exact lease is an
+// error. Callers remain responsible for applying their operation-specific
+// timeout.
 func (authority *ReconciliationCoordinator) ReadLease(
 	ctx context.Context,
 	leaseUUID string,
@@ -88,6 +90,9 @@ func (authority *ReconciliationCoordinator) ReadLease(
 		return nil, errors.New("valid reconciliation coordinator, context, and lease UUID are required")
 	}
 	observation := authority.controlPlane.observeLease(ctx, leaseUUID, "")
+	if _, absent := observation.(observedLeaseNotFound); absent {
+		return nil, nil
+	}
 	lease, exact := exactLeaseFromObservation(observation)
 	if !exact {
 		return nil, exactLeaseObservationError(observation)

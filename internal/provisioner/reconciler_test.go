@@ -5202,6 +5202,57 @@ func TestReconciler_ReconcileAll_OrphanRecheck(t *testing.T) {
 	}
 }
 
+// TestManagerReportsLeaseUnknownToChain runs a reconciliation pass through the
+// control plane NewManager builds over the chain client. The chain client
+// answers a lease it does not know with a nil lease and no error; the pass
+// must count that as chain_unknown and finish complete. A fixture that puts its
+// own control plane in front of the chain does not cover this: the conversion
+// under test is the one the production adapter makes.
+//
+// Deliberately NOT parallel: it reads process-global Prometheus collectors.
+func TestManagerReportsLeaseUnknownToChain(t *testing.T) {
+	mockChain := &chaintest.MockClient{
+		GetLeaseFunc: func(context.Context, string) (*billingtypes.Lease, error) {
+			return nil, nil
+		},
+	}
+	mockBackend := &mockReconcilerBackend{name: "test"}
+	router, err := backend.NewRouter(backend.RouterConfig{
+		Backends: []backend.BackendEntry{{Backend: mockBackend, IsDefault: true}},
+	})
+	require.NoError(t, err)
+	manager, err := newTestManager(t, ManagerConfig{
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
+	}, router, mockChain)
+	require.NoError(t, err)
+	// The lease appears on the backend after the manager's first inventory,
+	// as one does that was created there behind providerd's back.
+	mockBackend.mu.Lock()
+	mockBackend.provisions = []backend.ProvisionInfo{
+		{LeaseUUID: "unknown-to-chain", Status: backend.ProvisionStatusReady, BackendName: "test"},
+	}
+	mockBackend.mu.Unlock()
+	reconciler, err := newTestReconciler(t, ReconcilerConfig{}, mockChain, noopAck, router, manager, nil)
+	require.NoError(t, err)
+
+	unknown := metrics.ReconcilerCleanupSkips.Orphan.ChainUnknown
+	failed := metrics.ReconcilerCleanupSkips.Orphan.ChainError
+	unknownBefore, failedBefore := promtestutil.ToFloat64(unknown), promtestutil.ToFloat64(failed)
+	const previousSuccess = 123.0
+	metrics.ReconcilerLastSuccessTimestamp.Set(previousSuccess)
+	require.NoError(t, reconciler.ReconcileAll(t.Context()))
+
+	assert.Equal(t, 1.0, promtestutil.ToFloat64(unknown)-unknownBefore,
+		"a lease the chain does not know is counted as chain_unknown")
+	assert.Equal(t, failedBefore, promtestutil.ToFloat64(failed),
+		"a lease the chain does not know is not a failed chain query")
+	assert.Greater(t, promtestutil.ToFloat64(metrics.ReconcilerLastSuccessTimestamp), previousSuccess,
+		"the pass over a lease the chain does not know is complete, not partial")
+	mockBackend.mu.Lock()
+	defer mockBackend.mu.Unlock()
+	assert.Empty(t, mockBackend.deprovisionCalls, "a lease the chain does not know is left alone")
+}
+
 // TestReconciler_ConfirmTerminal_BoundsTheChainLookup pins the liveness half of
 // the re-check: the per-candidate lookup carries its own deadline.
 //
@@ -5305,6 +5356,47 @@ func TestReconciler_CleanupOrphanedPayloads_ChainErrorKeepsPayload(t *testing.T)
 	require.NoError(t, err)
 	assert.True(t, has, "a payload must survive a chain fred could not reach")
 	assert.Equal(t, 1.0, after-before)
+}
+
+// TestReconciler_CleanupOrphanedPayloads_UnknownLeaseKeepsPayload is the
+// payload pass's branch for a lease the chain does not know. The payload is
+// kept, as for a failed query, but the skip is counted as chain_unknown: this
+// one does not heal on a later pass, and an operator has to look at it.
+//
+// Deliberately NOT parallel: it reads process-global Prometheus collectors.
+func TestReconciler_CleanupOrphanedPayloads_UnknownLeaseKeepsPayload(t *testing.T) {
+	payloadStore, err := payload.NewStore(payload.StoreConfig{
+		DBPath: t.TempDir() + "/payloads.db",
+	})
+	require.NoError(t, err)
+	defer payloadStore.Close()
+
+	require.True(t, payloadStore.Store("unknown-to-chain", []byte("manifest-bytes")))
+
+	mockChain := &chaintest.MockClient{
+		GetLeaseFunc: func(context.Context, string) (*billingtypes.Lease, error) {
+			return nil, nil
+		},
+	}
+	mockBackend := &mockReconcilerBackend{name: "test"}
+	router, _ := backend.NewRouter(backend.RouterConfig{
+		Backends: []backend.BackendEntry{{Backend: mockBackend, IsDefault: true}},
+	})
+
+	reconciler, err := newTestReconciler(t, ReconcilerConfig{}, mockChain, noopAck, router, newMockInFlightTracker(payloadStore), nil)
+	require.NoError(t, err)
+
+	unknown := metrics.ReconcilerCleanupSkips.Payload.ChainUnknown
+	failed := metrics.ReconcilerCleanupSkips.Payload.ChainError
+	unknownBefore, failedBefore := promtestutil.ToFloat64(unknown), promtestutil.ToFloat64(failed)
+	require.NoError(t, reconciler.ReconcileAll(t.Context()))
+
+	has, err := payloadStore.Has("unknown-to-chain")
+	require.NoError(t, err)
+	assert.True(t, has, "a payload must survive a lease the chain does not know")
+	assert.Equal(t, 1.0, promtestutil.ToFloat64(unknown)-unknownBefore)
+	assert.Equal(t, failedBefore, promtestutil.ToFloat64(failed),
+		"a lease the chain does not know is not a failed chain query")
 }
 
 func TestReconciler_ReconcileAll_ListProvisionError_DefersWithoutAborting(t *testing.T) {

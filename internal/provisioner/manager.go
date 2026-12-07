@@ -127,15 +127,11 @@ func newManagerProviderControlPlane(
 func (control *managerProviderControlPlane) GetLease(
 	ctx context.Context, leaseUUID string,
 ) (*billingtypes.Lease, error) {
-	lease, err := control.chain.GetLease(ctx, leaseUUID)
-	// The concrete gRPC client historically represents query NotFound as an
-	// empty successful response. Normalize that transport convention only at
-	// this production adapter boundary; the placement observation algebra keeps
-	// arbitrary nil,nil responses uncertain.
-	if lease == nil && err == nil {
-		return nil, billingtypes.ErrLeaseNotFound
-	}
-	return lease, err
+	// The chain client answers a lease the chain does not know with a nil lease
+	// and no error, and placement reads exactly that as "not found". Any error
+	// is an uncertain read there, whatever it wraps, so the answer is passed on
+	// as it is.
+	return control.chain.GetLease(ctx, leaseUUID)
 }
 func (control *managerProviderControlPlane) GetPendingLeases(
 	ctx context.Context, providerUUID string,
