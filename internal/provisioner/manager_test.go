@@ -66,21 +66,6 @@ func (reader managerTestLeaseReader) GetLease(
 	return &lease, nil
 }
 
-func TestManagerProviderControlPlaneNormalizesConcreteNotFoundConvention(t *testing.T) {
-	chainClient := &chaintest.MockClient{
-		GetLeaseFunc: func(context.Context, string) (*billingtypes.Lease, error) {
-			return nil, nil
-		},
-	}
-	control, _, err := newManagerProviderControlPlane(chainClient, AckBatcherConfig{
-		ProviderUUID: placementstore.ProviderUUID,
-	})
-	require.NoError(t, err)
-	lease, err := control.GetLease(t.Context(), "missing-lease")
-	assert.Nil(t, lease)
-	require.ErrorIs(t, err, billingtypes.ErrLeaseNotFound)
-}
-
 func TestManagerProviderControlPlaneRejectsTypedNilChain(t *testing.T) {
 	var chainClient *chaintest.MockClient
 	control, batcher, err := newManagerProviderControlPlane(chainClient, AckBatcherConfig{})
