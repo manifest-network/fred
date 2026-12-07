@@ -3292,7 +3292,7 @@ func TestRestoreIntentToReservationWindowIsFencedAgainstDeprovision(t *testing.T
 	}
 	select {
 	case err := <-deprovisionDone:
-		require.ErrorIs(t, err, backend.ErrInvalidState)
+		require.True(t, IsCloseDeferred(err), "the close must wait for the uncommitted restore: %v", err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("deprovision did not observe the retained restore owner")
 	}

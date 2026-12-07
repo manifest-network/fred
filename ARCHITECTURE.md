@@ -777,7 +777,7 @@ mutation or remove its durable retry authority.
 - `ErrAlreadyProvisioned` (HTTP 409 from Provision) — exempt from circuit-breaker
   failure counting, but not durable ownership proof because the client cannot
   distinguish a configured-endpoint conflict from an intermediary-generated 409
-- `ErrInvalidState` (HTTP 409 from Restart/Update) — wrong lease state for operation
+- `ErrInvalidState` (HTTP 409 from Restart/Update, and a coded `invalid_state` 409 from deprovision) — wrong lease state for operation
 - `ErrMaintenanceExpired` (coded HTTP 409 `maintenance_expired` from Restart/Update) — the command is older than the lease's retained history; a business refusal, so a burst of replays cannot open the breaker
 - `ErrInsufficientResources` (HTTP 503 from Provision) — treated as a capacity signal for circuit-breaker health, but not as a settlement verdict because an intermediary may have emitted an unvalidated 503 after backend acceptance. Its `ErrCapacityRefused` subtype requires the declared envelope plus `code="insufficient_resources"`; this is a contract verdict under transport trust, not an authenticated response.
 - The exact bounded-read capacity response, the `operation_completion_pending`

@@ -25,6 +25,14 @@ func TestBenignBackendRefusalsDoNotTripBreaker(t *testing.T) {
 				require.True(t, DeprovisionLifecyclePending(c, "lease", err))
 				require.NotErrorIs(t, err, ErrInvalidState, "a deferred close is no state refusal")
 			}},
+		{"close refused by state", http.StatusConflict, `{"error":"contradictory restore outcomes","code":"invalid_state"}`,
+			func(c *HTTPClient, ctx context.Context) error { return c.Deprovision(ctx, "lease") },
+			func(t *testing.T, c *HTTPClient, err error) {
+				require.ErrorIs(t, err, ErrInvalidState)
+				require.ErrorContains(t, err, "contradictory restore outcomes")
+				require.False(t, DeprovisionLifecyclePending(c, "lease", err), "a refused close is a failed close, not a wait")
+				require.False(t, isLifecyclePendingResponse(err))
+			}},
 		{"provision state", http.StatusConflict, `{"error":"invalid state","code":"invalid_state"}`,
 			func(c *HTTPClient, ctx context.Context) error { return c.Provision(ctx, ProvisionRequest{}) },
 			func(t *testing.T, _ *HTTPClient, err error) { require.ErrorIs(t, err, ErrInvalidState) }},

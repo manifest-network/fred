@@ -1360,6 +1360,7 @@ func TestCommittedRestoreClose_RejectsDifferentLifecycleIDBeforeCloseJournal(t *
 
 	err := fixture.backend.Deprovision(context.Background(), fixture.destinationLease)
 	require.ErrorIs(t, err, backend.ErrInvalidState)
+	require.False(t, IsCloseDeferred(err), "conflicting callback authority is a failed close, not a wait")
 	_, found, readErr := fixture.callbacks.GetCloseIntent(fixture.destinationLease)
 	require.NoError(t, readErr)
 	assert.False(t, found, "different lifecycle authority must fail before close admission")
