@@ -20,8 +20,6 @@ const (
 	deferredCloseAttemptTimeout = 30 * time.Second
 	// Imports have a 30-minute completion ceiling; allow five minutes for
 	// transport unwind and close retries before requiring operator attention.
-	// A close that waits for a restore to commit is bounded by the backend's
-	// provision_timeout instead, which a deployment may set higher.
 	deferredCloseOverdueAfter = 35 * time.Minute
 )
 

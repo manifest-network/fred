@@ -525,10 +525,11 @@ Release resources for a lease. **Must be idempotent** - calling multiple times s
 - `400 Bad Request` - Invalid request body or lease UUID
 - `409 Conflict` with `code: "close_deferred"` - The close must wait for the
   lease's current lifecycle work to settle. Cleanup has not completed; Fred
-  defers the close and sends it again, every 1 to 5 seconds, for as long as
-  it gets this answer. Send it only for a wait that ends. The bundled Docker
-  backend sends it only when it has read that the restore into the lease has
-  not committed.
+  sends the close again for as long as it gets this answer: every 1 to 5
+  seconds for a close that a chain event started, and on every
+  reconciliation pass for a close that reconciliation started. Send it only
+  for a wait that ends. The bundled Docker backend sends it only when it has
+  read that the restore into the lease has not committed.
 - `409 Conflict` with `code: "invalid_state"` - The lease's state refuses the
   close and the backend has no wait to report, for example because the
   lease's restore records contradict each other. Fred counts a failed close
