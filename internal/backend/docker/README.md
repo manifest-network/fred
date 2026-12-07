@@ -581,8 +581,10 @@ check recorded in ENG-1051 found no untagged descendants requiring legacy healin
 
 Startup quota backfill uses each generation's immutable effective authority:
 durable `disk_mb` for stateful volumes and pinned scratch for a physically
-present diskless writable-path volume. Mutable config is consulted only for a
-live provision that no durable record sizes, and nothing is persisted from it;
+present diskless writable-path volume. It never consults mutable config: a
+live provision is capped from the profiles frozen onto its projection, and one
+that carries none fails the backfill. Recovery fills those profiles from the
+durable record, or from config for a container that no durable record sizes;
 an active release or a retention row that records no profiles stops startup
 before this point. Scratch remains excluded from retention caps; an exact scratch
 name conservatively present in a retention row stays physically counted and
@@ -1482,9 +1484,8 @@ operation from creating a release for that lease.
 
 Close recovery and any retained/reaping record produced from that close use the
 captured resource profiles, never the current `sku_profiles`. Resizing or
-removing a SKU therefore cannot undercount an already-owned footprint. Retention
-rows written by older versions remain readable and fall back to current config;
-startup fails closed if such a row references an unavailable SKU.
+removing a SKU therefore cannot undercount an already-owned footprint. A
+retention row that records no profiles stops startup.
 
 Close admission and operation preemption are one bbolt transaction. If a
 provision/restore intent exists, that transaction enqueues its exact failed

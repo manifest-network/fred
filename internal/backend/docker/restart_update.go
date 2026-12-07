@@ -283,13 +283,6 @@ func (b *Backend) routeReplaceRestart(
 			return err
 		}
 	}
-	if len(resourceProfiles) == 0 {
-		var profileErr error
-		resourceProfiles, profileErr = b.activeResourceProfiles(leaseUUID, authorityItems)
-		if profileErr != nil {
-			return fmt.Errorf("resolve restart resource profiles: %w", profileErr)
-		}
-	}
 	if _, profileErr := resourceProfileMap(authorityItems, resourceProfiles); profileErr != nil {
 		return fmt.Errorf("validate restart resource profiles: %w", profileErr)
 	}
@@ -599,13 +592,6 @@ func (b *Backend) update(
 	// this admission snapshot cannot decide whether a failed update restored
 	// a healthy source.
 	b.provisionsMu.Unlock()
-	if len(resourceProfiles) == 0 {
-		var profileErr error
-		resourceProfiles, profileErr = b.activeResourceProfiles(req.LeaseUUID, items)
-		if profileErr != nil {
-			return fmt.Errorf("%w: resolve update resource profiles: %w", backend.ErrInvalidState, profileErr)
-		}
-	}
 	if _, profileErr := resourceProfileMap(items, resourceProfiles); profileErr != nil {
 		return fmt.Errorf("%w: validate update resource profiles: %w", backend.ErrInvalidState, profileErr)
 	}

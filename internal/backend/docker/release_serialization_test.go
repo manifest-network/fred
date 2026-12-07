@@ -274,6 +274,76 @@ func TestMaintenanceReleaseRemainsAuthoritativeAfterCallerCancellation(t *testin
 	require.Equal(t, targetRelease, currentRelease, "caller cancellation must not retire or replace the admitted target")
 }
 
+// A lease's resource profiles are frozen onto its projection when it is
+// admitted or recovered. Restart and update refuse a projection that carries
+// none, even beside a valid active release, and journal nothing: they size a
+// lease neither from that release nor from the current SKU configuration.
+func TestMaintenanceRefusesProjectionWithoutResourceProfiles(t *testing.T) {
+	tests := []struct {
+		name    string
+		command func(*Backend) error
+		wantErr string
+		invalid bool
+	}{
+		{
+			name: "restart",
+			command: func(b *Backend) error {
+				return b.Restart(context.Background(), backend.RestartRequest{
+					MaintenanceID: newTestMaintenanceID(t), LeaseUUID: maintenanceSerializationLeaseUUID,
+					CallbackURL: maintenanceSerializationCallbackURL(b),
+				})
+			},
+			wantErr: "validate restart resource profiles",
+		},
+		{
+			name: "update",
+			command: func(b *Backend) error {
+				return b.Update(context.Background(), backend.UpdateRequest{MaintenanceID: newTestMaintenanceID(t),
+					LeaseUUID:   maintenanceSerializationLeaseUUID,
+					CallbackURL: maintenanceSerializationCallbackURL(b),
+					Payload:     validManifestJSON("docker.io/library/nginx:1.27"),
+				})
+			},
+			wantErr: "validate update resource profiles",
+			invalid: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stack, err := manifest.ParsePayload(validManifestJSON("docker.io/library/nginx:1.26"))
+			require.NoError(t, err)
+			items := []backend.LeaseItem{{
+				SKU: "docker-small", Quantity: 1, ServiceName: manifest.DefaultServiceName,
+			}}
+			b := newBackendForProvisionTest(t, &mockDockerClient{}, map[string]*provision{
+				maintenanceSerializationLeaseUUID: {ProvisionState: leasesm.ProvisionState{
+					LeaseUUID: maintenanceSerializationLeaseUUID, Tenant: "tenant-a", ProviderUUID: maintenanceSerializationProviderUUID,
+					SKU: "docker-small", Status: backend.ProvisionStatusReady,
+					StackManifest: stack, Items: items,
+				}},
+			})
+			releases := seedMaintenanceSerializationStores(t, b, stack, items)
+			t.Cleanup(func() {
+				b.stopCancel()
+				b.wg.Wait()
+			})
+			b.provisionsMu.Lock()
+			b.provisions[maintenanceSerializationLeaseUUID].ResourceProfiles = nil
+			b.provisionsMu.Unlock()
+
+			err = test.command(b)
+			require.ErrorContains(t, err, test.wantErr)
+			if test.invalid {
+				require.ErrorIs(t, err, backend.ErrInvalidState)
+			}
+			got, err := releases.List(maintenanceSerializationLeaseUUID)
+			require.NoError(t, err)
+			require.Len(t, got, 1, "a refused command must not append a release")
+			assert.Equal(t, "active", got[0].Status)
+		})
+	}
+}
+
 func maintenanceSerializationCallbackURL(b *Backend) string {
 	b.provisionsMu.RLock()
 	defer b.provisionsMu.RUnlock()
