@@ -169,10 +169,10 @@ linters:
         # retention row, so removing or resizing a SKU profile can neither
         # reprice retained bytes nor stop a restart (ENG-1517 F-1):
         #   - [live-sizing]: the live SKU configuration is resolved only for
-        #     live leases (resource_profiles.go) and for a recovered container
-        #     that no durable authority sizes (recover.go).
+        #     a recovered container that no durable authority sizes
+        #     (recover.go, through the helper in resource_profiles.go).
         - pattern: 'resolveResourceProfiles(ForConfig)?$'
-          msg: "[live-sizing] size a retained footprint with retainedResourceProfiles, from its frozen snapshot; live SKU profiles are resolved only for live leases (ENG-1517 F-1)"
+          msg: "[live-sizing] size a lease from the profiles frozen onto its projection and a retained footprint with retainedResourceProfiles; live SKU profiles are resolved only for a recovered container no durable record sizes (ENG-1517 F-1)"
     errcheck:
       check-type-assertions: false  # Too noisy for type assertions
     exhaustruct:
@@ -262,7 +262,7 @@ linters:
         linters:
           - forbidigo
         text: '\[payload-insert\]'
-      # [live-sizing] (ENG-1517 F-1): live-lease sizing.
+      # [live-sizing] (ENG-1517 F-1): the recovery fallback and its helper.
       - path: ^internal/backend/docker/(resource_profiles|recover)\.go$
         linters:
           - forbidigo

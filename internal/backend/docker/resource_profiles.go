@@ -2,7 +2,6 @@ package docker
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
@@ -117,57 +116,13 @@ func resourceSnapshotMap(
 	return resources, nil
 }
 
-// resolveResourceProfiles sizes items from the live configuration. It is for
-// live leases only: a retained footprint is
-// sized solely by its frozen snapshot (retainedResourceProfiles), which the
-// [live-sizing] lint rule enforces.
+// resolveResourceProfiles sizes items from the live configuration. Its one
+// caller is recovery, for a container that no durable record sizes. Every
+// other consumer reads a frozen snapshot: a live lease the profiles on its
+// projection, a retained footprint the profiles on its row
+// (retainedResourceProfiles). The [live-sizing] lint rule enforces this.
 func (b *Backend) resolveResourceProfiles(
 	items []backend.LeaseItem,
 ) ([]shared.SKUResourceSnapshot, error) {
 	return resolveResourceProfilesForConfig(b.cfg, items)
-}
-
-// liveProvisionResourceProfiles returns a live provision's pinned resource
-// authority, or resolves the live configuration for a provision that pins
-// none.
-func (b *Backend) liveProvisionResourceProfiles(
-	items []backend.LeaseItem,
-	pinned []shared.SKUResourceSnapshot,
-) ([]shared.SKUResourceSnapshot, error) {
-	if len(pinned) > 0 {
-		return pinned, nil
-	}
-	return b.resolveResourceProfiles(items)
-}
-
-// activeResourceProfiles returns the resource authority pinned to the active
-// release. An active release that records none is refused; a lease with no
-// active release is sized from the live configuration.
-func (b *Backend) activeResourceProfiles(
-	leaseUUID string,
-	items []backend.LeaseItem,
-) ([]shared.SKUResourceSnapshot, error) {
-	if b.releaseStore == nil {
-		return b.resolveResourceProfiles(items)
-	}
-	active, err := b.releaseStore.LatestActive(leaseUUID)
-	if err != nil {
-		return nil, fmt.Errorf("read active release resource profiles: %w", err)
-	}
-	if active != nil && len(active.ResourceProfiles) > 0 {
-		if !slices.Equal(active.Items, items) {
-			return nil, fmt.Errorf("active release topology differs from live provision")
-		}
-		if err := validateDockerResourceProfiles(items, active.ResourceProfiles); err != nil {
-			return nil, fmt.Errorf("active release resource profiles: %w", err)
-		}
-		return shared.CloneSKUResourceSnapshot(active.ResourceProfiles), nil
-	}
-
-	if active != nil {
-		return nil, fmt.Errorf(
-			"active release for lease %q records no resource profiles: %w", leaseUUID, errIncompleteStoredRelease,
-		)
-	}
-	return b.resolveResourceProfiles(items)
 }

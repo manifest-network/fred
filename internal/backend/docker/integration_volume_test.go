@@ -108,19 +108,19 @@ func writeIncompressibleExpectFail(t *testing.T, path string, mib int) {
 }
 
 // backendForReconcileTest builds a Backend with one active stateful lease whose
-// single instance of service svc uses sku (DiskMB=diskMB), wired to mgr — the
-// minimal wiring reconcileVolumeQuotas needs to re-apply a real quota.
+// single instance of service svc froze sku's profile (DiskMB=diskMB), wired to
+// mgr — the minimal wiring reconcileVolumeQuotas needs to re-apply a real quota.
 func backendForReconcileTest(t *testing.T, mgr volumeManager, dataPath, lease, svc, sku string, diskMB int64) *Backend {
 	t.Helper()
 	b := newBackendForTest(&mockDockerClient{}, map[string]*provision{
 		lease: {ProvisionState: leasesm.ProvisionState{
-			LeaseUUID: lease,
-			Items:     []backend.LeaseItem{{SKU: sku, Quantity: 1, ServiceName: svc}},
+			LeaseUUID:        lease,
+			Items:            []backend.LeaseItem{{SKU: sku, Quantity: 1, ServiceName: svc}},
+			ResourceProfiles: []shared.SKUResourceSnapshot{{SKU: sku, CPUCores: 1, MemoryMB: 256, DiskMB: diskMB}},
 		}},
 	})
 	useVolumeManager(b, mgr)
 	b.cfg.VolumeDataPath = dataPath
-	b.cfg.SKUProfiles[sku] = SKUProfile{CPUCores: 1, MemoryMB: 256, DiskMB: diskMB}
 	return b
 }
 

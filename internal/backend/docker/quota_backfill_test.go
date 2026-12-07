@@ -154,10 +154,10 @@ func TestReconcileVolumeQuotas_EnsureQuotaFailureIsAggregated(t *testing.T) {
 	volume2 := canonicalVolumeName(leaseUUID, "web", 2)
 	b, _ := newBackendWithRetention(t)
 	b.cfg.VolumeDataPath = "/data/fred/volumes"
-	b.cfg.SKUProfiles = map[string]SKUProfile{"s": {CPUCores: 1, MemoryMB: 512, DiskMB: 100}}
 	b.provisions[leaseUUID] = &provision{ProvisionState: leasesm.ProvisionState{
-		LeaseUUID: leaseUUID,
-		Items:     []backend.LeaseItem{{SKU: "s", Quantity: 3, ServiceName: "web"}},
+		LeaseUUID:        leaseUUID,
+		Items:            []backend.LeaseItem{{SKU: "s", Quantity: 3, ServiceName: "web"}},
+		ResourceProfiles: []shared.SKUResourceSnapshot{{SKU: "s", CPUCores: 1, MemoryMB: 512, DiskMB: 100}},
 	}}
 
 	appliedBefore := testutil.ToFloat64(volumeQuotaBackfillTotal.WithLabelValues("applied"))
@@ -206,16 +206,20 @@ func TestReconcileVolumeQuotas_InvalidAuthorityFailsAfterValidLeaseIsEnforced(t 
 	validVolume := canonicalVolumeName(validLease, "web", 0)
 	b, _ := newBackendWithRetention(t)
 	b.cfg.VolumeDataPath = "/data/fred/volumes"
+	// The SKU profile of both leases is still configured. A lease that froze
+	// no resource profiles is refused rather than sized from that configuration.
 	b.cfg.SKUProfiles = map[string]SKUProfile{
-		"valid": {CPUCores: 1, MemoryMB: 512, DiskMB: 100},
+		"unfrozen": {CPUCores: 1, MemoryMB: 512, DiskMB: 100},
+		"valid":    {CPUCores: 1, MemoryMB: 512, DiskMB: 100},
 	}
 	b.provisions[badLease] = &provision{ProvisionState: leasesm.ProvisionState{
 		LeaseUUID: badLease,
-		Items:     []backend.LeaseItem{{SKU: "removed", Quantity: 1, ServiceName: "db"}},
+		Items:     []backend.LeaseItem{{SKU: "unfrozen", Quantity: 1, ServiceName: "db"}},
 	}}
 	b.provisions[validLease] = &provision{ProvisionState: leasesm.ProvisionState{
-		LeaseUUID: validLease,
-		Items:     []backend.LeaseItem{{SKU: "valid", Quantity: 1, ServiceName: "web"}},
+		LeaseUUID:        validLease,
+		Items:            []backend.LeaseItem{{SKU: "valid", Quantity: 1, ServiceName: "web"}},
+		ResourceProfiles: []shared.SKUResourceSnapshot{{SKU: "valid", CPUCores: 1, MemoryMB: 512, DiskMB: 100}},
 	}}
 
 	var enforced []string
@@ -231,7 +235,7 @@ func TestReconcileVolumeQuotas_InvalidAuthorityFailsAfterValidLeaseIsEnforced(t 
 
 	err := b.reconcileVolumeQuotas(context.Background())
 	require.ErrorContains(t, err, `resolve live lease "`+badLease+`" quota authority`)
-	require.ErrorContains(t, err, `unknown SKU: removed`)
+	require.ErrorContains(t, err, `SKU resource snapshot has 0 rows, want exactly 1 distinct item SKUs`)
 	assert.Equal(t, []string{validVolume}, enforced,
 		"bad durable authority must not prevent independent valid volumes from being capped")
 }
@@ -289,12 +293,10 @@ func TestReconcileVolumeQuotas_ConcreteManagerFailureReachesReadinessGate(t *tes
 	}
 
 	b.cfg.VolumeDataPath = root
-	b.cfg.SKUProfiles = map[string]SKUProfile{
-		"stateful": {CPUCores: 1, MemoryMB: 512, DiskMB: 100},
-	}
 	b.provisions[leaseUUID] = &provision{ProvisionState: leasesm.ProvisionState{
-		LeaseUUID: leaseUUID,
-		Items:     []backend.LeaseItem{{SKU: "stateful", Quantity: 1, ServiceName: "app"}},
+		LeaseUUID:        leaseUUID,
+		Items:            []backend.LeaseItem{{SKU: "stateful", Quantity: 1, ServiceName: "app"}},
+		ResourceProfiles: []shared.SKUResourceSnapshot{{SKU: "stateful", CPUCores: 1, MemoryMB: 512, DiskMB: 100}},
 	}}
 	b.volumes = quotaInventoryOverride{volumeManager: manager, names: []string{volumeName}}
 

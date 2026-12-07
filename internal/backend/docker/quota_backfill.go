@@ -51,10 +51,8 @@ func (b *Backend) reconcileVolumeQuotasUsing(
 	// Active leases. Snapshot under RLock; do NOT hold it across quota subprocesses.
 	b.provisionsMu.RLock()
 	for leaseUUID, prov := range b.provisions {
-		resourceProfiles, resolveErr := b.liveProvisionResourceProfiles(prov.Items, prov.ResourceProfiles)
-		resourcesBySKU, profileErr := resourceSnapshotMap(prov.Items, resourceProfiles)
-		if resolveErr != nil || profileErr != nil {
-			authorityErr := errors.Join(resolveErr, profileErr)
+		resourcesBySKU, authorityErr := resourceSnapshotMap(prov.Items, prov.ResourceProfiles)
+		if authorityErr != nil {
 			b.logger.Error("quota reconciliation: live lease has invalid resource authority",
 				"lease_uuid", leaseUUID, "error", authorityErr)
 			reconcileErrs = append(reconcileErrs, fmt.Errorf(

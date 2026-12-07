@@ -249,6 +249,7 @@ func TestReconcileCustomDomain_RestartSyncError_LeavesItemsUnchanged(t *testing.
 		},
 		Quantity: 1},
 	}
+	prov.ResourceProfiles = testResourceProfiles(t, prov.Items)
 	b := newBackendForTest(&mockDockerClient{}, map[string]*provision{leaseUUID: prov})
 	attachBoundMaintenanceCallbackStore(t, b)
 	defer b.stopCancel()
@@ -323,6 +324,7 @@ func TestReconcileCustomDomain_FreshSingleImage_ChainServiceNameEmpty(t *testing
 		},
 		Quantity: 1},
 	}
+	prov.ResourceProfiles = testResourceProfiles(t, prov.Items)
 	b := newBackendForTest(&mockDockerClient{}, map[string]*provision{leaseUUID: prov})
 	attachBoundMaintenanceCallbackStore(t, b)
 	b.cfg.Ingress = IngressConfig{
@@ -377,6 +379,7 @@ func TestReconcileCustomDomain_DNSReady_Emits(t *testing.T) {
 		CallbackURL: callbackURL, LifecycleCallbackURL: lifecycleCallbackURL,
 		Items: []backend.LeaseItem{{SKU: "docker-small", Quantity: 1, ServiceName: "app", CustomDomain: ""}}, Quantity: 1},
 	}
+	prov.ResourceProfiles = testResourceProfiles(t, prov.Items)
 	b := newBackendForTest(&mockDockerClient{}, map[string]*provision{leaseUUID: prov})
 	attachBoundMaintenanceCallbackStore(t, b)
 	b.cfg.Ingress = IngressConfig{Enabled: true, WildcardDomain: "barney0.manifest0.net", Entrypoint: "websecure"}
@@ -418,6 +421,7 @@ func TestReconcileCustomDomain_Clear_NotGated(t *testing.T) {
 		CallbackURL: callbackURL, LifecycleCallbackURL: lifecycleCallbackURL,
 		Items: []backend.LeaseItem{{SKU: "docker-small", Quantity: 1, ServiceName: "app", CustomDomain: "old.example.com"}}, Quantity: 1},
 	}
+	prov.ResourceProfiles = testResourceProfiles(t, prov.Items)
 	b := newBackendForTest(&mockDockerClient{}, map[string]*provision{leaseUUID: prov})
 	attachBoundMaintenanceCallbackStore(t, b)
 	b.cfg.Ingress = IngressConfig{Enabled: true, WildcardDomain: "barney0.manifest0.net", Entrypoint: "websecure"}
@@ -461,6 +465,7 @@ func TestReconcileCustomDomain_ChangedDomain_NewReady(t *testing.T) {
 		CallbackURL: callbackURL, LifecycleCallbackURL: lifecycleCallbackURL,
 		Items: []backend.LeaseItem{{SKU: "docker-small", Quantity: 1, ServiceName: "app", CustomDomain: "old.example.com"}}, Quantity: 1},
 	}
+	prov.ResourceProfiles = testResourceProfiles(t, prov.Items)
 	b := newBackendForTest(&mockDockerClient{}, map[string]*provision{leaseUUID: prov})
 	attachBoundMaintenanceCallbackStore(t, b)
 	b.cfg.Ingress = IngressConfig{Enabled: true, WildcardDomain: "barney0.manifest0.net", Entrypoint: "websecure"}
@@ -514,6 +519,7 @@ func TestReconcileCustomDomain_DeferredThenReady(t *testing.T) {
 		CallbackURL: callbackURL, LifecycleCallbackURL: lifecycleCallbackURL,
 		Items: []backend.LeaseItem{{SKU: "docker-small", Quantity: 1, ServiceName: "app", CustomDomain: ""}}, Quantity: 1},
 	}
+	prov.ResourceProfiles = testResourceProfiles(t, prov.Items)
 	b := newBackendForTest(&mockDockerClient{}, map[string]*provision{leaseUUID: prov})
 	attachBoundMaintenanceCallbackStore(t, b)
 	b.cfg.Ingress = IngressConfig{Enabled: true, WildcardDomain: "barney0.manifest0.net", Entrypoint: "websecure"}
@@ -912,6 +918,7 @@ func TestReconcileCustomDomain_CandidateOnly_ResolvesOnlyChanged(t *testing.T) {
 			{SKU: "docker-small", Quantity: 1, ServiceName: "api", CustomDomain: ""},
 		}, Quantity: 1},
 	}
+	prov.ResourceProfiles = testResourceProfiles(t, prov.Items)
 	b := newBackendForTest(&mockDockerClient{}, map[string]*provision{leaseUUID: prov})
 	attachBoundMaintenanceCallbackStore(t, b)
 	b.cfg.Ingress = IngressConfig{Enabled: true, WildcardDomain: "barney0.manifest0.net", Entrypoint: "websecure"}
