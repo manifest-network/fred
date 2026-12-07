@@ -225,56 +225,73 @@ func TestDeprovisionEventDeferralRequiresLocalAuthority(t *testing.T) {
 	assert.Equal(t, DeprovisionEventFailed, zero.Retry(t.Context()).Disposition())
 }
 
-func TestDeprovisionLifecyclePendingKeepsLiveOperation(t *testing.T) {
-	const lease = "00000000-0000-4000-8000-000000003107"
-	fixture := newProvisionDispatchFixture(t, lease)
-	call, calling := fixture.coordinator.beginProvisionCall(fixture.dispatch)
-	require.True(t, calling)
-	require.True(t, fixture.coordinator.completeProvision(call, backend.ConservativeProvisionCallOutcome(nil)).Applied())
-	before, found := fixture.coordinator.Lookup(lease)
-	require.True(t, found)
-	id, bound := fixture.store.ExpectedBackendStorageIdentity("backend-a")
-	require.True(t, bound)
-	var drained atomic.Bool
-	var teardown atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set(backendidentity.ResponseHeader, id.String())
-		if !drained.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"pending","code":"lifecycle_pending"}`))
-			return
-		}
-		teardown.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(server.Close)
-	policy, err := backend.NewConnectionPolicy(backend.ConnectionConfig{
-		Name: "backend-a", BaseURL: server.URL, Secret: causalOutcomeTestSecret,
-	})
-	require.NoError(t, err)
-	client, err := backend.NewIdentityBoundHTTPClient(policy, backend.HTTPClientOptions{CBFailureThresh: 1}, causalOutcomeTestIdentity{id: id})
-	require.NoError(t, err)
-	execution := bindExecutionForTest(t, fixture.coordinator, newExecutionTestRuntime(client))
-	provision, err := execution.ProvisionCoordinatorWithPayloads(nil, nil)
-	require.NoError(t, err)
-	result := provision.DeprovisionEvent(t.Context(), lease)
-	for range 3 {
-		require.Equal(t, DeprovisionEventDeferred, result.Disposition(), result.Err())
-		require.Equal(t, DeprovisionDeferredLifecycle, result.Deferred().Reason())
-		after, found := fixture.coordinator.Lookup(lease)
-		require.True(t, found, "pending close releases its claim without finishing the live operation")
-		require.Equal(t, before, after)
-		require.Zero(t, teardown.Load())
-		result = result.Deferred().Retry(t.Context())
+// deferredCloseAnswers are the two ways a backend says that a close has to
+// wait for lifecycle work: its own teardown is still running, or the lease has
+// other work, such as a restore that has not committed.
+var deferredCloseAnswers = map[string]struct {
+	status int
+	body   string
+}{
+	"lifecycle pending": {http.StatusServiceUnavailable, `{"error":"pending","code":"lifecycle_pending"}`},
+	"close deferred":    {http.StatusConflict, `{"error":"close is deferred","code":"close_deferred"}`},
+}
+
+// A close the backend defers leaves the lease's live operation as it was, so
+// that operation's callback can still settle it, and is tried again.
+func TestDeferredCloseKeepsLiveOperation(t *testing.T) {
+	for name, answer := range deferredCloseAnswers {
+		t.Run(name, func(t *testing.T) {
+			const lease = "00000000-0000-4000-8000-000000003107"
+			fixture := newProvisionDispatchFixture(t, lease)
+			call, calling := fixture.coordinator.beginProvisionCall(fixture.dispatch)
+			require.True(t, calling)
+			require.True(t, fixture.coordinator.completeProvision(call, backend.ConservativeProvisionCallOutcome(nil)).Applied())
+			before, found := fixture.coordinator.Lookup(lease)
+			require.True(t, found)
+			id, bound := fixture.store.ExpectedBackendStorageIdentity("backend-a")
+			require.True(t, bound)
+			var drained atomic.Bool
+			var teardown atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(backendidentity.ResponseHeader, id.String())
+				if !drained.Load() {
+					w.WriteHeader(answer.status)
+					_, _ = w.Write([]byte(answer.body))
+					return
+				}
+				teardown.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(server.Close)
+			policy, err := backend.NewConnectionPolicy(backend.ConnectionConfig{
+				Name: "backend-a", BaseURL: server.URL, Secret: causalOutcomeTestSecret,
+			})
+			require.NoError(t, err)
+			client, err := backend.NewIdentityBoundHTTPClient(policy, backend.HTTPClientOptions{CBFailureThresh: 1}, causalOutcomeTestIdentity{id: id})
+			require.NoError(t, err)
+			execution := bindExecutionForTest(t, fixture.coordinator, newExecutionTestRuntime(client))
+			provision, err := execution.ProvisionCoordinatorWithPayloads(nil, nil)
+			require.NoError(t, err)
+			result := provision.DeprovisionEvent(t.Context(), lease)
+			for range 3 {
+				require.Equal(t, DeprovisionEventDeferred, result.Disposition(), result.Err())
+				require.Equal(t, DeprovisionDeferredLifecycle, result.Deferred().Reason())
+				after, found := fixture.coordinator.Lookup(lease)
+				require.True(t, found, "a deferred close releases its claim without finishing the live operation")
+				require.Equal(t, before, after)
+				require.Zero(t, teardown.Load())
+				result = result.Deferred().Retry(t.Context())
+			}
+			drained.Store(true)
+			require.Equal(t, DeprovisionEventCompleted, result.Deferred().Retry(t.Context()).Disposition())
+			require.EqualValues(t, 1, teardown.Load())
+			require.False(t, fixture.coordinator.RuntimeController().Contains(lease))
+		})
 	}
-	drained.Store(true)
-	require.Equal(t, DeprovisionEventCompleted, result.Deferred().Retry(t.Context()).Disposition())
-	require.EqualValues(t, 1, teardown.Load())
-	require.False(t, fixture.coordinator.RuntimeController().Contains(lease))
 }
 
 func TestDeprovisionEventRequiresEveryFailedCandidateToCarryDeferralProvenance(t *testing.T) {
-	for _, availability := range []string{"circuit open", "lifecycle pending"} {
+	for _, availability := range []string{"circuit open", "lifecycle pending", "close deferred"} {
 		t.Run(availability, func(t *testing.T) {
 			for _, peerResult := range []string{"success", "unknown effect", "unknown effect first"} {
 				t.Run(peerResult, func(t *testing.T) {
@@ -292,9 +309,9 @@ func TestDeprovisionEventRequiresEveryFailedCandidateToCarryDeferralProvenance(t
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						httpCalls.Add(1)
 						w.Header().Set(backendidentity.ResponseHeader, id.String())
-						if availability == "lifecycle pending" {
-							w.WriteHeader(http.StatusServiceUnavailable)
-							_, _ = w.Write([]byte(`{"error":"pending","code":"lifecycle_pending"}`))
+						if answer, deferred := deferredCloseAnswers[availability]; deferred {
+							w.WriteHeader(answer.status)
+							_, _ = w.Write([]byte(answer.body))
 							return
 						}
 						w.WriteHeader(http.StatusInternalServerError)
@@ -333,7 +350,7 @@ func TestDeprovisionEventRequiresEveryFailedCandidateToCarryDeferralProvenance(t
 					if peerResult == "success" {
 						require.Equal(t, DeprovisionEventDeferred, result.Disposition())
 						wantReason := DeprovisionDeferredBackendUnavailable
-						if availability == "lifecycle pending" {
+						if _, deferred := deferredCloseAnswers[availability]; deferred {
 							wantReason = DeprovisionDeferredLifecycle
 						}
 						require.Equal(t, wantReason, result.Deferred().Reason())

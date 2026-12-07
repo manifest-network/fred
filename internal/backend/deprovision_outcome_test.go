@@ -51,61 +51,80 @@ func TestDeprovisionNotDispatchedBindsCircuitRefusalToExactRequest(t *testing.T)
 	require.Equal(t, DeprovisionRefusalUnproven, DeprovisionRefusalOf(nil, testBackendStorageIDA, refused))
 }
 
-func TestDeprovisionLifecyclePendingBindsExactTransportLeaseAndEndpoint(t *testing.T) {
-	client, err := newIdentityBoundHTTPClientForTest(HTTPClientConfig{
-		Name: "close-owner", BaseURL: "https://backend.example", Secret: testIdentityClientKey,
-		CBFailureThresh: 1,
-	}, &testStorageIdentityResolver{id: mustBackendStorageID(t, testBackendStorageIDA), bound: true})
-	require.NoError(t, err)
-	client.wire.httpClient.Transport = causalOutcomeRoundTripper(func(*http.Request) (*http.Response, error) {
-		header := make(http.Header)
-		header.Set(backendidentity.ResponseHeader, testBackendStorageIDA)
-		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: header,
-			Body: io.NopCloser(strings.NewReader(`{"error":"pending","code":"lifecycle_pending"}`))}, nil
-	})
-	pending := client.Deprovision(t.Context(), testBackendStorageIDA)
-	require.True(t, DeprovisionLifecyclePending(client, testBackendStorageIDA, pending))
-	require.Equal(t, DeprovisionRefusalUnproven, DeprovisionRefusalOf(client, testBackendStorageIDA, pending))
-	require.Equal(t, gobreaker.StateClosed, client.cb.State())
-	other := newUnboundHTTPClientForTest(HTTPClientConfig{Name: "close-owner", BaseURL: "https://backend.example"})
-	require.False(t, DeprovisionLifecyclePending(other, testBackendStorageIDA, pending))
-	require.False(t, DeprovisionLifecyclePending(client, testBackendStorageIDB, pending))
-	require.False(t, DeprovisionLifecyclePending(nil, testBackendStorageIDA, pending))
-	for _, unrelated := range []error{
-		nil, errors.New(pending.Error()), &lifecyclePendingResponse{},
-		fmt.Errorf("wrapped: %w", pending), errors.Join(pending, errors.New("unknown transport effect")),
-	} {
-		require.False(t, DeprovisionLifecyclePending(client, testBackendStorageIDA, unrelated))
-	}
-	id, err := maintenanceid.New()
-	require.NoError(t, err)
-	restart := InvokeRestart(t.Context(), client, RestartRequest{LeaseUUID: testBackendStorageIDA, MaintenanceID: id})
-	require.True(t, isLifecyclePendingResponse(restart.Err()))
-	require.False(t, DeprovisionLifecyclePending(client, testBackendStorageIDA, restart.Err()),
-		"another endpoint cannot authorize deferral of an unobserved close")
+// deferredCloseAnswers are the two ways a backend tells Fred that a close has
+// to wait for lifecycle work.
+var deferredCloseAnswers = map[string]struct {
+	status int
+	body   string
+}{
+	"lifecycle_pending": {http.StatusServiceUnavailable, `{"error":"pending","code":"lifecycle_pending"}`},
+	"close_deferred":    {http.StatusConflict, `{"error":"close is deferred","code":"close_deferred"}`},
 }
 
-// A lifecycle_pending answer is counted as pending, not as an error: a close
-// that outlasts the backend's response budget is still running, and the
-// deploy's backend-failure alert must not read it as a failed request.
-func TestLifecyclePendingAnswerIsCountedAsPending(t *testing.T) {
-	requests := prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "test_pending_requests_total", Help: "test",
-	}, []string{"backend", "operation", "status"})
-	policy, err := NewConnectionPolicy(ConnectionConfig{Name: "close-owner", BaseURL: "https://backend.example", Secret: testIdentityClientKey})
-	require.NoError(t, err)
-	client, err := NewIdentityBoundHTTPClient(policy, HTTPClientOptions{RequestCounters: vecRequestCounters(requests, nil), CBFailureThresh: 1},
-		&testStorageIdentityResolver{id: mustBackendStorageID(t, testBackendStorageIDA), bound: true})
-	require.NoError(t, err)
-	client.wire.httpClient.Transport = causalOutcomeRoundTripper(func(*http.Request) (*http.Response, error) {
-		header := make(http.Header)
-		header.Set(backendidentity.ResponseHeader, testBackendStorageIDA)
-		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: header,
-			Body: io.NopCloser(strings.NewReader(`{"error":"pending","code":"lifecycle_pending"}`))}, nil
-	})
-	require.True(t, DeprovisionLifecyclePending(client, testBackendStorageIDA, client.Deprovision(t.Context(), testBackendStorageIDA)))
-	require.InDelta(t, 1.0, promtestutil.ToFloat64(requests.WithLabelValues("close-owner", "deprovision", "pending")), 0)
-	require.InDelta(t, 0.0, promtestutil.ToFloat64(requests.WithLabelValues("close-owner", "deprovision", "error")), 0)
+func TestDeprovisionLifecyclePendingBindsExactTransportLeaseAndEndpoint(t *testing.T) {
+	for name, answer := range deferredCloseAnswers {
+		t.Run(name, func(t *testing.T) {
+			client, err := newIdentityBoundHTTPClientForTest(HTTPClientConfig{
+				Name: "close-owner", BaseURL: "https://backend.example", Secret: testIdentityClientKey,
+				CBFailureThresh: 1,
+			}, &testStorageIdentityResolver{id: mustBackendStorageID(t, testBackendStorageIDA), bound: true})
+			require.NoError(t, err)
+			status, body := answer.status, answer.body
+			client.wire.httpClient.Transport = causalOutcomeRoundTripper(func(*http.Request) (*http.Response, error) {
+				header := make(http.Header)
+				header.Set(backendidentity.ResponseHeader, testBackendStorageIDA)
+				return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			pending := client.Deprovision(t.Context(), testBackendStorageIDA)
+			require.True(t, DeprovisionLifecyclePending(client, testBackendStorageIDA, pending))
+			require.Equal(t, DeprovisionRefusalUnproven, DeprovisionRefusalOf(client, testBackendStorageIDA, pending))
+			require.Equal(t, gobreaker.StateClosed, client.cb.State())
+			other := newUnboundHTTPClientForTest(HTTPClientConfig{Name: "close-owner", BaseURL: "https://backend.example"})
+			require.False(t, DeprovisionLifecyclePending(other, testBackendStorageIDA, pending))
+			require.False(t, DeprovisionLifecyclePending(client, testBackendStorageIDB, pending))
+			require.False(t, DeprovisionLifecyclePending(nil, testBackendStorageIDA, pending))
+			for _, unrelated := range []error{
+				nil, errors.New(pending.Error()), &lifecyclePendingResponse{},
+				fmt.Errorf("wrapped: %w", pending), errors.Join(pending, errors.New("unknown transport effect")),
+			} {
+				require.False(t, DeprovisionLifecyclePending(client, testBackendStorageIDA, unrelated))
+			}
+			// Another endpoint answers 503 lifecycle_pending for itself only.
+			status, body = http.StatusServiceUnavailable, `{"error":"pending","code":"lifecycle_pending"}`
+			id, err := maintenanceid.New()
+			require.NoError(t, err)
+			restart := InvokeRestart(t.Context(), client, RestartRequest{LeaseUUID: testBackendStorageIDA, MaintenanceID: id})
+			require.True(t, isLifecyclePendingResponse(restart.Err()))
+			require.False(t, DeprovisionLifecyclePending(client, testBackendStorageIDA, restart.Err()),
+				"another endpoint cannot authorize deferral of an unobserved close")
+		})
+	}
+}
+
+// An answer that a close has to wait is counted as pending, not as an error.
+// The close is still running, or waits for work that is: the deploy's
+// backend-failure alert must not read either as a failed request.
+func TestDeferredCloseAnswerIsCountedAsPending(t *testing.T) {
+	for name, answer := range deferredCloseAnswers {
+		t.Run(name, func(t *testing.T) {
+			requests := prometheus.NewCounterVec(prometheus.CounterOpts{
+				Name: "test_pending_requests_total", Help: "test",
+			}, []string{"backend", "operation", "status"})
+			policy, err := NewConnectionPolicy(ConnectionConfig{Name: "close-owner", BaseURL: "https://backend.example", Secret: testIdentityClientKey})
+			require.NoError(t, err)
+			client, err := NewIdentityBoundHTTPClient(policy, HTTPClientOptions{RequestCounters: vecRequestCounters(requests, nil), CBFailureThresh: 1},
+				&testStorageIdentityResolver{id: mustBackendStorageID(t, testBackendStorageIDA), bound: true})
+			require.NoError(t, err)
+			client.wire.httpClient.Transport = causalOutcomeRoundTripper(func(*http.Request) (*http.Response, error) {
+				header := make(http.Header)
+				header.Set(backendidentity.ResponseHeader, testBackendStorageIDA)
+				return &http.Response{StatusCode: answer.status, Header: header, Body: io.NopCloser(strings.NewReader(answer.body))}, nil
+			})
+			require.True(t, DeprovisionLifecyclePending(client, testBackendStorageIDA, client.Deprovision(t.Context(), testBackendStorageIDA)))
+			require.InDelta(t, 1.0, promtestutil.ToFloat64(requests.WithLabelValues("close-owner", "deprovision", "pending")), 0)
+			require.InDelta(t, 0.0, promtestutil.ToFloat64(requests.WithLabelValues("close-owner", "deprovision", "error")), 0)
+		})
+	}
 }
 
 // /deprovision always outlasts the backend's answer budget, whatever timeout

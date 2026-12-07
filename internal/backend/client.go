@@ -1080,14 +1080,13 @@ const (
 	minDeprovisionRequestTimeout = DeprovisionResponseBudget + deprovisionResponseAllowance
 )
 
-// CodeCloseDeferred reports retryable lifecycle contention, never completed cleanup.
+// CodeCloseDeferred is a 409 answer to /deprovision: the close must wait for
+// the lease's other lifecycle work, such as a restore that has not committed.
+// Cleanup has not completed, and Fred sends the close again.
 const CodeCloseDeferred = "close_deferred"
 
 // CodeInvalidState disambiguates a provision-state refusal from existing ownership.
 const CodeInvalidState = "invalid_state"
-
-// ErrCloseDeferred means close must be retried after current lifecycle work settles.
-var ErrCloseDeferred = fmt.Errorf("%w: close deferred", ErrInvalidState)
 
 // Validation sub-category sentinels. These wrap ErrValidation so errors.Is(err, ErrValidation)
 // still works, while allowing callers to classify the failure without string matching.
@@ -2323,17 +2322,17 @@ func (c *HTTPClient) Deprovision(ctx context.Context, leaseUUID string) (err err
 				return nil, err
 			}
 			if code == CodeLifecyclePending {
-				return nil, &deprovisionLifecyclePendingResponse{client: c, leaseUUID: leaseUUID}
+				return nil, &deprovisionLifecyclePendingResponse{client: c, leaseUUID: leaseUUID, code: code}
 			}
 			return nil, fmt.Errorf("deprovision returned unknown unavailable code %q", code)
 		}
 		if resp.StatusCode == http.StatusConflict {
-			code, msg, err := c.parseErrorCode(readErrorBodyBytes(resp), requestDeprovision)
+			code, _, err := c.parseErrorCode(readErrorBodyBytes(resp), requestDeprovision)
 			if err != nil {
 				return nil, err
 			}
 			if code == CodeCloseDeferred {
-				return nil, detailOr(ErrCloseDeferred, msg)
+				return nil, &deprovisionLifecyclePendingResponse{client: c, leaseUUID: leaseUUID, code: code}
 			}
 			return nil, fmt.Errorf("deprovision returned unknown conflict code %q", code)
 		}

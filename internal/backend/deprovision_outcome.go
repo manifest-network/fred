@@ -54,9 +54,11 @@ func DeprovisionRefusalOf(client Backend, leaseUUID string, err error) Deprovisi
 	}
 }
 
-// DeprovisionLifecyclePending recognizes a deferred close observation from
-// this exact HTTP client, lease and endpoint. It authorizes scheduling a retry,
-// never completing the interrupted operation or claiming cleanup has run.
+// DeprovisionLifecyclePending recognizes a backend's answer that a close has
+// to wait for lifecycle work, from this exact HTTP client, lease and endpoint.
+// The backend gives it as 503 lifecycle_pending or as 409 close_deferred. It
+// authorizes scheduling a retry, never completing the interrupted operation or
+// claiming cleanup has run.
 func DeprovisionLifecyclePending(client Backend, leaseUUID string, err error) bool {
 	transport, ok := client.(*HTTPClient)
 	if !ok || transport == nil || leaseUUID == "" {
@@ -66,13 +68,20 @@ func DeprovisionLifecyclePending(client Backend, leaseUUID string, err error) bo
 	return ok && pending != nil && pending.client == transport && pending.leaseUUID == leaseUUID
 }
 
-// Only the exact decoded /deprovision response branch creates this variant.
-// Other endpoints produce lifecyclePendingResponse, which has no close scope.
+// Only the two decoded /deprovision response branches create this variant:
+// 503 lifecycle_pending and 409 close_deferred. code records which one the
+// backend sent. Other endpoints produce lifecyclePendingResponse, which has no
+// close scope. Like that marker, it does not unwrap to any refusal or
+// lifecycle sentinel.
 type deprovisionLifecyclePendingResponse struct {
 	client    *HTTPClient
 	leaseUUID string
+	code      string
 }
 
-func (*deprovisionLifecyclePendingResponse) Error() string {
+func (pending *deprovisionLifecyclePendingResponse) Error() string {
+	if pending.code == CodeCloseDeferred {
+		return "close is deferred until lifecycle work settles"
+	}
 	return "admitted lifecycle work remains pending"
 }
