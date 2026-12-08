@@ -17,8 +17,10 @@
 // # Tenant set
 //
 // The set of tenants we share with is seeded at startup from
-// GetActiveLeasesByProvider. Membership decreases as our leases close,
-// expire, or are auto-closed. New leases acknowledged after startup are not
+// GetActiveLeasesByProvider, lease by lease. A tenant leaves it when the last
+// of those leases is closed or auto-closed. An event for any other lease
+// leaves it unchanged: a lease acknowledged after startup, or a pending lease
+// the chain expires. New leases acknowledged after startup are not
 // added to the live set — they are picked up on the next restart. This is
 // intentional: the watcher is a best-effort fast-path for cross-provider
 // events; the periodic withdrawal scheduler is the authoritative backstop.
