@@ -671,7 +671,11 @@ tx_timeout: "30s"
 
 # Simulate-failure fallback gas ceiling. Since ENG-431 every transaction is
 # gas-simulated per-tx: the declared gas is floor(gas_adjustment * simulated
-# GasUsed). gas_limit is used ONLY when Simulate is unavailable (Simulate RPC
+# GasUsed). For a transaction that settles billing streams (an acknowledgement,
+# a close or a withdrawal), 30000 gas is first added to the simulated GasUsed
+# for each stream payout the simulation may have missed: see "Out-of-gas
+# tuning" in OPERATIONS.md.
+# gas_limit is used ONLY when Simulate is unavailable (Simulate RPC
 # error or the simulation circuit-breaker is open); on that fallback path the
 # signed gas is floor(gas_limit * gas_adjustment), capped at max_gas_limit if
 # set. On out-of-gas errors at broadcast time, Fred additionally retries with

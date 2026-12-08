@@ -2119,7 +2119,7 @@ database acquisition and filesystem waits remain synchronous. See
 | `fred_chain_query_duration_seconds` | histogram | `query` | Chain query latency |
 | `fred_chain_signer_oog_retries_total` | counter | `result` | Out-of-gas retry decisions at the broadcast layer (`retried`, `exhausted`) |
 | `fred_chain_gas_simulation_total` | counter | `result` | Per-tx gas-simulation outcomes: `simulated` (Simulate succeeded), `fallback` (Simulate unavailable → used the `gas_limit` ceiling), `refused` (simulated estimate exceeded `max_gas_limit`, rejected before broadcast) (ENG-431) |
-| `fred_chain_gas_simulated` | histogram | — | Declared gas magnitude per broadcast (`gas_adjustment` × simulated `GasUsed`, or the fallback ceiling) (ENG-431) |
+| `fred_chain_gas_simulated` | histogram | — | Declared gas magnitude per broadcast (`gas_adjustment` × the simulated `GasUsed` plus its stream payout allowance, or the fallback ceiling) (ENG-431, ENG-2213) |
 | `fred_chain_health_probe_panics_total` | counter | — | Contained chain health probe panics; every increment indicates a bug |
 
 **Withdraw:**
