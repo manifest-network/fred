@@ -267,6 +267,10 @@ type restoreSource struct {
 	manifest  map[string]any
 	inode     uint64
 	project   int
+	// startFailed says that the backend removed the source's workload before
+	// it turned healthy. The backend records that as a failed start, and
+	// keeps the record after the data has been restored.
+	startFailed bool
 }
 
 // retainSource runs a gated workload with a volume, writes to the volume and
@@ -301,7 +305,8 @@ func holdRestore(t *testing.T, p *Provider, tenant *Tenant, source restoreSource
 }
 
 // requireRestored checks that a settled restore runs on the source's own
-// data, with its quota, and that the source no longer holds it.
+// data, with its quota, and that the source no longer holds it. The backend
+// then knows nothing of the source, or only the failed start it recorded.
 func requireRestored(t *testing.T, backend *e2e.Backend, source restoreSource, settled container.InspectResponse) {
 	t.Helper()
 	require.Equal(t, "kept\n", backend.Exec(t, settled.ID, "cat", "/data/sentinel"))
@@ -311,7 +316,14 @@ func requireRestored(t *testing.T, backend *e2e.Backend, source restoreSource, s
 	root := filepath.Join(backend.VolumePath, strings.SplitN(strings.TrimPrefix(data, backend.VolumePath+"/"), "/", 2)[0])
 	require.Equal(t, 64*1024, backend.QuotaLimitKB(t, root), "the restored volume must keep its quota")
 	require.Equal(t, 1, backend.QuotaEntries(t), "one volume, one quota entry")
-	requireGone(t, backend, source.leaseUUID)
+	if !source.startFailed {
+		requireGone(t, backend, source.leaseUUID)
+		return
+	}
+	// The backend reports a lease retained for as long as it holds its data,
+	// whatever else it recorded of it.
+	requireStatus(t, backend, source.leaseUUID, "failed")
+	require.Empty(t, backend.Containers(t, source.leaseUUID))
 }
 
 // TestCrash_BackendDuringCreate kills the backend while a new lease's
