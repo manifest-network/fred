@@ -274,8 +274,9 @@ func (c *Client) broadcastMultiMsgTx(ctx context.Context, msgs []sdktypes.Msg) (
 	return c.broadcastPrimary(ctx, msgs, broadcastOpts{maxRetries: 1})
 }
 
-// simulateGas estimates gas for msgs via the Simulate RPC, applies
-// gas_adjustment, and enforces the max_gas_limit reject-cap. It returns the
+// simulateGas estimates gas for msgs via the Simulate RPC, adds an allowance
+// for the stream payouts the simulation could not see, applies gas_adjustment,
+// and enforces the max_gas_limit reject-cap. It returns the
 // adjusted gas, the account it queried (so the caller can reuse it for the
 // first broadcast attempt — same committed sequence, no duplicate query), and
 // an error. A returned errGasExceedsCap is TERMINAL (do not fall back).
@@ -297,7 +298,18 @@ func (c *Client) simulateGas(ctx context.Context, signer *Signer, msgs []sdktype
 	if simRes.GasInfo == nil { // malformed/empty response from a buggy RPC — classify transient (→ fallback), don't nil-panic
 		return 0, accResp.Account, fmt.Errorf("simulate: nil gas_info")
 	}
-	adjusted, err := signer.adjustGas(simRes.GasInfo.GasUsed) // read GasUsed; adjustment only (no clamp)
+	// Add the stream payouts the simulation could not see (see stream_payout.go)
+	// before the adjustment, so the allowance gets the same headroom as the gas
+	// the simulation measured.
+	estimate := simRes.GasInfo.GasUsed
+	if unseen := unseenStreamPayouts(simRes.GetResult()); unseen > 0 {
+		allowance := unseen * streamPayoutGas
+		if estimate > stdmath.MaxUint64-allowance {
+			return 0, accResp.Account, fmt.Errorf("simulate: gas overflow: gas=%d + stream payout allowance %d exceeds uint64", estimate, allowance)
+		}
+		estimate += allowance
+	}
+	adjusted, err := signer.adjustGas(estimate) // adjustment only (no clamp)
 	if err != nil {
 		return 0, accResp.Account, fmt.Errorf("simulate: %w", err)
 	}

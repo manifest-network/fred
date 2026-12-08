@@ -83,8 +83,9 @@ type Config struct {
 	// It also caps the gas on the OOG-retry / Simulate-failure fallback paths.
 	MaxGasLimit uint64 `mapstructure:"max_gas_limit"`
 	GasPrice    int64  `mapstructure:"gas_price"`
-	// GasAdjustment is the multiplier applied to the simulated GasUsed (and, on
-	// the Simulate-failure fallback path, to gas_limit) when signing a tx,
+	// GasAdjustment is the multiplier applied to the simulated GasUsed, with its
+	// allowance for unseen stream payouts (and, on the Simulate-failure
+	// fallback path, to gas_limit) when signing a tx,
 	// providing headroom above the estimate and reducing OOG retries.
 	// Matches the Cosmos SDK CLI flag of the same name. Default: 1.2.
 	// Must satisfy 1.0 <= GasAdjustment <= 3.0 (see Validate).
