@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1064,6 +1065,55 @@ func TestManager_HandleLeaseExpired(t *testing.T) {
 
 	// Verify removed from in-flight
 	assert.False(t, manager.IsInFlight(handlerTestLeaseOne), "lease should not be in-flight after handleLeaseExpired")
+}
+
+// The subscriber delivers the auto-closes of every provider. The manager
+// deprovisions for its own and ignores the others, which are the watcher's.
+func TestManager_PublishLeaseEvent_AutoClosedDeprovisionsOwnLeaseOnly(t *testing.T) {
+	mockBackend := &mockManagerBackend{name: "test"}
+	router, _ := backend.NewRouter(backend.RouterConfig{
+		Backends: []backend.BackendEntry{{Backend: mockBackend, IsDefault: true}},
+	})
+
+	manager, err := newTestManager(t, ManagerConfig{
+		BillingPolicy: placementstore.NoBillingOnlySKUs(),
+	}, router, &chaintest.MockClient{})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- manager.Start(ctx) }()
+	<-manager.Running()
+	t.Cleanup(func() {
+		cancel()
+		require.NoError(t, manager.Close())
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("manager did not stop")
+		}
+	})
+
+	require.NoError(t, manager.PublishLeaseEvent(chain.LeaseEvent{
+		Type:         chain.LeaseAutoClosed,
+		LeaseUUID:    handlerTestLeaseTwo,
+		ProviderUUID: "99999999-9999-4999-8999-999999999999",
+		Tenant:       "tenant-test",
+	}))
+	require.NoError(t, manager.PublishLeaseEvent(chain.LeaseEvent{
+		Type:         chain.LeaseAutoClosed,
+		LeaseUUID:    handlerTestLeaseOne,
+		ProviderUUID: placementstore.ProviderUUID,
+		Tenant:       "tenant-test",
+	}))
+
+	deprovisioned := func() []string {
+		mockBackend.mu.Lock()
+		defer mockBackend.mu.Unlock()
+		return slices.Clone(mockBackend.deprovisionCalls)
+	}
+	require.Eventually(t, func() bool { return len(deprovisioned()) > 0 }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, []string{handlerTestLeaseOne}, deprovisioned())
 }
 
 func TestManager_StartAndClose(t *testing.T) {

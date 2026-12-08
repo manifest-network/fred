@@ -69,6 +69,9 @@ grpc_endpoint: "localhost:9090"
 
 # WebSocket endpoint for subscribing to real-time chain events (new blocks, txs).
 # This is typically port 26657 on your node with /websocket path.
+# providerd holds 5 subscriptions on this connection, which is CometBFT's
+# default max_subscriptions_per_client; a node configured with less refuses
+# the ones past its limit.
 # Format: "ws://host:port/websocket" or "wss://host:port/websocket" for TLS
 websocket_url: "ws://localhost:26657/websocket"
 

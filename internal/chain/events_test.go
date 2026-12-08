@@ -360,7 +360,7 @@ func TestEventSubscriber_HandleMessage(t *testing.T) {
 
 	// Helper to create result JSON with events
 	makeResultJSON := func(events map[string][]string) json.RawMessage {
-		result := txEventResult{Events: events}
+		result := eventResult{Events: events}
 		data, _ := json.Marshal(result)
 		return data
 	}
@@ -598,15 +598,15 @@ func TestEventSubscriber_ConnectAndRunSubscriptions(t *testing.T) {
 		errCh <- sub.connectAndRun(ctx)
 	}()
 
-	// Collect all 4 subscription requests
+	// Collect all 5 subscription requests
 	var subs []subRequest
 	timeout := time.After(5 * time.Second)
-	for len(subs) < 4 {
+	for len(subs) < 5 {
 		select {
 		case s := <-subscriptions:
 			subs = append(subs, s)
 		case <-timeout:
-			t.Fatalf("timed out waiting for subscriptions, got %d of 4", len(subs))
+			t.Fatalf("timed out waiting for subscriptions, got %d of 5", len(subs))
 		}
 	}
 
@@ -618,8 +618,8 @@ func TestEventSubscriber_ConnectAndRunSubscriptions(t *testing.T) {
 		t.Fatal("timed out waiting for connectAndRun to exit")
 	}
 
-	// Verify we got exactly 4 subscriptions
-	require.Len(t, subs, 4)
+	// Verify we got exactly 5 subscriptions
+	require.Len(t, subs, 5)
 
 	// Build a map by ID for easier assertion
 	subByID := make(map[int]string)
@@ -627,20 +627,15 @@ func TestEventSubscriber_ConnectAndRunSubscriptions(t *testing.T) {
 		subByID[s.ID] = s.Query
 	}
 
-	// Verify subscription IDs and queries
-	assert.Contains(t, subByID[subscriptionIDLeaseCreated], "lease_created.provider_uuid='"+testProviderUUID+"'",
-		"lease_created subscription should filter by provider UUID")
-	assert.Contains(t, subByID[subscriptionIDAutoClose], "lease_auto_closed.reason='credit_exhausted'",
-		"auto_close subscription should filter by credit_exhausted reason")
-	assert.Contains(t, subByID[subscriptionIDLeaseClosed], "lease_closed.provider_uuid='"+testProviderUUID+"'",
-		"lease_closed subscription should filter by provider UUID")
-	assert.Contains(t, subByID[subscriptionIDLeaseExpired], "lease_expired.provider_uuid='"+testProviderUUID+"'",
-		"lease_expired subscription should filter by provider UUID")
-
-	// Verify all queries include tm.event='Tx'
-	for id, query := range subByID {
-		assert.Contains(t, query, "tm.event='Tx'", "subscription %d should filter for Tx events", id)
-	}
+	// An event a transaction emits is a Tx event; an event the chain emits from
+	// its EndBlocker is a NewBlockEvents event.
+	assert.Equal(t, map[int]string{
+		subscriptionIDLeaseCreated:   "tm.event='Tx' AND lease_created.provider_uuid='" + testProviderUUID + "'",
+		subscriptionIDAutoClose:      "tm.event='Tx' AND lease_auto_closed.reason='credit_exhausted'",
+		subscriptionIDLeaseClosed:    "tm.event='Tx' AND lease_closed.provider_uuid='" + testProviderUUID + "'",
+		subscriptionIDLeaseExpired:   "tm.event='NewBlockEvents' AND lease_expired.provider_uuid='" + testProviderUUID + "'",
+		subscriptionIDAutoCloseBlock: "tm.event='NewBlockEvents' AND lease_auto_closed.reason='credit_exhausted'",
+	}, subByID)
 }
 
 func TestEventSubscriber_Start_ReconnectsOnFailure(t *testing.T) {

@@ -4,10 +4,11 @@
 // # Why this exists
 //
 // Tenants commonly run leases on multiple providers from a shared credit
-// balance. When a different provider's withdrawal exhausts a tenant's credit,
-// the chain emits a lease_auto_closed event for every lease that ran out of
-// budget — including ours. Without intervention, we would only learn about
-// closure on the next scheduled withdrawal cycle and miss any pending fees.
+// balance. When a different provider's withdrawal finds a tenant's credit
+// exhausted, the chain closes that provider's leases of the tenant and emits a
+// lease_auto_closed event for each. Our leases of the same tenant keep
+// running, unpaid, until a settlement of our own finds the credit exhausted
+// too. Without intervention, that is the next scheduled withdrawal cycle.
 //
 // The Watcher subscribes to the chain event stream alongside the main event
 // bridge and, when a lease_auto_closed event arrives for a tenant we share,

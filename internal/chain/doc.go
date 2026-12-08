@@ -27,9 +27,16 @@
 // real-time lease events:
 //
 //   - lease_created: New lease for this provider
-//   - lease_closed: Lease was closed by tenant
-//   - lease_expired: Lease expired (time limit)
-//   - lease_auto_closed: Lease auto-closed due to credit exhaustion
+//   - lease_closed: Lease of this provider closed by a transaction
+//   - lease_expired: Pending lease of this provider expired
+//   - lease_auto_closed: Lease of any provider closed for exhausted credit
+//
+// A subscription matches one kind of message. An event a transaction emits is
+// a Tx event; an event the chain emits from its EndBlocker belongs to no
+// transaction and is a NewBlockEvents event, delivered once per block with
+// every other event of that block. lease_expired is a block event.
+// lease_auto_closed is a block event on x/billing v3 and a Tx event on
+// x/billing v2, so it has a subscription of each kind.
 //
 // The subscriber uses a fan-out pattern where multiple consumers can subscribe
 // independently. Each consumer gets its own buffered channel.

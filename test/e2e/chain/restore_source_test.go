@@ -20,6 +20,11 @@ import (
 // does for a closed lease, and the tenant must be able to restore it
 // (ENG-2130). The other tests of this suite restore from closed leases.
 //
+// The two endings reach the provider differently. The chain announces an
+// expiry, and the provider has the backend remove the workload at once. It
+// announces nothing the provider listens to for a withdrawal, so the workload
+// runs on until it turns healthy with no lease to serve.
+//
 // Each test also interrupts the restore: providerd's request to the backend
 // is lost on the way, and providerd is killed. The restarted providerd finds
 // a restore it recorded and cannot know the fate of, and reads the source
@@ -35,9 +40,11 @@ import (
 
 // retainUnacknowledged runs a gated workload with a volume, writes to the
 // volume, and lets end finish the lease on the chain while it is still
-// pending. The workload then turns healthy with no lease to serve, and the
-// provider has the backend remove it, which retains its data.
-func retainUnacknowledged(t *testing.T, p *Provider, tenant *Tenant, end func(leaseUUID string)) restoreSource {
+// pending and its workload held. end returns once the provider is about to
+// have the backend remove the workload, which retains its data.
+func retainUnacknowledged(
+	t *testing.T, p *Provider, tenant *Tenant, end func(leaseUUID string, held container.InspectResponse),
+) restoreSource {
 	t.Helper()
 	backend := p.Backends[0]
 	source := restoreSource{manifest: map[string]any{"image": e2e.RedisImage, "command": []string{"sleep", "3600"}}}
@@ -47,9 +54,7 @@ func retainUnacknowledged(t *testing.T, p *Provider, tenant *Tenant, end func(le
 	source.inode, source.project = inode(t, dataDir(t, held)), e2e.ProjectID(t, dataDir(t, held))
 	require.NotZero(t, source.project, "a volume belongs to a project")
 
-	end(source.leaseUUID)
-	requireStillHeld(t, backend, source.leaseUUID, held)
-	openGate(t, backend, held)
+	end(source.leaseUUID, held)
 	requireStatus(t, backend, source.leaseUUID, "retained")
 	return source
 }
@@ -81,22 +86,32 @@ func requireRestoredAcrossAnInterruption(t *testing.T, p *Provider, tenant *Tena
 
 // TestRestore_FromALeaseTheTenantWithdrew restores the data of a lease its
 // tenant cancelled before the provider acknowledged it. The chain records
-// such a lease as rejected.
+// such a lease as rejected. The provider is not told: the workload stays held,
+// turns healthy with no lease to serve, and only then is removed.
 func TestRestore_FromALeaseTheTenantWithdrew(t *testing.T) {
 	options := heldSettings(nil)
 	options.Links = true
 	p := StartProviderWith(t, 1, options)
 	tenant := p.NewTenant(t)
 
-	source := retainUnacknowledged(t, p, tenant, func(leaseUUID string) {
+	source := retainUnacknowledged(t, p, tenant, func(leaseUUID string, held container.InspectResponse) {
 		tenant.Cancel(t, leaseUUID)
 		require.Equal(t, LeaseRejected, p.Chain.Lease(t, leaseUUID).State)
+		requireStillHeld(t, p.Backends[0], leaseUUID, held)
+		openGate(t, p.Backends[0], held)
 	})
 	requireRestoredAcrossAnInterruption(t, p, tenant, source)
 }
 
 // TestRestore_FromALeaseThatExpired restores the data of a lease the chain
 // expired because the provider did not acknowledge it in time.
+//
+// The gate of the expired lease's workload is never opened, so the workload
+// never turns healthy, and the backend would wait ten minutes for it. Only the
+// chain's lease_expired event has the provider remove it within the test's
+// patience: the chain emits that event from its EndBlocker, outside any
+// transaction, and a provider subscribed to transaction events never received
+// it (ENG-450).
 func TestRestore_FromALeaseThatExpired(t *testing.T) {
 	options := heldSettings(nil)
 	options.Links = true
@@ -106,7 +121,7 @@ func TestRestore_FromALeaseThatExpired(t *testing.T) {
 	p := StartProviderWith(t, 1, options)
 	tenant := p.NewTenant(t)
 
-	source := retainUnacknowledged(t, p, tenant, func(leaseUUID string) {
+	source := retainUnacknowledged(t, p, tenant, func(leaseUUID string, _ container.InspectResponse) {
 		eventually(t, "the chain expires lease "+leaseUUID, func() bool {
 			onChain := p.Chain.Lease(t, leaseUUID)
 			if onChain.State == LeaseExpired {
