@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+
+## [0.15.0] - 2026-12-08
+
+### Added
+
 - docker-backend exports three gauges for deleted XFS volumes whose tombstone is held: `fred_docker_backend_volume_tombstones` (how many), `fred_docker_backend_volume_tombstone_bytes` (the disk admission counts for them) and `fred_docker_backend_volume_tombstone_oldest_timestamp_seconds` (when this process first held the oldest; 0 when none).
 
 ### Changed
@@ -47,6 +61,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - providerd removes a workload as soon as the chain closes its lease for exhausted credit or expires it, instead of at the next reconciliation. Two things kept these events from reaching the close handler. providerd subscribed to `lease_auto_closed` and `lease_expired` as transaction events (`tm.event='Tx'`), which never matches an event the chain emits from its EndBlocker: `lease_expired` always is one, and `lease_auto_closed` becomes one on a chain that settles billing per stream (x/billing consensus version 3). And providerd used `lease_auto_closed` only to trigger a withdrawal, never to deprovision. The workload of such a lease kept running for up to one `reconciliation_interval`, a pending lease that expired while its workload was still starting kept the workload until the provision finished or timed out, and on x/billing version 3 providerd no longer withdrew when another provider's lease of a shared tenant was auto-closed. providerd now subscribes to both events as block events (`tm.event='NewBlockEvents'`), keeps the transaction subscription to `lease_auto_closed` for a chain on x/billing version 2, and deprovisions on its own provider's `lease_auto_closed`. It holds 5 subscriptions on its WebSocket connection instead of 4, which is CometBFT's default `max_subscriptions_per_client`. Reconciliation still removes the workload of a lease whose event is lost.
 - providerd keeps reacting to another provider's `lease_auto_closed` for a tenant that still has an active lease. The lease watcher counted each tenant's active leases at startup and subtracted one for every close of that tenant's leases, including the close of a lease acknowledged after startup, which it had never counted. A tenant could reach zero while a lease counted at startup was still active, and from then until providerd restarted, an auto-close at another provider no longer brought providerd's withdrawal forward. The watcher now tracks the leases themselves, and an event for a lease it did not load changes nothing.
 - providerd reports a lease the chain does not know as `chain_unknown` again. Since 0.14.0 it reported one as a failed chain query: `fred_reconciler_cleanup_skips_total` grew under `reason="chain_error"` in the `orphan`, `payload` and `placement` passes, a lease on a backend logged `reconcile: failed to confirm orphan terminality` at ERROR, and every pass over it counted as `partial` in `fred_reconciler_runs_total`. Such a lease now counts under `reason="chain_unknown"`, logs the WARN that ends `MANUAL CLEANUP MAY BE REQUIRED`, and leaves the pass `success`. providerd left the lease alone before and leaves it alone now. An alert on `reason="chain_unknown"` could not fire on 0.14; it fires again. (ENG-2188)
+
 ### Security
 
 - deps: bump `github.com/containerd/containerd/v2` to v2.3.7 (from v2.3.6). An image whose index names a child with the `io.containerd.manifest.subject` annotation and a malformed digest made containerd's image handlers panic (GO-2026-7007, GHSA-vwhp-8p66-mq4f). docker-backend links that package through the Compose library and never calls the affected function: Docker pulls a lease's image, not docker-backend.
