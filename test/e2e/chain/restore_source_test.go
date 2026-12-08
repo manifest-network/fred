@@ -111,7 +111,9 @@ func TestRestore_FromALeaseTheTenantWithdrew(t *testing.T) {
 // chain's lease_expired event has the provider remove it within the test's
 // patience: the chain emits that event from its EndBlocker, outside any
 // transaction, and a provider subscribed to transaction events never received
-// it (ENG-450).
+// it (ENG-450). The backend records a workload removed before it was healthy
+// as a failed start, which is all it knows of the lease once the data has
+// been restored.
 func TestRestore_FromALeaseThatExpired(t *testing.T) {
 	options := heldSettings(nil)
 	options.Links = true
@@ -131,5 +133,6 @@ func TestRestore_FromALeaseThatExpired(t *testing.T) {
 			return false
 		})
 	})
+	source.startFailed = true
 	requireRestoredAcrossAnInterruption(t, p, tenant, source)
 }
