@@ -777,13 +777,16 @@ mutation or remove its durable retry authority.
 - `ErrAlreadyProvisioned` (HTTP 409 from Provision) — exempt from circuit-breaker
   failure counting, but not durable ownership proof because the client cannot
   distinguish a configured-endpoint conflict from an intermediary-generated 409
-- `ErrInvalidState` (HTTP 409 from Restart/Update) — wrong lease state for operation
+- `ErrInvalidState` (HTTP 409 from Restart/Update, and a coded `invalid_state` 409 from deprovision) — wrong lease state for operation
 - `ErrMaintenanceExpired` (coded HTTP 409 `maintenance_expired` from Restart/Update) — the command is older than the lease's retained history; a business refusal, so a burst of replays cannot open the breaker
 - `ErrInsufficientResources` (HTTP 503 from Provision) — treated as a capacity signal for circuit-breaker health, but not as a settlement verdict because an intermediary may have emitted an unvalidated 503 after backend acceptance. Its `ErrCapacityRefused` subtype requires the declared envelope plus `code="insufficient_resources"`; this is a contract verdict under transport trust, not an authenticated response.
 - The exact bounded-read capacity response, the `operation_completion_pending`
   envelope, and a coded `lifecycle_pending` 503 (from a lifecycle mutation or
   deprovision) — retry pressure, an earlier durable completion, or admitted
   lifecycle work still pending, without mutation refusal authority
+- A coded `close_deferred` 409 from deprovision — the close waits for the
+  lease's other lifecycle work, such as a restore that has not committed.
+  providerd defers the close as it does for `lifecycle_pending`
 - Restore refusals (`ErrNotRetained`, `ErrDemoteDataExceedsTier`, and a valid
   unknown restore refusal code), plus local unbound-identity or upgrade gates
 
@@ -2076,7 +2079,7 @@ All metrics fred defines use the `fred_` namespace and are exposed at `/metrics`
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
-| `fred_backend_requests_total` | counter | `backend, operation, status` | Backend request count; `status` is `success`, `error`, `fenced` (refused locally, nothing sent), or `pending` (the backend answered `503` `lifecycle_pending`: the work is still running) |
+| `fred_backend_requests_total` | counter | `backend, operation, status` | Backend request count; `status` is `success`, `error`, `fenced` (refused locally, nothing sent), or `pending` (the backend answered `503` `lifecycle_pending`: the work is still running; or it answered a close `409` `close_deferred`: the close waits for the lease's other work) |
 | `fred_backend_fenced` | gauge | `backend` | 1 while the operator has fenced the backend (`backends[].fenced`), 0 otherwise. Set once when its client is built. Gate the backend's availability alerts on it |
 | `fred_placement_unprojected_fenced_reporter` | gauge | `backend` | 1 while the placement database records the backend as a fenced reporter whose positives an interrupted sweep never projected, 0 otherwise. While any backend is 1, no lease without a placement row is admitted and `/readyz` reports `placement inventory waits on a fenced backend`. Published at open and after every projection; clears when the backend answers both inventories again or is retired |
 | `fred_backend_request_duration_seconds` | histogram | `backend, operation, status` | Backend request latency |

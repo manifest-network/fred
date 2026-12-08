@@ -802,6 +802,36 @@ func claimedCloseBackend(t *testing.T, retainOnClose bool) (*Backend, *shared.Re
 	return b, rs, claimedVol
 }
 
+// A close is deferred only for a restore that was read as uncommitted. The
+// same lease with a commit proof that cannot be read is a failed close: nothing
+// says that wait would end.
+func TestCloseIsDeferredOnlyForARestoreReadAsUncommitted(t *testing.T) {
+	b, _, _ := claimedCloseBackend(t, false)
+	err := b.ensureCommittedRestoreDestinationForClose(t.Context(), claimedRestoreDestinationLease)
+	require.True(t, IsCloseDeferred(err), "unexpected refusal: %v", err)
+	require.NotErrorIs(t, err, backend.ErrInvalidState, "a wait is no state refusal")
+
+	unreadable, err := newBoundReleaseStoreForTest(t, shared.ReleaseStoreConfig{
+		DBPath: filepath.Join(t.TempDir(), "closed-releases.db"),
+	})
+	require.NoError(t, err)
+	require.NoError(t, unreadable.Close())
+	b.releaseStore = unreadable
+	err = b.ensureCommittedRestoreDestinationForClose(t.Context(), claimedRestoreDestinationLease)
+	require.ErrorIs(t, err, backend.ErrInvalidState)
+	require.False(t, IsCloseDeferred(err), "an unreadable commit proof is a failed close, not a wait")
+
+	for name, lookalike := range map[string]error{
+		"nil":           nil,
+		"zero value":    closeDeferred{},
+		"same text":     errors.New(closeDeferred{leaseUUID: claimedRestoreDestinationLease}.Error()),
+		"state refusal": errors.Join(backend.ErrInvalidState, errors.New("restore destination has not durably committed ownership")),
+		"pending close": closePending{leaseUUID: claimedRestoreDestinationLease},
+	} {
+		require.False(t, IsCloseDeferred(lookalike), name)
+	}
+}
+
 func TestDoDeprovision_NonRetainPath_KeepsAllocationReservedForClaimedVolume(t *testing.T) {
 	b, _, claimedVol := claimedCloseBackend(t, false)
 
@@ -962,6 +992,8 @@ func TestDeprovision_ReadyRestoreDestinationFailsClosedWhenCommitProofUnreadable
 
 	err = b.Deprovision(context.Background(), destination)
 	require.ErrorContains(t, err, "has not durably committed ownership")
+	require.ErrorIs(t, err, backend.ErrInvalidState)
+	require.False(t, IsCloseDeferred(err), "an unreadable commit proof is a failed close, not a wait")
 	assert.False(t, volumeTouched, "failed ownership finalization must precede every volume mutation")
 
 	b.provisionsMu.RLock()

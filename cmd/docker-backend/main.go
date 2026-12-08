@@ -772,8 +772,15 @@ func (s *Server) handleDeprovision(w http.ResponseWriter, r *http.Request) {
 		if s.lifecyclePendingResponse(w, err) {
 			return
 		}
-		if errors.Is(err, backend.ErrInvalidState) {
+		if docker.IsCloseDeferred(err) {
 			s.errorResponseWithCode(w, http.StatusConflict, "close is deferred until lifecycle work settles", backend.CodeCloseDeferred)
+			return
+		}
+		if errors.Is(err, backend.ErrInvalidState) {
+			// The lease's state refuses the close, and nothing says that ends:
+			// a failed close, not a deferred one.
+			s.logger.Warn("close refused in the lease's current state", "lease_uuid", req.LeaseUUID, "error", err)
+			s.errorResponseWithCode(w, http.StatusConflict, err.Error(), backend.CodeInvalidState)
 			return
 		}
 		s.errorResponse(w, http.StatusInternalServerError, err.Error())

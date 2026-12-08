@@ -63,6 +63,48 @@ func TestClose_DuringAStartedRestartOrUpdate(t *testing.T) {
 	p.AwaitSweeps(t, 2, SweepComplete)
 }
 
+// TestClose_OfALeaseBeingRestoredWaitsForTheRestore has the provider send the
+// close of a lease while the restore into it is started but not healthy. The
+// backend does not close a lease whose restore has not committed, and says
+// that the close must wait. The provider must count none of those answers as
+// a failed backend request (ENG-2124), and must ask again until the restore
+// has committed. The close then runs to its end, and the data the restore
+// moved is retained under the lease that was closed.
+//
+// A provider that tracks the restore sends no close: its reconciliation
+// leaves alone a lease whose operation is in flight. So this one is killed
+// and started again, which loses the operation, and its reconciliation finds
+// a workload whose lease has ended. The tenant ends the lease by withdrawing
+// it: a lease is pending for as long as its restore is held, and a tenant
+// cannot close a pending lease.
+func TestClose_OfALeaseBeingRestoredWaitsForTheRestore(t *testing.T) {
+	p := StartProviderWith(t, 1, heldSettings(nil))
+	backend, tenant := p.Backends[0], p.NewTenant(t)
+	closes := func(status string) float64 {
+		return p.Metric(t, "fred_backend_requests_total",
+			`backend="`+backend.Name+`"`, `operation="deprovision"`, `status="`+status+`"`)
+	}
+	source := retainSource(t, p, tenant)
+	target, held := holdRestore(t, p, tenant, source)
+
+	p.Kill()
+	tenant.Cancel(t, target)
+	require.Equal(t, LeaseRejected, p.Chain.Lease(t, target).State)
+	p.Start()
+
+	// Several answers, so the provider is seen to ask again.
+	p.AwaitMetric(t, 3, "fred_backend_requests_total",
+		`backend="`+backend.Name+`"`, `operation="deprovision"`, `status="pending"`)
+	requireStillHeld(t, backend, target, held)
+	require.Zero(t, closes("error"), "a close that has to wait is not a failed request")
+
+	openGate(t, backend, held)
+	requireStatus(t, backend, target, "retained")
+	requireGone(t, backend, source.leaseUUID)
+	require.Empty(t, backend.Containers(t, target))
+	require.Zero(t, closes("error"), "a close that has to wait is not a failed request")
+}
+
 // TestClose_LeaseTheProviderNeverPlacedKeepsItsData closes a lease that runs
 // on a backend the provider has no record of sending it to. For a lease it
 // deployed, the provider knows which backend to ask. For this one it knows

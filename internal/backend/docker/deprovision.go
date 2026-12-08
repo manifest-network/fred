@@ -175,6 +175,26 @@ func IsLifecyclePending(err error) bool {
 		(errors.As(err, &pending) && pending.leaseUUID != "")
 }
 
+// closeDeferred reports that a close has to wait for a restore: the restore
+// into the lease has not committed, so the lease's data still belongs to the
+// restore's source. The wait ends when the restore commits or is rolled back.
+// Only ensureCommittedRestoreDestinationForClose mints it, and only after it
+// read that the destination has no active release. A read that failed, or
+// authority that contradicts itself, is a failed close and never this.
+type closeDeferred struct{ leaseUUID string }
+
+func (deferred closeDeferred) Error() string {
+	return fmt.Sprintf("restore destination %q has not durably committed ownership; its close waits for the restore", deferred.leaseUUID)
+}
+
+// IsCloseDeferred recognizes this backend's observation that a close has to
+// wait for the lease's restore to commit or be rolled back. It grants a later
+// retry, never a refusal or completion. No other refusal of a close is one.
+func IsCloseDeferred(err error) bool {
+	var deferred closeDeferred
+	return errors.As(err, &deferred) && deferred.leaseUUID != ""
+}
+
 // handoffCommittedRestoreToClose consumes a lingering restore finalizer only
 // after the close intent has durably copied destination identity, topology,
 // callbacks, and release fence. This ordering makes a crash on either side safe:
@@ -260,11 +280,16 @@ func (b *Backend) ensureCommittedRestoreDestinationForClose(ctx context.Context,
 		return nil
 	}
 	committed, err := b.restoreDestinationCommitted(*source)
-	if err != nil || !committed {
+	if err != nil {
+		// Whether the restore committed is unknown. That is no wait: nothing
+		// says it ends.
 		return fmt.Errorf(
-			"%w: restore destination %q has not durably committed ownership",
-			backend.ErrInvalidState, leaseUUID,
+			"%w: restore destination %q has not durably committed ownership: %w",
+			backend.ErrInvalidState, leaseUUID, err,
 		)
+	}
+	if !committed {
+		return closeDeferred{leaseUUID: leaseUUID}
 	}
 	operation, err := b.currentRestoreOperation(ctx, *source)
 	if err != nil && !errors.Is(err, shared.ErrOperationIntentMissing) {

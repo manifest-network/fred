@@ -1080,14 +1080,16 @@ const (
 	minDeprovisionRequestTimeout = DeprovisionResponseBudget + deprovisionResponseAllowance
 )
 
-// CodeCloseDeferred reports retryable lifecycle contention, never completed cleanup.
+// CodeCloseDeferred is a 409 answer to /deprovision: the close must wait for
+// the lease's other lifecycle work, such as a restore that has not committed.
+// Cleanup has not completed, and Fred sends the close again.
 const CodeCloseDeferred = "close_deferred"
 
-// CodeInvalidState disambiguates a provision-state refusal from existing ownership.
+// CodeInvalidState is a 409 refusal by the lease's state. On /provision it
+// disambiguates a provision-state refusal from existing ownership. On
+// /deprovision it is a close the lease's state refuses with no wait to report:
+// a failed close.
 const CodeInvalidState = "invalid_state"
-
-// ErrCloseDeferred means close must be retried after current lifecycle work settles.
-var ErrCloseDeferred = fmt.Errorf("%w: close deferred", ErrInvalidState)
 
 // Validation sub-category sentinels. These wrap ErrValidation so errors.Is(err, ErrValidation)
 // still works, while allowing callers to classify the failure without string matching.
@@ -1488,7 +1490,8 @@ func newHTTPClient(policy ConnectionPolicy, cfg HTTPClientOptions) *HTTPClient {
 			//     not make the backend unhealthy or grant mutation refusal authority.
 			//   - ErrAlreadyProvisioned: 409 from Provision (breaker-exempt conflict;
 			//     not ownership proof until authoritative inventory validates it)
-			//   - ErrInvalidState: 409 from Restart/Update (wrong lease state for operation)
+			//   - ErrInvalidState: 409 from Restart/Update, coded 409 from Deprovision
+			//     (wrong lease state for operation)
 			//   - ErrMaintenanceExpired: coded 409 from Restart/Update (the command is
 			//     older than the lease's retained history; a business refusal, so a
 			//     burst of replays after a provider restore cannot open the breaker)
@@ -2323,7 +2326,7 @@ func (c *HTTPClient) Deprovision(ctx context.Context, leaseUUID string) (err err
 				return nil, err
 			}
 			if code == CodeLifecyclePending {
-				return nil, &deprovisionLifecyclePendingResponse{client: c, leaseUUID: leaseUUID}
+				return nil, &deprovisionLifecyclePendingResponse{client: c, leaseUUID: leaseUUID, code: code}
 			}
 			return nil, fmt.Errorf("deprovision returned unknown unavailable code %q", code)
 		}
@@ -2333,7 +2336,12 @@ func (c *HTTPClient) Deprovision(ctx context.Context, leaseUUID string) (err err
 				return nil, err
 			}
 			if code == CodeCloseDeferred {
-				return nil, detailOr(ErrCloseDeferred, msg)
+				return nil, &deprovisionLifecyclePendingResponse{client: c, leaseUUID: leaseUUID, code: code}
+			}
+			if code == CodeInvalidState {
+				// The lease's state refuses the close. It is a failed close,
+				// but says nothing against the backend's health.
+				return nil, detailOr(ErrInvalidState, msg)
 			}
 			return nil, fmt.Errorf("deprovision returned unknown conflict code %q", code)
 		}

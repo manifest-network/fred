@@ -281,7 +281,7 @@ Every non-2xx response **MUST** be JSON in this envelope:
 | `code` | Status | Endpoints |
 |---|---|---|
 | `already_provisioned` | `409` | `/restore` |
-| `invalid_state` | `409` | `/provision` |
+| `invalid_state` | `409` | `/provision`, `/deprovision` |
 | `operation_completion_pending` | `409` | `/provision`, `/restore` |
 | `maintenance_expired` | `409` | `/restart`, `/update` |
 | `close_deferred` | `409` | `/deprovision` |
@@ -338,7 +338,8 @@ Circuit-breaker classification is separate from mutation settlement:
 | Caller context ended during a failed invocation | Excluded; preserves failure streak and releases a half-open probe slot | Preserve the invocation's original causal result, including ambiguity |
 | Successful response | Success | Only the endpoint's exact contract grants acceptance |
 | Valid not-found, validation, invalid-state, maintenance-expired, already-provisioned or restore refusal | Success | Endpoint-specific refusal or ambiguity; never inferred from breaker classification |
-| `/deprovision` `409` with `code: close_deferred` | Success | Retry close; cleanup has not completed |
+| `/deprovision` `409` with `code: close_deferred` | Success | Retry close; cleanup has not completed. Counted as `status="pending"`, like `lifecycle_pending` |
+| `/deprovision` `409` with `code: invalid_state` | Success | Failed close; counted as `status="error"` and left to reconciliation |
 | Lifecycle mutation `503` with `code: lifecycle_pending` | Success | Preserve the unresolved request; no refusal, no-dispatch or completed-cleanup authority |
 | `/provision` `409` with `code: invalid_state` | Success | Retain the attempt as ambiguous; does not prove existing ownership |
 | Capacity refusal (`503`, `code: insufficient_resources`), including custom-domain reconciliation | Success | Mutation refusal only where the endpoint supports that exact verdict |
@@ -524,7 +525,15 @@ Release resources for a lease. **Must be idempotent** - calling multiple times s
 - `400 Bad Request` - Invalid request body or lease UUID
 - `409 Conflict` with `code: "close_deferred"` - The close must wait for the
   lease's current lifecycle work to settle. Cleanup has not completed; Fred
-  retries the close.
+  sends the close again for as long as it gets this answer: every 1 to 5
+  seconds for a close that a chain event started, and on every
+  reconciliation pass for a close that reconciliation started. Send it only
+  for a wait that ends. The bundled Docker backend sends it only when it has
+  read that the restore into the lease has not committed.
+- `409 Conflict` with `code: "invalid_state"` - The lease's state refuses the
+  close and the backend has no wait to report, for example because the
+  lease's restore records contradict each other. Fred counts a failed close
+  and leaves the lease to reconciliation; the breaker is not affected.
 - `503 Service Unavailable` with `code: "lifecycle_pending"` - Admitted
   lifecycle work remains pending; Fred defers the close (see Error responses
   above).
