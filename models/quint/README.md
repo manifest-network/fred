@@ -10,6 +10,12 @@ refines the model or prove correctness for every execution.
 Use Node.js 22 or later, npm, and Python 3.10 or later. Quint is pinned to 0.33.0
 with its dependency lockfile; the runner rejects other versions.
 
+Two of Quint's dependencies are held where they are on purpose. `package.json`
+overrides `adm-zip` to 0.6.1, outside the range Quint 0.33.0 declares, for its
+security fixes. `tar` stays on 7.x: with `tar` 8, `quint verify` cannot unpack
+the Apalache release it downloads ("Error unpacking .tgz"). Do not override it
+to 8 until Quint supports it.
+
 ```sh
 npm ci --prefix models/quint --ignore-scripts
 make test-models
