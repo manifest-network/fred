@@ -26,6 +26,32 @@ func (m *mockChainClient) GetActiveLeasesByProvider(ctx context.Context, provide
 	return nil, nil
 }
 
+// Leases of this provider that were active when the watcher started.
+const (
+	trackedLeaseOne = "11111111-1111-4111-8111-111111111111"
+	trackedLeaseTwo = "22222222-2222-4222-8222-222222222222"
+	// A lease the watcher never loaded: acknowledged after it started, or
+	// never active at all.
+	untrackedLease = "99999999-9999-4999-8999-999999999999"
+)
+
+// tracking returns the tenant set of a watcher that loaded these leases of
+// one tenant at startup.
+func tracking(tenant string, leaseUUIDs ...string) map[string]map[string]struct{} {
+	leases := make(map[string]struct{}, len(leaseUUIDs))
+	for _, leaseUUID := range leaseUUIDs {
+		leases[leaseUUID] = struct{}{}
+	}
+	return map[string]map[string]struct{}{tenant: leases}
+}
+
+// trackedLeases returns how many leases of the tenant the watcher tracks.
+func trackedLeases(w *Watcher, tenant string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.tenantLeases[tenant])
+}
+
 func TestNew(t *testing.T) {
 	providerUUID := testutil.ValidUUID1
 
@@ -33,7 +59,7 @@ func TestNew(t *testing.T) {
 
 	require.NotNil(t, w, "New() returned nil")
 	assert.Equal(t, providerUUID, w.providerUUID)
-	assert.NotNil(t, w.tenantLeaseCounts, "tenantLeaseCounts map is nil")
+	assert.NotNil(t, w.tenantLeases, "tenantLeases map is nil")
 }
 
 func TestHandleEvent_LeaseAutoClosed_CrossProvider(t *testing.T) {
@@ -43,8 +69,8 @@ func TestHandleEvent_LeaseAutoClosed_CrossProvider(t *testing.T) {
 
 	triggered := false
 	w := &Watcher{
-		providerUUID:      ourProviderUUID,
-		tenantLeaseCounts: map[string]int{tenant: 1},
+		providerUUID: ourProviderUUID,
+		tenantLeases: tracking(tenant, trackedLeaseOne),
 		withdrawTrigger: func() {
 			triggered = true
 		},
@@ -68,8 +94,8 @@ func TestHandleEvent_LeaseAutoClosed_OwnProvider(t *testing.T) {
 
 	triggered := false
 	w := &Watcher{
-		providerUUID:      ourProviderUUID,
-		tenantLeaseCounts: map[string]int{tenant: 1},
+		providerUUID: ourProviderUUID,
+		tenantLeases: tracking(tenant, trackedLeaseOne),
 		withdrawTrigger: func() {
 			triggered = true
 		},
@@ -78,6 +104,7 @@ func TestHandleEvent_LeaseAutoClosed_OwnProvider(t *testing.T) {
 	// Event from our own provider should NOT trigger withdrawal but should decrement count
 	event := chain.LeaseEvent{
 		Type:         chain.LeaseAutoClosed,
+		LeaseUUID:    trackedLeaseOne,
 		ProviderUUID: ourProviderUUID,
 		Tenant:       tenant,
 	}
@@ -86,12 +113,12 @@ func TestHandleEvent_LeaseAutoClosed_OwnProvider(t *testing.T) {
 
 	assert.False(t, triggered, "handleEvent(LeaseAutoClosed) from own provider should NOT trigger withdrawal")
 
-	// Verify tenant was removed (count was 1, now should be 0/deleted)
+	// The tenant's only tracked lease ended, so the tenant is gone.
 	w.mu.Lock()
-	count := w.tenantLeaseCounts[tenant]
+	_, exists := w.tenantLeases[tenant]
 	w.mu.Unlock()
 
-	assert.Equal(t, 0, count, "handleEvent(LeaseAutoClosed) from own provider should remove tenant")
+	assert.False(t, exists, "handleEvent(LeaseAutoClosed) from own provider should remove tenant")
 }
 
 func TestHandleEvent_LeaseAutoClosed_NoActiveLease(t *testing.T) {
@@ -101,8 +128,8 @@ func TestHandleEvent_LeaseAutoClosed_NoActiveLease(t *testing.T) {
 
 	triggered := false
 	w := &Watcher{
-		providerUUID:      ourProviderUUID,
-		tenantLeaseCounts: make(map[string]int), // No active tenants
+		providerUUID: ourProviderUUID,
+		tenantLeases: make(map[string]map[string]struct{}), // No active tenants
 		withdrawTrigger: func() {
 			triggered = true
 		},
@@ -122,7 +149,7 @@ func TestHandleEvent_LeaseAutoClosed_NoActiveLease(t *testing.T) {
 
 func TestSetWithdrawTrigger(t *testing.T) {
 	w := &Watcher{
-		tenantLeaseCounts: make(map[string]int),
+		tenantLeases: make(map[string]map[string]struct{}),
 	}
 
 	assert.Nil(t, w.withdrawTrigger, "withdrawTrigger should be nil initially")
@@ -142,7 +169,7 @@ func TestSetWithdrawTrigger(t *testing.T) {
 
 func TestHandleEvent_UnhandledEventTypes(t *testing.T) {
 	w := &Watcher{
-		tenantLeaseCounts: make(map[string]int),
+		tenantLeases: make(map[string]map[string]struct{}),
 	}
 
 	// These event types should be silently ignored (no panic)
@@ -162,42 +189,43 @@ func TestHandleEvent_UnhandledEventTypes(t *testing.T) {
 	}
 }
 
-func TestRemoveActiveTenant(t *testing.T) {
+func TestRemoveActiveLease(t *testing.T) {
 	tenant := "manifest1abc"
 
 	w := &Watcher{
-		tenantLeaseCounts: map[string]int{tenant: 2},
+		tenantLeases: tracking(tenant, trackedLeaseOne, trackedLeaseTwo),
 	}
 
-	// Remove one lease
-	w.removeActiveTenant(tenant)
+	w.removeActiveLease(tenant, trackedLeaseOne)
+	assert.Equal(t, 1, trackedLeases(w, tenant), "after first remove count mismatch")
 
-	w.mu.Lock()
-	count := w.tenantLeaseCounts[tenant]
-	w.mu.Unlock()
-
-	assert.Equal(t, 1, count, "after first remove count mismatch")
+	// Removing the same lease again changes nothing.
+	w.removeActiveLease(tenant, trackedLeaseOne)
+	assert.Equal(t, 1, trackedLeases(w, tenant), "a lease is removed once")
 
 	// Remove last lease - tenant should be deleted
-	w.removeActiveTenant(tenant)
+	w.removeActiveLease(tenant, trackedLeaseTwo)
 
 	w.mu.Lock()
-	_, exists := w.tenantLeaseCounts[tenant]
+	_, exists := w.tenantLeases[tenant]
 	w.mu.Unlock()
 
-	assert.False(t, exists, "tenant should be removed when count reaches 0")
+	assert.False(t, exists, "tenant should be removed with its last lease")
 }
 
-func TestRemoveActiveTenant_Empty(t *testing.T) {
+func TestRemoveActiveLease_Untracked(t *testing.T) {
+	tenant := "manifest1abc"
+
 	w := &Watcher{
-		tenantLeaseCounts: make(map[string]int),
+		tenantLeases: tracking(tenant, trackedLeaseOne),
 	}
 
-	// Removing empty tenant should not panic
-	w.removeActiveTenant("")
+	w.removeActiveLease("", trackedLeaseOne)
+	w.removeActiveLease("nonexistent", trackedLeaseOne)
+	w.removeActiveLease(tenant, untrackedLease)
+	w.removeActiveLease(tenant, "")
 
-	// Removing non-existent tenant should not panic
-	w.removeActiveTenant("nonexistent")
+	assert.Equal(t, 1, trackedLeases(w, tenant), "an untracked lease must leave the tenant alone")
 }
 
 func TestHandleEvent_LeaseClosed(t *testing.T) {
@@ -205,51 +233,90 @@ func TestHandleEvent_LeaseClosed(t *testing.T) {
 	tenant := "manifest1tenant"
 
 	w := &Watcher{
-		providerUUID:      providerUUID,
-		tenantLeaseCounts: map[string]int{tenant: 2},
+		providerUUID: providerUUID,
+		tenantLeases: tracking(tenant, trackedLeaseOne, trackedLeaseTwo),
 	}
 
 	// Close one lease from our provider
 	event := chain.LeaseEvent{
 		Type:         chain.LeaseClosed,
-		LeaseUUID:    testutil.ValidUUID2,
+		LeaseUUID:    trackedLeaseTwo,
 		Tenant:       tenant,
 		ProviderUUID: providerUUID,
 	}
 
 	w.handleEvent(event)
 
-	w.mu.Lock()
-	count := w.tenantLeaseCounts[tenant]
-	w.mu.Unlock()
-
-	assert.Equal(t, 1, count)
+	assert.Equal(t, 1, trackedLeases(w, tenant))
 }
 
-func TestHandleEvent_LeaseExpired(t *testing.T) {
-	providerUUID := testutil.ValidUUID1
+// A lease acknowledged after the watcher started is not in the tenant set.
+// Its close must not cost the tenant a lease that is.
+func TestHandleEvent_LeaseClosed_UntrackedLeaseKeepsTenant(t *testing.T) {
+	ourProviderUUID := testutil.ValidUUID1
+	otherProviderUUID := testutil.ValidUUID2
 	tenant := "manifest1tenant"
 
+	triggered := false
 	w := &Watcher{
-		providerUUID:      providerUUID,
-		tenantLeaseCounts: map[string]int{tenant: 1},
+		providerUUID:    ourProviderUUID,
+		tenantLeases:    tracking(tenant, trackedLeaseOne),
+		withdrawTrigger: func() { triggered = true },
 	}
 
-	// Expire lease from our provider
-	event := chain.LeaseEvent{
-		Type:         chain.LeaseExpired,
-		LeaseUUID:    testutil.ValidUUID2,
+	for _, eventType := range []chain.LeaseEventType{chain.LeaseClosed, chain.LeaseAutoClosed} {
+		w.handleEvent(chain.LeaseEvent{
+			Type:         eventType,
+			LeaseUUID:    untrackedLease,
+			Tenant:       tenant,
+			ProviderUUID: ourProviderUUID,
+		})
+	}
+	assert.Equal(t, 1, trackedLeases(w, tenant))
+
+	w.handleEvent(chain.LeaseEvent{
+		Type:         chain.LeaseAutoClosed,
+		LeaseUUID:    testutil.ValidUUID3,
 		Tenant:       tenant,
-		ProviderUUID: providerUUID,
+		ProviderUUID: otherProviderUUID,
+	})
+	assert.True(t, triggered, "the tenant still has an active lease with us")
+}
+
+// The chain expires only a pending lease, and the tenant set holds active
+// ones. The expiry of a tenant's pending lease must leave its active lease
+// tracked, so that another provider's auto-close still triggers a withdrawal.
+func TestHandleEvent_LeaseExpired_KeepsTenant(t *testing.T) {
+	ourProviderUUID := testutil.ValidUUID1
+	otherProviderUUID := testutil.ValidUUID2
+	tenant := "manifest1tenant"
+
+	triggered := false
+	w := &Watcher{
+		providerUUID:    ourProviderUUID,
+		tenantLeases:    tracking(tenant, trackedLeaseOne),
+		withdrawTrigger: func() { triggered = true },
 	}
 
-	w.handleEvent(event)
+	// A pending lease of the same tenant expires. Then, defensively, an expiry
+	// that names the tracked lease itself.
+	for _, leaseUUID := range []string{untrackedLease, trackedLeaseOne} {
+		w.handleEvent(chain.LeaseEvent{
+			Type:         chain.LeaseExpired,
+			LeaseUUID:    leaseUUID,
+			Tenant:       tenant,
+			ProviderUUID: ourProviderUUID,
+		})
+	}
+	assert.Equal(t, 1, trackedLeases(w, tenant), "an expiry is never the end of an active lease")
 
-	w.mu.Lock()
-	_, exists := w.tenantLeaseCounts[tenant]
-	w.mu.Unlock()
-
-	assert.False(t, exists, "handleEvent(LeaseExpired) should remove tenant when last lease expires")
+	w.handleEvent(chain.LeaseEvent{
+		Type:         chain.LeaseAutoClosed,
+		LeaseUUID:    testutil.ValidUUID3,
+		Tenant:       tenant,
+		ProviderUUID: otherProviderUUID,
+	})
+	assert.True(t, triggered, "the tenant still has an active lease with us")
 }
 
 func TestHandleEvent_IgnoresOtherProviderLeaseClose(t *testing.T) {
@@ -258,25 +325,21 @@ func TestHandleEvent_IgnoresOtherProviderLeaseClose(t *testing.T) {
 	tenant := "manifest1tenant"
 
 	w := &Watcher{
-		providerUUID:      ourProviderUUID,
-		tenantLeaseCounts: map[string]int{tenant: 1},
+		providerUUID: ourProviderUUID,
+		tenantLeases: tracking(tenant, trackedLeaseOne),
 	}
 
 	// Close event from other provider should be ignored
 	event := chain.LeaseEvent{
 		Type:         chain.LeaseClosed,
-		LeaseUUID:    testutil.ValidUUID3,
+		LeaseUUID:    trackedLeaseOne,
 		Tenant:       tenant,
 		ProviderUUID: otherProviderUUID,
 	}
 
 	w.handleEvent(event)
 
-	w.mu.Lock()
-	count := w.tenantLeaseCounts[tenant]
-	w.mu.Unlock()
-
-	assert.Equal(t, 1, count, "handleEvent(LeaseClosed) from other provider should not decrement")
+	assert.Equal(t, 1, trackedLeases(w, tenant), "handleEvent(LeaseClosed) from other provider should not decrement")
 }
 
 // TestLoadActiveTenants tests the initial tenant loading from chain.
@@ -288,9 +351,9 @@ func TestLoadActiveTenants(t *testing.T) {
 			getActiveLeasesByProviderFunc: func(ctx context.Context, uuid string) ([]billingtypes.Lease, error) {
 				assert.Equal(t, providerUUID, uuid, "GetActiveLeasesByProvider called with wrong UUID")
 				return []billingtypes.Lease{
-					{Tenant: "tenant1"},
-					{Tenant: "tenant1"}, // Same tenant, 2 leases
-					{Tenant: "tenant2"},
+					{Uuid: trackedLeaseOne, Tenant: "tenant1"},
+					{Uuid: trackedLeaseTwo, Tenant: "tenant1"}, // Same tenant, 2 leases
+					{Uuid: testutil.ValidUUID3, Tenant: "tenant2"},
 				}, nil
 			},
 		}
@@ -303,8 +366,10 @@ func TestLoadActiveTenants(t *testing.T) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 
-		assert.Equal(t, 2, w.tenantLeaseCounts["tenant1"])
-		assert.Equal(t, 1, w.tenantLeaseCounts["tenant2"])
+		assert.Equal(t, map[string]map[string]struct{}{
+			"tenant1": {trackedLeaseOne: {}, trackedLeaseTwo: {}},
+			"tenant2": {testutil.ValidUUID3: {}},
+		}, w.tenantLeases)
 	})
 
 	t.Run("handles_empty_leases", func(t *testing.T) {
@@ -320,7 +385,7 @@ func TestLoadActiveTenants(t *testing.T) {
 		require.NoError(t, err)
 
 		w.mu.Lock()
-		count := len(w.tenantLeaseCounts)
+		count := len(w.tenantLeases)
 		w.mu.Unlock()
 
 		assert.Equal(t, 0, count)

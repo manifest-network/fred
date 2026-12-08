@@ -636,6 +636,13 @@ func (m *Manager) PublishLeaseEvent(event chain.LeaseEvent) error {
 		topic = TopicLeaseClosed
 	case chain.LeaseExpired:
 		topic = TopicLeaseExpired
+	case chain.LeaseAutoClosed:
+		// The subscriber delivers the auto-closes of every provider, for the
+		// watcher. Only this provider's own are closes of a lease it serves.
+		if event.ProviderUUID != m.providerUUID {
+			return nil
+		}
+		topic = TopicLeaseClosed
 	default:
 		// Other event types are not handled by provisioner
 		return nil

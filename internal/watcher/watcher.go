@@ -21,27 +21,35 @@ type ChainClient interface {
 // Watcher monitors lease events for cross-provider credit depletion detection.
 // When another provider's withdrawal causes credit exhaustion on a tenant we
 // share, Watcher triggers our own withdrawal. The tenant set is seeded from
-// the chain at startup and decremented as our leases close/expire/auto-close;
-// new leases acknowledged post-startup are picked up on the next restart.
+// the chain's active leases at startup and shrinks as those leases close or
+// auto-close; new leases acknowledged post-startup are picked up on the next
+// restart.
 type Watcher struct {
 	client          ChainClient
 	eventSubscriber *chain.EventSubscriber
 	providerUUID    string
 
-	// tenantLeaseCounts tracks the number of active leases per tenant.
-	// When the count reaches zero, the tenant is removed from tracking.
-	tenantLeaseCounts map[string]int
-	mu                sync.Mutex
-	withdrawTrigger   WithdrawTrigger // Called when cross-provider credit depletion is detected
+	// tenantLeases holds, per tenant, the leases of this provider that were
+	// active at startup and have not ended since. A tenant with none left is
+	// removed.
+	//
+	// It holds the leases, not their number: an event for a lease that was
+	// never loaded must leave the tenant alone. A lease acknowledged after
+	// startup is such a lease, and so is a pending lease the chain expires.
+	// A count cannot tell them from the leases it counted, and dropped a
+	// tenant that still had an active lease.
+	tenantLeases    map[string]map[string]struct{}
+	mu              sync.Mutex
+	withdrawTrigger WithdrawTrigger // Called when cross-provider credit depletion is detected
 }
 
 // New creates a new lease watcher.
 func New(client ChainClient, eventSubscriber *chain.EventSubscriber, providerUUID string) *Watcher {
 	return &Watcher{
-		client:            client,
-		eventSubscriber:   eventSubscriber,
-		providerUUID:      providerUUID,
-		tenantLeaseCounts: make(map[string]int),
+		client:          client,
+		eventSubscriber: eventSubscriber,
+		providerUUID:    providerUUID,
+		tenantLeases:    make(map[string]map[string]struct{}),
 	}
 }
 
@@ -52,7 +60,7 @@ func (w *Watcher) SetWithdrawTrigger(trigger WithdrawTrigger) {
 	w.withdrawTrigger = trigger
 }
 
-// loadActiveTenants populates the tenant lease counts from current active leases.
+// loadActiveTenants populates the tenant set from the current active leases.
 func (w *Watcher) loadActiveTenants(ctx context.Context) error {
 	leases, err := w.client.GetActiveLeasesByProvider(ctx, w.providerUUID)
 	if err != nil {
@@ -62,12 +70,16 @@ func (w *Watcher) loadActiveTenants(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	// Count leases per tenant
 	for _, lease := range leases {
-		w.tenantLeaseCounts[lease.Tenant]++
+		tracked := w.tenantLeases[lease.Tenant]
+		if tracked == nil {
+			tracked = make(map[string]struct{})
+			w.tenantLeases[lease.Tenant] = tracked
+		}
+		tracked[lease.Uuid] = struct{}{}
 	}
 
-	slog.Info("loaded active tenants", "count", len(w.tenantLeaseCounts), "total_leases", len(leases))
+	slog.Info("loaded active tenants", "count", len(w.tenantLeases), "total_leases", len(leases))
 	return nil
 }
 
@@ -109,18 +121,18 @@ func (w *Watcher) handleEvent(event chain.LeaseEvent) {
 		"lease_uuid", event.LeaseUUID,
 	)
 
+	// lease_expired is not handled: the chain expires only a pending lease,
+	// and the tenant set holds active ones.
 	switch event.Type {
-	case chain.LeaseClosed, chain.LeaseExpired:
-		// Decrement lease count when our leases close or expire
+	case chain.LeaseClosed:
 		if event.ProviderUUID == w.providerUUID {
-			w.removeActiveTenant(event.Tenant)
+			w.removeActiveLease(event.Tenant, event.LeaseUUID)
 		}
 
 	case chain.LeaseAutoClosed:
 		// Handle auto-close events
 		if event.ProviderUUID == w.providerUUID {
-			// Our own lease was auto-closed, decrement count
-			w.removeActiveTenant(event.Tenant)
+			w.removeActiveLease(event.Tenant, event.LeaseUUID)
 		} else {
 			// Another provider's withdrawal caused a lease to auto-close due to credit exhaustion.
 			// Check if this tenant has active leases with us - if so, trigger a withdrawal
@@ -130,20 +142,15 @@ func (w *Watcher) handleEvent(event chain.LeaseEvent) {
 	}
 }
 
-// removeActiveTenant decrements the lease count for a tenant.
-// When the count reaches zero, the tenant is removed from tracking.
-func (w *Watcher) removeActiveTenant(tenant string) {
-	if tenant == "" {
-		return
-	}
+// removeActiveLease forgets one lease of a tenant, and the tenant with its
+// last lease. A lease that is not tracked changes nothing.
+func (w *Watcher) removeActiveLease(tenant, leaseUUID string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if count, exists := w.tenantLeaseCounts[tenant]; exists {
-		if count <= 1 {
-			delete(w.tenantLeaseCounts, tenant)
-		} else {
-			w.tenantLeaseCounts[tenant] = count - 1
-		}
+	tracked := w.tenantLeases[tenant]
+	delete(tracked, leaseUUID)
+	if len(tracked) == 0 {
+		delete(w.tenantLeases, tenant)
 	}
 }
 
@@ -151,7 +158,7 @@ func (w *Watcher) removeActiveTenant(tenant string) {
 // If the tenant has active leases with us, trigger a withdrawal to auto-close them.
 func (w *Watcher) handleCrossProviderAutoClose(tenant, eventProviderUUID string) {
 	w.mu.Lock()
-	leaseCount := w.tenantLeaseCounts[tenant]
+	leaseCount := len(w.tenantLeases[tenant])
 	trigger := w.withdrawTrigger
 	w.mu.Unlock()
 

@@ -326,7 +326,8 @@ The full transition matrix lives in [internal/backend/docker/README.md](internal
 1. The tenant, the provider or the chain authority closes the lease
    (MsgCloseLease)
 2. Chain emits lease_closed for this provider
-3. HandleLeaseClosed (HandleLeaseExpired runs the same steps):
+3. HandleLeaseClosed (HandleLeaseExpired runs the same steps, and a
+   lease_auto_closed of this provider is handled as a lease_closed):
    a. Clean up stored payload (if any)
    b. Submit only the lease UUID to the construction-bound deprovision application
    c. The coordinator derives every positive backend candidate from durable
@@ -347,18 +348,30 @@ The full transition matrix lives in [internal/backend/docker/README.md](internal
    `fred_watermill_poisoned_messages_total` and dropped
 ```
 
-providerd handles only `lease_closed` and `lease_expired` events for its own
-provider. Its `lease_expired` subscription matches only transaction events
-(`tm.event='Tx'`), while the chain emits `lease_expired` from its EndBlocker
-(`ExpirePendingLease`), outside any transaction, so expired leases are cleaned
-up by reconciliation rather than through that subscription. A lease the chain
-auto-closes during a withdrawal emits no `lease_closed` event; providerd
-subscribes to `lease_auto_closed` for every provider, but only so the lease
-watcher can trigger a withdrawal when another provider's settlement exhausted a
-shared tenant's credit. A tenant's cancel of a pending lease emits
-`lease_cancelled`, which providerd does not subscribe to. Teardown for those
-leases, and for any close dropped above, comes from the reconciler's orphan
-pass, up to one `reconciliation_interval` later.
+providerd deprovisions on three events of its own provider: `lease_closed`,
+`lease_expired` and `lease_auto_closed`. A CometBFT subscription matches one
+kind of message, so each event is subscribed to where the chain emits it:
+
+- `lease_closed` is emitted by a transaction (`tm.event='Tx'`). On x/billing v3
+  this includes a lease of a frozen stream that a `MsgCloseLease` closes before
+  the EndBlocker reaches it (`closed_by='credit_exhaustion'`).
+- `lease_expired` is emitted by the chain's EndBlocker (`ExpirePendingLease`),
+  outside any transaction, so it is a block event (`tm.event='NewBlockEvents'`).
+- `lease_auto_closed` reports a lease closed for exhausted credit. x/billing v3
+  emits it from the EndBlocker, x/billing v2 from the `MsgWithdraw` that finds
+  the credit exhausted. providerd subscribes to both.
+
+A block message carries every event of the block, so providerd reads the
+block's typed event list and keeps its own provider's leases. The
+`lease_auto_closed` subscriptions are not filtered by provider: the lease
+watcher also triggers a withdrawal when another provider's lease of a shared
+tenant is auto-closed. providerd holds five subscriptions on its connection,
+which is CometBFT's default `max_subscriptions_per_client`.
+
+A tenant's cancel of a pending lease emits `lease_cancelled`, which providerd
+does not subscribe to. Teardown for those leases, for an event lost while the
+WebSocket reconnects, and for any close dropped above, comes from the
+reconciler's orphan pass, up to one `reconciliation_interval` later.
 
 The lease's **confirmed placement survives close** (only the payload is cleaned up). This is deliberate: it keeps the closed lease's backend resolvable so a later restore can be routed to the node that holds its retained data (restore affinity, ENG-333). A failed re-provision of an `ACTIVE` lease clears only its matching attempt and preserves its confirmed backend. After a `PENDING` operation is successfully rejected on chain, Fred conditionally deletes the entire placement record only when every backend named by the current record belongs to that failed operation; an unusable, foreign-owned, or concurrently revised record is preserved for reconciliation or operator repair.
 
