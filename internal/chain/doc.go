@@ -38,6 +38,15 @@
 // lease_auto_closed is a block event on x/billing v3 and a Tx event on
 // x/billing v2, so it has a subscription of each kind.
 //
+// A message carries every event of its transaction or block, and one that
+// matches several queries is delivered once per query. The subscriber takes
+// from each delivery only the event type of the query it answers, so a
+// transaction that creates one lease and closes another yields both events,
+// each once. It reads the message's typed event list, where each event keeps
+// its own attributes, and requires of each event the attribute its query
+// names: the node matches a query against the whole message, so one matching
+// event brings along the others of its type.
+//
 // The subscriber uses a fan-out pattern where multiple consumers can subscribe
 // independently. Each consumer gets its own buffered channel.
 //

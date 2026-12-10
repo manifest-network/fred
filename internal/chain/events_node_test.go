@@ -257,6 +257,28 @@ func TestEventSubscriber_ReceivesAutoCloseFromTransaction(t *testing.T) {
 	}, events)
 }
 
+// The node matches the query against the attributes of every event of the
+// transaction taken together, so the first auto-close alone makes this
+// transaction match. The other two are not auto-closes for exhausted credit
+// and must not reach the watcher as if they were.
+func TestEventSubscriber_AutoCloseForAnotherReasonIsNotDelivered(t *testing.T) {
+	node := newTestNode(t)
+
+	node.publishTx(
+		leaseABCIEvent(LeaseAutoClosed, "lease-exhausted", "tenant-a", testProviderUUID2, creditExhausted()),
+		leaseABCIEvent(LeaseAutoClosed, "lease-without-reason", "tenant-b", testProviderUUID2),
+		leaseABCIEvent(LeaseAutoClosed, "lease-other-reason", "tenant-c", testProviderUUID2,
+			abci.EventAttribute{Key: "reason", Value: "another_reason", Index: true}),
+	)
+
+	messages, events := node.deliver()
+
+	assert.Equal(t, 1, messages)
+	assert.Equal(t, []LeaseEvent{
+		{Type: LeaseAutoClosed, LeaseUUID: "lease-exhausted", ProviderUUID: testProviderUUID2, Tenant: "tenant-a"},
+	}, events)
+}
+
 // On x/billing v3 a lease of a frozen stream that a MsgCloseLease closes
 // before the EndBlocker reaches it is reported as lease_closed, with
 // closed_by='credit_exhaustion'.
@@ -285,5 +307,67 @@ func TestEventSubscriber_ReceivesLeaseCreatedFromTransaction(t *testing.T) {
 	assert.Equal(t, 1, messages)
 	assert.Equal(t, []LeaseEvent{
 		{Type: LeaseCreated, LeaseUUID: "lease-ours", ProviderUUID: testProviderUUID, Tenant: "tenant-a"},
+	}, events)
+}
+
+// A tenant can create one lease and close another in one transaction. The
+// transaction matches the lease_created and the lease_closed query, so the
+// node delivers it twice, each time with both events.
+func TestEventSubscriber_TransactionMatchingTwoQueriesYieldsEachEventOnce(t *testing.T) {
+	node := newTestNode(t)
+
+	node.publishTx(
+		leaseABCIEvent(LeaseCreated, "lease-created", "tenant-a", testProviderUUID),
+		leaseABCIEvent(LeaseClosed, "lease-closed", "tenant-a", testProviderUUID),
+	)
+
+	messages, events := node.deliver()
+
+	assert.Equal(t, 2, messages)
+	assert.ElementsMatch(t, []LeaseEvent{
+		{Type: LeaseCreated, LeaseUUID: "lease-created", ProviderUUID: testProviderUUID, Tenant: "tenant-a"},
+		{Type: LeaseClosed, LeaseUUID: "lease-closed", ProviderUUID: testProviderUUID, Tenant: "tenant-a"},
+	}, events)
+}
+
+// On x/billing v2 the MsgWithdraw that auto-closes leases can share a
+// transaction with a MsgCloseLease.
+func TestEventSubscriber_TransactionWithAutoCloseAndCloseYieldsBoth(t *testing.T) {
+	node := newTestNode(t)
+
+	node.publishTx(
+		leaseABCIEvent(LeaseAutoClosed, "lease-auto-closed", "tenant-a", testProviderUUID2, creditExhausted()),
+		leaseABCIEvent(LeaseClosed, "lease-closed", "tenant-b", testProviderUUID),
+	)
+
+	messages, events := node.deliver()
+
+	assert.Equal(t, 2, messages)
+	assert.ElementsMatch(t, []LeaseEvent{
+		{Type: LeaseAutoClosed, LeaseUUID: "lease-auto-closed", ProviderUUID: testProviderUUID2, Tenant: "tenant-a"},
+		{Type: LeaseClosed, LeaseUUID: "lease-closed", ProviderUUID: testProviderUUID, Tenant: "tenant-b"},
+	}, events)
+}
+
+// The node matches a query against a map that flattens the attributes of every
+// event of the transaction, so the second close alone makes this transaction
+// match. Read from that map, the provider of the second close would be paired
+// with the lease of the first.
+func TestEventSubscriber_CloseWithoutProviderDoesNotShiftTheNextClose(t *testing.T) {
+	node := newTestNode(t)
+
+	node.publishTx(
+		abci.Event{Type: string(LeaseClosed), Attributes: []abci.EventAttribute{
+			{Key: "lease_uuid", Value: "lease-without-provider", Index: true},
+			{Key: "tenant", Value: "tenant-a", Index: true},
+		}},
+		leaseABCIEvent(LeaseClosed, "lease-ours", "tenant-b", testProviderUUID),
+	)
+
+	messages, events := node.deliver()
+
+	assert.Equal(t, 1, messages)
+	assert.Equal(t, []LeaseEvent{
+		{Type: LeaseClosed, LeaseUUID: "lease-ours", ProviderUUID: testProviderUUID, Tenant: "tenant-b"},
 	}, events)
 }

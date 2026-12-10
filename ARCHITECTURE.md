@@ -361,9 +361,14 @@ kind of message, so each event is subscribed to where the chain emits it:
   emits it from the EndBlocker, x/billing v2 from the `MsgWithdraw` that finds
   the credit exhausted. providerd subscribes to both.
 
-A block message carries every event of the block, so providerd reads the
-block's typed event list and keeps its own provider's leases. The
-`lease_auto_closed` subscriptions are not filtered by provider: the lease
+A message carries every event of its transaction or block, and one that
+matches several subscriptions is delivered once for each. providerd reads the
+message's typed event list, where each event keeps its own attributes, and
+takes from a delivery only the events its subscription asks for: its event
+type, and the attribute its query names, checked again on each event because
+the node matches a query against the whole message. That attribute is the
+provider for every subscription but the `lease_auto_closed` ones, which ask
+for the reason `credit_exhausted` and are not filtered by provider: the lease
 watcher also triggers a withdrawal when another provider's lease of a shared
 tenant is auto-closed. providerd holds five subscriptions on its connection,
 which is CometBFT's default `max_subscriptions_per_client`.
