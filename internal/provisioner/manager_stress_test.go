@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
+	"github.com/manifest-network/fred/internal/provisioner/placement"
 	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
@@ -107,8 +109,9 @@ const throughputEnv = "STRESS_TEST_THROUGHPUT"
 // falls short of them by a factor that depends on the disk and says nothing
 // about the manager. Whoever sets the variable chooses the storage: the
 // database is in the test's temporary directory, which testing puts under
-// GOTMPDIR when that is set and under TMPDIR otherwise. The test logs the
-// directory next to its result.
+// GOTMPDIR when that is set and under TMPDIR otherwise. The test opens its
+// store with throughputPlacementStore, which logs the path next to the
+// result.
 //
 // The load tests without this call run in the default suite. They send a
 // fixed 1,000 leases and require the backend to provision each of them, by
@@ -121,7 +124,6 @@ func requireThroughputRun(t *testing.T) {
 	if !optedIn(throughputEnv) {
 		t.Skipf("skipping throughput test; set %s=1, with the temporary directory on memory-backed storage, to run", throughputEnv)
 	}
-	t.Logf("Temporary directory, which holds the placement database: %s", t.TempDir())
 }
 
 // requireLargeThroughputRun also requires STRESS_TEST_LARGE=1, for the tests
@@ -134,7 +136,15 @@ func requireLargeThroughputRun(t *testing.T) {
 	if !optedIn("STRESS_TEST_LARGE") {
 		t.Skip("skipping large throughput test; set STRESS_TEST_LARGE=1, with the temporary directory on memory-backed storage, to run")
 	}
-	t.Logf("Temporary directory, which holds the placement database: %s", t.TempDir())
+}
+
+// throughputPlacementStore opens the placement store of a throughput test and
+// logs the path of its database, which is what decides the test's result.
+func throughputPlacementStore(t *testing.T) *placement.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "placements.db")
+	t.Logf("Placement database: %s", path)
+	return newTestPlacementAuthorityAt(t, path)
 }
 
 // TestManager_StressTest_10K pushes 10,000 events through the system.
@@ -189,8 +199,9 @@ func runManagerStressTest(t *testing.T, numEvents, numGoroutines int) {
 	}
 
 	mgr, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placementstore.NoBillingOnlySKUs(),
-		ProviderUUID:  "provider-uuid",
+		BillingPolicy:  placementstore.NoBillingOnlySKUs(),
+		ProviderUUID:   "provider-uuid",
+		PlacementStore: throughputPlacementStore(t),
 	}, router, mockChain)
 	require.NoError(t, err)
 
@@ -316,8 +327,9 @@ func TestManager_SustainedLoad(t *testing.T) {
 	}
 
 	mgr, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placementstore.NoBillingOnlySKUs(),
-		ProviderUUID:  "provider-uuid",
+		BillingPolicy:  placementstore.NoBillingOnlySKUs(),
+		ProviderUUID:   "provider-uuid",
+		PlacementStore: throughputPlacementStore(t),
 	}, router, mockChain)
 	require.NoError(t, err)
 
@@ -465,7 +477,7 @@ func TestManager_WithBackendLatency(t *testing.T) {
 
 			publishDone := time.Since(start)
 
-			settled := ledger.settle(loadStallTimeout)
+			ledger.await(loadStallTimeout)
 			elapsed := time.Since(start)
 			processed := numEvents - ledger.missing()
 
@@ -477,7 +489,7 @@ func TestManager_WithBackendLatency(t *testing.T) {
 			t.Logf("  Processed: %d/%d in %v (%.0f events/sec)",
 				processed, numEvents, elapsed, float64(processed)/elapsed.Seconds())
 
-			assert.NoError(t, settled)
+			assert.NoError(t, ledger.verify())
 		})
 	}
 }
@@ -574,8 +586,9 @@ func TestManager_HighConcurrencySustained(t *testing.T) {
 	}
 
 	mgr, err := newTestManager(t, ManagerConfig{
-		BillingPolicy: placementstore.NoBillingOnlySKUs(),
-		ProviderUUID:  "provider-uuid",
+		BillingPolicy:  placementstore.NoBillingOnlySKUs(),
+		ProviderUUID:   "provider-uuid",
+		PlacementStore: throughputPlacementStore(t),
 	}, router, mockChain)
 	require.NoError(t, err)
 
@@ -694,6 +707,10 @@ const benchInFlight = 256
 // the first provision of an expected lease frees one. A second provision of a
 // lease, or one of a lease nobody published, frees nothing and is counted as
 // an extra, so it cannot stand in for a lease that never arrived.
+//
+// Its user waits with await, closes the manager, and only then asks verify.
+// The last expected provision says nothing of the handlers still running: one
+// of them may call the backend again until the manager has joined them.
 type leaseLedger struct {
 	slots chan struct{}
 
@@ -748,29 +765,32 @@ func (l *leaseLedger) provisioned(leaseUUID string) {
 	}
 }
 
-// settle waits for the leases in flight, for as long as the backend keeps
-// provisioning them: it gives up when stall passes without one. It returns an
-// error unless every expected lease was provisioned, once, and nothing else
-// was. It takes every slot, so nothing can be expected after it.
-func (l *leaseLedger) settle(stall time.Duration) error {
+// await waits for the leases in flight, for as long as the backend keeps
+// provisioning them: it gives up when stall passes without one. It takes
+// every slot, so nothing can be expected after it. It judges nothing: verify
+// does, once the manager is closed.
+func (l *leaseLedger) await(stall time.Duration) {
 	timer := time.NewTimer(stall)
 	defer timer.Stop()
-wait:
 	for range cap(l.slots) {
 		select {
 		case l.slots <- struct{}{}:
 			timer.Reset(stall)
 		case <-timer.C:
-			break wait
+			return
 		}
 	}
+}
 
+// verify returns an error unless every expected lease was provisioned, once,
+// and nothing else was. Call it after the manager is closed: until then a
+// handler can still add a provision.
+func (l *leaseLedger) verify() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var problems []string
 	if missing := len(l.expected); missing > 0 {
-		problems = append(problems, fmt.Sprintf(
-			"%d published leases were not provisioned, and none for the last %v", missing, stall))
+		problems = append(problems, fmt.Sprintf("%d published leases were not provisioned", missing))
 	}
 	if l.extras > 0 {
 		problems = append(problems, fmt.Sprintf(
@@ -865,11 +885,12 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	// A failed benchmark must release the manager's workers too.
-	b.Cleanup(func() {
+	closeManager := sync.OnceFunc(func() {
 		cancel()
 		_ = mgr.Close()
 	})
+	// A failed benchmark must release the manager's workers too.
+	b.Cleanup(closeManager)
 
 	go func() {
 		mgr.Start(ctx)
@@ -898,11 +919,76 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 		}
 	}
 
-	err = completions.ledger.settle(stallTimeout)
+	completions.ledger.await(stallTimeout)
 	b.StopTimer()
-	if err != nil {
+
+	// The ledger is judged once the manager has joined its handlers.
+	closeManager()
+	if err := completions.ledger.verify(); err != nil {
 		b.Fatalf("of %d published leases: %v", b.N, err)
 	}
 
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "leases/sec")
+}
+
+// The ledger is what the completion tests and the benchmark trust, so its own
+// verdicts are pinned here.
+func TestLeaseLedger(t *testing.T) {
+	const stall = 20 * time.Millisecond
+
+	t.Run("every lease provisioned once", func(t *testing.T) {
+		ledger := newLeaseLedger(2)
+		require.True(t, ledger.expect("a", stall))
+		require.True(t, ledger.expect("b", stall))
+		ledger.provisioned("b")
+		ledger.provisioned("a")
+
+		ledger.await(stall)
+		assert.NoError(t, ledger.verify())
+	})
+
+	t.Run("a lease that never arrives", func(t *testing.T) {
+		ledger := newLeaseLedger(2)
+		require.True(t, ledger.expect("a", stall))
+		require.True(t, ledger.expect("b", stall))
+		ledger.provisioned("a")
+
+		ledger.await(stall)
+		assert.Equal(t, 1, ledger.missing())
+		assert.ErrorContains(t, ledger.verify(), "1 published leases were not provisioned")
+	})
+
+	t.Run("a provision under another lease's UUID", func(t *testing.T) {
+		ledger := newLeaseLedger(1)
+		require.True(t, ledger.expect("a", stall))
+		ledger.provisioned("wrong-lease")
+
+		ledger.await(stall)
+		err := ledger.verify()
+		assert.ErrorContains(t, err, "1 published leases were not provisioned")
+		assert.ErrorContains(t, err, `the first for "wrong-lease"`)
+	})
+
+	// The last expected provision ends await. A handler that is still running
+	// can provision again before the manager has joined it, which is why the
+	// verdict is asked for after the close.
+	t.Run("a second provision after the wait ended", func(t *testing.T) {
+		ledger := newLeaseLedger(1)
+		require.True(t, ledger.expect("a", stall))
+		ledger.provisioned("a")
+
+		ledger.await(stall)
+		ledger.provisioned("a")
+
+		assert.ErrorContains(t, ledger.verify(), `1 provisions of a lease that was not published or was already provisioned, the first for "a"`)
+	})
+
+	t.Run("the bound on leases in flight", func(t *testing.T) {
+		ledger := newLeaseLedger(1)
+		require.True(t, ledger.expect("a", stall))
+		assert.False(t, ledger.expect("b", stall), "no slot is free until a is provisioned")
+
+		ledger.provisioned("a")
+		assert.True(t, ledger.expect("b", stall))
+	})
 }

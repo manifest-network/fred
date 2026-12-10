@@ -262,7 +262,7 @@ func TestManager_HighThroughput(t *testing.T) {
 	wg.Wait()
 	publishDone := time.Since(start)
 
-	settled := mockBackend.ledger.settle(loadStallTimeout)
+	mockBackend.ledger.await(loadStallTimeout)
 	elapsed := time.Since(start)
 	processed := numEvents - mockBackend.ledger.missing()
 
@@ -274,7 +274,7 @@ func TestManager_HighThroughput(t *testing.T) {
 	t.Logf("  Events published: %d in %v (%.0f/sec)", numEvents, publishDone, float64(numEvents)/publishDone.Seconds())
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.NoError(t, settled)
+	assert.NoError(t, mockBackend.ledger.verify())
 }
 
 // TestManager_BurstTraffic requires every lease of five bursts of 200 to reach
@@ -337,7 +337,7 @@ func TestManager_BurstTraffic(t *testing.T) {
 
 	burstsDone := time.Since(start)
 
-	settled := mockBackend.ledger.settle(loadStallTimeout)
+	mockBackend.ledger.await(loadStallTimeout)
 	elapsed := time.Since(start)
 	processed := totalEvents - mockBackend.ledger.missing()
 
@@ -349,5 +349,5 @@ func TestManager_BurstTraffic(t *testing.T) {
 	t.Logf("  Total events: %d sent in %v", totalEvents, burstsDone)
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.NoError(t, settled)
+	assert.NoError(t, mockBackend.ledger.verify())
 }

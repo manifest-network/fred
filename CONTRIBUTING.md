@@ -210,12 +210,12 @@ The load tests in `internal/provisioner` come in two kinds, and both self-skip u
 - **Throughput tests** (`TestManager_StressTest_*`, `TestManager_SustainedLoad`, `TestManager_HighConcurrencySustained`) require an absolute rate and run only with `STRESS_TEST_THROUGHPUT=1`. Their deadlines assume the placement database on memory-backed storage: the database syncs every write. The largest ones (500K, 1M events) require `STRESS_TEST_LARGE=1` instead; they wait 60 seconds for their backlog, which the current rate does not allow. Only the value `1` opts in.
 
 ```bash
-TMPDIR=/dev/shm STRESS_TEST_THROUGHPUT=1 go test -count=1 -v -run "StressTest|SustainedLoad" ./internal/provisioner/ -timeout 10m
+TMPDIR=/dev/shm STRESS_TEST_THROUGHPUT=1 go test -count=1 -v -run "StressTest|SustainedLoad|HighConcurrency" ./internal/provisioner/ -timeout 10m
 TMPDIR=/dev/shm STRESS_TEST_LARGE=1 go test -count=1 -v -run TestManager_StressTest_1M ./internal/provisioner/ -timeout 15m
 ```
 
 - `-count=1` makes Go run the test: without it a second run prints the first one's timing, marked `(cached)`.
-- The database is in the test's temporary directory, which Go puts under `GOTMPDIR` when that is set and under `TMPDIR` otherwise. With both set, `TMPDIR` does not move the database. Each throughput test logs the directory it used.
+- The database is in the test's temporary directory, which Go puts under `GOTMPDIR` when that is set and under `TMPDIR` otherwise. With both set, `TMPDIR` does not move the database. Each throughput test logs the path of the database it opened.
 - Go also builds and runs the test binary there, so the directory must permit execution. Where `/dev/shm` is mounted `noexec`, use another `tmpfs`, or build the binary elsewhere with `go test -c` and run it from the package directory with `TMPDIR` set.
 
 Nothing runs these tests for you. Run them when a change touches the provision path, the operation registry or the placement store. To measure a disk, use `BenchmarkManager_EndToEnd` with `TMPDIR` on it: the benchmark sizes itself to the storage.
