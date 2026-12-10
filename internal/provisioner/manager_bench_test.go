@@ -199,8 +199,8 @@ func BenchmarkWatermill_PublishSubscribe(b *testing.B) {
 	<-done
 }
 
-// TestManager_HighThroughput tests manager under high message throughput.
-// Use -short to skip this test.
+// TestManager_HighThroughput requires every one of 1,000 leases published from
+// ten goroutines to reach the backend. Use -short to skip this test.
 func TestManager_HighThroughput(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping high throughput test in short mode")
@@ -269,14 +269,8 @@ func TestManager_HighThroughput(t *testing.T) {
 	wg.Wait()
 	publishDone := time.Since(start)
 
-	// Wait for processing to complete (with timeout)
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) && provisionCount.Load() < numEvents {
-		time.Sleep(50 * time.Millisecond)
-	}
-
+	processed := awaitProvisions(&provisionCount, numEvents)
 	elapsed := time.Since(start)
-	processed := provisionCount.Load()
 
 	// Clean shutdown
 	cancel()
@@ -286,11 +280,11 @@ func TestManager_HighThroughput(t *testing.T) {
 	t.Logf("  Events published: %d in %v (%.0f/sec)", numEvents, publishDone, float64(numEvents)/publishDone.Seconds())
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.GreaterOrEqual(t, processed, int64(numEvents*90/100), "expected at least 90%% events processed, got %d/%d", processed, numEvents)
+	assert.EqualValues(t, numEvents, processed, "the backend received no new provision for %v", loadStallTimeout)
 }
 
-// TestManager_BurstTraffic tests manager's ability to handle traffic bursts.
-// Use -short to skip this test.
+// TestManager_BurstTraffic requires every lease of five bursts of 200 to reach
+// the backend. Use -short to skip this test.
 func TestManager_BurstTraffic(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping burst traffic test in short mode")
@@ -356,14 +350,8 @@ func TestManager_BurstTraffic(t *testing.T) {
 
 	burstsDone := time.Since(start)
 
-	// Wait for processing
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) && provisionCount.Load() < int64(totalEvents) {
-		time.Sleep(50 * time.Millisecond)
-	}
-
+	processed := awaitProvisions(&provisionCount, int64(totalEvents))
 	elapsed := time.Since(start)
-	processed := provisionCount.Load()
 
 	// Clean shutdown
 	cancel()
@@ -373,5 +361,5 @@ func TestManager_BurstTraffic(t *testing.T) {
 	t.Logf("  Total events: %d sent in %v", totalEvents, burstsDone)
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.GreaterOrEqual(t, processed, int64(totalEvents*90/100), "expected at least 90%% events processed, got %d/%d", processed, totalEvents)
+	assert.EqualValues(t, totalEvents, processed, "the backend received no new provision for %v", loadStallTimeout)
 }

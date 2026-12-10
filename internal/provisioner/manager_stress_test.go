@@ -82,53 +82,94 @@ func reportLoadProgress(t *testing.T, interval time.Duration, sent, processed *a
 	}
 }
 
+// loadStallTimeout is how long a load test of the default suite waits for the
+// next provision before it gives up. Those tests have no other deadline. How
+// long a lease takes depends on the filesystem under the placement database,
+// which syncs every write, so only a manager that stopped making progress is
+// a failure.
+const loadStallTimeout = 30 * time.Second
+
+// awaitProvisions waits until the backend counted want provisions and returns
+// the count. It gives up when the count has not risen for loadStallTimeout.
+func awaitProvisions(count *atomic.Int64, want int64) int64 {
+	current := count.Load()
+	lastRise := time.Now()
+	for current < want && time.Since(lastRise) < loadStallTimeout {
+		time.Sleep(50 * time.Millisecond)
+		if now := count.Load(); now > current {
+			current, lastRise = now, time.Now()
+		}
+	}
+	return current
+}
+
+// throughputEnv opts a run into the tests that require an absolute rate.
+const throughputEnv = "STRESS_TEST_THROUGHPUT"
+
+// requireThroughputRun skips a test that requires an absolute rate unless the
+// run asks for those with STRESS_TEST_THROUGHPUT=1. Their workloads and
+// deadlines were sized with the placement database on memory-backed storage.
+// With TMPDIR on a disk every lease waits for the database's syncs, and the
+// same code falls short of them by a factor that depends on the disk and says
+// nothing about the manager. Whoever sets the variable chooses the storage
+// with TMPDIR; the test logs the directory next to its result.
+//
+// The load tests without this call run in the default suite. They send a
+// fixed 1,000 leases and require every one to reach the backend, however long
+// the storage takes.
+func requireThroughputRun(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping throughput test in short mode")
+	}
+	if os.Getenv(throughputEnv) == "" {
+		t.Skipf("skipping throughput test; set %s=1, with TMPDIR on memory-backed storage, to run", throughputEnv)
+	}
+	t.Logf("Temporary directory, which holds the placement database: %s", os.TempDir())
+}
+
+// requireLargeThroughputRun also requires STRESS_TEST_LARGE=1, for the tests
+// whose backlog needs several gigabytes of memory.
+func requireLargeThroughputRun(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping throughput test in short mode")
+	}
+	if os.Getenv("STRESS_TEST_LARGE") == "" {
+		t.Skip("skipping large throughput test; set STRESS_TEST_LARGE=1, with TMPDIR on memory-backed storage, to run")
+	}
+	t.Logf("Temporary directory, which holds the placement database: %s", os.TempDir())
+}
+
 // TestManager_StressTest_10K pushes 10,000 events through the system.
 func TestManager_StressTest_10K(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping stress test in short mode")
-	}
+	requireThroughputRun(t)
 	runManagerStressTest(t, 10_000, 50)
 }
 
 // TestManager_StressTest_50K pushes 50,000 events through the system.
 func TestManager_StressTest_50K(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping stress test in short mode")
-	}
+	requireThroughputRun(t)
 	runManagerStressTest(t, 50_000, 100)
 }
 
 // TestManager_StressTest_100K pushes 100,000 events through the system.
 func TestManager_StressTest_100K(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping stress test in short mode")
-	}
+	requireThroughputRun(t)
 	runManagerStressTest(t, 100_000, 200)
 }
 
 // TestManager_StressTest_500K pushes 500,000 events through the system.
-// Skipped by default due to high resource requirements.
 // Run with: STRESS_TEST_LARGE=1 go test -run TestManager_StressTest_500K
 func TestManager_StressTest_500K(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping stress test in short mode")
-	}
-	if os.Getenv("STRESS_TEST_LARGE") == "" {
-		t.Skip("skipping large stress test; set STRESS_TEST_LARGE=1 to run")
-	}
+	requireLargeThroughputRun(t)
 	runManagerStressTest(t, 500_000, 500)
 }
 
 // TestManager_StressTest_1M pushes 1,000,000 events through the system.
-// Skipped by default due to high resource requirements.
 // Run with: STRESS_TEST_LARGE=1 go test -run TestManager_StressTest_1M
 func TestManager_StressTest_1M(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping stress test in short mode")
-	}
-	if os.Getenv("STRESS_TEST_LARGE") == "" {
-		t.Skip("skipping large stress test; set STRESS_TEST_LARGE=1 to run")
-	}
+	requireLargeThroughputRun(t)
 	runManagerStressTest(t, 1_000_000, 1000)
 }
 
@@ -259,11 +300,10 @@ func runManagerStressTest(t *testing.T, numEvents, numGoroutines int) {
 	assert.GreaterOrEqual(t, successRate, float64(95), "Expected at least 95%% success rate, got %.1f%%", successRate)
 }
 
-// TestManager_SustainedLoad tests sustained load over time.
+// TestManager_SustainedLoad requires the manager to keep up with 1,000 events
+// per second for ten seconds.
 func TestManager_SustainedLoad(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping sustained load test in short mode")
-	}
+	requireThroughputRun(t)
 	suppressLogs(t)
 
 	var provisionCount atomic.Int64
@@ -373,7 +413,8 @@ func TestManager_SustainedLoad(t *testing.T) {
 	assert.GreaterOrEqual(t, processed, int64(float64(sent)*0.95), "Expected at least 95%% processed, got %.1f%%", float64(processed)/float64(sent)*100)
 }
 
-// TestManager_WithBackendLatency tests event processing with realistic backend latency.
+// TestManager_WithBackendLatency requires every one of 1,000 leases to reach a
+// backend that takes its time over each provision call.
 func TestManager_WithBackendLatency(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping latency test in short mode")
@@ -435,19 +476,8 @@ func TestManager_WithBackendLatency(t *testing.T) {
 
 			publishDone := time.Since(start)
 
-			// Wait for processing with extended timeout for latency
-			timeout := time.Duration(numEvents) * latency * 2
-			if timeout < 30*time.Second {
-				timeout = 30 * time.Second
-			}
-			deadline := time.Now().Add(timeout)
-
-			for time.Now().Before(deadline) && provisionCount.Load() < int64(numEvents) {
-				time.Sleep(100 * time.Millisecond)
-			}
-
+			processed := awaitProvisions(&provisionCount, numEvents)
 			elapsed := time.Since(start)
-			processed := provisionCount.Load()
 
 			cancel()
 			mgr.Close()
@@ -457,7 +487,7 @@ func TestManager_WithBackendLatency(t *testing.T) {
 			t.Logf("  Processed: %d/%d in %v (%.0f events/sec)",
 				processed, numEvents, elapsed, float64(processed)/elapsed.Seconds())
 
-			assert.GreaterOrEqual(t, processed, int64(numEvents*90/100), "Expected at least 90%% processed, got %d/%d", processed, numEvents)
+			assert.EqualValues(t, numEvents, processed, "the backend received no new provision for %v", loadStallTimeout)
 		})
 	}
 }
@@ -536,11 +566,10 @@ func (m *mockLatencyBackend) ListRetentionsWithIdentity(
 	return rows, testBackendStorageID(m.name), err
 }
 
-// TestManager_HighConcurrencySustained tests sustained high concurrency.
+// TestManager_HighConcurrencySustained requires the manager to work off 5,000
+// events per second for thirty seconds within a minute of the last one.
 func TestManager_HighConcurrencySustained(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping high concurrency test in short mode")
-	}
+	requireThroughputRun(t)
 	suppressLogs(t)
 
 	var provisionCount atomic.Int64
@@ -745,6 +774,15 @@ func (c *completionBackend) Provision(_ context.Context, req backend.ProvisionRe
 
 // BenchmarkManager_EndToEnd measures a lease from its event to the backend's
 // provision call, with benchInFlight leases under way.
+//
+// It counts with b.N and not with b.Loop, and waits for the leases in flight
+// inside the timer. Go sizes each run from how long the previous, smaller one
+// took. Up to benchInFlight publishes take a free slot without waiting for the
+// backend, so a run that stopped the clock at the last publish would promise a
+// rate no provision had confirmed: b.Loop, which sizes from the loop alone,
+// went from 100 iterations to 10,000 that way and then took minutes on a disk.
+// Here every run, the first of one lease included, ends when the backend has
+// provisioned all of its leases.
 func BenchmarkManager_EndToEnd(b *testing.B) {
 	suppressLogs(b)
 
@@ -787,12 +825,9 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 		b.Fatal("timeout waiting for manager to start")
 	}
 
-	// A slot is free only when the backend provisioned a lease, so the rate
-	// b.Loop calibrates on is the rate of completions, not of publishing.
-	i := 0
-	for b.Loop() {
+	b.ResetTimer()
+	for i := range b.N {
 		leaseUUID := fmt.Sprintf("bench-lease-%d", i)
-		i++
 		if !completions.expect(leaseUUID, stallTimeout) {
 			b.Fatalf("no lease provisioned in %v with %d in flight", stallTimeout, benchInFlight)
 		}
@@ -807,9 +842,6 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 		}
 	}
 
-	// b.Loop stopped the timer. The leases still in flight are part of the
-	// measured work.
-	b.StartTimer()
 	drained := completions.drain(stallTimeout)
 	b.StopTimer()
 	if !drained {
