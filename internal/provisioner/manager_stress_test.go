@@ -103,10 +103,12 @@ const throughputEnv = "STRESS_TEST_THROUGHPUT"
 // requireThroughputRun skips a test that requires an absolute rate unless the
 // run asks for those with STRESS_TEST_THROUGHPUT=1. Their workloads and
 // deadlines were sized with the placement database on memory-backed storage.
-// With TMPDIR on a disk every lease waits for the database's syncs, and the
-// same code falls short of them by a factor that depends on the disk and says
-// nothing about the manager. Whoever sets the variable chooses the storage
-// with TMPDIR; the test logs the directory next to its result.
+// On a disk every lease waits for the database's syncs, and the same code
+// falls short of them by a factor that depends on the disk and says nothing
+// about the manager. Whoever sets the variable chooses the storage: the
+// database is in the test's temporary directory, which testing puts under
+// GOTMPDIR when that is set and under TMPDIR otherwise. The test logs the
+// directory next to its result.
 //
 // The load tests without this call run in the default suite. They send a
 // fixed 1,000 leases and require the backend to provision each of them, by
@@ -117,9 +119,9 @@ func requireThroughputRun(t *testing.T) {
 		t.Skip("skipping throughput test in short mode")
 	}
 	if !optedIn(throughputEnv) {
-		t.Skipf("skipping throughput test; set %s=1, with TMPDIR on memory-backed storage, to run", throughputEnv)
+		t.Skipf("skipping throughput test; set %s=1, with the temporary directory on memory-backed storage, to run", throughputEnv)
 	}
-	t.Logf("Temporary directory, which holds the placement database: %s", os.TempDir())
+	t.Logf("Temporary directory, which holds the placement database: %s", t.TempDir())
 }
 
 // requireLargeThroughputRun also requires STRESS_TEST_LARGE=1, for the tests
@@ -130,9 +132,9 @@ func requireLargeThroughputRun(t *testing.T) {
 		t.Skip("skipping throughput test in short mode")
 	}
 	if !optedIn("STRESS_TEST_LARGE") {
-		t.Skip("skipping large throughput test; set STRESS_TEST_LARGE=1, with TMPDIR on memory-backed storage, to run")
+		t.Skip("skipping large throughput test; set STRESS_TEST_LARGE=1, with the temporary directory on memory-backed storage, to run")
 	}
-	t.Logf("Temporary directory, which holds the placement database: %s", os.TempDir())
+	t.Logf("Temporary directory, which holds the placement database: %s", t.TempDir())
 }
 
 // TestManager_StressTest_10K pushes 10,000 events through the system.
