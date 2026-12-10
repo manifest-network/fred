@@ -2324,16 +2324,19 @@ See [SECURITY.md](SECURITY.md) for the full security architecture, authenticatio
 
 ## Performance
 
-Fred's event processing pipeline has been extensively benchmarked:
+Fred's provisioning pipeline is measured from a lease's chain event to the backend's provision call, against a mock chain and a mock backend. The placement database syncs every write, so the storage under it sets the rate:
 
 | Metric | Result |
 |--------|--------|
-| Publishing rate | 147,000 events/sec |
-| End-to-end throughput | 56,000+ events/sec |
-| Sustained load | 5,000 events/sec (30s, 100% success) |
-| 1M event test | 17.7 seconds, 100% processed |
+| New leases admitted, placement database on NVMe with ext4 | about 250 leases/sec |
+| The same on NVMe with Btrfs | 50 to 80 leases/sec |
+| The same on `tmpfs` (no disk sync) | about 5,000 leases/sec |
+| 1,000 events/sec for 10 s on `tmpfs` | 9,974 of 9,974 processed, largest backlog 6 |
+| 100,000-lease burst on `tmpfs` | 20.9 seconds, 100% processed |
 
-See [PERFORMANCE.md](PERFORMANCE.md) for detailed benchmarks, stress test results, and comparison with other solutions.
+One signer lane acknowledges about 10 leases/sec on chain.
+
+See [PERFORMANCE.md](PERFORMANCE.md) for the method, the full results and the history of these figures.
 
 ## Documentation
 
