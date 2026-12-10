@@ -207,8 +207,12 @@ func TestManager_HighThroughput(t *testing.T) {
 	}
 	suppressLogs(t)
 
-	var provisionCount atomic.Int64
-	mockBackend := &mockBenchBackend{name: "test", count: &provisionCount}
+	const (
+		numEvents     = 1000
+		numGoroutines = 10
+	)
+
+	mockBackend := newCompletionBackend("test", numEvents)
 
 	router, _ := backend.NewRouter(backend.RouterConfig{
 		Backends: []backend.BackendEntry{{Backend: mockBackend, IsDefault: true}},
@@ -239,11 +243,6 @@ func TestManager_HighThroughput(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.Fail(t, "timeout waiting for manager to start")
 	}
-
-	const (
-		numEvents     = 1000
-		numGoroutines = 10
-	)
 
 	var wg sync.WaitGroup
 	start := time.Now()
@@ -255,13 +254,7 @@ func TestManager_HighThroughput(t *testing.T) {
 			eventsPerGoroutine := numEvents / numGoroutines
 
 			for i := range eventsPerGoroutine {
-				event := chain.LeaseEvent{
-					Type:         chain.LeaseCreated,
-					LeaseUUID:    fmt.Sprintf("lease-%d-%d", gid, i),
-					ProviderUUID: "provider-uuid",
-					Tenant:       "manifest1test",
-				}
-				mgr.PublishLeaseEvent(event)
+				publishExpectedLease(t, mgr, mockBackend.ledger, fmt.Sprintf("lease-%d-%d", gid, i))
 			}
 		}(g)
 	}
@@ -269,8 +262,9 @@ func TestManager_HighThroughput(t *testing.T) {
 	wg.Wait()
 	publishDone := time.Since(start)
 
-	processed := awaitProvisions(&provisionCount, numEvents)
+	settled := mockBackend.ledger.settle(loadStallTimeout)
 	elapsed := time.Since(start)
+	processed := numEvents - mockBackend.ledger.missing()
 
 	// Clean shutdown
 	cancel()
@@ -280,7 +274,7 @@ func TestManager_HighThroughput(t *testing.T) {
 	t.Logf("  Events published: %d in %v (%.0f/sec)", numEvents, publishDone, float64(numEvents)/publishDone.Seconds())
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.EqualValues(t, numEvents, processed, "the backend received no new provision for %v", loadStallTimeout)
+	assert.NoError(t, settled)
 }
 
 // TestManager_BurstTraffic requires every lease of five bursts of 200 to reach
@@ -290,8 +284,14 @@ func TestManager_BurstTraffic(t *testing.T) {
 		t.Skip("skipping burst traffic test in short mode")
 	}
 
-	var provisionCount atomic.Int64
-	mockBackend := &mockBenchBackend{name: "test", count: &provisionCount}
+	const (
+		numBursts      = 5
+		eventsPerBurst = 200
+		burstInterval  = 100 * time.Millisecond
+		totalEvents    = numBursts * eventsPerBurst
+	)
+
+	mockBackend := newCompletionBackend("test", totalEvents)
 
 	router, _ := backend.NewRouter(backend.RouterConfig{
 		Backends: []backend.BackendEntry{{Backend: mockBackend, IsDefault: true}},
@@ -323,24 +323,11 @@ func TestManager_BurstTraffic(t *testing.T) {
 		require.Fail(t, "timeout waiting for manager to start")
 	}
 
-	const (
-		numBursts      = 5
-		eventsPerBurst = 200
-		burstInterval  = 100 * time.Millisecond
-	)
-
-	totalEvents := numBursts * eventsPerBurst
 	start := time.Now()
 
 	for burst := range numBursts {
 		for i := range eventsPerBurst {
-			event := chain.LeaseEvent{
-				Type:         chain.LeaseCreated,
-				LeaseUUID:    fmt.Sprintf("lease-burst%d-%d", burst, i),
-				ProviderUUID: "provider-uuid",
-				Tenant:       "manifest1test",
-			}
-			mgr.PublishLeaseEvent(event)
+			publishExpectedLease(t, mgr, mockBackend.ledger, fmt.Sprintf("lease-burst%d-%d", burst, i))
 		}
 
 		if burst < numBursts-1 {
@@ -350,8 +337,9 @@ func TestManager_BurstTraffic(t *testing.T) {
 
 	burstsDone := time.Since(start)
 
-	processed := awaitProvisions(&provisionCount, int64(totalEvents))
+	settled := mockBackend.ledger.settle(loadStallTimeout)
 	elapsed := time.Since(start)
+	processed := totalEvents - mockBackend.ledger.missing()
 
 	// Clean shutdown
 	cancel()
@@ -361,5 +349,5 @@ func TestManager_BurstTraffic(t *testing.T) {
 	t.Logf("  Total events: %d sent in %v", totalEvents, burstsDone)
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.EqualValues(t, totalEvents, processed, "the backend received no new provision for %v", loadStallTimeout)
+	assert.NoError(t, settled)
 }

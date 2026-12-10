@@ -2,11 +2,13 @@ package provisioner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -89,18 +91,10 @@ func reportLoadProgress(t *testing.T, interval time.Duration, sent, processed *a
 // a failure.
 const loadStallTimeout = 30 * time.Second
 
-// awaitProvisions waits until the backend counted want provisions and returns
-// the count. It gives up when the count has not risen for loadStallTimeout.
-func awaitProvisions(count *atomic.Int64, want int64) int64 {
-	current := count.Load()
-	lastRise := time.Now()
-	for current < want && time.Since(lastRise) < loadStallTimeout {
-		time.Sleep(50 * time.Millisecond)
-		if now := count.Load(); now > current {
-			current, lastRise = now, time.Now()
-		}
-	}
-	return current
+// optedIn reports whether the run sets the variable to 1. Any other value,
+// 0 included, leaves the tests it guards skipped.
+func optedIn(variable string) bool {
+	return os.Getenv(variable) == "1"
 }
 
 // throughputEnv opts a run into the tests that require an absolute rate.
@@ -115,14 +109,14 @@ const throughputEnv = "STRESS_TEST_THROUGHPUT"
 // with TMPDIR; the test logs the directory next to its result.
 //
 // The load tests without this call run in the default suite. They send a
-// fixed 1,000 leases and require every one to reach the backend, however long
-// the storage takes.
+// fixed 1,000 leases and require the backend to provision each of them, by
+// lease UUID, however long the storage takes.
 func requireThroughputRun(t *testing.T) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping throughput test in short mode")
 	}
-	if os.Getenv(throughputEnv) == "" {
+	if !optedIn(throughputEnv) {
 		t.Skipf("skipping throughput test; set %s=1, with TMPDIR on memory-backed storage, to run", throughputEnv)
 	}
 	t.Logf("Temporary directory, which holds the placement database: %s", os.TempDir())
@@ -135,7 +129,7 @@ func requireLargeThroughputRun(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping throughput test in short mode")
 	}
-	if os.Getenv("STRESS_TEST_LARGE") == "" {
+	if !optedIn("STRESS_TEST_LARGE") {
 		t.Skip("skipping large throughput test; set STRESS_TEST_LARGE=1, with TMPDIR on memory-backed storage, to run")
 	}
 	t.Logf("Temporary directory, which holds the placement database: %s", os.TempDir())
@@ -420,16 +414,16 @@ func TestManager_WithBackendLatency(t *testing.T) {
 		t.Skip("skipping latency test in short mode")
 	}
 
-	var provisionCount atomic.Int64
 	latencies := []time.Duration{1 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond}
 
 	for _, latency := range latencies {
 		t.Run(fmt.Sprintf("latency=%v", latency), func(t *testing.T) {
-			provisionCount.Store(0)
+			const numEvents = 1000
 
+			ledger := newLeaseLedger(numEvents)
 			mockBackend := &mockLatencyBackend{
 				name:    "test",
-				count:   &provisionCount,
+				ledger:  ledger,
 				latency: latency,
 			}
 
@@ -461,23 +455,17 @@ func TestManager_WithBackendLatency(t *testing.T) {
 				require.Fail(t, "timeout waiting for manager to start")
 			}
 
-			const numEvents = 1000
 			start := time.Now()
 
 			for i := range numEvents {
-				event := chain.LeaseEvent{
-					Type:         chain.LeaseCreated,
-					LeaseUUID:    fmt.Sprintf("latency-lease-%d", i),
-					ProviderUUID: "provider-uuid",
-					Tenant:       "manifest1test",
-				}
-				mgr.PublishLeaseEvent(event)
+				publishExpectedLease(t, mgr, ledger, fmt.Sprintf("latency-lease-%d", i))
 			}
 
 			publishDone := time.Since(start)
 
-			processed := awaitProvisions(&provisionCount, numEvents)
+			settled := ledger.settle(loadStallTimeout)
 			elapsed := time.Since(start)
+			processed := numEvents - ledger.missing()
 
 			cancel()
 			mgr.Close()
@@ -487,7 +475,7 @@ func TestManager_WithBackendLatency(t *testing.T) {
 			t.Logf("  Processed: %d/%d in %v (%.0f events/sec)",
 				processed, numEvents, elapsed, float64(processed)/elapsed.Seconds())
 
-			assert.EqualValues(t, numEvents, processed, "the backend received no new provision for %v", loadStallTimeout)
+			assert.NoError(t, settled)
 		})
 	}
 }
@@ -495,16 +483,14 @@ func TestManager_WithBackendLatency(t *testing.T) {
 // mockLatencyBackend adds artificial latency to simulate real backends.
 type mockLatencyBackend struct {
 	name    string
-	count   *atomic.Int64
+	ledger  *leaseLedger
 	latency time.Duration
 }
 
 func (m *mockLatencyBackend) Name() string { return m.name }
 func (m *mockLatencyBackend) Provision(ctx context.Context, req backend.ProvisionRequest) error {
 	time.Sleep(m.latency)
-	if m.count != nil {
-		m.count.Add(1)
-	}
+	m.ledger.provisioned(req.LeaseUUID)
 	return nil
 }
 func (m *mockLatencyBackend) GetInfo(ctx context.Context, leaseUUID string) (*backend.LeaseInfo, error) {
@@ -698,77 +684,145 @@ func TestManager_HighConcurrencySustained(t *testing.T) {
 // to work off a burst.
 const benchInFlight = 256
 
-// completionBackend frees one slot for each expected lease the first time the
-// manager provisions it. A second provision of a lease, or one of a lease
-// nobody published, frees nothing, so it cannot stand in for a lease that
-// never arrived.
-type completionBackend struct {
-	mockBenchBackend
-
+// leaseLedger records which of the published leases the backend was asked to
+// provision. A count of provision calls cannot do that: a manager that sent
+// every provision under another lease's UUID would reach the same count.
+//
+// It also bounds how many leases are in flight. expect takes a slot, and only
+// the first provision of an expected lease frees one. A second provision of a
+// lease, or one of a lease nobody published, frees nothing and is counted as
+// an extra, so it cannot stand in for a lease that never arrived.
+type leaseLedger struct {
 	slots chan struct{}
 
-	mu       sync.Mutex
-	expected map[string]struct{}
+	mu         sync.Mutex
+	expected   map[string]struct{}
+	extras     int
+	firstExtra string
 }
 
-func newCompletionBackend(name string, inFlight int) *completionBackend {
-	return &completionBackend{
-		mockBenchBackend: mockBenchBackend{name: name},
-		slots:            make(chan struct{}, inFlight),
-		expected:         make(map[string]struct{}),
+// newLeaseLedger returns a ledger that lets inFlight leases be under way.
+func newLeaseLedger(inFlight int) *leaseLedger {
+	return &leaseLedger{
+		slots:    make(chan struct{}, inFlight),
+		expected: make(map[string]struct{}),
 	}
 }
 
 // expect takes a slot for the lease, waiting for one while the bound is
 // reached. It reports false when none is freed before the timeout.
-func (c *completionBackend) expect(leaseUUID string, timeout time.Duration) bool {
+func (l *leaseLedger) expect(leaseUUID string, timeout time.Duration) bool {
 	select {
-	case c.slots <- struct{}{}:
+	case l.slots <- struct{}{}:
 	default:
 		timer := time.NewTimer(timeout)
 		defer timer.Stop()
 		select {
-		case c.slots <- struct{}{}:
+		case l.slots <- struct{}{}:
 		case <-timer.C:
 			return false
 		}
 	}
-	c.mu.Lock()
-	c.expected[leaseUUID] = struct{}{}
-	c.mu.Unlock()
+	l.mu.Lock()
+	l.expected[leaseUUID] = struct{}{}
+	l.mu.Unlock()
 	return true
 }
 
-// drain waits until every expected lease was provisioned, by taking every
-// slot. It reports false when the timeout comes first.
-func (c *completionBackend) drain(timeout time.Duration) bool {
-	timer := time.NewTimer(timeout)
+// provisioned records a provision call of the backend.
+func (l *leaseLedger) provisioned(leaseUUID string) {
+	l.mu.Lock()
+	_, expected := l.expected[leaseUUID]
+	delete(l.expected, leaseUUID)
+	if !expected {
+		if l.extras == 0 {
+			l.firstExtra = leaseUUID
+		}
+		l.extras++
+	}
+	l.mu.Unlock()
+	if expected {
+		<-l.slots
+	}
+}
+
+// settle waits for the leases in flight, for as long as the backend keeps
+// provisioning them: it gives up when stall passes without one. It returns an
+// error unless every expected lease was provisioned, once, and nothing else
+// was. It takes every slot, so nothing can be expected after it.
+func (l *leaseLedger) settle(stall time.Duration) error {
+	timer := time.NewTimer(stall)
 	defer timer.Stop()
-	for range cap(c.slots) {
+wait:
+	for range cap(l.slots) {
 		select {
-		case c.slots <- struct{}{}:
+		case l.slots <- struct{}{}:
+			timer.Reset(stall)
 		case <-timer.C:
-			return false
+			break wait
 		}
 	}
-	return true
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var problems []string
+	if missing := len(l.expected); missing > 0 {
+		problems = append(problems, fmt.Sprintf(
+			"%d published leases were not provisioned, and none for the last %v", missing, stall))
+	}
+	if l.extras > 0 {
+		problems = append(problems, fmt.Sprintf(
+			"the backend received %d provisions of a lease that was not published or was already provisioned, the first for %q",
+			l.extras, l.firstExtra))
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 // missing returns how many expected leases were not provisioned.
-func (c *completionBackend) missing() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.expected)
+func (l *leaseLedger) missing() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.expected)
+}
+
+// publishExpectedLease enters the lease in the ledger and publishes its
+// created event. It may be called from several goroutines.
+func publishExpectedLease(t testing.TB, mgr *Manager, ledger *leaseLedger, leaseUUID string) {
+	t.Helper()
+	if !ledger.expect(leaseUUID, loadStallTimeout) {
+		t.Errorf("no lease provisioned in %v with %d in flight", loadStallTimeout, cap(ledger.slots))
+		return
+	}
+	err := mgr.PublishLeaseEvent(chain.LeaseEvent{
+		Type:         chain.LeaseCreated,
+		LeaseUUID:    leaseUUID,
+		ProviderUUID: "provider-uuid",
+		Tenant:       "manifest1test",
+	})
+	if err != nil {
+		t.Errorf("publish %s: %v", leaseUUID, err)
+	}
+}
+
+// completionBackend is a backend that enters its provision calls in a ledger.
+type completionBackend struct {
+	mockBenchBackend
+
+	ledger *leaseLedger
+}
+
+func newCompletionBackend(name string, inFlight int) *completionBackend {
+	return &completionBackend{
+		mockBenchBackend: mockBenchBackend{name: name},
+		ledger:           newLeaseLedger(inFlight),
+	}
 }
 
 func (c *completionBackend) Provision(_ context.Context, req backend.ProvisionRequest) error {
-	c.mu.Lock()
-	_, expected := c.expected[req.LeaseUUID]
-	delete(c.expected, req.LeaseUUID)
-	c.mu.Unlock()
-	if expected {
-		<-c.slots
-	}
+	c.ledger.provisioned(req.LeaseUUID)
 	return nil
 }
 
@@ -828,7 +882,7 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 	b.ResetTimer()
 	for i := range b.N {
 		leaseUUID := fmt.Sprintf("bench-lease-%d", i)
-		if !completions.expect(leaseUUID, stallTimeout) {
+		if !completions.ledger.expect(leaseUUID, stallTimeout) {
 			b.Fatalf("no lease provisioned in %v with %d in flight", stallTimeout, benchInFlight)
 		}
 		err := mgr.PublishLeaseEvent(chain.LeaseEvent{
@@ -842,10 +896,10 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 		}
 	}
 
-	drained := completions.drain(stallTimeout)
+	err = completions.ledger.settle(stallTimeout)
 	b.StopTimer()
-	if !drained {
-		b.Fatalf("%d of %d published leases were not provisioned", completions.missing(), b.N)
+	if err != nil {
+		b.Fatalf("of %d published leases: %v", b.N, err)
 	}
 
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "leases/sec")

@@ -206,13 +206,15 @@ CI runs it in `integration.yml` as the `e2e (root, <image store>)` jobs, beside 
 
 The load tests in `internal/provisioner` come in two kinds, and both self-skip under `testing.Short()`, so `go test -short ./...` and the CI `test` job run neither.
 
-- **Completion tests** (`TestManager_HighThroughput`, `TestManager_BurstTraffic`, `TestManager_WithBackendLatency`) send 1,000 leases and require every one to reach the backend. They have no deadline other than a stall timeout, so they pass on any filesystem. A plain `make test` (which does **not** pass `-short`) runs them.
+- **Completion tests** (`TestManager_HighThroughput`, `TestManager_BurstTraffic`, `TestManager_WithBackendLatency`) send 1,000 leases and require the backend to provision each of them, by lease UUID. They have no deadline other than a stall timeout, so they pass on any filesystem. A plain `make test` (which does **not** pass `-short`) runs them.
 - **Throughput tests** (`TestManager_StressTest_*`, `TestManager_SustainedLoad`, `TestManager_HighConcurrencySustained`) require an absolute rate and run only with `STRESS_TEST_THROUGHPUT=1`. Their deadlines assume the placement database on memory-backed storage: the database syncs every write, so set `TMPDIR` to a `tmpfs` for them. The largest ones (500K, 1M events) require `STRESS_TEST_LARGE=1` instead; they wait 60 seconds for their backlog, which the current rate does not allow.
 
 ```bash
-TMPDIR=/dev/shm STRESS_TEST_THROUGHPUT=1 go test -v -run "StressTest|SustainedLoad" ./internal/provisioner/ -timeout 10m
-TMPDIR=/dev/shm STRESS_TEST_LARGE=1 go test -v -run TestManager_StressTest_1M ./internal/provisioner/ -timeout 15m
+GOTMPDIR=/tmp TMPDIR=/dev/shm STRESS_TEST_THROUGHPUT=1 go test -count=1 -v -run "StressTest|SustainedLoad" ./internal/provisioner/ -timeout 10m
+GOTMPDIR=/tmp TMPDIR=/dev/shm STRESS_TEST_LARGE=1 go test -count=1 -v -run TestManager_StressTest_1M ./internal/provisioner/ -timeout 15m
 ```
+
+`-count=1` makes Go run the test: without it a second run prints the first one's timing, marked `(cached)`. `GOTMPDIR` is where Go builds the test binary, which must not be a directory mounted `noexec`, as `/dev/shm` often is; any directory that permits execution will do. Only the value `1` opts in.
 
 Nothing runs these tests for you. Run them when a change touches the provision path, the operation registry or the placement store. To measure a disk, use `BenchmarkManager_EndToEnd` with `TMPDIR` on it: the benchmark sizes itself to the storage.
 
