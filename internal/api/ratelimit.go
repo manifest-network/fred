@@ -43,10 +43,6 @@ func NewTrustedProxyConfig(cidrs []string) *TrustedProxyConfig {
 			if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
 				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96).Masked()
 			}
-			if !prefix.IsValid() {
-				slog.Warn("invalid trusted proxy CIDR, skipping", "cidr", raw)
-				continue
-			}
 			config.prefixes = append(config.prefixes, prefix)
 			continue
 		}
@@ -55,19 +51,18 @@ func NewTrustedProxyConfig(cidrs []string) *TrustedProxyConfig {
 			slog.Warn("invalid trusted proxy CIDR, skipping", "cidr", raw, "error", err)
 			continue
 		}
-		addr = addr.WithZone("").Unmap()
-		prefix := netip.PrefixFrom(addr, addr.BitLen())
-		if !prefix.IsValid() {
-			slog.Warn("invalid trusted proxy CIDR, skipping", "cidr", raw)
+		if addr.Zone() != "" {
+			slog.Warn("scoped IPv6 trusted proxy not supported, skipping", "cidr", raw)
 			continue
 		}
-		config.prefixes = append(config.prefixes, prefix)
+		addr = addr.Unmap()
+		config.prefixes = append(config.prefixes, netip.PrefixFrom(addr, addr.BitLen()))
 	}
 	return config
 }
 
 func (c *TrustedProxyConfig) isTrustedAddr(addr netip.Addr) bool {
-	if c == nil || len(c.prefixes) == 0 || !addr.IsValid() {
+	if c == nil || len(c.prefixes) == 0 || !addr.IsValid() || addr.Zone() != "" {
 		return false
 	}
 	addr = addr.Unmap()
@@ -81,10 +76,10 @@ func (c *TrustedProxyConfig) isTrustedAddr(addr netip.Addr) bool {
 
 func parseNormalizedAddr(raw string) (netip.Addr, bool) {
 	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
-	if err != nil {
+	if err != nil || addr.Zone() != "" {
 		return netip.Addr{}, false
 	}
-	return addr.WithZone("").Unmap(), true
+	return addr.Unmap(), true
 }
 
 const (
@@ -255,10 +250,16 @@ func (rl *RateLimiter) getClientIP(r *http.Request) string {
 }
 
 func extractDirectAddr(remoteAddr string) (netip.Addr, bool) {
+	// Preserve any IPv6 zone on the direct peer address so scoped link-local
+	// peers cannot match an unscoped trusted-proxy entry across interfaces.
 	if ap, err := netip.ParseAddrPort(strings.TrimSpace(remoteAddr)); err == nil {
-		return ap.Addr().WithZone("").Unmap(), true
+		return ap.Addr().Unmap(), true
 	}
-	return parseNormalizedAddr(extractDirectIP(remoteAddr))
+	addr, err := netip.ParseAddr(strings.TrimSpace(extractDirectIP(remoteAddr)))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 // extractDirectIP extracts the IP address from RemoteAddr (host:port format).

@@ -292,7 +292,11 @@ func EnsureFunding(ctx context.Context, bankQ bankQuerier, broadcaster txBroadca
 		}
 		slog.Warn("batched funding tx rejected unexecuted, falling back to individual", "error", err)
 		for _, msg := range sendMsgs {
-			if _, err := broadcaster.broadcastTx(ctx, msg); err != nil {
+			// Use the single-attempt broadcast path for each individual top-up as
+			// well: if a send commits and its RPC reply is lost, retrying with a
+			// refreshed sequence would pay the same sub-signer twice. On error,
+			// stop and let the next funding pass re-check on-chain balances.
+			if _, err := broadcaster.broadcastMultiMsgTx(ctx, []sdk.Msg{msg}); err != nil {
 				return fmt.Errorf("failed to fund sub-signer: %w", err)
 			}
 		}

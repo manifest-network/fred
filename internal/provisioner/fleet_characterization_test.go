@@ -417,8 +417,12 @@ func TestFleet_DegradedAdmissionIsPendingOnlyAndRequiresBothInventories(t *testi
 	)
 	f.backendAt(3).setFault(faultConnReset)
 
-	// backend-2 answers /provisions but not /retentions. Only backend-1 is an
-	// eligible destination for a genuinely new PENDING lease.
+	// backend-2 answers /provisions but not /retentions, and reports lower load
+	// so it would win selection if its missing retention inventory did not
+	// exclude it. Only backend-1 is an eligible destination for a genuinely new
+	// PENDING lease.
+	f.backendAt(1).mock.SetLoadStats(&backend.LoadStats{TotalCPUCores: 8, AllocatedCPUCores: 6})
+	f.backendAt(2).mock.SetLoadStats(&backend.LoadStats{TotalCPUCores: 8, AllocatedCPUCores: 1})
 	f.backendAt(2).setFault(faultRetentionsOnly)
 	f.addLease(
 		"lease-new-degraded", billingtypes.LEASE_STATE_PENDING,

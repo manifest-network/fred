@@ -918,7 +918,7 @@ func failedProvisionStart(settlement placement.DispatchResult) provisionStartRes
 
 func (result provisionStartResult) valid() bool {
 	switch result.disposition {
-	case provisionStartAccepted:
+	case provisionStartAccepted, provisionStartDeferred:
 		return result.err == nil
 	case provisionStartUncertain, provisionStartValidationRefused:
 		return result.err != nil
@@ -932,6 +932,14 @@ func (result provisionStartResult) Err() error {
 		return errors.New("invalid provision start result")
 	}
 	return result.err
+}
+
+func (result provisionStartResult) accepted() bool {
+	return result.valid() && result.disposition == provisionStartAccepted
+}
+
+func (result provisionStartResult) deferred() bool {
+	return result.valid() && result.disposition == provisionStartDeferred
 }
 
 func (result provisionStartResult) validationRefused() bool {
@@ -2102,11 +2110,12 @@ func (r *Reconciler) processLease(
 		}
 	}()
 	handleStartResult := func(result provisionStartResult) {
-		if result.disposition == provisionStartDeferred {
+		if result.deferred() {
 			deferred.Add(1)
 			metrics.ReconcilerDeferredLeasesTotal.Inc()
-			slog.Debug("reconcile: deferring lease until an eligible matching backend answers",
+			slog.Warn("reconcile: deferring lease; no eligible open backend can serve it",
 				"lease_uuid", leaseUUID,
+				"sku", ExtractRoutingSKU(&lease),
 			)
 			return
 		}
@@ -2214,10 +2223,13 @@ func (r *Reconciler) processLease(
 		} else {
 			result = r.startProvisioning(ctx, lease, authority)
 		}
-		if result.Err() != nil {
+		switch {
+		case result.accepted():
+			if lease.State == billingtypes.LEASE_STATE_PENDING {
+				provisioned.Add(1)
+			}
+		default:
 			handleStartResult(result)
-		} else if lease.State == billingtypes.LEASE_STATE_PENDING {
-			provisioned.Add(1)
 		}
 
 	case reconcileActionAcknowledge:

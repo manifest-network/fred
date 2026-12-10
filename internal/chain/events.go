@@ -473,8 +473,9 @@ func (s *EventSubscriber) runSession(ctx context.Context) (time.Duration, error)
 	pingTicker := time.NewTicker(s.pingInterval)
 	defer pingTicker.Stop()
 
-	// Channel to signal read errors and completion
+	// Channel to signal read errors, subscription refusals, and completion
 	readErr := make(chan error, 1)
+	subErr := make(chan error, 1)
 	readDone = make(chan struct{})
 
 	// Read messages in a goroutine
@@ -490,7 +491,13 @@ func (s *EventSubscriber) runSession(ctx context.Context) (time.Duration, error)
 				}
 				return
 			}
-			s.handleMessage(message)
+			if err := s.handleMessage(message); err != nil {
+				select {
+				case subErr <- err:
+				default:
+				}
+				return
+			}
 		}
 	}()
 
@@ -501,6 +508,11 @@ func (s *EventSubscriber) runSession(ctx context.Context) (time.Duration, error)
 			return time.Since(subscribedAt), ctx.Err()
 		case <-s.done:
 			return time.Since(subscribedAt), nil
+		case err := <-subErr:
+			// A required subscription was refused by the peer; return 0 held
+			// duration so reconnect backoff does not reset on a peer that keeps
+			// the socket open while rejecting subscriptions.
+			return 0, err
 		case err := <-readErr:
 			return time.Since(subscribedAt), fmt.Errorf("read error: %w", err)
 		case <-pingTicker.C:
@@ -530,12 +542,14 @@ func (s *EventSubscriber) subscribe(conn *websocket.Conn, query string, id int) 
 	return conn.WriteJSON(req)
 }
 
-// handleMessage processes a received WebSocket message.
-func (s *EventSubscriber) handleMessage(message []byte) {
+// handleMessage processes a received WebSocket message. It returns a non-nil
+// error only when the peer returns a JSON-RPC error for one of the required
+// subscriptions, signalling runSession to tear down and reconnect.
+func (s *EventSubscriber) handleMessage(message []byte) error {
 	var resp jsonRPCResponse
 	if err := json.Unmarshal(message, &resp); err != nil {
 		s.trackInvalidMessage("json_unmarshal_error", err)
-		return
+		return nil
 	}
 
 	// Check for RPC errors
@@ -545,19 +559,23 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 			"code", resp.Error.Code,
 			"message", resp.Error.Message,
 		)
-		return
+		if sub, ok := s.subscriptionByID(resp.ID); ok {
+			return fmt.Errorf("subscription %q (id %d) rejected by RPC (code %d): %s",
+				sub.name, resp.ID, resp.Error.Code, resp.Error.Message)
+		}
+		return nil
 	}
 
 	if len(resp.Result) == 0 {
 		// This is normal for subscription confirmations
-		return
+		return nil
 	}
 
 	// Parse the result to extract events
 	var result eventResult
 	if err := json.Unmarshal(resp.Result, &result); err != nil {
 		s.trackInvalidMessage("result_unmarshal_error", err)
-		return
+		return nil
 	}
 
 	// The ID says which query the message matched, and so which events to
@@ -565,7 +583,7 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 	sub, ok := s.subscriptionByID(resp.ID)
 	if !ok {
 		s.trackInvalidMessage("unknown_subscription_id", nil)
-		return
+		return nil
 	}
 
 	// Reset invalid message counter on successful event processing
@@ -580,6 +598,7 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 	for _, event := range sub.parseEvents(sub.events(&result)) {
 		s.broadcast(event)
 	}
+	return nil
 }
 
 // subscriptionByID returns the subscription whose request had this ID.

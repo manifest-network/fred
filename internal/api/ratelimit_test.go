@@ -857,3 +857,32 @@ func TestTenantRateLimiter_PayloadAuthMiddleware_IncrementsRateLimitRejectionsTo
 	after := promtestutil.ToFloat64(metrics.RateLimitRejections.Tenant)
 	assert.Equal(t, 1.0, after-before, "tenant rate limit rejection metric should increment by 1 on payload auth")
 }
+
+func TestTrustedProxyConfig_ScopedIPv6RejectedAndPeerZonePreserved(t *testing.T) {
+	t.Run("scoped trusted proxy config entry is skipped", func(t *testing.T) {
+		rl := NewRateLimiter(10, 10, NewTrustedProxyConfig([]string{"fe80::1%eth0"}))
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.RemoteAddr = "[fe80::1%eth1]:12345"
+		req.Header.Set("X-Forwarded-For", "198.51.100.42")
+		assert.Equal(t, "fe80::1%eth1", rl.getClientIP(req),
+			"scoped IPv6 proxy config must not trust link-local peers on another interface")
+	})
+
+	t.Run("scoped peer does not match unscoped link-local proxy config", func(t *testing.T) {
+		rl := NewRateLimiter(10, 10, NewTrustedProxyConfig([]string{"fe80::1"}))
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.RemoteAddr = "[fe80::1%eth0]:12345"
+		req.Header.Set("X-Forwarded-For", "198.51.100.42")
+		assert.Equal(t, "fe80::1%eth0", rl.getClientIP(req),
+			"scoped link-local peer must preserve its zone and fail closed against unscoped trust entries")
+	})
+
+	t.Run("zoned XFF hop is rejected as unparsable", func(t *testing.T) {
+		rl := NewRateLimiter(10, 10, NewTrustedProxyConfig([]string{"10.0.0.1"}))
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", "198.51.100.1, fe80::1%eth0")
+		assert.Equal(t, "10.0.0.1", rl.getClientIP(req),
+			"zoned IPv6 address in X-Forwarded-For must fail closed to direct proxy IP")
+	})
+}

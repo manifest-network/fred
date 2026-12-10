@@ -285,6 +285,9 @@ func (c *Client) simulateGas(ctx context.Context, signer *Signer, msgs []sdktype
 	if err != nil {
 		return 0, nil, fmt.Errorf("simulate: query account: %w", err)
 	}
+	if accResp == nil || accResp.Account == nil {
+		return 0, nil, fmt.Errorf("simulate: empty account for %s", signer.Address())
+	}
 	simBytes, err := signer.BuildSimTx(msgs, accResp.Account, simDeclaredGas) // small fixed declared gas (NOT gasLimit/maxGasLimit)
 	if err != nil {
 		return 0, accResp.Account, fmt.Errorf("simulate: build: %w", err)
@@ -653,8 +656,10 @@ func (c *Client) broadcastTxWithSigner(ctx context.Context, held heldSigner, msg
 		case errors.Is(simErr, errGasExceedsCap):
 			// Simulate itself succeeded — the result merely exceeded the cap.
 			// Count it as a success so a cap-reject doesn't trip the breaker.
+			// No transaction was broadcast, so mark unexecuted for callers that
+			// can safely split a rejected batch (e.g. EnsureFunding).
 			c.simBreaker.recordSuccess()
-			return "", simErr
+			return "", &txUnexecutedError{err: simErr}
 		case ctx.Err() != nil:
 			return "", ctx.Err()
 		case simErr != nil:
@@ -827,20 +832,12 @@ func (c *Client) isRetryableGRPCCode(code codes.Code) bool {
 	}
 }
 
-// doBroadcastTxWithSigner performs a single broadcast attempt using the given signer.
-// If seqOverride is non-nil, its value is used instead of the on-chain sequence. This
-// handles races where the queried sequence is already stale by the time the transaction
-// is broadcast (e.g. another tx from the same signer was committed between query and
-// broadcast, or the mempool already holds a tx at the queried sequence).
-// If gasLimitOverride is non-nil, its value is used instead of the configured gas limit
-// (e.g. after an out-of-gas error triggered a retry with increased gas).
-// If preAccount is non-nil, it is used directly (reusing the account queried by
-// simulateGas on the first attempt, avoiding a duplicate query).
-// txUnexecutedError marks a broadcast failure proven to have left the
-// transaction unexecuted on chain (pre-broadcast failure, CheckTx rejection
-// other than code 19 already-in-mempool, or confirmed non-zero DeliverTx code).
-// Callers such as EnsureFunding may fall back to alternate transactions ONLY
-// when this proof is present; every other error is treated as ambiguous.
+// txUnexecutedError marks a broadcast failure that left the transaction
+// unexecuted on chain (pre-broadcast failure such as gas-cap simulation
+// refusal or account/sign error, CheckTx rejection other than code 19
+// already-in-mempool or sequence mismatch, or confirmed non-zero DeliverTx
+// code). Callers such as EnsureFunding fall back to individual sends only
+// when this marker is present; every other error is treated as ambiguous.
 type txUnexecutedError struct {
 	err error
 }
@@ -865,6 +862,15 @@ func (e *TxOutcomeUnknownError) Error() string {
 
 func (e *TxOutcomeUnknownError) Unwrap() error { return e.Err }
 
+// doBroadcastTxWithSigner performs a single broadcast attempt using the given signer.
+// If seqOverride is non-nil, its value is used instead of the on-chain sequence. This
+// handles races where the queried sequence is already stale by the time the transaction
+// is broadcast (e.g. another tx from the same signer was committed between query and
+// broadcast, or the mempool already holds a tx at the queried sequence).
+// If gasLimitOverride is non-nil, its value is used instead of the configured gas limit
+// (e.g. after an out-of-gas error triggered a retry with increased gas).
+// If preAccount is non-nil, it is used directly (reusing the account queried by
+// simulateGas on the first attempt, avoiding a duplicate query).
 func (c *Client) doBroadcastTxWithSigner(ctx context.Context, held heldSigner, msgs []sdktypes.Msg, seqOverride *uint64, gasLimitOverride *uint64, preAccount *codectypes.Any) (string, error) {
 	signer := held.signer
 	// Get account info for the signer's sequence/account number. Reuse the
@@ -945,6 +951,12 @@ func (c *Client) doBroadcastTxWithSigner(ctx context.Context, held heldSigner, m
 
 		if chainErr.IsTxInMempool() {
 			return "", &TxOutcomeUnknownError{Err: chainErr}
+		}
+		// Sequence mismatch can indicate an earlier tx from the same key is still
+		// pending in the mempool, so do not classify it as unexecuted for
+		// fallback callers.
+		if chainErr.IsSequenceMismatch() {
+			return "", chainErr
 		}
 		return "", &txUnexecutedError{err: chainErr}
 	}

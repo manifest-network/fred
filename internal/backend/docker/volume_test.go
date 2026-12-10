@@ -256,6 +256,28 @@ func TestBuildStatefulVolumeBinds(t *testing.T) {
 		assert.ErrorIs(t, statErr, os.ErrNotExist, "rejecting before MkdirAll must not create _wp through the symlink")
 	})
 
+	t.Run("in-root intermediate sibling symlink is rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "data", "b", "l"), 0o700))
+		require.NoError(t, os.Symlink("b/l", filepath.Join(dir, "data", "a")))
+
+		binds, err := buildStatefulVolumeBindsContext(context.Background(), dir, []string{"/data/a/sub"}, os.Getuid(), os.Getgid())
+		require.Error(t, err, "an intermediate sibling symlink inside the volume root must be rejected by Lstat")
+		assert.Empty(t, binds)
+		_, statErr := os.Lstat(filepath.Join(dir, "data", "b", "l", "sub"))
+		assert.ErrorIs(t, statErr, os.ErrNotExist, "must not create sub through the sibling symlink")
+	})
+
+	t.Run("regular file as path component is rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "data"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "data", "file"), []byte("x"), 0o600))
+
+		binds, err := buildStatefulVolumeBindsContext(context.Background(), dir, []string{"/data/file/sub"}, os.Getuid(), os.Getgid())
+		require.Error(t, err, "a regular file in a VOLUME path must be rejected as non-directory")
+		assert.Empty(t, binds)
+	})
+
 	// The refusal is SCOPED to the leaves the current image declares, and that scoping is
 	// the operational contract: volume_bind_symlink_rejected_total's Help and the
 	// CHANGELOG both promise a planted link does not wedge the volume and needs no

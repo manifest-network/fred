@@ -20,7 +20,8 @@ const (
 
 // AuthToken represents the bearer token for tenant authentication.
 type AuthToken struct {
-	replay TokenReplayClaim
+	replay             TokenReplayClaim
+	validatedLeaseUUID string
 
 	Tenant    string `json:"tenant"`
 	LeaseUUID string `json:"lease_uuid"`
@@ -40,6 +41,7 @@ func ParseAuthToken(encoded string) (*AuthToken, error) {
 // consistent replay tracking regardless of which signature variant was submitted.
 func (t *AuthToken) Validate(bech32Prefix string) error {
 	t.replay = TokenReplayClaim{}
+	t.validatedLeaseUUID = ""
 	// Validate required fields
 	if t.LeaseUUID == "" {
 		return fmt.Errorf("lease_uuid is required")
@@ -58,18 +60,21 @@ func (t *AuthToken) Validate(bech32Prefix string) error {
 		return err
 	}
 
-	// Copy back the normalized signature for consistent replay tracking
+	// Copy back the normalized signature for consistent replay tracking and
+	// capture the signed lease UUID privately so mutating the exported field
+	// afterwards cannot forge a claim for another lease.
 	t.Signature = v.signature
 	t.replay = claim
+	t.validatedLeaseUUID = t.LeaseUUID
 	return nil
 }
 
 // ReplayClaimForLease issues a lease-bound replay claim only when t is a
-// validated AuthToken matching leaseUUID. Passing this distinct type to
-// TokenTracker.TryUse makes consuming a token before verifying lease ownership
-// unrepresentable at compile time.
+// validated AuthToken whose cryptographically signed lease UUID matches
+// leaseUUID. Requiring this distinct type on TokenTracker.TryUse prevents
+// handlers from accidentally consuming a token before checking lease ownership.
 func (t *AuthToken) ReplayClaimForLease(leaseUUID string) (LeaseReplayClaim, bool) {
-	if t == nil || leaseUUID == "" || t.LeaseUUID != leaseUUID || t.replay.signature == "" {
+	if t == nil || leaseUUID == "" || t.validatedLeaseUUID != leaseUUID || t.replay.signature == "" {
 		return LeaseReplayClaim{}, false
 	}
 	return LeaseReplayClaim{claim: t.replay, leaseUUID: leaseUUID}, true

@@ -101,3 +101,22 @@ func TestAuthenticateLeaseToken_LeaseUUIDMismatchDoesNotConsumeReplay(t *testing
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, testutil.ValidUUID1, tok.LeaseUUID)
 }
+
+func TestAuthToken_ReplayClaimUsesSignedLeaseUUIDNotMutatedField(t *testing.T) {
+	kp := testutil.NewTestKeyPair("signed-lease-binding")
+	encoded := testutil.CreateTestToken(kp, testutil.ValidUUID1, time.Now())
+
+	tok, err := ParseAuthToken(encoded)
+	require.NoError(t, err)
+	require.NoError(t, tok.Validate("manifest"))
+
+	// Mutating the exported field after validation must not authorize a claim
+	// for a different lease UUID.
+	tok.LeaseUUID = testutil.ValidUUID2
+	_, ok := tok.ReplayClaimForLease(testutil.ValidUUID2)
+	require.False(t, ok, "mutated LeaseUUID must not mint a replay claim for another lease")
+
+	claim, ok := tok.ReplayClaimForLease(testutil.ValidUUID1)
+	require.True(t, ok, "original signed lease UUID must still mint a valid replay claim")
+	require.Equal(t, testutil.ValidUUID1, claim.leaseUUID)
+}

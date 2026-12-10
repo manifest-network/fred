@@ -667,12 +667,15 @@ func buildStatefulVolumeBindsContext(ctx context.Context, hostPath string, image
 		// VOLUME /data/x or VOLUME /data/x/_wp would get its volume root or
 		// reserved `_wp` directory mounted read-write and chowned.
 		//
-		// Descend one bare component at a time through verified *os.Root handles
-		// (current.Lstat + current.Mkdir + current.OpenRoot) and Lchown the bare
-		// leaf on its verified parent handle. Always chown, root included:
-		// production runs the backend as a non-root service account, so skipping
-		// chown for uid 0 left a root container (all capabilities dropped) unable
-		// to write its own 0700 VOLUME (ENG-2091, ENG-795, CVE-2026-32282).
+		// Descend one bare component at a time inside root: current.Lstat(part)
+		// rejects any symlink (escaping or in-root, intermediate or leaf) and any
+		// non-directory before current.OpenRoot(part) descends (OpenRoot itself
+		// confines traversal to root but follows in-root symlinks, so the Lstat
+		// guard is what refuses them). Lchown the bare leaf on its verified parent
+		// handle. Always chown, root included: production runs the backend as a
+		// non-root service account, so skipping chown for uid 0 left a root
+		// container (all capabilities dropped) unable to write its own 0700 VOLUME
+		// (ENG-2091, ENG-795, CVE-2026-32282).
 		//
 		// The complete launch workflow retains physical-volume exclusion from
 		// writer retirement through Docker Start. Its durable launch journal

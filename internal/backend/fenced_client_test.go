@@ -259,7 +259,7 @@ func TestFencedGaugeAndHealthReportTheFence(t *testing.T) {
 
 // A matched SKU whose configured backends are fenced or silent in a partial
 // sweep defers admission (returns nil) instead of falling back to default,
-// preventing permanent on-chain unknown_sku rejections or wrong-tier placement.
+// preventing permanent on-chain invalid-SKU rejections or wrong-tier placement.
 func TestRouteForProvisionAmongDoesNotFallbackMatchedSKUWhenSilent(t *testing.T) {
 	t.Parallel()
 

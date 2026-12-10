@@ -3,18 +3,24 @@ package chain
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"cosmossdk.io/math"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/tx"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/cosmos/cosmos-sdk/x/authz"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // mockAuthzQuerier implements authzQuerier for tests.
@@ -113,7 +119,7 @@ func TestEnsureGrants_BatchFails_FallbackToIndividual(t *testing.T) {
 	authzQ := &mockAuthzQuerier{} // all missing
 	broadcaster := &mockTxBroadcaster{
 		broadcastMultiMsgFn: func(ctx context.Context, msgs []sdk.Msg) (string, error) {
-			return "", &txUnexecutedError{err: errors.New("batch failed")}
+			return "", errors.New("batch failed")
 		},
 		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
 			individualCount.Add(1)
@@ -369,11 +375,15 @@ func TestEnsureFunding_BatchFails_FallbackToIndividual(t *testing.T) {
 	}
 	broadcaster := &mockTxBroadcaster{
 		broadcastMultiMsgFn: func(ctx context.Context, msgs []sdk.Msg) (string, error) {
-			return "", &txUnexecutedError{err: errors.New("batch failed")}
-		},
-		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
+			if len(msgs) > 1 {
+				return "", &txUnexecutedError{err: errors.New("batch failed")}
+			}
 			individualCount.Add(1)
 			return "tx-hash", nil
+		},
+		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
+			t.Fatal("individual funding fallback must use single-attempt broadcastMultiMsgTx, not retrying broadcastTx")
+			return "", nil
 		},
 	}
 
@@ -531,15 +541,161 @@ func TestEnsureFunding_UnexecutedBatchAllowsIndividualFallback(t *testing.T) {
 	}
 	broadcaster := &mockTxBroadcaster{
 		broadcastMultiMsgFn: func(ctx context.Context, msgs []sdk.Msg) (string, error) {
-			return "", &txUnexecutedError{err: &ChainTxError{Code: 11, Codespace: "sdk", RawLog: "out of gas"}}
-		},
-		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
+			if len(msgs) > 1 {
+				return "", &txUnexecutedError{err: &ChainTxError{Code: 11, Codespace: "sdk", RawLog: "out of gas"}}
+			}
 			individualCalls.Add(1)
 			return "indiv-hash", nil
+		},
+		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
+			t.Fatal("individual funding fallback must use single-attempt broadcastMultiMsgTx, not retrying broadcastTx")
+			return "", nil
 		},
 	}
 
 	err := EnsureFunding(t.Context(), bankQ, broadcaster, pool, sdk.NewCoin("umfx", math.NewInt(10_000_000)), sdk.NewCoin("umfx", math.NewInt(50_000_000)))
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), individualCalls.Load(), "definitively unexecuted batch rejection authorizes individual fallback")
+}
+
+func TestEnsureFunding_ProductionSigner_GasCapFallbackSendsIndividually(t *testing.T) {
+	pool := newTestSignerPool(t, 2)
+	pool.primary.gasLimit = 500_000
+	pool.primary.maxGasLimit = 1_000_000
+	pool.primary.gasAdjustment = math.LegacyOneDec()
+
+	providerAccAddr, err := sdk.AccAddressFromBech32(pool.ProviderAddress())
+	require.NoError(t, err)
+
+	var seq atomic.Uint64
+	var mu sync.Mutex
+	var recipients []string
+	var broadcastCalls atomic.Int32
+
+	decodeSendMsgs := func(t *testing.T, txBytes []byte) []*banktypes.MsgSend {
+		t.Helper()
+		var raw tx.TxRaw
+		require.NoError(t, raw.Unmarshal(txBytes))
+		var body tx.TxBody
+		require.NoError(t, body.Unmarshal(raw.BodyBytes))
+		out := make([]*banktypes.MsgSend, 0, len(body.Messages))
+		for _, anyMsg := range body.Messages {
+			var sendMsg banktypes.MsgSend
+			require.NoError(t, sendMsg.Unmarshal(anyMsg.Value))
+			out = append(out, &sendMsg)
+		}
+		return out
+	}
+
+	txSvc := &mockTxService{
+		SimulateFn: func(ctx context.Context, req *tx.SimulateRequest, opts ...grpc.CallOption) (*tx.SimulateResponse, error) {
+			msgs := decodeSendMsgs(t, req.TxBytes)
+			return &tx.SimulateResponse{
+				GasInfo: &sdk.GasInfo{GasUsed: 600_000 * uint64(len(msgs))},
+			}, nil
+		},
+		BroadcastTxFn: func(ctx context.Context, req *tx.BroadcastTxRequest, opts ...grpc.CallOption) (*tx.BroadcastTxResponse, error) {
+			msgs := decodeSendMsgs(t, req.TxBytes)
+			require.Len(t, msgs, 1, "gas-capped batch must never be broadcast; only single transfers")
+			mu.Lock()
+			recipients = append(recipients, msgs[0].ToAddress)
+			mu.Unlock()
+			n := broadcastCalls.Add(1)
+			seq.Add(1)
+			return &tx.BroadcastTxResponse{
+				TxResponse: &sdk.TxResponse{Code: 0, TxHash: fmt.Sprintf("HASH-%d", n)},
+			}, nil
+		},
+		GetTxFn: func(ctx context.Context, req *tx.GetTxRequest, opts ...grpc.CallOption) (*tx.GetTxResponse, error) {
+			return &tx.GetTxResponse{TxResponse: &sdk.TxResponse{Code: 0, TxHash: req.Hash}}, nil
+		},
+	}
+
+	client := newMockClient(func(c *Client) {
+		c.signerPool = pool
+		c.txService = txSvc
+		c.authQuery = &mockAuthQuery{
+			AccountFn: func(ctx context.Context, req *authtypes.QueryAccountRequest, opts ...grpc.CallOption) (*authtypes.QueryAccountResponse, error) {
+				acc := authtypes.NewBaseAccount(providerAccAddr, nil, 1, seq.Load())
+				anyAcc, packErr := codectypes.NewAnyWithValue(acc)
+				require.NoError(t, packErr)
+				return &authtypes.QueryAccountResponse{Account: anyAcc}, nil
+			},
+		}
+	})
+
+	bankQ := &mockBankQuerier{
+		balanceFn: func(ctx context.Context, in *banktypes.QueryBalanceRequest, opts ...grpc.CallOption) (*banktypes.QueryBalanceResponse, error) {
+			if in.Address == pool.ProviderAddress() {
+				return &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.NewInt(500_000_000)}}, nil
+			}
+			return &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.ZeroInt()}}, nil
+		},
+	}
+
+	err = EnsureFunding(t.Context(), bankQ, client, pool, sdk.NewCoin("umfx", math.NewInt(10_000_000)), sdk.NewCoin("umfx", math.NewInt(50_000_000)))
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), broadcastCalls.Load(), "each sub-signer must be funded individually once")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.ElementsMatch(t, pool.SubSignerAddresses(), recipients)
+}
+
+func TestEnsureFunding_ProductionSigner_LostIndividualReplyDoesNotDoublePay(t *testing.T) {
+	pool := newTestSignerPool(t, 2)
+	pool.primary.gasLimit = 500_000
+	pool.primary.maxGasLimit = 1_000_000
+	pool.primary.gasAdjustment = math.LegacyOneDec()
+
+	providerAccAddr, err := sdk.AccAddressFromBech32(pool.ProviderAddress())
+	require.NoError(t, err)
+
+	var seq atomic.Uint64
+	var acceptedBroadcasts atomic.Int32
+
+	txSvc := &mockTxService{
+		SimulateFn: func(ctx context.Context, req *tx.SimulateRequest, opts ...grpc.CallOption) (*tx.SimulateResponse, error) {
+			var raw tx.TxRaw
+			require.NoError(t, raw.Unmarshal(req.TxBytes))
+			var body tx.TxBody
+			require.NoError(t, body.Unmarshal(raw.BodyBytes))
+			return &tx.SimulateResponse{
+				GasInfo: &sdk.GasInfo{GasUsed: 600_000 * uint64(len(body.Messages))},
+			}, nil
+		},
+		BroadcastTxFn: func(ctx context.Context, req *tx.BroadcastTxRequest, opts ...grpc.CallOption) (*tx.BroadcastTxResponse, error) {
+			// Simulate the node accepting and committing the transfer, then losing
+			// the RPC reply before the client receives it.
+			acceptedBroadcasts.Add(1)
+			seq.Add(1)
+			return nil, status.Error(codes.Unavailable, "connection reset after commit")
+		},
+	}
+
+	client := newMockClient(func(c *Client) {
+		c.signerPool = pool
+		c.txService = txSvc
+		c.authQuery = &mockAuthQuery{
+			AccountFn: func(ctx context.Context, req *authtypes.QueryAccountRequest, opts ...grpc.CallOption) (*authtypes.QueryAccountResponse, error) {
+				acc := authtypes.NewBaseAccount(providerAccAddr, nil, 1, seq.Load())
+				anyAcc, packErr := codectypes.NewAnyWithValue(acc)
+				require.NoError(t, packErr)
+				return &authtypes.QueryAccountResponse{Account: anyAcc}, nil
+			},
+		}
+	})
+
+	bankQ := &mockBankQuerier{
+		balanceFn: func(ctx context.Context, in *banktypes.QueryBalanceRequest, opts ...grpc.CallOption) (*banktypes.QueryBalanceResponse, error) {
+			if in.Address == pool.ProviderAddress() {
+				return &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.NewInt(500_000_000)}}, nil
+			}
+			return &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.ZeroInt()}}, nil
+		},
+	}
+
+	err = EnsureFunding(t.Context(), bankQ, client, pool, sdk.NewCoin("umfx", math.NewInt(10_000_000)), sdk.NewCoin("umfx", math.NewInt(50_000_000)))
+	require.Error(t, err, "lost RPC reply on an individual transfer must return an error")
+	assert.Equal(t, int32(1), acceptedBroadcasts.Load(),
+		"single-attempt individual send must not re-sign and double-pay after a lost RPC reply")
 }

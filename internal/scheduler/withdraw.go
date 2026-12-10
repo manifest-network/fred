@@ -285,7 +285,10 @@ func (s *WithdrawScheduler) Start(ctx context.Context) error {
 		// internal context — aborts in-flight chain RPCs instead of waiting out the
 		// current cycle. internalCtx is a child of the parent ctx, so a parent
 		// cancel still cancels it.
-		nextCheck = s.runCyclePanicSafe(internalCtx, mode)
+		candidateNext := s.runCyclePanicSafe(internalCtx, mode)
+		if mode != cycleForced || !nextCheck.After(time.Now()) || candidateNext.Before(nextCheck) {
+			nextCheck = candidateNext
+		}
 	}
 }
 
@@ -496,7 +499,7 @@ func (s *WithdrawScheduler) checkCreditsAndClose(ctx context.Context) time.Time 
 	// Apply results under the scheduler lock. Extracted so the lock is released
 	// via defer even if the body panics — a panic here previously leaked s.mu
 	// and wedged the scheduler (ENG-500).
-	earliestDepletion, leasesToClose, tenantsToClose := s.applyCreditResults(tenantLeases, results, now)
+	earliestDepletion, earliestRetry, leasesToClose, tenantsToClose := s.applyCreditResults(tenantLeases, results, now)
 
 	// Check for context cancellation before making chain call
 	if ctx.Err() != nil {
@@ -504,15 +507,13 @@ func (s *WithdrawScheduler) checkCreditsAndClose(ctx context.Context) time.Time 
 	}
 
 	// Close depleted leases (outside the lock to avoid blocking)
-	var closeRetryAt time.Time
 	if len(leasesToClose) > 0 {
 		closed, txHashes, err := s.client.CloseLeases(ctx, leasesToClose, "credit exhausted")
 		if err != nil {
-			// Leave the tenants' state (incl. firstZeroAt) intact and schedule a
-			// retry after creditCheckRetryInterval (without subtracting
-			// depletionCheckBuffer, which would collapse a 10s retry to 0s).
+			// Leave the tenants' state (incl. firstZeroAt) intact so the next check
+			// re-attempts the close immediately rather than restarting the grace
+			// window (ENG-591 / Copilot review).
 			slog.Error("failed to close depleted leases", "error", err)
-			closeRetryAt = time.Now().Add(s.creditCheckRetryInterval)
 		} else {
 			slog.Info("closed depleted leases", "count", closed, "tx_hashes", txHashes)
 			// Close committed: drop the closed tenants' burn-rate/grace state. (The
@@ -527,8 +528,9 @@ func (s *WithdrawScheduler) checkCreditsAndClose(ctx context.Context) time.Time 
 		}
 	}
 
-	// Determine next check time: depletion estimates lead by depletionCheckBuffer;
-	// explicit close retries honor creditCheckRetryInterval verbatim.
+	// Determine next check time: burn-rate depletion estimates lead by
+	// depletionCheckBuffer; explicit retry schedules (consecutive query errors
+	// and grace-period re-checks) honor creditCheckRetryInterval verbatim.
 	nextCheck := defaultNextCheck
 	if !earliestDepletion.IsZero() && earliestDepletion.Before(nextCheck) {
 		depletionCheck := earliestDepletion.Add(-depletionCheckBuffer)
@@ -541,8 +543,8 @@ func (s *WithdrawScheduler) checkCreditsAndClose(ctx context.Context) time.Time 
 		)
 		nextCheck = depletionCheck
 	}
-	if !closeRetryAt.IsZero() && closeRetryAt.Before(nextCheck) {
-		nextCheck = closeRetryAt
+	if !earliestRetry.IsZero() && earliestRetry.Before(nextCheck) {
+		nextCheck = earliestRetry
 	}
 
 	return nextCheck
@@ -555,10 +557,10 @@ type creditResult struct {
 }
 
 // applyCreditResults folds the fetched per-tenant credit results into burn-rate
-// state, returning the earliest estimated depletion, any leases whose credit is
-// exhausted, and the tenants those leases belong to. The scheduler lock is taken
-// here and released via defer, so a panic in the body cannot leak it and wedge the
-// scheduler (ENG-500).
+// state, returning the earliest estimated depletion, the earliest explicit
+// retry deadline, any leases whose credit is exhausted, and the tenants those
+// leases belong to. The scheduler lock is taken here and released via defer, so
+// a panic in the body cannot leak it and wedge the scheduler (ENG-500).
 //
 // The to-close tenants' state is deliberately NOT deleted here: the CloseLeases RPC
 // runs after this returns (and outside the lock), so the caller deletes their state
@@ -566,7 +568,7 @@ type creditResult struct {
 // close would restart the whole credit_check_zero_grace_period before the next
 // attempt — turning a transient close error into a multi-minute closure delay
 // (ENG-591 / Copilot review).
-func (s *WithdrawScheduler) applyCreditResults(tenantLeases map[string][]string, results map[string]creditResult, now time.Time) (earliestDepletion time.Time, leasesToClose []string, tenantsToClose []string) {
+func (s *WithdrawScheduler) applyCreditResults(tenantLeases map[string][]string, results map[string]creditResult, now time.Time) (earliestDepletion time.Time, earliestRetry time.Time, leasesToClose []string, tenantsToClose []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -596,8 +598,8 @@ func (s *WithdrawScheduler) applyCreditResults(tenantLeases map[string][]string,
 			// but don't close leases yet (could be transient network issue)
 			if state.consecutiveErrs >= s.creditCheckErrorThreshold {
 				earlyRetry := now.Add(s.creditCheckRetryInterval)
-				if earliestDepletion.IsZero() || earlyRetry.Before(earliestDepletion) {
-					earliestDepletion = earlyRetry
+				if earliestRetry.IsZero() || earlyRetry.Before(earliestRetry) {
+					earliestRetry = earlyRetry
 				}
 			}
 			continue
@@ -669,13 +671,11 @@ func (s *WithdrawScheduler) applyCreditResults(tenantLeases map[string][]string,
 			// an early re-check the next sample could be a full creditCheckInterval away
 			// (up to withdraw_interval when coupled), leaving the empty balance
 			// unconfirmed and delaying a genuine closure well past the grace deadline.
-			// checkCreditsAndClose subtracts depletionCheckBuffer when turning this into
-			// the next check time (same as the error path), so the effective re-check
-			// lands ~depletionCheckBuffer sooner than retryInterval — immaterial against
-			// the minutes-scale grace window.
+			// Carried through earliestRetry so it honors creditCheckRetryInterval
+			// verbatim instead of subtracting depletionCheckBuffer.
 			earlyRetry := now.Add(s.creditCheckRetryInterval)
-			if earliestDepletion.IsZero() || earlyRetry.Before(earliestDepletion) {
-				earliestDepletion = earlyRetry
+			if earliestRetry.IsZero() || earlyRetry.Before(earliestRetry) {
+				earliestRetry = earlyRetry
 			}
 			continue
 		}

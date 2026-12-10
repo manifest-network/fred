@@ -207,13 +207,14 @@ const cpuRatioEpsilon = 1e-9
 // backends serve yields nil, so its lease waits for the fence to lift rather
 // than landing on a backend the operator never assigned that SKU to.
 func (r *Router) RouteForProvision(ctx context.Context, sku string, inFlightByBackend map[string]int) Backend {
-	return r.routeForProvision(ctx, r.provisionCandidates(sku, nil), inFlightByBackend)
+	return r.routeForProvision(ctx, r.provisionCandidates(sku), inFlightByBackend)
 }
 
 // RouteForProvisionAmong selects a provision backend using the same SKU,
 // default, and load-balancing rules as RouteForProvision, but treats
 // eligibleNames as a hard routing boundary. An empty set, or a set containing
-// neither a matching backend nor the default backend, yields nil.
+// neither an open matching backend nor (for unmatched SKUs) the open default
+// backend, yields nil.
 //
 // When matching candidates expose no usable load stats, round-robin fallback is
 // restricted to those eligible candidates. The default backend is considered
@@ -231,49 +232,36 @@ func (r *Router) RouteForProvisionAmong(
 	if len(eligibleNames) == 0 {
 		return nil
 	}
-	return r.routeForProvision(ctx, r.provisionCandidates(sku, eligibleNames), inFlightByBackend)
+	all := r.provisionCandidates(sku)
+	eligible := make([]Backend, 0, len(all))
+	for _, candidate := range all {
+		if _, ok := eligibleNames[candidate.Name()]; ok {
+			eligible = append(eligible, candidate)
+		}
+	}
+	return r.routeForProvision(ctx, eligible, inFlightByBackend)
 }
 
-// provisionCandidates is the sole provision-path reader of r.defaultBackend.
-// When any configured backend explicitly matches sku, only open (and, when
-// eligibleNames is non-nil, eligible) matching backends are returned — never
-// the default backend. When no configured backend matches sku, the open (and
-// eligible) default backend is returned.
-func (r *Router) provisionCandidates(sku string, eligibleNames map[string]struct{}) []Backend {
+// provisionCandidates resolves the open backends eligible to provision sku
+// before any sweep-eligibility filter is applied. When any configured backend
+// explicitly matches sku, only open matching backends are returned — never the
+// default backend. When no configured backend matches sku, the open default
+// backend is returned.
+func (r *Router) provisionCandidates(sku string) []Backend {
 	matches := r.RouteAll(sku)
 	if len(matches) != 0 {
 		candidates := make([]Backend, 0, len(matches))
 		for _, candidate := range matches {
-			if IsFenced(candidate) {
-				continue
+			if !IsFenced(candidate) {
+				candidates = append(candidates, candidate)
 			}
-			if eligibleNames != nil {
-				if _, eligible := eligibleNames[candidate.Name()]; !eligible {
-					continue
-				}
-			}
-			candidates = append(candidates, candidate)
 		}
 		return candidates
 	}
-	fallback := r.provisionFallback()
-	if fallback == nil {
-		return nil
-	}
-	if eligibleNames != nil {
-		if _, eligible := eligibleNames[fallback.Name()]; !eligible {
-			return nil
-		}
-	}
-	return []Backend{fallback}
-}
-
-// provisionFallback is the default backend unless it is fenced.
-func (r *Router) provisionFallback() Backend {
 	if IsFenced(r.defaultBackend) {
 		return nil
 	}
-	return r.defaultBackend
+	return []Backend{r.defaultBackend}
 }
 
 type candidateLoad struct {

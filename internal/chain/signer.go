@@ -331,9 +331,15 @@ const simDeclaredGas = 200000
 // adjustment via uint64(adj*float64(GasUsed)) — the float→uint64 truncation
 // fred deliberately replaced with deterministic cosmossdk.io/math (see adjustGas).
 func (s *Signer) BuildSimTx(msgs []sdk.Msg, accountAny *codectypes.Any, declaredGas uint64) ([]byte, error) {
+	if accountAny == nil {
+		return nil, fmt.Errorf("empty account")
+	}
 	var account authtypes.AccountI
 	if err := s.cdc.UnpackAny(accountAny, &account); err != nil {
 		return nil, fmt.Errorf("failed to unpack account: %w", err)
+	}
+	if account == nil {
+		return nil, fmt.Errorf("unpacked nil account")
 	}
 	txBuilder, err := s.buildUnsignedTx(msgs, declaredGas, true /*zeroFee*/)
 	if err != nil {
