@@ -18,21 +18,33 @@ import (
 )
 
 // Map maps keys to values and counts its values per group. The group of a
-// value is read when the value is put, so V should be a value type: a stored
-// value then cannot change group except through another Put.
+// value is read once, when the value is put, and kept with it. The counts
+// therefore always agree with the values, whatever groupOf answers later: a
+// value that is mutated in place, or a groupOf that changes its mind, leaves
+// the value counted in the group it was put in until the next Put of its key.
+//
+// The zero Map is empty and can be read, like a nil map; Put panics on it.
+// Make one with New. Copies of a Map share its contents, as copies of a
+// built-in map do.
 //
 // A Map is not safe for concurrent use. Its user serializes access, as it
 // would for a built-in map.
 type Map[K, G comparable, V any] struct {
-	values  map[K]V
+	entries map[K]entry[G, V]
 	counts  map[G]int
 	groupOf func(V) G
 }
 
+// entry is a value with the group it was counted in.
+type entry[G comparable, V any] struct {
+	value V
+	group G
+}
+
 // New returns an empty Map that groups its values by groupOf.
-func New[K, G comparable, V any](groupOf func(V) G) *Map[K, G, V] {
-	return &Map[K, G, V]{
-		values:  make(map[K]V),
+func New[K, G comparable, V any](groupOf func(V) G) Map[K, G, V] {
+	return Map[K, G, V]{
+		entries: make(map[K]entry[G, V]),
 		counts:  make(map[G]int),
 		groupOf: groupOf,
 	}
@@ -40,51 +52,60 @@ func New[K, G comparable, V any](groupOf func(V) G) *Map[K, G, V] {
 
 // Get returns the value of key and whether there is one.
 func (m *Map[K, G, V]) Get(key K) (V, bool) {
-	value, exists := m.values[key]
-	return value, exists
+	stored, exists := m.entries[key]
+	return stored.value, exists
 }
 
 // Put sets the value of key, replacing the one it had.
 func (m *Map[K, G, V]) Put(key K, value V) {
+	group := m.groupOf(value)
 	m.uncount(key)
-	m.counts[m.groupOf(value)]++
-	m.values[key] = value
+	m.counts[group]++
+	m.entries[key] = entry[G, V]{value: value, group: group}
 }
 
 // Delete removes key and its value. It does nothing when key has none.
 func (m *Map[K, G, V]) Delete(key K) {
 	m.uncount(key)
-	delete(m.values, key)
+	delete(m.entries, key)
 }
 
-// uncount takes the value of key, when it has one, off its group's count.
+// uncount takes the value of key, when it has one, off the count of the group
+// it was put in.
 func (m *Map[K, G, V]) uncount(key K) {
-	previous, exists := m.values[key]
+	stored, exists := m.entries[key]
 	if !exists {
 		return
 	}
-	group := m.groupOf(previous)
-	if m.counts[group] <= 1 {
-		delete(m.counts, group)
+	if m.counts[stored.group] <= 1 {
+		delete(m.counts, stored.group)
 		return
 	}
-	m.counts[group]--
+	m.counts[stored.group]--
 }
 
 // Len returns the number of values.
 func (m *Map[K, G, V]) Len() int {
-	return len(m.values)
+	return len(m.entries)
 }
 
 // All returns an iterator over the keys and values, in no particular order.
 // The Map must not be written while it is iterated.
 func (m *Map[K, G, V]) All() iter.Seq2[K, V] {
-	return maps.All(m.values)
+	return func(yield func(K, V) bool) {
+		for key, stored := range m.entries {
+			if !yield(key, stored.value) {
+				return
+			}
+		}
+	}
 }
 
 // Counts returns the number of values in each group. A group without values
-// has no entry. The result is the caller's own: it costs the number of groups,
-// not of values.
+// has no entry. The result is never nil and is the caller's own: it costs the
+// number of groups, not of values.
 func (m *Map[K, G, V]) Counts() map[G]int {
-	return maps.Clone(m.counts)
+	counts := make(map[G]int, len(m.counts))
+	maps.Copy(counts, m.counts)
+	return counts
 }

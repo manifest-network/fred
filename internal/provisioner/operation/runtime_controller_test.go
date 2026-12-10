@@ -19,6 +19,20 @@ func bindRuntimeForTest(t *testing.T, registry *Registry) RuntimeController {
 	return runtime
 }
 
+// A Registry is an exported struct, so a caller can declare one without a
+// constructor. It has no identity and no operation map: an authority bound to
+// it would answer reads for a registry that can never hold an operation.
+func TestBindSettlementAuthorityRefusesARegistryNoConstructorMade(t *testing.T) {
+	var registry Registry
+
+	authority, err := registry.BindSettlementAuthority()
+
+	require.ErrorContains(t, err, "not made by a constructor")
+	assert.Equal(t, SettlementAuthority{}, authority)
+	assert.Nil(t, registry.settlementAuthority, "a refused binding leaves the registry unbound")
+	assert.Empty(t, registry.countsByBackend(), "reading the unconstructed registry does not panic")
+}
+
 func TestRuntimeControllerZeroAndForeignValuesGrantNoObservationOrControl(t *testing.T) {
 	registry := newTestRegistry()
 	foreign := newTestRegistry()

@@ -299,7 +299,7 @@ type Registry struct {
 	// backend, the empty name for those not bound to one yet. Placement reads
 	// that count for every provision it routes, so it must not cost a scan of
 	// the operations: as many are in flight as leases are being provisioned.
-	operations           *tally.Map[string, string, trackedOperation]
+	operations           tally.Map[string, string, trackedOperation]
 	leaseClaims          map[string]LeaseClaim
 	lastMutation         map[string]uint64
 	countObserver        func(int)

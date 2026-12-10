@@ -16,7 +16,8 @@ type item struct {
 }
 
 func newItems() *tally.Map[string, string, item] {
-	return tally.New[string](func(value item) string { return value.group })
+	items := tally.New[string](func(value item) string { return value.group })
+	return &items
 }
 
 func TestMapCountsFollowPutAndDelete(t *testing.T) {
@@ -106,4 +107,61 @@ func TestMapCountsMatchAScanAfterRandomWrites(t *testing.T) {
 		require.Equal(t, scanned, items.Counts(), "step %d", step)
 		require.Equal(t, size, items.Len(), "step %d", step)
 	}
+}
+
+// The zero Map reads as empty, as a nil map does, so a struct that holds one
+// can be read before anything constructed it.
+func TestZeroMapReadsAsEmpty(t *testing.T) {
+	var items tally.Map[string, string, item]
+
+	_, exists := items.Get("a")
+	assert.False(t, exists)
+	assert.Zero(t, items.Len())
+	assert.Equal(t, map[string]int{}, items.Counts(), "the count of an empty map is empty, not nil")
+	for range items.All() {
+		t.Fatal("the zero Map yielded a value")
+	}
+	items.Delete("a")
+
+	assert.Panics(t, func() { items.Put("a", item{group: "red"}) }, "like a nil map, the zero Map cannot be written")
+}
+
+// A value leaves the group it was put in, whatever groupOf says of it by
+// then. Otherwise the count of a group could outlive its last value.
+func TestMapUncountsTheGroupAValueWasPutIn(t *testing.T) {
+	groupOf := func(value *item) string { return value.group }
+
+	t.Run("delete after the value was mutated in place", func(t *testing.T) {
+		items := tally.New[string](groupOf)
+		value := &item{group: "red"}
+		items.Put("a", value)
+
+		value.group = "blue"
+		assert.Equal(t, map[string]int{"red": 1}, items.Counts(), "the value is counted where it was put")
+
+		items.Delete("a")
+		assert.Equal(t, map[string]int{}, items.Counts())
+		assert.Zero(t, items.Len())
+	})
+
+	t.Run("replace after the value was mutated in place", func(t *testing.T) {
+		items := tally.New[string](groupOf)
+		value := &item{group: "red"}
+		items.Put("a", value)
+
+		value.group = "blue"
+		items.Put("a", value)
+		assert.Equal(t, map[string]int{"blue": 1}, items.Counts())
+	})
+
+	t.Run("delete after groupOf changed its answer", func(t *testing.T) {
+		answer := "red"
+		items := tally.New[string](func(item) string { return answer })
+		items.Put("a", item{})
+
+		answer = "blue"
+		items.Delete("a")
+		assert.Equal(t, map[string]int{}, items.Counts())
+		assert.Zero(t, items.Len())
+	})
 }
