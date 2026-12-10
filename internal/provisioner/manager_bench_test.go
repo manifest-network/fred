@@ -262,19 +262,18 @@ func TestManager_HighThroughput(t *testing.T) {
 	wg.Wait()
 	publishDone := time.Since(start)
 
-	mockBackend.ledger.await(loadStallTimeout)
-	elapsed := time.Since(start)
-	processed := numEvents - mockBackend.ledger.missing()
-
-	// Clean shutdown
-	cancel()
-	mgr.Close()
+	var elapsed time.Duration
+	var processed int
+	err = finishLoadRun(mockBackend.ledger, loadStallTimeout, func() {
+		elapsed = time.Since(start)
+		processed = numEvents - mockBackend.ledger.missing()
+	}, managerStopper(mgr, cancel))
 
 	t.Logf("High throughput test results:")
 	t.Logf("  Events published: %d in %v (%.0f/sec)", numEvents, publishDone, float64(numEvents)/publishDone.Seconds())
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.NoError(t, mockBackend.ledger.verify())
+	assert.NoError(t, err)
 }
 
 // TestManager_BurstTraffic requires every lease of five bursts of 200 to reach
@@ -337,17 +336,16 @@ func TestManager_BurstTraffic(t *testing.T) {
 
 	burstsDone := time.Since(start)
 
-	mockBackend.ledger.await(loadStallTimeout)
-	elapsed := time.Since(start)
-	processed := totalEvents - mockBackend.ledger.missing()
-
-	// Clean shutdown
-	cancel()
-	mgr.Close()
+	var elapsed time.Duration
+	var processed int
+	err = finishLoadRun(mockBackend.ledger, loadStallTimeout, func() {
+		elapsed = time.Since(start)
+		processed = totalEvents - mockBackend.ledger.missing()
+	}, managerStopper(mgr, cancel))
 
 	t.Logf("Burst traffic test results:")
 	t.Logf("  Total events: %d sent in %v", totalEvents, burstsDone)
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.NoError(t, mockBackend.ledger.verify())
+	assert.NoError(t, err)
 }

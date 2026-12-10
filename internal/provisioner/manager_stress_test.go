@@ -477,19 +477,19 @@ func TestManager_WithBackendLatency(t *testing.T) {
 
 			publishDone := time.Since(start)
 
-			ledger.await(loadStallTimeout)
-			elapsed := time.Since(start)
-			processed := numEvents - ledger.missing()
-
-			cancel()
-			mgr.Close()
+			var elapsed time.Duration
+			var processed int
+			err = finishLoadRun(ledger, loadStallTimeout, func() {
+				elapsed = time.Since(start)
+				processed = numEvents - ledger.missing()
+			}, managerStopper(mgr, cancel))
 
 			t.Logf("Backend latency: %v", latency)
 			t.Logf("  Published: %d in %v", numEvents, publishDone)
 			t.Logf("  Processed: %d/%d in %v (%.0f events/sec)",
 				processed, numEvents, elapsed, float64(processed)/elapsed.Seconds())
 
-			assert.NoError(t, ledger.verify())
+			assert.NoError(t, err)
 		})
 	}
 }
@@ -708,9 +708,10 @@ const benchInFlight = 256
 // lease, or one of a lease nobody published, frees nothing and is counted as
 // an extra, so it cannot stand in for a lease that never arrived.
 //
-// Its user waits with await, closes the manager, and only then asks verify.
-// The last expected provision says nothing of the handlers still running: one
-// of them may call the backend again until the manager has joined them.
+// A run ends with finishLoadRun, which waits with await, stops the manager and
+// only then asks verify. The last expected provision says nothing of the
+// handlers still running: one of them may call the backend again until the
+// manager has joined them.
 type leaseLedger struct {
 	slots chan struct{}
 
@@ -766,10 +767,10 @@ func (l *leaseLedger) provisioned(leaseUUID string) {
 }
 
 // await waits for the leases in flight, for as long as the backend keeps
-// provisioning them: it gives up when stall passes without one. It takes
-// every slot, so nothing can be expected after it. It judges nothing: verify
-// does, once the manager is closed.
-func (l *leaseLedger) await(stall time.Duration) {
+// provisioning them. It returns an error when stall passes without one: the
+// wait is then over, and a lease that arrives later does not undo that. It
+// takes every slot, so nothing can be expected after it.
+func (l *leaseLedger) await(stall time.Duration) error {
 	timer := time.NewTimer(stall)
 	defer timer.Stop()
 	for range cap(l.slots) {
@@ -777,9 +778,11 @@ func (l *leaseLedger) await(stall time.Duration) {
 		case l.slots <- struct{}{}:
 			timer.Reset(stall)
 		case <-timer.C:
-			return
+			return fmt.Errorf("gave up waiting: the backend provisioned no lease for %v, with %d still expected",
+				stall, l.missing())
 		}
 	}
+	return nil
 }
 
 // verify returns an error unless every expected lease was provisioned, once,
@@ -808,6 +811,43 @@ func (l *leaseLedger) missing() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.expected)
+}
+
+// managerStopper returns the function that stops a started manager, once, and
+// reports whether its handlers were joined.
+//
+// It closes the manager before it cancels the context Start runs under. With
+// the context canceled first the router's subscriptions end and the router
+// closes itself: that close waits for the running handlers and receives the
+// timeout if they outlast it, and the manager's Close then finds the router
+// closed and returns no error. A handler could still be running, and calling
+// the backend, behind a clean Close.
+func managerStopper(mgr *Manager, cancel context.CancelFunc) func() error {
+	return sync.OnceValue(func() error {
+		defer cancel()
+		return mgr.Close()
+	})
+}
+
+// finishLoadRun ends a run of a completion test or of the benchmark and
+// returns its verdict. The run passed only if all three hold:
+//
+//   - every expected lease arrived while the backend kept provisioning;
+//   - the manager stopped with its handlers joined;
+//   - after that, the ledger holds each expected lease once and nothing else.
+//
+// waited is called when the wait ends, before the manager stops: the caller
+// takes its time and its count there, so that neither includes the shutdown.
+// A lease that arrives during the shutdown leaves the run failed.
+func finishLoadRun(ledger *leaseLedger, stall time.Duration, waited func(), stop func() error) error {
+	awaitErr := ledger.await(stall)
+	waited()
+
+	var stopErr error
+	if err := stop(); err != nil {
+		stopErr = fmt.Errorf("stop the manager: %w", err)
+	}
+	return errors.Join(awaitErr, stopErr, ledger.verify())
 }
 
 // publishExpectedLease enters the lease in the ledger and publishes its
@@ -885,12 +925,9 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	closeManager := sync.OnceFunc(func() {
-		cancel()
-		_ = mgr.Close()
-	})
+	stop := managerStopper(mgr, cancel)
 	// A failed benchmark must release the manager's workers too.
-	b.Cleanup(closeManager)
+	b.Cleanup(func() { _ = stop() })
 
 	go func() {
 		mgr.Start(ctx)
@@ -919,12 +956,9 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 		}
 	}
 
-	completions.ledger.await(stallTimeout)
-	b.StopTimer()
-
-	// The ledger is judged once the manager has joined its handlers.
-	closeManager()
-	if err := completions.ledger.verify(); err != nil {
+	// The timer stops when the wait ends. The rate is reported only for a run
+	// that passed.
+	if err := finishLoadRun(completions.ledger, stallTimeout, b.StopTimer, stop); err != nil {
 		b.Fatalf("of %d published leases: %v", b.N, err)
 	}
 
@@ -943,7 +977,7 @@ func TestLeaseLedger(t *testing.T) {
 		ledger.provisioned("b")
 		ledger.provisioned("a")
 
-		ledger.await(stall)
+		assert.NoError(t, ledger.await(stall))
 		assert.NoError(t, ledger.verify())
 	})
 
@@ -953,7 +987,7 @@ func TestLeaseLedger(t *testing.T) {
 		require.True(t, ledger.expect("b", stall))
 		ledger.provisioned("a")
 
-		ledger.await(stall)
+		assert.ErrorContains(t, ledger.await(stall), "with 1 still expected")
 		assert.Equal(t, 1, ledger.missing())
 		assert.ErrorContains(t, ledger.verify(), "1 published leases were not provisioned")
 	})
@@ -963,7 +997,7 @@ func TestLeaseLedger(t *testing.T) {
 		require.True(t, ledger.expect("a", stall))
 		ledger.provisioned("wrong-lease")
 
-		ledger.await(stall)
+		assert.Error(t, ledger.await(stall))
 		err := ledger.verify()
 		assert.ErrorContains(t, err, "1 published leases were not provisioned")
 		assert.ErrorContains(t, err, `the first for "wrong-lease"`)
@@ -977,7 +1011,7 @@ func TestLeaseLedger(t *testing.T) {
 		require.True(t, ledger.expect("a", stall))
 		ledger.provisioned("a")
 
-		ledger.await(stall)
+		require.NoError(t, ledger.await(stall))
 		ledger.provisioned("a")
 
 		assert.ErrorContains(t, ledger.verify(), `1 provisions of a lease that was not published or was already provisioned, the first for "a"`)
@@ -990,5 +1024,67 @@ func TestLeaseLedger(t *testing.T) {
 
 		ledger.provisioned("a")
 		assert.True(t, ledger.expect("b", stall))
+	})
+}
+
+// finishLoadRun is the one place where a run of a completion test or of the
+// benchmark is judged.
+func TestFinishLoadRun(t *testing.T) {
+	const stall = 20 * time.Millisecond
+	noWait := func() {}
+	cleanStop := func() error { return nil }
+
+	t.Run("a complete run with a clean stop passes", func(t *testing.T) {
+		ledger := newLeaseLedger(1)
+		require.True(t, ledger.expect("a", stall))
+		ledger.provisioned("a")
+
+		assert.NoError(t, finishLoadRun(ledger, stall, noWait, cleanStop))
+	})
+
+	// The ledger is complete in the end, but not within the wait: the run
+	// measured a stall, and the late lease must not turn it into a result.
+	t.Run("a lease that arrives during the stop leaves the run failed", func(t *testing.T) {
+		ledger := newLeaseLedger(1)
+		require.True(t, ledger.expect("a", stall))
+
+		missingWhenWaited := -1
+		err := finishLoadRun(ledger, stall,
+			func() { missingWhenWaited = ledger.missing() },
+			func() error {
+				ledger.provisioned("a")
+				return nil
+			})
+
+		assert.ErrorContains(t, err, "gave up waiting")
+		assert.Equal(t, 1, missingWhenWaited, "the count is taken when the wait ends")
+		assert.NoError(t, ledger.verify(), "the ledger alone would have passed")
+	})
+
+	t.Run("a second provision during the stop fails the run", func(t *testing.T) {
+		ledger := newLeaseLedger(1)
+		require.True(t, ledger.expect("a", stall))
+		ledger.provisioned("a")
+
+		err := finishLoadRun(ledger, stall, noWait, func() error {
+			ledger.provisioned("a")
+			return nil
+		})
+
+		assert.ErrorContains(t, err, "already provisioned")
+	})
+
+	// A manager that could not join its handlers may still be calling the
+	// backend, so a ledger that looks complete proves nothing.
+	t.Run("a stop that fails leaves the run failed", func(t *testing.T) {
+		ledger := newLeaseLedger(1)
+		require.True(t, ledger.expect("a", stall))
+		ledger.provisioned("a")
+
+		err := finishLoadRun(ledger, stall, noWait, func() error {
+			return errors.New("router close timeout")
+		})
+
+		assert.ErrorContains(t, err, "stop the manager: router close timeout")
 	})
 }
