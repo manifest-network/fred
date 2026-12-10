@@ -257,6 +257,28 @@ func TestEventSubscriber_ReceivesAutoCloseFromTransaction(t *testing.T) {
 	}, events)
 }
 
+// The node matches the query against the attributes of every event of the
+// transaction taken together, so the first auto-close alone makes this
+// transaction match. The other two are not auto-closes for exhausted credit
+// and must not reach the watcher as if they were.
+func TestEventSubscriber_AutoCloseForAnotherReasonIsNotDelivered(t *testing.T) {
+	node := newTestNode(t)
+
+	node.publishTx(
+		leaseABCIEvent(LeaseAutoClosed, "lease-exhausted", "tenant-a", testProviderUUID2, creditExhausted()),
+		leaseABCIEvent(LeaseAutoClosed, "lease-without-reason", "tenant-b", testProviderUUID2),
+		leaseABCIEvent(LeaseAutoClosed, "lease-other-reason", "tenant-c", testProviderUUID2,
+			abci.EventAttribute{Key: "reason", Value: "another_reason", Index: true}),
+	)
+
+	messages, events := node.deliver()
+
+	assert.Equal(t, 1, messages)
+	assert.Equal(t, []LeaseEvent{
+		{Type: LeaseAutoClosed, LeaseUUID: "lease-exhausted", ProviderUUID: testProviderUUID2, Tenant: "tenant-a"},
+	}, events)
+}
+
 // On x/billing v3 a lease of a frozen stream that a MsgCloseLease closes
 // before the EndBlocker reaches it is reported as lease_closed, with
 // closed_by='credit_exhaustion'.

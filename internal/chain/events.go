@@ -93,6 +93,10 @@ type subscription struct {
 	// its own query's events, and no event is broadcast twice or left out.
 	event LeaseEventType
 
+	// condition is the attribute the query requires of an event. The decoder
+	// requires it again of every event it takes; see attributeCondition.
+	condition attributeCondition
+
 	// events returns the typed event list the query was matched against.
 	events func(*eventResult) []abciEvent
 }
@@ -101,10 +105,11 @@ type subscription struct {
 // transactions emit. condition restricts it by one attribute of the event.
 func txSubscription(id int, name string, event LeaseEventType, condition attributeCondition) subscription {
 	return subscription{
-		id:    id,
-		name:  name,
-		query: fmt.Sprintf("tm.event='Tx' AND %s.%s", event, condition),
-		event: event,
+		id:        id,
+		name:      name,
+		query:     "tm.event='Tx' AND " + condition.query(event),
+		event:     event,
+		condition: condition,
 		events: func(result *eventResult) []abciEvent {
 			return result.Data.Value.TxResult.Result.Events
 		},
@@ -116,29 +121,46 @@ func txSubscription(id int, name string, event LeaseEventType, condition attribu
 // attribute of the event.
 func blockSubscription(id int, name string, event LeaseEventType, condition attributeCondition) subscription {
 	return subscription{
-		id:    id,
-		name:  name,
-		query: fmt.Sprintf("tm.event='NewBlockEvents' AND %s.%s", event, condition),
-		event: event,
+		id:        id,
+		name:      name,
+		query:     "tm.event='NewBlockEvents' AND " + condition.query(event),
+		event:     event,
+		condition: condition,
 		events: func(result *eventResult) []abciEvent {
 			return result.Data.Value.Events
 		},
 	}
 }
 
-// attributeCondition is a query condition on one attribute of an event, such
-// as provider_uuid='…'. It has no event type: the subscription prefixes its
-// own.
-type attributeCondition string
+// attributeCondition requires one attribute of an event to have one value,
+// such as provider_uuid='…'.
+//
+// A subscription applies it twice: in its query, and to each event it decodes.
+// The query alone selects messages, not events. The node matches it against
+// the attributes of every event of a transaction or block taken together, so
+// one event that satisfies it brings along every other event of its type,
+// whatever their own attributes. Both uses read the same key and value, so
+// the events a subscription delivers are the events its query asks for.
+type attributeCondition struct {
+	key   string
+	value string
+}
+
+// query returns the condition as CometBFT query syntax for one event type.
+func (c attributeCondition) query(event LeaseEventType) string {
+	return fmt.Sprintf("%s.%s='%s'", event, c.key, c.value)
+}
 
 // ofProvider matches the events of one provider. providerUUID is a validated
 // UUID, so it cannot break out of the quotes.
 func ofProvider(providerUUID string) attributeCondition {
-	return attributeCondition(fmt.Sprintf("provider_uuid='%s'", providerUUID))
+	return attributeCondition{key: "provider_uuid", value: providerUUID}
 }
 
 // ofExhaustedCredit matches the auto-closes for exhausted credit.
-const ofExhaustedCredit attributeCondition = "reason='credit_exhausted'"
+func ofExhaustedCredit() attributeCondition {
+	return attributeCondition{key: "reason", value: "credit_exhausted"}
+}
 
 // leaseSubscriptions returns the queries a provider subscribes to.
 //
@@ -159,10 +181,10 @@ const ofExhaustedCredit attributeCondition = "reason='credit_exhausted'"
 func leaseSubscriptions(providerUUID string) []subscription {
 	return []subscription{
 		txSubscription(subscriptionIDLeaseCreated, "lease created", LeaseCreated, ofProvider(providerUUID)),
-		txSubscription(subscriptionIDAutoClose, "lease auto-closed by a transaction", LeaseAutoClosed, ofExhaustedCredit),
+		txSubscription(subscriptionIDAutoClose, "lease auto-closed by a transaction", LeaseAutoClosed, ofExhaustedCredit()),
 		txSubscription(subscriptionIDLeaseClosed, "lease closed", LeaseClosed, ofProvider(providerUUID)),
 		blockSubscription(subscriptionIDLeaseExpired, "lease expired", LeaseExpired, ofProvider(providerUUID)),
-		blockSubscription(subscriptionIDAutoCloseBlock, "lease auto-closed by the EndBlocker", LeaseAutoClosed, ofExhaustedCredit),
+		blockSubscription(subscriptionIDAutoCloseBlock, "lease auto-closed by the EndBlocker", LeaseAutoClosed, ofExhaustedCredit()),
 	}
 }
 
@@ -535,7 +557,7 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 	// A single TX can contain multiple lease operations (e.g. batch close),
 	// and a single block several expiries and auto-closes, so we must iterate
 	// all extracted events. A subscription confirmation has none.
-	for _, event := range s.parseEvents(sub.events(&result), sub.event) {
+	for _, event := range sub.parseEvents(sub.events(&result)) {
 		s.broadcast(event)
 	}
 }
@@ -595,16 +617,21 @@ func (s *EventSubscriber) trackInvalidMessage(reason string, err error) {
 // up to 100 auto-closes of any provider next to the expiries and the events
 // of other modules.
 //
-// lease_auto_closed is kept for every provider, and only with a tenant, which
-// is what the watcher acts on; any other type only for this provider.
-func (s *EventSubscriber) parseEvents(events []abciEvent, eventType LeaseEventType) []LeaseEvent {
+// An event is kept when it satisfies the subscription's condition: this
+// provider for the types queried by provider, exhausted credit for
+// lease_auto_closed, of any provider. An event that lacks the attribute
+// satisfies nothing. lease_auto_closed is kept only with a tenant, which is
+// what the watcher acts on.
+func (sub subscription) parseEvents(events []abciEvent) []LeaseEvent {
 	var result []LeaseEvent
 	for _, event := range events {
-		if event.Type != string(eventType) {
+		if event.Type != string(sub.event) {
 			continue
 		}
 
 		var leaseUUID, providerUUID, tenant string
+		var conditionValue string
+		var hasConditionKey bool
 		for _, attr := range event.Attributes {
 			switch attr.Key {
 			case "lease_uuid":
@@ -614,37 +641,37 @@ func (s *EventSubscriber) parseEvents(events []abciEvent, eventType LeaseEventTy
 			case "tenant":
 				tenant = attr.Value
 			}
+			if attr.Key == sub.condition.key {
+				conditionValue, hasConditionKey = attr.Value, true
+			}
 		}
 
 		if leaseUUID == "" {
-			slog.Warn("skipping lease event: empty lease_uuid", "event_type", eventType)
+			slog.Warn("skipping lease event: empty lease_uuid", "event_type", sub.event)
 			continue
 		}
-		if eventType == LeaseAutoClosed {
-			if tenant == "" {
-				slog.Warn("skipping auto-closed event: missing tenant", "lease_uuid", leaseUUID)
-				continue
-			}
-		} else {
-			if providerUUID == "" {
-				slog.Warn("skipping lease event: missing provider_uuid",
-					"lease_uuid", leaseUUID, "event_type", eventType)
-				continue
-			}
-			if providerUUID != s.providerUUID {
-				continue
-			}
+		if !hasConditionKey {
+			slog.Warn("skipping lease event: missing "+sub.condition.key,
+				"lease_uuid", leaseUUID, "event_type", sub.event)
+			continue
+		}
+		if conditionValue != sub.condition.value {
+			continue
+		}
+		if sub.event == LeaseAutoClosed && tenant == "" {
+			slog.Warn("skipping auto-closed event: missing tenant", "lease_uuid", leaseUUID)
+			continue
 		}
 
 		slog.Info("received lease event",
-			"type", eventType,
+			"type", sub.event,
 			"lease_uuid", leaseUUID,
 			"provider_uuid", providerUUID,
 			"tenant", tenant,
 		)
 
 		result = append(result, LeaseEvent{
-			Type:         eventType,
+			Type:         sub.event,
 			LeaseUUID:    leaseUUID,
 			ProviderUUID: providerUUID,
 			Tenant:       tenant,

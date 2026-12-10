@@ -152,17 +152,32 @@ func txMessage(t *testing.T, id int, events ...abciEvent) []byte {
 }
 
 func TestEventSubscriber_ParseEvents(t *testing.T) {
-	sub, err := NewEventSubscriber(EventSubscriberConfig{
-		URL:          "ws://localhost:26657/websocket",
-		ProviderUUID: testProviderUUID,
-	})
-	require.NoError(t, err)
+	// subscriptionOf returns the provider's subscription to one event type.
+	// lease_auto_closed has two, which differ only in the message they read.
+	subscriptionOf := func(t *testing.T, eventType LeaseEventType) subscription {
+		t.Helper()
+		for _, sub := range leaseSubscriptions(testProviderUUID) {
+			if sub.event == eventType {
+				return sub
+			}
+		}
+		require.FailNow(t, "no subscription", "event type %s", eventType)
+		return subscription{}
+	}
 
+	// The chain gives every lease_auto_closed a reason.
+	of := func(providerUUID string, eventType LeaseEventType, leaseUUID, tenant string) abciEvent {
+		keyValues := []string{"lease_uuid", leaseUUID, "tenant", tenant, "provider_uuid", providerUUID}
+		if eventType == LeaseAutoClosed {
+			keyValues = append(keyValues, "reason", "credit_exhausted")
+		}
+		return leaseTestEvent(eventType, keyValues...)
+	}
 	ours := func(eventType LeaseEventType, leaseUUID, tenant string) abciEvent {
-		return leaseTestEvent(eventType, "lease_uuid", leaseUUID, "tenant", tenant, "provider_uuid", testProviderUUID)
+		return of(testProviderUUID, eventType, leaseUUID, tenant)
 	}
 	theirs := func(eventType LeaseEventType, leaseUUID, tenant string) abciEvent {
-		return leaseTestEvent(eventType, "lease_uuid", leaseUUID, "tenant", tenant, "provider_uuid", testProviderUUID2)
+		return of(testProviderUUID2, eventType, leaseUUID, tenant)
 	}
 
 	tests := []struct {
@@ -301,17 +316,44 @@ func TestEventSubscriber_ParseEvents(t *testing.T) {
 			name:      "an auto-close without provider_uuid is kept",
 			eventType: LeaseAutoClosed,
 			events: []abciEvent{
-				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-1", "tenant", "tenant-1"),
+				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-1", "tenant", "tenant-1", "reason", "credit_exhausted"),
 			},
 			want: []LeaseEvent{
 				{Type: LeaseAutoClosed, LeaseUUID: "lease-1", ProviderUUID: "", Tenant: "tenant-1"},
 			},
 		},
 		{
+			// One auto-close for exhausted credit makes the whole message
+			// match the query. The others come with it.
+			name:      "an auto-close for another reason is skipped alone",
+			eventType: LeaseAutoClosed,
+			events: []abciEvent{
+				theirs(LeaseAutoClosed, "lease-1", "tenant-1"),
+				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-2", "tenant", "tenant-2",
+					"provider_uuid", testProviderUUID2, "reason", "another_reason"),
+				ours(LeaseAutoClosed, "lease-3", "tenant-3"),
+			},
+			want: []LeaseEvent{
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-1", ProviderUUID: testProviderUUID2, Tenant: "tenant-1"},
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
+			},
+		},
+		{
+			name:      "an auto-close without reason is skipped alone",
+			eventType: LeaseAutoClosed,
+			events: []abciEvent{
+				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-1", "tenant", "tenant-1", "provider_uuid", testProviderUUID2),
+				theirs(LeaseAutoClosed, "lease-2", "tenant-2"),
+			},
+			want: []LeaseEvent{
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-2", ProviderUUID: testProviderUUID2, Tenant: "tenant-2"},
+			},
+		},
+		{
 			name:      "an auto-close without tenant is skipped alone",
 			eventType: LeaseAutoClosed,
 			events: []abciEvent{
-				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-1", "provider_uuid", testProviderUUID2),
+				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-1", "provider_uuid", testProviderUUID2, "reason", "credit_exhausted"),
 				theirs(LeaseAutoClosed, "lease-2", "tenant-2"),
 			},
 			want: []LeaseEvent{
@@ -344,7 +386,7 @@ func TestEventSubscriber_ParseEvents(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, sub.parseEvents(tt.events, tt.eventType))
+			assert.Equal(t, tt.want, subscriptionOf(t, tt.eventType).parseEvents(tt.events))
 		})
 	}
 }
