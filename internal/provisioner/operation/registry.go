@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/provisioner/operation/tally"
 )
 
 // Kind distinguishes a fresh provision from a restore.
@@ -294,7 +295,11 @@ type trackedOperation struct {
 // Registry is the sole owner of process-local lifecycle-operation state and
 // claims. All exported methods are safe for concurrent use.
 type Registry struct {
-	operations           map[string]trackedOperation
+	// operations holds the operation of each lease and counts them per
+	// backend, the empty name for those not bound to one yet. Placement reads
+	// that count for every provision it routes, so it must not cost a scan of
+	// the operations: as many are in flight as leases are being provisioned.
+	operations           *tally.Map[string, string, trackedOperation]
 	leaseClaims          map[string]LeaseClaim
 	lastMutation         map[string]uint64
 	countObserver        func(int)
@@ -332,7 +337,9 @@ func newRegistryBase(
 	drained := make(chan struct{})
 	close(drained)
 	return &Registry{
-		operations:     make(map[string]trackedOperation),
+		operations: tally.New[string](func(tracked trackedOperation) string {
+			return tracked.record.Backend
+		}),
 		leaseClaims:    make(map[string]LeaseClaim),
 		lastMutation:   make(map[string]uint64),
 		countObserver:  observer,
@@ -372,7 +379,7 @@ func (registry *Registry) recoverClaimed(
 	if claim.registry != registry.identity || registry.leaseClaims[spec.leaseUUID] != claim {
 		return RecoveryInvalid
 	}
-	if _, exists := registry.operations[spec.leaseUUID]; exists {
+	if _, exists := registry.operations.Get(spec.leaseUUID); exists {
 		return RecoveryBusy
 	}
 	token := newOperationToken(registry.identity, spec.leaseUUID, id)
@@ -401,7 +408,7 @@ func (registry *Registry) tryInitiateClaimed(
 	if claim.registry != registry.identity || registry.leaseClaims[spec.leaseUUID] != claim {
 		return InitiationResult{outcome: TrackInvalid}
 	}
-	if _, exists := registry.operations[spec.leaseUUID]; exists {
+	if _, exists := registry.operations.Get(spec.leaseUUID); exists {
 		return InitiationResult{outcome: TrackBusy}
 	}
 	return registry.initiateLocked(spec)
@@ -439,11 +446,11 @@ func (registry *Registry) installRecordLocked(
 		Phase:      phase,
 		Settlement: SettlementUnclaimed,
 	}
-	registry.operations[spec.leaseUUID] = trackedOperation{
+	registry.operations.Put(spec.leaseUUID, trackedOperation{
 		record:     record,
 		token:      token,
 		initiation: initiation,
-	}
+	})
 	registry.markMutationLocked(spec.leaseUUID)
 	registry.notifyCountLocked()
 }
@@ -464,14 +471,14 @@ func (registry *Registry) bindBackend(initiation Initiation, backendName string)
 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations[initiation.token.leaseUUID]
+	tracked, exists := registry.operations.Get(initiation.token.leaseUUID)
 	if !exists || tracked.initiation != initiation || tracked.token != initiation.token ||
 		tracked.record.Phase != PhasePreparing || tracked.record.Backend != "" ||
 		tracked.claim.Valid() || tracked.terminalFinished {
 		return false
 	}
 	tracked.record.Backend = backendName
-	registry.operations[initiation.token.leaseUUID] = tracked
+	registry.operations.Put(initiation.token.leaseUUID, tracked)
 	return true
 }
 
@@ -484,14 +491,14 @@ func (registry *Registry) beginCall(initiation Initiation) bool {
 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations[initiation.token.leaseUUID]
+	tracked, exists := registry.operations.Get(initiation.token.leaseUUID)
 	if !exists || tracked.initiation != initiation || tracked.token != initiation.token ||
 		tracked.record.Phase != PhasePreparing || tracked.record.Backend == "" ||
 		tracked.claim.Valid() || tracked.terminalFinished {
 		return false
 	}
 	tracked.record.Phase = PhaseCalling
-	registry.operations[initiation.token.leaseUUID] = tracked
+	registry.operations.Put(initiation.token.leaseUUID, tracked)
 	return true
 }
 
@@ -519,7 +526,7 @@ func (registry *Registry) completeInitiation(
 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations[initiation.token.leaseUUID]
+	tracked, exists := registry.operations.Get(initiation.token.leaseUUID)
 	if !exists {
 		// Phase-aware settlement is the only production path that can finish the
 		// exact operation before its caller returns. Missing is therefore an
@@ -549,13 +556,13 @@ func (registry *Registry) completeInitiation(
 		// this operation without its evidence.
 		tracked.record.Phase = PhaseActive
 		tracked.initiation = Initiation{}
-		registry.operations[initiation.token.leaseUUID] = tracked
+		registry.operations.Put(initiation.token.leaseUUID, tracked)
 		return InitiationSettling
 	}
 	if accepted {
 		tracked.record.Phase = PhaseActive
 		tracked.initiation = Initiation{}
-		registry.operations[initiation.token.leaseUUID] = tracked
+		registry.operations.Put(initiation.token.leaseUUID, tracked)
 		return InitiationActivated
 	}
 
@@ -572,7 +579,7 @@ func (registry *Registry) callbackOwnsDispatch(initiation Initiation) bool {
 	}
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	tracked, exists := registry.operations[initiation.token.leaseUUID]
+	tracked, exists := registry.operations.Get(initiation.token.leaseUUID)
 	return !exists || (tracked.token == initiation.token &&
 		(tracked.record.Settlement == SettlementTerminal || tracked.successAuthenticated))
 }
@@ -586,8 +593,8 @@ func (registry *Registry) captureReconciliationBoundary() ReconciliationBoundary
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	registry.pruneMutationsLocked()
-	inFlight := make(map[string]struct{}, len(registry.operations)+len(registry.leaseClaims))
-	for leaseUUID := range registry.operations {
+	inFlight := make(map[string]struct{}, registry.operations.Len()+len(registry.leaseClaims))
+	for leaseUUID := range registry.operations.All() {
 		inFlight[leaseUUID] = struct{}{}
 	}
 	// Observed reconciliation actions hold a lease claim before they can
@@ -674,7 +681,7 @@ func (registry *Registry) tryClaimLeaseLocked(
 	if !markAcquisition && registry.lastMutation[leaseUUID] > maxRevision {
 		return LeaseClaimResult{outcome: LeaseClaimSnapshotStale}
 	}
-	if _, exists := registry.operations[leaseUUID]; exists {
+	if _, exists := registry.operations.Get(leaseUUID); exists {
 		return LeaseClaimResult{outcome: LeaseClaimBusy}
 	}
 	if _, exists := registry.leaseClaims[leaseUUID]; exists {
@@ -742,7 +749,7 @@ func (registry *Registry) tryClaimSettlement(
 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations[leaseUUID]
+	tracked, exists := registry.operations.Get(leaseUUID)
 	if !exists {
 		return SettlementResult{outcome: SettlementNotFound}
 	}
@@ -779,7 +786,7 @@ func (registry *Registry) tryClaimSettlement(
 	claim := newSettlementClaim(tracked.token, registry.allocateClaimNonceLocked(), kind, actor)
 	tracked.claim = claim
 	tracked.record.Settlement = kind
-	registry.operations[leaseUUID] = tracked
+	registry.operations.Put(leaseUUID, tracked)
 	return SettlementResult{
 		record:  tracked.record.clone(),
 		claim:   claim,
@@ -796,12 +803,12 @@ func (registry *Registry) observeCallbackSuccess(claim SettlementClaim) bool {
 	}
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations[claim.token.leaseUUID]
+	tracked, exists := registry.operations.Get(claim.token.leaseUUID)
 	if !exists || tracked.claim != claim {
 		return false
 	}
 	tracked.successAuthenticated = true
-	registry.operations[claim.token.leaseUUID] = tracked
+	registry.operations.Put(claim.token.leaseUUID, tracked)
 	return true
 }
 
@@ -815,13 +822,13 @@ func (registry *Registry) releaseSettlement(claim SettlementClaim) bool {
 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations[claim.token.leaseUUID]
+	tracked, exists := registry.operations.Get(claim.token.leaseUUID)
 	if !exists || tracked.claim != claim {
 		return false
 	}
 	tracked.claim = SettlementClaim{}
 	tracked.record.Settlement = SettlementUnclaimed
-	registry.operations[claim.token.leaseUUID] = tracked
+	registry.operations.Put(claim.token.leaseUUID, tracked)
 	return true
 }
 
@@ -834,7 +841,7 @@ func (registry *Registry) finishSettlement(claim SettlementClaim) bool {
 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations[claim.token.leaseUUID]
+	tracked, exists := registry.operations.Get(claim.token.leaseUUID)
 	if !exists || tracked.claim != claim {
 		return false
 	}
@@ -846,7 +853,7 @@ func (registry *Registry) finishSettlement(claim SettlementClaim) bool {
 		tracked.claim = SettlementClaim{}
 		tracked.terminalFinished = true
 		tracked.record.Settlement = SettlementTerminal
-		registry.operations[claim.token.leaseUUID] = tracked
+		registry.operations.Put(claim.token.leaseUUID, tracked)
 		registry.markMutationLocked(claim.token.leaseUUID)
 		return true
 	}
@@ -858,7 +865,7 @@ func (registry *Registry) finishSettlement(claim SettlementClaim) bool {
 func (registry *Registry) lookup(leaseUUID string) (Record, bool) {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	tracked, exists := registry.operations[leaseUUID]
+	tracked, exists := registry.operations.Get(leaseUUID)
 	if !exists {
 		return Record{}, false
 	}
@@ -869,7 +876,7 @@ func (registry *Registry) lookup(leaseUUID string) (Record, bool) {
 func (registry *Registry) contains(leaseUUID string) bool {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	_, exists := registry.operations[leaseUUID]
+	_, exists := registry.operations.Get(leaseUUID)
 	return exists
 }
 
@@ -877,7 +884,7 @@ func (registry *Registry) contains(leaseUUID string) bool {
 func (registry *Registry) count() int {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	return len(registry.operations)
+	return registry.operations.Len()
 }
 
 // waitForDrain waits until no operation or lease-action claim remains, ctx is
@@ -931,8 +938,8 @@ func (registry *Registry) pendingWorkCount() int {
 func (registry *Registry) pendingLeaseUUIDs() []string {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	leases := make(map[string]struct{}, len(registry.operations)+len(registry.leaseClaims))
-	for leaseUUID := range registry.operations {
+	leases := make(map[string]struct{}, registry.operations.Len()+len(registry.leaseClaims))
+	for leaseUUID := range registry.operations.All() {
 		leases[leaseUUID] = struct{}{}
 	}
 	for leaseUUID := range registry.leaseClaims {
@@ -942,14 +949,11 @@ func (registry *Registry) pendingLeaseUUIDs() []string {
 }
 
 // countsByBackend returns a detached snapshot of operation counts per backend.
+// Its cost is the number of backends, not of operations.
 func (registry *Registry) countsByBackend() map[string]int {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	counts := make(map[string]int, len(registry.operations))
-	for _, tracked := range registry.operations {
-		counts[tracked.record.Backend]++
-	}
-	return counts
+	return registry.operations.Counts()
 }
 
 // timedOut returns detached snapshots of operations older than timeout.
@@ -958,7 +962,7 @@ func (registry *Registry) timedOut(timeout time.Duration) []Record {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
 	var timedOut []Record
-	for _, tracked := range registry.operations {
+	for _, tracked := range registry.operations.All() {
 		if tracked.record.Phase == PhaseActive && !tracked.successAuthenticated && now.Sub(tracked.record.StartedAt) > timeout {
 			timedOut = append(timedOut, tracked.record.clone())
 		}
@@ -998,7 +1002,7 @@ func (registry *Registry) markMutationLocked(leaseUUID string) {
 }
 
 func (registry *Registry) removeOperationLocked(leaseUUID string) {
-	delete(registry.operations, leaseUUID)
+	registry.operations.Delete(leaseUUID)
 	registry.closeDrainSignalIfIdleLocked()
 	registry.markMutationLocked(leaseUUID)
 	registry.notifyCountLocked()
@@ -1006,7 +1010,7 @@ func (registry *Registry) removeOperationLocked(leaseUUID string) {
 
 // Caller holds registry.mu.
 func (registry *Registry) pendingWorkCountLocked() int {
-	return len(registry.operations) + len(registry.leaseClaims)
+	return registry.operations.Len() + len(registry.leaseClaims)
 }
 
 // Caller holds registry.mu. Call before inserting the first work item.
@@ -1025,6 +1029,6 @@ func (registry *Registry) closeDrainSignalIfIdleLocked() {
 
 func (registry *Registry) notifyCountLocked() {
 	if registry.countObserver != nil {
-		registry.countObserver(len(registry.operations))
+		registry.countObserver(registry.operations.Len())
 	}
 }
