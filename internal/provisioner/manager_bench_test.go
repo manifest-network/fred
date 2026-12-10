@@ -216,12 +216,7 @@ func TestManager_HighThroughput(t *testing.T) {
 
 	mockChain := &chaintest.MockClient{
 		GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
-			return &billingtypes.Lease{
-				Uuid:         uuid,
-				State:        billingtypes.LEASE_STATE_PENDING,
-				Tenant:       "manifest1test",
-				ProviderUuid: "provider-uuid",
-			}, nil
+			return stressPendingLease(uuid), nil
 		},
 	}
 
@@ -310,12 +305,7 @@ func TestManager_BurstTraffic(t *testing.T) {
 
 	mockChain := &chaintest.MockClient{
 		GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
-			return &billingtypes.Lease{
-				Uuid:         uuid,
-				State:        billingtypes.LEASE_STATE_PENDING,
-				Tenant:       "manifest1test",
-				ProviderUuid: "provider-uuid",
-			}, nil
+			return stressPendingLease(uuid), nil
 		},
 	}
 

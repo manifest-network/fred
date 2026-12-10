@@ -48,6 +48,40 @@ func stressPendingLease(uuid string) *billingtypes.Lease {
 	}
 }
 
+// reportLoadProgress logs the sent and processed counts at every interval until
+// the returned function is called. That function waits for the reporter to
+// end: a t.Logf after its test has returned panics.
+func reportLoadProgress(t *testing.T, interval time.Duration, sent, processed *atomic.Int64) (stop func()) {
+	t.Helper()
+
+	done := make(chan struct{})
+	var reporter sync.WaitGroup
+	reporter.Go(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		lastCount := int64(0)
+		lastTime := time.Now()
+
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+			current := processed.Load()
+			rate := float64(current-lastCount) / time.Since(lastTime).Seconds()
+			total := sent.Load()
+			t.Logf("  Sent: %d, Processed: %d, Rate: %.0f/sec, Backlog: %d", total, current, rate, total-current)
+			lastCount = current
+			lastTime = time.Now()
+		}
+	})
+	return func() {
+		close(done)
+		reporter.Wait()
+	}
+}
+
 // TestManager_StressTest_10K pushes 10,000 events through the system.
 func TestManager_StressTest_10K(t *testing.T) {
 	if testing.Short() {
@@ -307,25 +341,7 @@ func TestManager_SustainedLoad(t *testing.T) {
 	}
 
 	// Monitor progress
-	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		lastCount := int64(0)
-		lastTime := start
-
-		for range ticker.C {
-			if time.Since(start) >= duration+5*time.Second {
-				return
-			}
-			current := provisionCount.Load()
-			sent := totalSent.Load()
-			elapsed := time.Since(lastTime)
-			rate := float64(current-lastCount) / elapsed.Seconds()
-			t.Logf("  Sent: %d, Processed: %d, Rate: %.0f/sec", sent, current, rate)
-			lastCount = current
-			lastTime = time.Now()
-		}
-	}()
+	defer reportLoadProgress(t, 2*time.Second, &totalSent, &provisionCount)()
 
 	wg.Wait()
 	sendDone := time.Since(start)
@@ -605,26 +621,7 @@ func TestManager_HighConcurrencySustained(t *testing.T) {
 	}
 
 	// Monitor progress
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		lastCount := int64(0)
-		lastTime := start
-
-		for range ticker.C {
-			if time.Since(start) >= duration+10*time.Second {
-				return
-			}
-			current := provisionCount.Load()
-			sent := totalSent.Load()
-			elapsed := time.Since(lastTime)
-			rate := float64(current-lastCount) / elapsed.Seconds()
-			t.Logf("  Sent: %d, Processed: %d, Rate: %.0f/sec, Backlog: %d",
-				sent, current, rate, sent-current)
-			lastCount = current
-			lastTime = time.Now()
-		}
-	}()
+	defer reportLoadProgress(t, 5*time.Second, &totalSent, &provisionCount)()
 
 	wg.Wait()
 	sendDone := time.Since(start)
@@ -666,15 +663,97 @@ func TestManager_HighConcurrencySustained(t *testing.T) {
 	assert.GreaterOrEqual(t, processed, int64(float64(sent)*0.95), "Expected at least 95%% processed, got %.1f%%", float64(processed)/float64(sent)*100)
 }
 
-// BenchmarkManager_EndToEnd benchmarks the full event processing flow.
+// benchInFlight is how many leases BenchmarkManager_EndToEnd keeps between
+// their event and the backend's provision call. It bounds the backlog, so the
+// benchmark measures the rate the manager sustains and not how long it takes
+// to work off a burst.
+const benchInFlight = 256
+
+// completionBackend frees one slot for each expected lease the first time the
+// manager provisions it. A second provision of a lease, or one of a lease
+// nobody published, frees nothing, so it cannot stand in for a lease that
+// never arrived.
+type completionBackend struct {
+	mockBenchBackend
+
+	slots chan struct{}
+
+	mu       sync.Mutex
+	expected map[string]struct{}
+}
+
+func newCompletionBackend(name string, inFlight int) *completionBackend {
+	return &completionBackend{
+		mockBenchBackend: mockBenchBackend{name: name},
+		slots:            make(chan struct{}, inFlight),
+		expected:         make(map[string]struct{}),
+	}
+}
+
+// expect takes a slot for the lease, waiting for one while the bound is
+// reached. It reports false when none is freed before the timeout.
+func (c *completionBackend) expect(leaseUUID string, timeout time.Duration) bool {
+	select {
+	case c.slots <- struct{}{}:
+	default:
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case c.slots <- struct{}{}:
+		case <-timer.C:
+			return false
+		}
+	}
+	c.mu.Lock()
+	c.expected[leaseUUID] = struct{}{}
+	c.mu.Unlock()
+	return true
+}
+
+// drain waits until every expected lease was provisioned, by taking every
+// slot. It reports false when the timeout comes first.
+func (c *completionBackend) drain(timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for range cap(c.slots) {
+		select {
+		case c.slots <- struct{}{}:
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
+}
+
+// missing returns how many expected leases were not provisioned.
+func (c *completionBackend) missing() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.expected)
+}
+
+func (c *completionBackend) Provision(_ context.Context, req backend.ProvisionRequest) error {
+	c.mu.Lock()
+	_, expected := c.expected[req.LeaseUUID]
+	delete(c.expected, req.LeaseUUID)
+	c.mu.Unlock()
+	if expected {
+		<-c.slots
+	}
+	return nil
+}
+
+// BenchmarkManager_EndToEnd measures a lease from its event to the backend's
+// provision call, with benchInFlight leases under way.
 func BenchmarkManager_EndToEnd(b *testing.B) {
 	suppressLogs(b)
 
-	var provisionCount atomic.Int64
-	mockBackend := &mockBenchBackend{name: "test", count: &provisionCount}
+	const stallTimeout = 30 * time.Second
+
+	completions := newCompletionBackend("test", benchInFlight)
 
 	router, _ := backend.NewRouter(backend.RouterConfig{
-		Backends: []backend.BackendEntry{{Backend: mockBackend, IsDefault: true}},
+		Backends: []backend.BackendEntry{{Backend: completions, IsDefault: true}},
 	})
 
 	mockChain := &chaintest.MockClient{
@@ -692,7 +771,11 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// A failed benchmark must release the manager's workers too.
+	b.Cleanup(func() {
+		cancel()
+		_ = mgr.Close()
+	})
 
 	go func() {
 		mgr.Start(ctx)
@@ -704,33 +787,34 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 		b.Fatal("timeout waiting for manager to start")
 	}
 
-	// Publishing a lease event only queues it. The loop publishes; the wait
-	// after it is timed too, so ns/op covers a lease from its event to the
-	// backend's provision call. b.Loop stops the timer when it ends, hence the
-	// StartTimer.
+	// A slot is free only when the backend provisioned a lease, so the rate
+	// b.Loop calibrates on is the rate of completions, not of publishing.
 	i := 0
 	for b.Loop() {
-		event := chain.LeaseEvent{
+		leaseUUID := fmt.Sprintf("bench-lease-%d", i)
+		i++
+		if !completions.expect(leaseUUID, stallTimeout) {
+			b.Fatalf("no lease provisioned in %v with %d in flight", stallTimeout, benchInFlight)
+		}
+		err := mgr.PublishLeaseEvent(chain.LeaseEvent{
 			Type:         chain.LeaseCreated,
-			LeaseUUID:    fmt.Sprintf("bench-lease-%d", i),
+			LeaseUUID:    leaseUUID,
 			ProviderUUID: "provider-uuid",
 			Tenant:       "manifest1test",
+		})
+		if err != nil {
+			b.Fatalf("publish %s: %v", leaseUUID, err)
 		}
-		mgr.PublishLeaseEvent(event)
-		i++
 	}
 
+	// b.Loop stopped the timer. The leases still in flight are part of the
+	// measured work.
 	b.StartTimer()
-	deadline := time.Now().Add(30 * time.Second)
-	for provisionCount.Load() < int64(b.N) {
-		if time.Now().After(deadline) {
-			b.Fatalf("backend provisioned %d of %d published leases", provisionCount.Load(), b.N)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	drained := completions.drain(stallTimeout)
 	b.StopTimer()
-
-	mgr.Close()
+	if !drained {
+		b.Fatalf("%d of %d published leases were not provisioned", completions.missing(), b.N)
+	}
 
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "leases/sec")
 }
