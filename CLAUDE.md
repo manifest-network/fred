@@ -9,7 +9,8 @@ Fred is the Manifest Network **provider daemon**: it watches the chain for lease
 ## Commands
 
 ```bash
-make test                    # NOTE: no -short, so the stress suite runs
+make test                    # NOTE: no -short, so the 1,000-lease load tests run; the throughput
+                             # tests also need STRESS_TEST_THROUGHPUT=1 and a memory-backed TMPDIR
 go test -short ./...         # what CI runs
 go test -race -short ./...   # before pushing concurrency changes; CI runs bounded short race shards,
                              # and -race without -short OOM-kills the runner on the stress suite

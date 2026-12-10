@@ -900,10 +900,17 @@ func (manager *Manager) callbackPlacementStore() *placement.Store {
 // directly so missing and typed-nil authorities are never papered over.
 func newTestPlacementAuthority(t testing.TB) *placement.Store {
 	t.Helper()
+	return newTestPlacementAuthorityAt(t, filepath.Join(t.TempDir(), "placements.db"))
+}
+
+// newTestPlacementAuthorityAt is newTestPlacementAuthority for a test that
+// has to know where its database is.
+func newTestPlacementAuthorityAt(t testing.TB, path string) *placement.Store {
+	t.Helper()
 	routes, err := placement.NewCallbackRouteFactory("https://provider.test/callback")
 	require.NoError(t, err)
 	store, err := placementstore.NewStore(
-		filepath.Join(t.TempDir(), "placements.db"),
+		path,
 		placement.WithCallbackRouteFactory(routes),
 	)
 	require.NoError(t, err)

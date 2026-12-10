@@ -199,16 +199,20 @@ func BenchmarkWatermill_PublishSubscribe(b *testing.B) {
 	<-done
 }
 
-// TestManager_HighThroughput tests manager under high message throughput.
-// Use -short to skip this test.
+// TestManager_HighThroughput requires every one of 1,000 leases published from
+// ten goroutines to reach the backend. Use -short to skip this test.
 func TestManager_HighThroughput(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping high throughput test in short mode")
 	}
 	suppressLogs(t)
 
-	var provisionCount atomic.Int64
-	mockBackend := &mockBenchBackend{name: "test", count: &provisionCount}
+	const (
+		numEvents     = 1000
+		numGoroutines = 10
+	)
+
+	mockBackend := newCompletionBackend("test", numEvents)
 
 	router, _ := backend.NewRouter(backend.RouterConfig{
 		Backends: []backend.BackendEntry{{Backend: mockBackend, IsDefault: true}},
@@ -216,12 +220,7 @@ func TestManager_HighThroughput(t *testing.T) {
 
 	mockChain := &chaintest.MockClient{
 		GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
-			return &billingtypes.Lease{
-				Uuid:         uuid,
-				State:        billingtypes.LEASE_STATE_PENDING,
-				Tenant:       "manifest1test",
-				ProviderUuid: "provider-uuid",
-			}, nil
+			return stressPendingLease(uuid), nil
 		},
 	}
 
@@ -244,11 +243,6 @@ func TestManager_HighThroughput(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.Fail(t, "timeout waiting for manager to start")
 	}
-
-	const (
-		numEvents     = 1000
-		numGoroutines = 10
-	)
 
 	var wg sync.WaitGroup
 	start := time.Now()
@@ -260,13 +254,7 @@ func TestManager_HighThroughput(t *testing.T) {
 			eventsPerGoroutine := numEvents / numGoroutines
 
 			for i := range eventsPerGoroutine {
-				event := chain.LeaseEvent{
-					Type:         chain.LeaseCreated,
-					LeaseUUID:    fmt.Sprintf("lease-%d-%d", gid, i),
-					ProviderUUID: "provider-uuid",
-					Tenant:       "manifest1test",
-				}
-				mgr.PublishLeaseEvent(event)
+				publishExpectedLease(t, mgr, mockBackend.ledger, fmt.Sprintf("lease-%d-%d", gid, i))
 			}
 		}(g)
 	}
@@ -274,35 +262,35 @@ func TestManager_HighThroughput(t *testing.T) {
 	wg.Wait()
 	publishDone := time.Since(start)
 
-	// Wait for processing to complete (with timeout)
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) && provisionCount.Load() < numEvents {
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	elapsed := time.Since(start)
-	processed := provisionCount.Load()
-
-	// Clean shutdown
-	cancel()
-	mgr.Close()
+	var elapsed time.Duration
+	var processed int
+	err = finishLoadRun(mockBackend.ledger, loadStallTimeout, func() {
+		elapsed = time.Since(start)
+		processed = numEvents - mockBackend.ledger.missing()
+	}, managerStopper(mgr, cancel))
 
 	t.Logf("High throughput test results:")
 	t.Logf("  Events published: %d in %v (%.0f/sec)", numEvents, publishDone, float64(numEvents)/publishDone.Seconds())
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.GreaterOrEqual(t, processed, int64(numEvents*90/100), "expected at least 90%% events processed, got %d/%d", processed, numEvents)
+	assert.NoError(t, err)
 }
 
-// TestManager_BurstTraffic tests manager's ability to handle traffic bursts.
-// Use -short to skip this test.
+// TestManager_BurstTraffic requires every lease of five bursts of 200 to reach
+// the backend. Use -short to skip this test.
 func TestManager_BurstTraffic(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping burst traffic test in short mode")
 	}
 
-	var provisionCount atomic.Int64
-	mockBackend := &mockBenchBackend{name: "test", count: &provisionCount}
+	const (
+		numBursts      = 5
+		eventsPerBurst = 200
+		burstInterval  = 100 * time.Millisecond
+		totalEvents    = numBursts * eventsPerBurst
+	)
+
+	mockBackend := newCompletionBackend("test", totalEvents)
 
 	router, _ := backend.NewRouter(backend.RouterConfig{
 		Backends: []backend.BackendEntry{{Backend: mockBackend, IsDefault: true}},
@@ -310,12 +298,7 @@ func TestManager_BurstTraffic(t *testing.T) {
 
 	mockChain := &chaintest.MockClient{
 		GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
-			return &billingtypes.Lease{
-				Uuid:         uuid,
-				State:        billingtypes.LEASE_STATE_PENDING,
-				Tenant:       "manifest1test",
-				ProviderUuid: "provider-uuid",
-			}, nil
+			return stressPendingLease(uuid), nil
 		},
 	}
 
@@ -339,24 +322,11 @@ func TestManager_BurstTraffic(t *testing.T) {
 		require.Fail(t, "timeout waiting for manager to start")
 	}
 
-	const (
-		numBursts      = 5
-		eventsPerBurst = 200
-		burstInterval  = 100 * time.Millisecond
-	)
-
-	totalEvents := numBursts * eventsPerBurst
 	start := time.Now()
 
 	for burst := range numBursts {
 		for i := range eventsPerBurst {
-			event := chain.LeaseEvent{
-				Type:         chain.LeaseCreated,
-				LeaseUUID:    fmt.Sprintf("lease-burst%d-%d", burst, i),
-				ProviderUUID: "provider-uuid",
-				Tenant:       "manifest1test",
-			}
-			mgr.PublishLeaseEvent(event)
+			publishExpectedLease(t, mgr, mockBackend.ledger, fmt.Sprintf("lease-burst%d-%d", burst, i))
 		}
 
 		if burst < numBursts-1 {
@@ -366,22 +336,16 @@ func TestManager_BurstTraffic(t *testing.T) {
 
 	burstsDone := time.Since(start)
 
-	// Wait for processing
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) && provisionCount.Load() < int64(totalEvents) {
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	elapsed := time.Since(start)
-	processed := provisionCount.Load()
-
-	// Clean shutdown
-	cancel()
-	mgr.Close()
+	var elapsed time.Duration
+	var processed int
+	err = finishLoadRun(mockBackend.ledger, loadStallTimeout, func() {
+		elapsed = time.Since(start)
+		processed = totalEvents - mockBackend.ledger.missing()
+	}, managerStopper(mgr, cancel))
 
 	t.Logf("Burst traffic test results:")
 	t.Logf("  Total events: %d sent in %v", totalEvents, burstsDone)
 	t.Logf("  Events processed: %d in %v (%.0f/sec)", processed, elapsed, float64(processed)/elapsed.Seconds())
 
-	assert.GreaterOrEqual(t, processed, int64(totalEvents*90/100), "expected at least 90%% events processed, got %d/%d", processed, totalEvents)
+	assert.NoError(t, err)
 }
