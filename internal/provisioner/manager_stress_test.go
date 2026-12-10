@@ -34,6 +34,20 @@ func suppressLogs(t testing.TB) {
 	})
 }
 
+// stressPendingLease returns the pending lease the chain mock answers with. It
+// carries one item: the manager rejects a lease without items before it
+// reaches the backend, and the backend's provision count is what these tests
+// and the end-to-end benchmark measure.
+func stressPendingLease(uuid string) *billingtypes.Lease {
+	return &billingtypes.Lease{
+		Uuid:         uuid,
+		State:        billingtypes.LEASE_STATE_PENDING,
+		Tenant:       "manifest1test",
+		ProviderUuid: "provider-uuid",
+		Items:        []billingtypes.LeaseItem{{SkuUuid: "sku-1", Quantity: 1}},
+	}
+}
+
 // TestManager_StressTest_10K pushes 10,000 events through the system.
 func TestManager_StressTest_10K(t *testing.T) {
 	if testing.Short() {
@@ -99,12 +113,7 @@ func runManagerStressTest(t *testing.T, numEvents, numGoroutines int) {
 	mockChain := &chaintest.MockClient{
 		GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
 			getLeaseCount.Add(1)
-			return &billingtypes.Lease{
-				Uuid:         uuid,
-				State:        billingtypes.LEASE_STATE_PENDING,
-				Tenant:       "manifest1test",
-				ProviderUuid: "provider-uuid",
-			}, nil
+			return stressPendingLease(uuid), nil
 		},
 	}
 
@@ -232,12 +241,7 @@ func TestManager_SustainedLoad(t *testing.T) {
 
 	mockChain := &chaintest.MockClient{
 		GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
-			return &billingtypes.Lease{
-				Uuid:         uuid,
-				State:        billingtypes.LEASE_STATE_PENDING,
-				Tenant:       "manifest1test",
-				ProviderUuid: "provider-uuid",
-			}, nil
+			return stressPendingLease(uuid), nil
 		},
 	}
 
@@ -378,12 +382,7 @@ func TestManager_WithBackendLatency(t *testing.T) {
 
 			mockChain := &chaintest.MockClient{
 				GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
-					return &billingtypes.Lease{
-						Uuid:         uuid,
-						State:        billingtypes.LEASE_STATE_PENDING,
-						Tenant:       "manifest1test",
-						ProviderUuid: "provider-uuid",
-					}, nil
+					return stressPendingLease(uuid), nil
 				},
 			}
 
@@ -537,12 +536,7 @@ func TestManager_HighConcurrencySustained(t *testing.T) {
 
 	mockChain := &chaintest.MockClient{
 		GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
-			return &billingtypes.Lease{
-				Uuid:         uuid,
-				State:        billingtypes.LEASE_STATE_PENDING,
-				Tenant:       "manifest1test",
-				ProviderUuid: "provider-uuid",
-			}, nil
+			return stressPendingLease(uuid), nil
 		},
 	}
 
@@ -685,12 +679,7 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 
 	mockChain := &chaintest.MockClient{
 		GetLeaseFunc: func(ctx context.Context, uuid string) (*billingtypes.Lease, error) {
-			return &billingtypes.Lease{
-				Uuid:         uuid,
-				State:        billingtypes.LEASE_STATE_PENDING,
-				Tenant:       "manifest1test",
-				ProviderUuid: "provider-uuid",
-			}, nil
+			return stressPendingLease(uuid), nil
 		},
 	}
 
@@ -715,8 +704,10 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 		b.Fatal("timeout waiting for manager to start")
 	}
 
-	b.ResetTimer()
-	// Use b.Loop() for Go 1.24+ - faster and more accurate benchmarking
+	// Publishing a lease event only queues it. The loop publishes; the wait
+	// after it is timed too, so ns/op covers a lease from its event to the
+	// backend's provision call. b.Loop stops the timer when it ends, hence the
+	// StartTimer.
 	i := 0
 	for b.Loop() {
 		event := chain.LeaseEvent{
@@ -729,14 +720,17 @@ func BenchmarkManager_EndToEnd(b *testing.B) {
 		i++
 	}
 
-	// Wait for all to be processed
+	b.StartTimer()
 	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) && provisionCount.Load() < int64(b.N) {
-		time.Sleep(10 * time.Millisecond)
+	for provisionCount.Load() < int64(b.N) {
+		if time.Now().After(deadline) {
+			b.Fatalf("backend provisioned %d of %d published leases", provisionCount.Load(), b.N)
+		}
+		time.Sleep(time.Millisecond)
 	}
-
 	b.StopTimer()
+
 	mgr.Close()
 
-	b.ReportMetric(float64(provisionCount.Load()), "processed")
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "leases/sec")
 }
