@@ -211,7 +211,7 @@ go test -v -run "StressTest|SustainedLoad" ./internal/provisioner/ -timeout 10m
 STRESS_TEST_LARGE=1 go test -v -run TestManager_StressTest_1M ./internal/provisioner/ -timeout 15m
 ```
 
-See [PERFORMANCE.md](PERFORMANCE.md) for the methodology and reference numbers. CI runs with `-short` and skips these tests, so a change to the provision path is only measured when someone runs them.
+See [PERFORMANCE.md](PERFORMANCE.md) for the methodology and reference numbers.
 
 ### Coverage
 
@@ -225,9 +225,11 @@ CI enforces the measured 76.0% aggregate statement-coverage floor in `.coverage-
 ### Benchmarks
 
 ```bash
-go test -bench=. ./internal/provisioner/ -benchtime=1s
-go test -bench=BenchmarkManager_EndToEnd ./internal/provisioner/
+go test -run '^$' -bench=. ./internal/provisioner/ -benchtime=1s
+go test -run '^$' -bench '^BenchmarkManager_EndToEnd$' ./internal/provisioner/
 ```
+
+`-run '^$'` keeps Go from running the package's tests before the benchmarks.
 
 Benchmark files are listed in [PERFORMANCE.md](PERFORMANCE.md#benchmark-files).
 
