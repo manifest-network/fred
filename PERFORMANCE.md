@@ -144,7 +144,6 @@ TMPDIR=/path/on/the/disk go test -run '^$' -bench '^BenchmarkManager_EndToEnd$' 
 
 ### Load Tests
 
-```bash
 `-count=1` makes Go run the test. Without it, a second run of the same command prints the timing of the first, marked `(cached)`.
 
 ```bash
@@ -171,7 +170,7 @@ TMPDIR=/dev/shm STRESS_TEST_LARGE=1 go test -count=1 -v -run '^TestManager_Stres
 The placement database is in the test's temporary directory. Go's `testing` package creates that under `GOTMPDIR` when it is set, and under `TMPDIR` only otherwise.
 
 - **Leave `GOTMPDIR` unset**, or set it to the storage you mean to measure. With `GOTMPDIR=/tmp TMPDIR=/dev/shm` the database is under `/tmp`, whatever `/tmp` is.
-- Each throughput test logs the directory it used. Check that line before reading a result.
+- Each throughput test logs the path of the database it opened. Check that line before reading a result.
 - Go builds and runs the test binary in the same place, so the directory must permit execution. Where `/dev/shm` is mounted `noexec`, use another `tmpfs`, or build the binary elsewhere with `go test -c` and run it from the package directory with `TMPDIR` set.
 
 ### Watermill Benchmarks
