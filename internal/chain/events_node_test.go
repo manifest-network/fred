@@ -326,3 +326,26 @@ func TestEventSubscriber_TransactionWithAutoCloseAndCloseYieldsBoth(t *testing.T
 		{Type: LeaseClosed, LeaseUUID: "lease-closed", ProviderUUID: testProviderUUID, Tenant: "tenant-b"},
 	}, events)
 }
+
+// The node matches a query against a map that flattens the attributes of every
+// event of the transaction, so the second close alone makes this transaction
+// match. Read from that map, the provider of the second close would be paired
+// with the lease of the first.
+func TestEventSubscriber_CloseWithoutProviderDoesNotShiftTheNextClose(t *testing.T) {
+	node := newTestNode(t)
+
+	node.publishTx(
+		abci.Event{Type: string(LeaseClosed), Attributes: []abci.EventAttribute{
+			{Key: "lease_uuid", Value: "lease-without-provider", Index: true},
+			{Key: "tenant", Value: "tenant-a", Index: true},
+		}},
+		leaseABCIEvent(LeaseClosed, "lease-ours", "tenant-b", testProviderUUID),
+	)
+
+	messages, events := node.deliver()
+
+	assert.Equal(t, 1, messages)
+	assert.Equal(t, []LeaseEvent{
+		{Type: LeaseClosed, LeaseUUID: "lease-ours", ProviderUUID: testProviderUUID, Tenant: "tenant-b"},
+	}, events)
+}

@@ -42,7 +42,8 @@
 // matches several queries is delivered once per query. The subscriber takes
 // from each delivery only the event type of the query it answers, so a
 // transaction that creates one lease and closes another yields both events,
-// each once.
+// each once. It reads the message's typed event list, where each event keeps
+// its own attributes.
 //
 // The subscriber uses a fan-out pattern where multiple consumers can subscribe
 // independently. Each consumer gets its own buffered channel.

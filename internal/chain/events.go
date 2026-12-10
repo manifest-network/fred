@@ -73,7 +73,14 @@ const (
 	subscriptionIDAutoCloseBlock = 5 // Auto-closes of any provider, emitted by the EndBlocker (x/billing v3)
 )
 
-// subscription is one CometBFT event query of the subscriber.
+// subscription is one CometBFT event query of the subscriber, with the way to
+// read the events of a message the query matched.
+//
+// Build one with txSubscription or blockSubscription. They take the event type
+// once and derive from it both the query and what a message yields, so the two
+// cannot disagree. A query that names one kind of message and a decoder that
+// reads the other would compile, subscribe without an error and then deliver
+// nothing (ENG-450, ENG-2267).
 type subscription struct {
 	id    int
 	name  string
@@ -86,10 +93,52 @@ type subscription struct {
 	// its own query's events, and no event is broadcast twice or left out.
 	event LeaseEventType
 
-	// block is true when the query matches a block's own events, those of its
-	// BeginBlocker and EndBlocker, and false when it matches a transaction's.
-	block bool
+	// events returns the typed event list the query was matched against.
+	events func(*eventResult) []abciEvent
 }
+
+// txSubscription returns the subscription to the events of one type that
+// transactions emit. condition restricts it by one attribute of the event.
+func txSubscription(id int, name string, event LeaseEventType, condition attributeCondition) subscription {
+	return subscription{
+		id:    id,
+		name:  name,
+		query: fmt.Sprintf("tm.event='Tx' AND %s.%s", event, condition),
+		event: event,
+		events: func(result *eventResult) []abciEvent {
+			return result.Data.Value.TxResult.Result.Events
+		},
+	}
+}
+
+// blockSubscription returns the subscription to the events of one type that a
+// block's BeginBlocker and EndBlocker emit. condition restricts it by one
+// attribute of the event.
+func blockSubscription(id int, name string, event LeaseEventType, condition attributeCondition) subscription {
+	return subscription{
+		id:    id,
+		name:  name,
+		query: fmt.Sprintf("tm.event='NewBlockEvents' AND %s.%s", event, condition),
+		event: event,
+		events: func(result *eventResult) []abciEvent {
+			return result.Data.Value.Events
+		},
+	}
+}
+
+// attributeCondition is a query condition on one attribute of an event, such
+// as provider_uuid='…'. It has no event type: the subscription prefixes its
+// own.
+type attributeCondition string
+
+// ofProvider matches the events of one provider. providerUUID is a validated
+// UUID, so it cannot break out of the quotes.
+func ofProvider(providerUUID string) attributeCondition {
+	return attributeCondition(fmt.Sprintf("provider_uuid='%s'", providerUUID))
+}
+
+// ofExhaustedCredit matches the auto-closes for exhausted credit.
+const ofExhaustedCredit attributeCondition = "reason='credit_exhausted'"
 
 // leaseSubscriptions returns the queries a provider subscribes to.
 //
@@ -109,38 +158,11 @@ type subscription struct {
 // open, so a sixth query here would stay silent instead of failing.
 func leaseSubscriptions(providerUUID string) []subscription {
 	return []subscription{
-		{
-			id:    subscriptionIDLeaseCreated,
-			name:  "lease created",
-			query: fmt.Sprintf("tm.event='Tx' AND lease_created.provider_uuid='%s'", providerUUID),
-			event: LeaseCreated,
-		},
-		{
-			id:    subscriptionIDAutoClose,
-			name:  "lease auto-closed by a transaction",
-			query: "tm.event='Tx' AND lease_auto_closed.reason='credit_exhausted'",
-			event: LeaseAutoClosed,
-		},
-		{
-			id:    subscriptionIDLeaseClosed,
-			name:  "lease closed",
-			query: fmt.Sprintf("tm.event='Tx' AND lease_closed.provider_uuid='%s'", providerUUID),
-			event: LeaseClosed,
-		},
-		{
-			id:    subscriptionIDLeaseExpired,
-			name:  "lease expired",
-			query: fmt.Sprintf("tm.event='NewBlockEvents' AND lease_expired.provider_uuid='%s'", providerUUID),
-			event: LeaseExpired,
-			block: true,
-		},
-		{
-			id:    subscriptionIDAutoCloseBlock,
-			name:  "lease auto-closed by the EndBlocker",
-			query: "tm.event='NewBlockEvents' AND lease_auto_closed.reason='credit_exhausted'",
-			event: LeaseAutoClosed,
-			block: true,
-		},
+		txSubscription(subscriptionIDLeaseCreated, "lease created", LeaseCreated, ofProvider(providerUUID)),
+		txSubscription(subscriptionIDAutoClose, "lease auto-closed by a transaction", LeaseAutoClosed, ofExhaustedCredit),
+		txSubscription(subscriptionIDLeaseClosed, "lease closed", LeaseClosed, ofProvider(providerUUID)),
+		blockSubscription(subscriptionIDLeaseExpired, "lease expired", LeaseExpired, ofProvider(providerUUID)),
+		blockSubscription(subscriptionIDAutoCloseBlock, "lease auto-closed by the EndBlocker", LeaseAutoClosed, ofExhaustedCredit),
 	}
 }
 
@@ -496,11 +518,6 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 		return
 	}
 
-	if result.Events == nil {
-		// This is normal - not all messages contain events
-		return
-	}
-
 	// The ID says which query the message matched, and so which events to
 	// take from it.
 	sub, ok := s.subscriptionByID(resp.ID)
@@ -517,14 +534,8 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 	// Extract lease events and broadcast to all subscribers.
 	// A single TX can contain multiple lease operations (e.g. batch close),
 	// and a single block several expiries and auto-closes, so we must iterate
-	// all extracted events.
-	var events []LeaseEvent
-	if sub.block {
-		events = s.parseBlockEvents(result.Data.Value.Events, sub.event)
-	} else {
-		events = s.parseTxEvents(result.Events, sub.event)
-	}
-	for _, event := range events {
+	// all extracted events. A subscription confirmation has none.
+	for _, event := range s.parseEvents(sub.events(&result), sub.event) {
 		s.broadcast(event)
 	}
 }
@@ -563,99 +574,30 @@ func (s *EventSubscriber) trackInvalidMessage(reason string, err error) {
 	// After threshold, stop logging to avoid spam
 }
 
-// parseTxEvents extracts the LeaseEvents of one type from a transaction's
-// events.
+// parseEvents extracts the LeaseEvents of one type from the events of a
+// transaction or of a block.
 //
-// A single Cosmos TX can contain multiple lease operations (e.g. batch close),
-// so event attributes are parallel arrays that must be iterated in lockstep.
+// It reads the typed event list, never the flattened attribute map the node
+// matched the query against. The map holds one array per "type.key", with the
+// value of that attribute in every event of the message, so an event that
+// lacks an attribute shifts the arrays: the provider of the second
+// lease_closed would be paired with the lease of the first. The typed list
+// keeps each event's attributes together, and an event that lacks one is
+// skipped alone.
 //
-// It keeps one event type because a transaction that matches several queries
-// is delivered once per query, each time with every event of the transaction.
-// A transaction that creates one lease of this provider and closes another
-// arrives on the lease_created and on the lease_closed subscription: the first
-// delivery yields the create and the second the close. Taking every type from
-// every delivery would broadcast both twice; taking the first type found would
-// broadcast the create twice and never the close.
+// It keeps one event type because a message that matches several queries is
+// delivered once per query, each time with every event of its transaction or
+// block. A transaction that creates one lease of this provider and closes
+// another arrives on the lease_created and on the lease_closed subscription:
+// the first delivery yields the create and the second the close. Taking every
+// type from every delivery would broadcast both twice; taking the first type
+// found would broadcast the create twice and never the close. A block carries
+// up to 100 auto-closes of any provider next to the expiries and the events
+// of other modules.
 //
-// lease_auto_closed is kept for every provider; any other type only for this
-// provider.
-func (s *EventSubscriber) parseTxEvents(events map[string][]string, eventType LeaseEventType) []LeaseEvent {
-	if eventType == LeaseAutoClosed {
-		return s.parseAutoClosedEvents(events)
-	}
-
-	prefix := string(eventType)
-
-	leaseUUIDs := events[prefix+".lease_uuid"]
-	providerUUIDs := events[prefix+".provider_uuid"]
-	tenants := events[prefix+".tenant"]
-
-	var result []LeaseEvent
-	for i, leaseUUID := range leaseUUIDs {
-		if leaseUUID == "" {
-			slog.Warn("skipping lease event: empty lease_uuid at index",
-				"index", i, "event_type", eventType,
-				"lease_uuid_array_len", len(leaseUUIDs),
-			)
-			continue
-		}
-
-		providerUUID := safeIndex(providerUUIDs, i)
-		if providerUUID == "" {
-			slog.Warn("skipping lease event: missing provider_uuid at index",
-				"index", i, "lease_uuid", leaseUUID, "event_type", eventType,
-				"provider_uuid_array_len", len(providerUUIDs),
-				"lease_uuid_array_len", len(leaseUUIDs),
-			)
-			continue
-		}
-		if providerUUID != s.providerUUID {
-			continue
-		}
-
-		tenant := safeIndex(tenants, i)
-		if tenant == "" && i >= len(tenants) {
-			slog.Warn("lease event has missing tenant at index",
-				"index", i, "lease_uuid", leaseUUID, "event_type", eventType,
-				"tenant_array_len", len(tenants),
-				"lease_uuid_array_len", len(leaseUUIDs),
-			)
-		}
-
-		slog.Info("received lease event",
-			"type", eventType,
-			"lease_uuid", leaseUUID,
-			"provider_uuid", providerUUID,
-			"tenant", tenant,
-		)
-
-		result = append(result, LeaseEvent{
-			Type:         eventType,
-			LeaseUUID:    leaseUUID,
-			ProviderUUID: providerUUID,
-			Tenant:       tenant,
-		})
-	}
-
-	return result
-}
-
-// parseBlockEvents extracts the LeaseEvents of one type from a block's own
-// events.
-//
-// It reads the typed event list, never the flattened attribute map. A block
-// message carries every event its BeginBlocker and EndBlocker emitted, and the
-// query only says that one of them matched: up to 100 auto-closes of any
-// provider share a block with the expiries and with the events of other
-// modules. The typed list keeps each event's attributes together.
-//
-// It keeps one event type because a block that matches both block queries is
-// delivered once per query. Each delivery yields its own query's events, so no
-// event is broadcast twice.
-//
-// lease_auto_closed is kept for every provider, as parseAutoClosedEvents does;
-// any other type only for this provider.
-func (s *EventSubscriber) parseBlockEvents(events []abciEvent, eventType LeaseEventType) []LeaseEvent {
+// lease_auto_closed is kept for every provider, and only with a tenant, which
+// is what the watcher acts on; any other type only for this provider.
+func (s *EventSubscriber) parseEvents(events []abciEvent, eventType LeaseEventType) []LeaseEvent {
 	var result []LeaseEvent
 	for _, event := range events {
 		if event.Type != string(eventType) {
@@ -675,19 +617,26 @@ func (s *EventSubscriber) parseBlockEvents(events []abciEvent, eventType LeaseEv
 		}
 
 		if leaseUUID == "" {
-			slog.Warn("skipping block event: empty lease_uuid", "event_type", eventType)
+			slog.Warn("skipping lease event: empty lease_uuid", "event_type", eventType)
 			continue
 		}
 		if eventType == LeaseAutoClosed {
 			if tenant == "" {
-				slog.Warn("skipping auto-closed block event: missing tenant", "lease_uuid", leaseUUID)
+				slog.Warn("skipping auto-closed event: missing tenant", "lease_uuid", leaseUUID)
 				continue
 			}
-		} else if providerUUID != s.providerUUID {
-			continue
+		} else {
+			if providerUUID == "" {
+				slog.Warn("skipping lease event: missing provider_uuid",
+					"lease_uuid", leaseUUID, "event_type", eventType)
+				continue
+			}
+			if providerUUID != s.providerUUID {
+				continue
+			}
 		}
 
-		slog.Info("received lease block event",
+		slog.Info("received lease event",
 			"type", eventType,
 			"lease_uuid", leaseUUID,
 			"provider_uuid", providerUUID,
@@ -702,79 +651,6 @@ func (s *EventSubscriber) parseBlockEvents(events []abciEvent, eventType LeaseEv
 		})
 	}
 	return result
-}
-
-// parseAutoClosedEvents parses lease_auto_closed events (from any provider).
-// A single TX can auto-close multiple leases (e.g. credit exhaustion).
-// Events missing a tenant field are skipped with a warning log.
-func (s *EventSubscriber) parseAutoClosedEvents(events map[string][]string) []LeaseEvent {
-	prefix := string(LeaseAutoClosed)
-
-	leaseUUIDs := events[prefix+".lease_uuid"]
-	if len(leaseUUIDs) == 0 {
-		return nil
-	}
-
-	tenants := events[prefix+".tenant"]
-	providerUUIDs := events[prefix+".provider_uuid"]
-	reasons := events[prefix+".reason"]
-
-	var result []LeaseEvent
-	for i, leaseUUID := range leaseUUIDs {
-		if leaseUUID == "" {
-			slog.Warn("skipping auto-closed event: empty lease_uuid at index",
-				"index", i,
-				"lease_uuid_array_len", len(leaseUUIDs),
-			)
-			continue
-		}
-
-		tenant := safeIndex(tenants, i)
-		if tenant == "" {
-			slog.Warn("skipping auto-closed event: missing tenant at index",
-				"index", i, "lease_uuid", leaseUUID,
-				"tenant_array_len", len(tenants),
-				"lease_uuid_array_len", len(leaseUUIDs),
-			)
-			continue
-		}
-
-		providerUUID := safeIndex(providerUUIDs, i)
-		if providerUUID == "" && i >= len(providerUUIDs) {
-			slog.Warn("auto-closed event has missing provider_uuid at index",
-				"index", i, "lease_uuid", leaseUUID,
-				"provider_uuid_array_len", len(providerUUIDs),
-				"lease_uuid_array_len", len(leaseUUIDs),
-			)
-		}
-		reason := safeIndex(reasons, i)
-
-		slog.Info("received lease auto-closed event",
-			"lease_uuid", leaseUUID,
-			"tenant", tenant,
-			"provider_uuid", providerUUID,
-			"reason", reason,
-		)
-
-		result = append(result, LeaseEvent{
-			Type:         LeaseAutoClosed,
-			LeaseUUID:    leaseUUID,
-			ProviderUUID: providerUUID,
-			Tenant:       tenant,
-		})
-	}
-
-	return result
-}
-
-// safeIndex returns the element at index i, or "" if i is out of bounds.
-// Used for safe parallel-array access when CometBFT event arrays may have
-// mismatched lengths.
-func safeIndex(s []string, i int) string {
-	if i >= 0 && i < len(s) {
-		return s[i]
-	}
-	return ""
 }
 
 // Close shuts down the event subscriber and closes all subscriber channels.
@@ -820,28 +696,37 @@ type jsonRPCResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// eventResult is the result of a subscription message.
+// eventResult is the result of a subscription message: the typed events of
+// what the query matched, each with its attributes kept together.
 //
-// Events is the flattened attribute map the node matched the query against:
-// one "type.key" entry per attribute, holding that attribute's value in every
-// event of the message. Data.Value.Events is the typed event list of a
-// NewBlockEvents message; a Tx message has none at that path.
+// A Tx message carries the transaction's events at
+// Data.Value.TxResult.Result.Events and a NewBlockEvents message the block's
+// at Data.Value.Events. Neither has anything at the other's path. The node
+// also sends the flattened attribute map it matched the query against, which
+// the subscriber does not read; see parseEvents.
 type eventResult struct {
-	Events map[string][]string `json:"events"`
-	Data   struct {
+	Data struct {
 		Value struct {
-			Events []abciEvent `json:"events"`
+			Events   []abciEvent `json:"events"`
+			TxResult struct {
+				Result struct {
+					Events []abciEvent `json:"events"`
+				} `json:"result"`
+			} `json:"TxResult"`
 		} `json:"value"`
 	} `json:"data"`
 }
 
-// abciEvent is one event of a block, with its attributes kept together.
+// abciEvent is one event of a transaction or of a block.
 type abciEvent struct {
-	Type       string `json:"type"`
-	Attributes []struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
-	} `json:"attributes"`
+	Type       string          `json:"type"`
+	Attributes []abciAttribute `json:"attributes"`
+}
+
+// abciAttribute is one attribute of an event.
+type abciAttribute struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
 }
 
 type rpcError struct {
