@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- deps: build with Go 1.26.12 (from 1.26.11). The release fixes security issues in `net/http`, `mime` and `mime/multipart`, among them: an HTTP/2 connection to an HTTPS proxy could be pooled under the target's authority, an HTTP/2 server spent quadratic CPU on a handler that declares many trailers, and an HTTP client spent excessive CPU on a host name whose Punycode encoding ran after the length checks. providerd and every backend binary serve and send HTTP with the standard library. The `go` directive and the Dockerfile builder image move to 1.26.12, so building Fred from source now needs Go 1.26.12 or later.
+
 ## [0.15.0] - 2026-12-08
 
 ### Added
