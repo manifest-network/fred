@@ -23,26 +23,32 @@ import (
 // value that is mutated in place, or a groupOf that changes its mind, leaves
 // the value counted in the group it was put in until the next Put of its key.
 //
+// A group is a string, or a type made of one. A count is found again by its
+// group, which takes a type whose every value equals itself. comparable does
+// not promise that: a floating-point NaN, alone or inside a struct or an
+// interface, is never equal to itself, so the count of a NaN group could be
+// raised and never lowered again.
+//
 // The zero Map is empty and can be read, like a nil map; Put panics on it.
 // Make one with New. Copies of a Map share its contents, as copies of a
 // built-in map do.
 //
 // A Map is not safe for concurrent use. Its user serializes access, as it
 // would for a built-in map.
-type Map[K, G comparable, V any] struct {
+type Map[K comparable, G ~string, V any] struct {
 	entries map[K]entry[G, V]
 	counts  map[G]int
 	groupOf func(V) G
 }
 
 // entry is a value with the group it was counted in.
-type entry[G comparable, V any] struct {
+type entry[G ~string, V any] struct {
 	value V
 	group G
 }
 
 // New returns an empty Map that groups its values by groupOf.
-func New[K, G comparable, V any](groupOf func(V) G) Map[K, G, V] {
+func New[K comparable, G ~string, V any](groupOf func(V) G) Map[K, G, V] {
 	return Map[K, G, V]{
 		entries: make(map[K]entry[G, V]),
 		counts:  make(map[G]int),

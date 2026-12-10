@@ -165,3 +165,16 @@ func TestMapUncountsTheGroupAValueWasPutIn(t *testing.T) {
 		assert.Zero(t, items.Len())
 	})
 }
+
+// A group may be a type made of a string, as a named backend or state is.
+func TestMapGroupsByATypeMadeOfAString(t *testing.T) {
+	type color string
+	items := tally.New[int](func(value color) color { return value })
+
+	items.Put(1, "red")
+	items.Put(2, "red")
+	items.Put(3, "blue")
+	items.Delete(1)
+
+	assert.Equal(t, map[color]int{"red": 1, "blue": 1}, items.Counts())
+}
