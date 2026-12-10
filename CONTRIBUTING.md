@@ -211,7 +211,7 @@ go test -v -run "StressTest|SustainedLoad" ./internal/provisioner/ -timeout 10m
 STRESS_TEST_LARGE=1 go test -v -run TestManager_StressTest_1M ./internal/provisioner/ -timeout 15m
 ```
 
-See [PERFORMANCE.md](PERFORMANCE.md) for the methodology and reference numbers.
+See [PERFORMANCE.md](PERFORMANCE.md) for the methodology and reference numbers. CI runs with `-short` and skips these tests, so a change to the provision path is only measured when someone runs them.
 
 ### Coverage
 

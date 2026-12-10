@@ -2975,7 +2975,7 @@ for the stop/start and rollback procedure.
 
 ## Capacity planning
 
-Per the benchmarks in [PERFORMANCE.md](PERFORMANCE.md), Fred itself sustains 56,000+ events/sec, far above realistic chain event rates. The bottleneck is always the backend (Docker pull, container start, health check) and the chain (block time).
+Per the benchmarks in [PERFORMANCE.md](PERFORMANCE.md), `providerd` admits about 230 new leases/sec with its placement database on an NVMe disk; the database's disk syncs set that rate. This is above realistic chain event rates, so the bottleneck is normally the backend (Docker pull, container start, health check) and the chain (block time). A slower disk under `placement_store_db_path` is expected to lower it.
 
 **Practical sizing:**
 - Chain ack throughput is the typical limit. With `sub_signer_count = N`, you get up to `N × 50` acks per block (~5s blocks, chain-dependent ≈ 600 leases/min).
