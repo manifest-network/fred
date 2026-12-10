@@ -2328,8 +2328,8 @@ Fred's provisioning pipeline is measured from a lease's chain event to the backe
 
 | Metric | Result |
 |--------|--------|
-| New leases admitted, placement database on NVMe with ext4 | about 230 leases/sec |
-| The same on NVMe with Btrfs | 45 to 80 leases/sec |
+| New leases admitted, placement database on NVMe with ext4 | about 250 leases/sec |
+| The same on NVMe with Btrfs | 50 to 80 leases/sec |
 | The same on `tmpfs` (no disk sync) | about 5,000 leases/sec |
 | 1,000 events/sec for 10 s on `tmpfs` | 9,974 of 9,974 processed, largest backlog 6 |
 | 100,000-lease burst on `tmpfs` | 20.9 seconds, 100% processed |

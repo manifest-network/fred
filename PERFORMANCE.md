@@ -9,7 +9,7 @@ The load tests and `BenchmarkManager_EndToEnd` in `internal/provisioner` drive t
 - **Mocked:** the chain (every lease read answers at once) and the backend (every provision call returns at once, or after a fixed delay in the latency test). No network, no Docker.
 - **Real:** the Watermill router on its in-memory GoChannel transport, the handlers, the operation registry and the placement store.
 
-The placement store decides the result. `providerd` records which backend owns a lease before it calls that backend, and updates the record around the call. Each write is a bbolt transaction, and each commit is synced to disk. The tests put the database in the test's temporary directory, so the numbers depend on what `TMPDIR` is:
+The placement store decides the result. `providerd` records which backend owns a lease before it calls that backend, and updates the record around the call. Each write is a bbolt transaction, and each commit is synced to disk. The tests put the database in the test's temporary directory, so the numbers depend on where that is (see [Where the database goes](#where-the-database-goes)):
 
 - on a memory-backed filesystem (`tmpfs`) a sync costs nothing, and the result is the ceiling of everything else in the pipeline;
 - on a disk, the result is the rate a deployment can reach.
@@ -33,10 +33,10 @@ The machine was shared with other work, at a load average of 2 to 4. Tests ran o
 
 | Run | `tmpfs` | NVMe, ext4 | NVMe, Btrfs |
 |-----|---------|------------|-------------|
-| `BenchmarkManager_EndToEnd` (256 leases in flight) | 5,345 leases/sec | 231 leases/sec | 45 leases/sec |
-| 1,000-lease burst (`TestManager_HighThroughput`) | 4,813 leases/sec | 246 leases/sec | 80 leases/sec |
+| `BenchmarkManager_EndToEnd` (256 leases in flight) | 5,245 leases/sec | 256 leases/sec | 54 leases/sec |
+| 1,000-lease burst (`TestManager_HighThroughput`) | 5,992 leases/sec | 238 leases/sec | 82 leases/sec |
 
-**`providerd` admits about 230 new leases per second with its placement database on ext4, and 45 to 80 on Btrfs.** The disk syncs of the placement store set that rate: with them free, the same code does about 5,000. Every other result in this document was measured on `tmpfs` and is an upper bound.
+**`providerd` admits about 250 new leases per second with its placement database on ext4, and 50 to 80 on Btrfs.** The disk syncs of the placement store set that rate: with them free, the same code does about 5,000. Every other result in this document was measured on `tmpfs` and is an upper bound.
 
 The two disk columns are one run each on two drives. They show that the storage decides the rate; they are not a comparison of filesystems.
 
@@ -88,11 +88,11 @@ The mock backend waits before it answers each provision call.
 
 | Backend latency | Events | Processing rate | Processed |
 |-----------------|--------|-----------------|-----------|
-| 1 ms | 1,000 | 4,890/sec | 100% |
-| 5 ms | 1,000 | 6,490/sec | 100% |
-| 10 ms | 1,000 | 6,495/sec | 100% |
+| 1 ms | 1,000 | 5,665/sec | 100% |
+| 5 ms | 1,000 | 6,106/sec | 100% |
+| 10 ms | 1,000 | 7,822/sec | 100% |
 
-The rate does not fall with the backend's latency: handlers run concurrently and do not wait for one another's backend call. The 1 ms case runs first and includes start-up.
+The rate does not fall with the backend's latency: handlers run concurrently and do not wait for one another's backend call.
 
 ## History of these numbers
 
@@ -118,9 +118,9 @@ In production, the limiting factors are:
 1. **Chain block times** (~5s, chain-dependent) - limits event arrival rate
 2. **Chain acknowledgment throughput** - up to 50 acks per signer lane per block, about 10 leases/sec per lane
 3. **Backend provisioning time** (seconds to minutes) - real work takes time
-4. **Placement store syncs** - 45 to 230 new leases/sec on the two NVMe disks above
+4. **Placement store syncs** - 50 to 250 new leases/sec on the two NVMe disks above
 
-One signer lane acknowledges about 10 leases/sec, so the placement store is four to twenty times faster than one lane on these disks, and **event ingestion is not Fred's bottleneck while few lanes are in use**. It is not the three orders of magnitude of headroom the January figure suggested. With several signer lanes on a slow disk the two rates meet: measure the disk under `placement_store_db_path` with the benchmark before relying on it. The other practical limit is the per-reconcile-tick `O(leases)` cost of listing provisions/retentions (now keyset-paginated); see capacity planning below.
+One signer lane acknowledges about 10 leases/sec, so the placement store is five to twenty-five times faster than one lane on these disks, and **event ingestion is not Fred's bottleneck while few lanes are in use**. It is not the three orders of magnitude of headroom the January figure suggested. With several signer lanes on a slow disk the two rates meet: measure the disk under `placement_store_db_path` with the benchmark before relying on it. The other practical limit is the per-reconcile-tick `O(leases)` cost of listing provisions/retentions (now keyset-paginated); see capacity planning below.
 
 For capacity sizing in real deployments (chain ack throughput, per-backend image-pull dominance, memory budgeting), see [OPERATIONS.md § Capacity planning](OPERATIONS.md#capacity-planning) and [DEPLOYMENT.md § Host requirements](DEPLOYMENT.md#host-requirements).
 
@@ -128,7 +128,7 @@ For capacity sizing in real deployments (chain ack throughput, per-backend image
 
 ### Quick Benchmarks
 
-`-run '^$'` keeps Go from running the package's tests before the benchmark.
+`-run '^$'` keeps Go from running the package's tests before the benchmark. Go does not cache a benchmark's result.
 
 ```bash
 # Run all benchmarks
@@ -137,31 +137,42 @@ go test -run '^$' -bench=. ./internal/provisioner/ -benchtime=1s
 # Run specific benchmark
 go test -run '^$' -bench '^BenchmarkManager_EndToEnd$' ./internal/provisioner/
 
-# Measure a disk: put the placement database on it. The benchmark sizes
-# itself to the storage.
+# Measure a disk: put the placement database on it, with GOTMPDIR unset
+# (see "Where the database goes"). The benchmark sizes itself to the storage.
 TMPDIR=/path/on/the/disk go test -run '^$' -bench '^BenchmarkManager_EndToEnd$' ./internal/provisioner/
 ```
 
 ### Load Tests
 
 ```bash
-# Completion tests: 1,000 leases each, every one must reach the backend.
-# No deadline but a stall timeout, so they pass on any filesystem.
-# make test runs them; -short skips them.
-go test -v -run "HighThroughput|BurstTraffic|WithBackendLatency" ./internal/provisioner/
+`-count=1` makes Go run the test. Without it, a second run of the same command prints the timing of the first, marked `(cached)`.
 
-# Throughput tests: they require an absolute rate and are skipped without
-# STRESS_TEST_THROUGHPUT=1. Their deadlines assume a memory-backed TMPDIR.
-TMPDIR=/dev/shm STRESS_TEST_THROUGHPUT=1 go test -v -run "StressTest|SustainedLoad|HighConcurrency" ./internal/provisioner/ -timeout 10m
+```bash
+# Completion tests: 1,000 leases each, and the backend must provision every
+# one, by lease UUID. No deadline but a stall timeout, so they pass on any
+# filesystem. make test runs them; -short skips them.
+go test -count=1 -v -run "HighThroughput|BurstTraffic|WithBackendLatency" ./internal/provisioner/
+
+# Throughput tests: they require an absolute rate and are skipped unless
+# STRESS_TEST_THROUGHPUT is 1. Their deadlines assume memory-backed storage.
+TMPDIR=/dev/shm STRESS_TEST_THROUGHPUT=1 go test -count=1 -v -run "StressTest|SustainedLoad|HighConcurrency" ./internal/provisioner/ -timeout 10m
 
 # Run specific throughput test
-TMPDIR=/dev/shm STRESS_TEST_THROUGHPUT=1 go test -v -run TestManager_StressTest_100K ./internal/provisioner/ -timeout 5m
+TMPDIR=/dev/shm STRESS_TEST_THROUGHPUT=1 go test -count=1 -v -run '^TestManager_StressTest_100K$' ./internal/provisioner/ -timeout 5m
 
-# Run 500K / 1M event tests (gated by STRESS_TEST_LARGE=1; otherwise t.Skip).
+# Run 500K / 1M event tests (skipped unless STRESS_TEST_LARGE is 1).
 # They wait 60 seconds for the backlog and currently fail: see Burst Traffic Tests.
-TMPDIR=/dev/shm STRESS_TEST_LARGE=1 go test -v -run TestManager_StressTest_500K ./internal/provisioner/ -timeout 10m
-TMPDIR=/dev/shm STRESS_TEST_LARGE=1 go test -v -run TestManager_StressTest_1M   ./internal/provisioner/ -timeout 15m
+TMPDIR=/dev/shm STRESS_TEST_LARGE=1 go test -count=1 -v -run '^TestManager_StressTest_500K$' ./internal/provisioner/ -timeout 10m
+TMPDIR=/dev/shm STRESS_TEST_LARGE=1 go test -count=1 -v -run '^TestManager_StressTest_1M$'   ./internal/provisioner/ -timeout 15m
 ```
+
+### Where the database goes
+
+The placement database is in the test's temporary directory. Go's `testing` package creates that under `GOTMPDIR` when it is set, and under `TMPDIR` only otherwise.
+
+- **Leave `GOTMPDIR` unset**, or set it to the storage you mean to measure. With `GOTMPDIR=/tmp TMPDIR=/dev/shm` the database is under `/tmp`, whatever `/tmp` is.
+- Each throughput test logs the directory it used. Check that line before reading a result.
+- Go builds and runs the test binary in the same place, so the directory must permit execution. Where `/dev/shm` is mounted `noexec`, use another `tmpfs`, or build the binary elsewhere with `go test -c` and run it from the package directory with `TMPDIR` set.
 
 ### Watermill Benchmarks
 
@@ -201,8 +212,8 @@ Based on benchmark results:
 
 - **Nothing runs the throughput tests for you.** CI runs with `-short` and skips every load test; `make test` runs the completion tests only. Run the throughput tests and the benchmark, and compare with the figures above, when a change touches the provision path, the operation registry or the placement store
 - A load test that reports 0 processed is measuring a rejected fixture, not a slow manager
-- The placement database lives in the test's temporary directory. The throughput tests' deadlines assume a `tmpfs` there and they log the directory; the benchmark and the completion tests run on any storage
+- The placement database lives in the test's temporary directory: under `GOTMPDIR` when set, under `TMPDIR` otherwise. The throughput tests' deadlines assume a `tmpfs` there and they log the directory; the benchmark and the completion tests run on any storage
 - `BenchmarkManager_EndToEnd` keeps 256 leases in flight and counts a lease when the backend has provisioned it, by lease ID
-- The throughput tests count provision calls with an atomic counter and pass at 95% within their deadline; the completion tests require every lease
+- The throughput tests count provision calls with an atomic counter and pass at 95% within their deadline; the completion tests require a provision of every published lease UUID, and no other
 - Memory stats collected via `runtime.ReadMemStats()`
 - Tests include proper cleanup with `context.WithCancel()` and `mgr.Close()`

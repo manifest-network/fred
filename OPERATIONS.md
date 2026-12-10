@@ -2975,7 +2975,7 @@ for the stop/start and rollback procedure.
 
 ## Capacity planning
 
-Per the benchmarks in [PERFORMANCE.md](PERFORMANCE.md), `providerd` admitted about 230 new leases/sec with its placement database on one NVMe disk and 45 to 80 on another; the database's disk syncs set that rate. One signer lane acknowledges about 10 leases/sec, so the bottleneck is normally the backend (Docker pull, container start, health check) and the chain (block time). To know the rate of the disk under `placement_store_db_path`, run the benchmark with `TMPDIR` on it.
+Per the benchmarks in [PERFORMANCE.md](PERFORMANCE.md), `providerd` admitted about 250 new leases/sec with its placement database on one NVMe disk and 50 to 80 on another; the database's disk syncs set that rate. One signer lane acknowledges about 10 leases/sec, so the bottleneck is normally the backend (Docker pull, container start, health check) and the chain (block time). To know the rate of the disk under `placement_store_db_path`, run the benchmark with its temporary directory on that disk; see [Where the database goes](PERFORMANCE.md#where-the-database-goes).
 
 **Practical sizing:**
 - Chain ack throughput is the typical limit. With `sub_signer_count = N`, you get up to `N × 50` acks per block (~5s blocks, chain-dependent ≈ 600 leases/min).
