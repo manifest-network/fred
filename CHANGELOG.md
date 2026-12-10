@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- providerd no longer slows down as the number of provisions in flight grows. To pick a backend for a new lease it counted the operations in flight on each backend by scanning all of them, under the lock that every other lease operation takes. The cost of one provision grew with the number in flight: providerd worked off a burst of 100,000 new leases three times slower than one of 10,000, and stopped making progress when new leases kept arriving faster than about 5,000 per second. The count is now kept as operations start and end, and reading it costs the number of backends.
+- providerd no longer slows down as the number of provisions in flight grows. To pick a backend for a new lease it counted the operations in flight on each backend by scanning all of them, under the lock that every other lease operation takes. The cost of one provision grew with the number in flight: providerd worked off a burst of 100,000 new leases three times slower than one of 10,000, and stopped making progress when new leases kept arriving at about 5,000 per second. The count is now kept as operations start and end, and reading it costs the number of backends.
 
 ### Security
 
