@@ -127,226 +127,266 @@ func TestEventSubscriber_Subscribe(t *testing.T) {
 	sub.Unsubscribe(ch2)
 }
 
-func TestSafeIndex(t *testing.T) {
-	tests := []struct {
-		name  string
-		slice []string
-		index int
-		want  string
-	}{
-		{name: "valid index", slice: []string{"a", "b", "c"}, index: 1, want: "b"},
-		{name: "first element", slice: []string{"a", "b"}, index: 0, want: "a"},
-		{name: "out of bounds", slice: []string{"a"}, index: 5, want: ""},
-		{name: "nil slice", slice: nil, index: 0, want: ""},
-		{name: "empty slice", slice: []string{}, index: 0, want: ""},
-		{name: "negative index", slice: []string{"a", "b"}, index: -1, want: ""},
+// leaseTestEvent returns an event with the given attributes, as key and value
+// pairs. A lease event of the chain has lease_uuid, tenant and provider_uuid;
+// the tests leave one out to describe an event that lacks it.
+func leaseTestEvent(eventType LeaseEventType, keyValues ...string) abciEvent {
+	event := abciEvent{Type: string(eventType)}
+	for i := 0; i+1 < len(keyValues); i += 2 {
+		event.Attributes = append(event.Attributes, abciAttribute{Key: keyValues[i], Value: keyValues[i+1]})
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := safeIndex(tt.slice, tt.index)
-			assert.Equal(t, tt.want, got)
-		})
-	}
+	return event
 }
 
-func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
-	sub, err := NewEventSubscriber(EventSubscriberConfig{
-		URL:          "ws://localhost:26657/websocket",
-		ProviderUUID: testProviderUUID,
-	})
+// txMessage returns the message the node sends on the subscription with this
+// ID for a transaction that emitted these events.
+func txMessage(t *testing.T, id int, events ...abciEvent) []byte {
+	t.Helper()
+	var result eventResult
+	result.Data.Value.TxResult.Result.Events = events
+	resultJSON, err := json.Marshal(result)
 	require.NoError(t, err)
+	message, err := json.Marshal(jsonRPCResponse{JSONRPC: "2.0", ID: id, Result: resultJSON})
+	require.NoError(t, err)
+	return message
+}
+
+func TestEventSubscriber_ParseEvents(t *testing.T) {
+	// subscriptionOf returns the provider's subscription to one event type.
+	// lease_auto_closed has two, which differ only in the message they read.
+	subscriptionOf := func(t *testing.T, eventType LeaseEventType) subscription {
+		t.Helper()
+		for _, sub := range leaseSubscriptions(testProviderUUID) {
+			if sub.event == eventType {
+				return sub
+			}
+		}
+		require.FailNow(t, "no subscription", "event type %s", eventType)
+		return subscription{}
+	}
+
+	// The chain gives every lease_auto_closed a reason.
+	of := func(providerUUID string, eventType LeaseEventType, leaseUUID, tenant string) abciEvent {
+		keyValues := []string{"lease_uuid", leaseUUID, "tenant", tenant, "provider_uuid", providerUUID}
+		if eventType == LeaseAutoClosed {
+			keyValues = append(keyValues, "reason", "credit_exhausted")
+		}
+		return leaseTestEvent(eventType, keyValues...)
+	}
+	ours := func(eventType LeaseEventType, leaseUUID, tenant string) abciEvent {
+		return of(testProviderUUID, eventType, leaseUUID, tenant)
+	}
+	theirs := func(eventType LeaseEventType, leaseUUID, tenant string) abciEvent {
+		return of(testProviderUUID2, eventType, leaseUUID, tenant)
+	}
 
 	tests := []struct {
-		name   string
-		events map[string][]string
-		want   []LeaseEvent
+		name string
+		// eventType is the event type of the subscription the message
+		// arrived on.
+		eventType LeaseEventType
+		events    []abciEvent
+		want      []LeaseEvent
 	}{
 		{
-			name: "single lease_created event",
-			events: map[string][]string{
-				"lease_created.lease_uuid":    {"lease-uuid-1"},
-				"lease_created.provider_uuid": {testProviderUUID},
-				"lease_created.tenant":        {"tenant-addr"},
+			name:      "one event of this provider",
+			eventType: LeaseCreated,
+			events:    []abciEvent{ours(LeaseCreated, "lease-1", "tenant-1")},
+			want: []LeaseEvent{
+				{Type: LeaseCreated, LeaseUUID: "lease-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
+			},
+		},
+		{
+			name:      "event of another provider is ignored",
+			eventType: LeaseCreated,
+			events:    []abciEvent{theirs(LeaseCreated, "lease-1", "tenant-1")},
+		},
+		{
+			name:      "no events",
+			eventType: LeaseCreated,
+		},
+		{
+			name:      "events of other modules are ignored",
+			eventType: LeaseClosed,
+			events: []abciEvent{
+				leaseTestEvent("mint", "amount", "1000"),
+				leaseTestEvent("transfer", "lease_uuid", "not-a-lease", "provider_uuid", testProviderUUID),
+			},
+		},
+		{
+			name:      "several events of one type keep their order",
+			eventType: LeaseClosed,
+			events: []abciEvent{
+				ours(LeaseClosed, "lease-1", "tenant-1"),
+				ours(LeaseClosed, "lease-2", "tenant-2"),
+				ours(LeaseClosed, "lease-3", "tenant-3"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseCreated, LeaseUUID: "lease-uuid-1", ProviderUUID: testProviderUUID, Tenant: "tenant-addr"},
+				{Type: LeaseClosed, LeaseUUID: "lease-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
+				{Type: LeaseClosed, LeaseUUID: "lease-2", ProviderUUID: testProviderUUID, Tenant: "tenant-2"},
+				{Type: LeaseClosed, LeaseUUID: "lease-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
 			},
 		},
 		{
-			name: "single lease_acknowledged event",
-			events: map[string][]string{
-				"lease_acknowledged.lease_uuid":    {"lease-uuid-2"},
-				"lease_acknowledged.provider_uuid": {testProviderUUID},
-				"lease_acknowledged.tenant":        {"tenant-addr"},
+			name:      "events of other providers are filtered out of a batch",
+			eventType: LeaseClosed,
+			events: []abciEvent{
+				ours(LeaseClosed, "lease-1", "tenant-1"),
+				theirs(LeaseClosed, "lease-2", "tenant-2"),
+				ours(LeaseClosed, "lease-3", "tenant-3"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseAcknowledged, LeaseUUID: "lease-uuid-2", ProviderUUID: testProviderUUID, Tenant: "tenant-addr"},
+				{Type: LeaseClosed, LeaseUUID: "lease-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
+				{Type: LeaseClosed, LeaseUUID: "lease-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
 			},
 		},
 		{
-			name: "event for different provider - ignored",
-			events: map[string][]string{
-				"lease_created.lease_uuid":    {"lease-uuid-3"},
-				"lease_created.provider_uuid": {"other-provider"},
-				"lease_created.tenant":        {"tenant-addr"},
-			},
-			want: nil,
-		},
-		{
-			name: "single auto_closed event",
-			events: map[string][]string{
-				"lease_auto_closed.lease_uuid":    {"lease-uuid-4"},
-				"lease_auto_closed.provider_uuid": {"any-provider"},
-				"lease_auto_closed.tenant":        {"tenant-addr"},
-				"lease_auto_closed.reason":        {"credit_exhausted"},
+			name:      "only the subscription's type is taken: create",
+			eventType: LeaseCreated,
+			events: []abciEvent{
+				ours(LeaseCreated, "lease-created", "tenant-1"),
+				ours(LeaseClosed, "lease-closed", "tenant-1"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseAutoClosed, LeaseUUID: "lease-uuid-4", ProviderUUID: "any-provider", Tenant: "tenant-addr"},
+				{Type: LeaseCreated, LeaseUUID: "lease-created", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
 			},
 		},
 		{
-			name:   "no relevant events",
-			events: map[string][]string{},
-			want:   nil,
-		},
-		// Batch scenarios
-		{
-			name: "batch lease_closed - 3 events same provider",
-			events: map[string][]string{
-				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
-				"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID, testProviderUUID},
-				"lease_closed.tenant":        {"tenant-1", "tenant-2", "tenant-3"},
+			name:      "only the subscription's type is taken: close",
+			eventType: LeaseClosed,
+			events: []abciEvent{
+				ours(LeaseCreated, "lease-created", "tenant-1"),
+				ours(LeaseClosed, "lease-closed", "tenant-1"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseClosed, LeaseUUID: "uuid-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
-				{Type: LeaseClosed, LeaseUUID: "uuid-2", ProviderUUID: testProviderUUID, Tenant: "tenant-2"},
-				{Type: LeaseClosed, LeaseUUID: "uuid-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
+				{Type: LeaseClosed, LeaseUUID: "lease-closed", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
 			},
 		},
 		{
-			name: "batch lease_closed - mixed providers filters correctly",
-			events: map[string][]string{
-				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
-				"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID2, testProviderUUID},
-				"lease_closed.tenant":        {"tenant-1", "tenant-2", "tenant-3"},
+			name:      "an event without lease_uuid is skipped alone",
+			eventType: LeaseClosed,
+			events: []abciEvent{
+				ours(LeaseClosed, "lease-1", "tenant-1"),
+				leaseTestEvent(LeaseClosed, "tenant", "tenant-2", "provider_uuid", testProviderUUID),
+				ours(LeaseClosed, "lease-3", "tenant-3"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseClosed, LeaseUUID: "uuid-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
-				{Type: LeaseClosed, LeaseUUID: "uuid-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
+				{Type: LeaseClosed, LeaseUUID: "lease-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
+				{Type: LeaseClosed, LeaseUUID: "lease-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
 			},
 		},
 		{
-			name: "batch lease_closed - all other provider returns nil",
-			events: map[string][]string{
-				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2"},
-				"lease_closed.provider_uuid": {testProviderUUID2, testProviderUUID2},
-				"lease_closed.tenant":        {"tenant-1", "tenant-2"},
-			},
-			want: nil,
-		},
-		{
-			name: "batch auto_closed - multiple events",
-			events: map[string][]string{
-				"lease_auto_closed.lease_uuid":    {"uuid-1", "uuid-2"},
-				"lease_auto_closed.provider_uuid": {"prov-1", "prov-2"},
-				"lease_auto_closed.tenant":        {"tenant-1", "tenant-2"},
-				"lease_auto_closed.reason":        {"credit_exhausted", "credit_exhausted"},
+			// The flattened attribute map would pair this provider with
+			// lease-1 and skip lease-2.
+			name:      "an event without provider_uuid is skipped alone",
+			eventType: LeaseClosed,
+			events: []abciEvent{
+				leaseTestEvent(LeaseClosed, "lease_uuid", "lease-1", "tenant", "tenant-1"),
+				ours(LeaseClosed, "lease-2", "tenant-2"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseAutoClosed, LeaseUUID: "uuid-1", ProviderUUID: "prov-1", Tenant: "tenant-1"},
-				{Type: LeaseAutoClosed, LeaseUUID: "uuid-2", ProviderUUID: "prov-2", Tenant: "tenant-2"},
+				{Type: LeaseClosed, LeaseUUID: "lease-2", ProviderUUID: testProviderUUID, Tenant: "tenant-2"},
 			},
 		},
 		{
-			name: "empty UUID in middle of batch - skipped",
-			events: map[string][]string{
-				"lease_closed.lease_uuid":    {"uuid-1", "", "uuid-3"},
-				"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID, testProviderUUID},
-				"lease_closed.tenant":        {"tenant-1", "tenant-2", "tenant-3"},
+			name:      "an event without tenant is kept",
+			eventType: LeaseClosed,
+			events: []abciEvent{
+				leaseTestEvent(LeaseClosed, "lease_uuid", "lease-1", "provider_uuid", testProviderUUID),
+				ours(LeaseClosed, "lease-2", "tenant-2"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseClosed, LeaseUUID: "uuid-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
-				{Type: LeaseClosed, LeaseUUID: "uuid-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
+				{Type: LeaseClosed, LeaseUUID: "lease-1", ProviderUUID: testProviderUUID, Tenant: ""},
+				{Type: LeaseClosed, LeaseUUID: "lease-2", ProviderUUID: testProviderUUID, Tenant: "tenant-2"},
 			},
 		},
 		{
-			name: "mismatched tenant array - shorter than lease_uuid",
-			events: map[string][]string{
-				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
-				"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID, testProviderUUID},
-				"lease_closed.tenant":        {"tenant-1"},
+			name:      "auto-closes of every provider are kept",
+			eventType: LeaseAutoClosed,
+			events: []abciEvent{
+				ours(LeaseAutoClosed, "lease-1", "tenant-1"),
+				theirs(LeaseAutoClosed, "lease-2", "tenant-2"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseClosed, LeaseUUID: "uuid-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
-				{Type: LeaseClosed, LeaseUUID: "uuid-2", ProviderUUID: testProviderUUID, Tenant: ""},
-				{Type: LeaseClosed, LeaseUUID: "uuid-3", ProviderUUID: testProviderUUID, Tenant: ""},
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-2", ProviderUUID: testProviderUUID2, Tenant: "tenant-2"},
 			},
 		},
 		{
-			name: "mismatched provider_uuid array - shorter entries warned and skipped",
-			events: map[string][]string{
-				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
-				"lease_closed.provider_uuid": {testProviderUUID},
-				"lease_closed.tenant":        {"tenant-1", "tenant-2", "tenant-3"},
+			name:      "an auto-close without provider_uuid is kept",
+			eventType: LeaseAutoClosed,
+			events: []abciEvent{
+				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-1", "tenant", "tenant-1", "reason", "credit_exhausted"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseClosed, LeaseUUID: "uuid-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-1", ProviderUUID: "", Tenant: "tenant-1"},
 			},
 		},
 		{
-			name: "auto_closed takes priority over lease_closed in same message",
-			events: map[string][]string{
-				"lease_auto_closed.lease_uuid":    {"uuid-ac"},
-				"lease_auto_closed.provider_uuid": {"any-provider"},
-				"lease_auto_closed.tenant":        {"tenant-ac"},
-				"lease_auto_closed.reason":        {"credit_exhausted"},
-				"lease_closed.lease_uuid":         {"uuid-lc"},
-				"lease_closed.provider_uuid":      {testProviderUUID},
-				"lease_closed.tenant":             {"tenant-lc"},
+			// One auto-close for exhausted credit makes the whole message
+			// match the query. The others come with it.
+			name:      "an auto-close for another reason is skipped alone",
+			eventType: LeaseAutoClosed,
+			events: []abciEvent{
+				theirs(LeaseAutoClosed, "lease-1", "tenant-1"),
+				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-2", "tenant", "tenant-2",
+					"provider_uuid", testProviderUUID2, "reason", "another_reason"),
+				ours(LeaseAutoClosed, "lease-3", "tenant-3"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseAutoClosed, LeaseUUID: "uuid-ac", ProviderUUID: "any-provider", Tenant: "tenant-ac"},
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-1", ProviderUUID: testProviderUUID2, Tenant: "tenant-1"},
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
 			},
 		},
 		{
-			name: "auto_closed mismatched provider_uuid - events still emitted with warning",
-			events: map[string][]string{
-				"lease_auto_closed.lease_uuid":    {"uuid-1", "uuid-2"},
-				"lease_auto_closed.provider_uuid": {"prov-1"},
-				"lease_auto_closed.tenant":        {"tenant-1", "tenant-2"},
-				"lease_auto_closed.reason":        {"credit_exhausted", "credit_exhausted"},
+			name:      "an auto-close without reason is skipped alone",
+			eventType: LeaseAutoClosed,
+			events: []abciEvent{
+				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-1", "tenant", "tenant-1", "provider_uuid", testProviderUUID2),
+				theirs(LeaseAutoClosed, "lease-2", "tenant-2"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseAutoClosed, LeaseUUID: "uuid-1", ProviderUUID: "prov-1", Tenant: "tenant-1"},
-				{Type: LeaseAutoClosed, LeaseUUID: "uuid-2", ProviderUUID: "", Tenant: "tenant-2"},
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-2", ProviderUUID: testProviderUUID2, Tenant: "tenant-2"},
 			},
 		},
 		{
-			name: "auto_closed mismatched tenant - entries without tenant warned and skipped",
-			events: map[string][]string{
-				"lease_auto_closed.lease_uuid":    {"uuid-1", "uuid-2"},
-				"lease_auto_closed.provider_uuid": {"prov-1", "prov-2"},
-				"lease_auto_closed.tenant":        {"tenant-1"},
-				"lease_auto_closed.reason":        {"credit_exhausted"},
+			name:      "an auto-close without tenant is skipped alone",
+			eventType: LeaseAutoClosed,
+			events: []abciEvent{
+				leaseTestEvent(LeaseAutoClosed, "lease_uuid", "lease-1", "provider_uuid", testProviderUUID2, "reason", "credit_exhausted"),
+				theirs(LeaseAutoClosed, "lease-2", "tenant-2"),
 			},
 			want: []LeaseEvent{
-				{Type: LeaseAutoClosed, LeaseUUID: "uuid-1", ProviderUUID: "prov-1", Tenant: "tenant-1"},
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-2", ProviderUUID: testProviderUUID2, Tenant: "tenant-2"},
+			},
+		},
+		{
+			name:      "an auto-close and a close in one message: the auto-close subscription yields the auto-close",
+			eventType: LeaseAutoClosed,
+			events: []abciEvent{
+				theirs(LeaseAutoClosed, "lease-auto-closed", "tenant-1"),
+				ours(LeaseClosed, "lease-closed", "tenant-2"),
+			},
+			want: []LeaseEvent{
+				{Type: LeaseAutoClosed, LeaseUUID: "lease-auto-closed", ProviderUUID: testProviderUUID2, Tenant: "tenant-1"},
+			},
+		},
+		{
+			name:      "an auto-close and a close in one message: the close subscription yields the close",
+			eventType: LeaseClosed,
+			events: []abciEvent{
+				theirs(LeaseAutoClosed, "lease-auto-closed", "tenant-1"),
+				ours(LeaseClosed, "lease-closed", "tenant-2"),
+			},
+			want: []LeaseEvent{
+				{Type: LeaseClosed, LeaseUUID: "lease-closed", ProviderUUID: testProviderUUID, Tenant: "tenant-2"},
 			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sub.parseLeaseEvents(tt.events)
-			if tt.want == nil {
-				assert.Empty(t, got)
-				return
-			}
-			require.Len(t, got, len(tt.want))
-			for i := range tt.want {
-				assert.Equal(t, tt.want[i], got[i], "event at index %d", i)
-			}
+			assert.Equal(t, tt.want, subscriptionOf(t, tt.eventType).parseEvents(tt.events))
 		})
 	}
 }
@@ -358,68 +398,52 @@ func TestEventSubscriber_HandleMessage(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Helper to create result JSON with events
-	makeResultJSON := func(events map[string][]string) json.RawMessage {
-		result := eventResult{Events: events}
-		data, _ := json.Marshal(result)
+	created := leaseTestEvent(LeaseCreated, "lease_uuid", "lease-1", "tenant", "tenant-1", "provider_uuid", testProviderUUID)
+	rawResponse := func(resp jsonRPCResponse) []byte {
+		data, err := json.Marshal(resp)
+		require.NoError(t, err)
 		return data
 	}
 
 	tests := []struct {
 		name        string
-		message     string
+		message     []byte
 		expectEvent bool
 	}{
 		{
-			name: "valid lease_created message",
-			message: func() string {
-				resp := jsonRPCResponse{
-					JSONRPC: "2.0",
-					ID:      1,
-					Result: makeResultJSON(map[string][]string{
-						"lease_created.lease_uuid":    {"lease-uuid-1"},
-						"lease_created.provider_uuid": {testProviderUUID},
-						"lease_created.tenant":        {"tenant-addr"},
-					}),
-				}
-				data, _ := json.Marshal(resp)
-				return string(data)
-			}(),
+			name:        "transaction message on its subscription",
+			message:     txMessage(t, subscriptionIDLeaseCreated, created),
 			expectEvent: true,
 		},
 		{
-			name: "subscription confirmation (empty result)",
-			message: func() string {
-				resp := jsonRPCResponse{
-					JSONRPC: "2.0",
-					ID:      1,
-					Result:  nil,
-				}
-				data, _ := json.Marshal(resp)
-				return string(data)
-			}(),
-			expectEvent: false,
+			name:    "subscription confirmation (no result)",
+			message: rawResponse(jsonRPCResponse{JSONRPC: "2.0", ID: subscriptionIDLeaseCreated}),
+		},
+		{
+			name:    "subscription confirmation (empty result)",
+			message: rawResponse(jsonRPCResponse{JSONRPC: "2.0", ID: subscriptionIDLeaseCreated, Result: json.RawMessage(`{}`)}),
 		},
 		{
 			name: "rpc error",
-			message: func() string {
-				resp := jsonRPCResponse{
-					JSONRPC: "2.0",
-					ID:      1,
-					Error: &rpcError{
-						Code:    -1,
-						Message: "some error",
-					},
-				}
-				data, _ := json.Marshal(resp)
-				return string(data)
-			}(),
-			expectEvent: false,
+			message: rawResponse(jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      subscriptionIDLeaseCreated,
+				Error:   &rpcError{Code: -1, Message: "some error"},
+			}),
 		},
 		{
-			name:        "invalid json",
-			message:     "not json",
-			expectEvent: false,
+			name:    "message with the ID of no subscription",
+			message: txMessage(t, 99, created),
+		},
+		{
+			// A block subscription reads the block's events, and a
+			// transaction message has none at that path.
+			name:    "transaction message on a block subscription",
+			message: txMessage(t, subscriptionIDLeaseExpired, leaseTestEvent(LeaseExpired, "lease_uuid", "lease-1", "tenant", "tenant-1", "provider_uuid", testProviderUUID)),
+		},
+		{
+			name:    "invalid json",
+			message: []byte("not json"),
 		},
 	}
 
@@ -429,13 +453,7 @@ func TestEventSubscriber_HandleMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Drain any existing events
-			select {
-			case <-events:
-			default:
-			}
-
-			sub.handleMessage([]byte(tt.message))
+			sub.handleMessage(tt.message)
 
 			// Check if event was emitted
 			select {
@@ -449,55 +467,22 @@ func TestEventSubscriber_HandleMessage(t *testing.T) {
 
 	// Test batch message: verify all events arrive in order with correct content
 	t.Run("batch lease_closed emits multiple events in order", func(t *testing.T) {
-		// Drain channel
-		for len(events) > 0 {
-			<-events
-		}
-
-		msg := func() []byte {
-			resp := jsonRPCResponse{
-				JSONRPC: "2.0",
-				ID:      3,
-				Result: makeResultJSON(map[string][]string{
-					"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
-					"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID, testProviderUUID},
-					"lease_closed.tenant":        {"tenant-1", "tenant-2", "tenant-3"},
-				}),
-			}
-			data, _ := json.Marshal(resp)
-			return data
-		}()
-
-		sub.handleMessage(msg)
+		sub.handleMessage(txMessage(t, subscriptionIDLeaseClosed,
+			leaseTestEvent(LeaseClosed, "lease_uuid", "uuid-1", "tenant", "tenant-1", "provider_uuid", testProviderUUID),
+			leaseTestEvent(LeaseClosed, "lease_uuid", "uuid-2", "tenant", "tenant-2", "provider_uuid", testProviderUUID),
+			leaseTestEvent(LeaseClosed, "lease_uuid", "uuid-3", "tenant", "tenant-3", "provider_uuid", testProviderUUID),
+		))
 
 		var received []LeaseEvent
-		for range 3 {
-			select {
-			case ev := <-events:
-				received = append(received, ev)
-			case <-time.After(100 * time.Millisecond):
-				t.Fatalf("expected 3 events, got %d", len(received))
-			}
+		for len(events) > 0 {
+			received = append(received, <-events)
 		}
 
-		require.Len(t, received, 3)
-		for i, ev := range received {
-			assert.Equal(t, LeaseClosed, ev.Type, "event %d type", i)
-			assert.Equal(t, testProviderUUID, ev.ProviderUUID, "event %d provider", i)
-		}
-		assert.Equal(t, "uuid-1", received[0].LeaseUUID)
-		assert.Equal(t, "tenant-1", received[0].Tenant)
-		assert.Equal(t, "uuid-2", received[1].LeaseUUID)
-		assert.Equal(t, "tenant-2", received[1].Tenant)
-		assert.Equal(t, "uuid-3", received[2].LeaseUUID)
-		assert.Equal(t, "tenant-3", received[2].Tenant)
-
-		// Verify no extra events
-		select {
-		case ev := <-events:
-			t.Fatalf("unexpected extra event: %+v", ev)
-		default:
-		}
+		assert.Equal(t, []LeaseEvent{
+			{Type: LeaseClosed, LeaseUUID: "uuid-1", ProviderUUID: testProviderUUID, Tenant: "tenant-1"},
+			{Type: LeaseClosed, LeaseUUID: "uuid-2", ProviderUUID: testProviderUUID, Tenant: "tenant-2"},
+			{Type: LeaseClosed, LeaseUUID: "uuid-3", ProviderUUID: testProviderUUID, Tenant: "tenant-3"},
+		}, received)
 	})
 }
 
