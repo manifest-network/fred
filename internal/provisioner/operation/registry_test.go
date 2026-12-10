@@ -77,9 +77,9 @@ func tryInitiateForTest(registry *Registry, spec testOperationSpec) InitiationRe
 	result := registry.tryInitiateClaimed(claim, spec.operationSpec())
 	if result.Started() && !spec.StartedAt.IsZero() {
 		registry.mu.Lock()
-		tracked := registry.operations[spec.LeaseUUID]
+		tracked, _ := registry.operations.Get(spec.LeaseUUID)
 		tracked.record.StartedAt = spec.StartedAt
-		registry.operations[spec.LeaseUUID] = tracked
+		registry.operations.Put(spec.LeaseUUID, tracked)
 		registry.mu.Unlock()
 	}
 	return result
@@ -797,6 +797,59 @@ func TestRegistryObserverSnapshotsAreDetached(t *testing.T) {
 	assert.Equal(t, map[string]int{"backend-a": 2, "backend-b": 1}, counts)
 	counts["backend-a"] = 99
 	assert.Equal(t, 2, registry.countsByBackend()["backend-a"])
+}
+
+func TestRegistryCountsByBackendFollowEveryMutation(t *testing.T) {
+	registry := newRegistry(0, 0)
+	requireCounts := func(want map[string]int) {
+		t.Helper()
+		assert.Equal(t, want, registry.countsByBackend())
+	}
+	on := func(leaseUUID, backendName string) testOperationSpec {
+		spec := testTrackSpec(leaseUUID)
+		spec.Backend = backendName
+		return spec
+	}
+
+	requireCounts(map[string]int{})
+
+	first := requireStarted(t, registry, on("lease-1", "backend-a"))
+	second := requireStarted(t, registry, on("lease-2", "backend-a"))
+	requireCounts(map[string]int{"backend-a": 2})
+
+	// A restore starts with no backend and is bound to one later.
+	restore := on("lease-3", "")
+	restore.Kind = KindRestore
+	unbound := requireInitiated(t, registry, restore)
+	requireCounts(map[string]int{"backend-a": 2, "": 1})
+	require.True(t, registry.bindBackend(unbound, "backend-b"))
+	requireCounts(map[string]int{"backend-a": 2, "backend-b": 1})
+
+	// The phase changes of an operation leave its backend's count alone.
+	require.True(t, registry.beginCall(unbound))
+	requireCounts(map[string]int{"backend-a": 2, "backend-b": 1})
+
+	requireSettled(t, registry, first)
+	require.False(t, registry.contains("lease-1"))
+	requireCounts(map[string]int{"backend-a": 1, "backend-b": 1})
+
+	require.Equal(t, InitiationAborted, registry.abortInitiation(unbound))
+	requireCounts(map[string]int{"backend-a": 1})
+
+	requireSettled(t, registry, second)
+	requireCounts(map[string]int{})
+
+	claim := registry.tryClaimLeaseNow("lease-4")
+	require.True(t, claim.Acquired())
+	require.True(t, registry.recoverClaimed(
+		claim.Claim(), deterministicOperationID(909), on("lease-4", "backend-c").recovered(),
+	).Recovered())
+	require.True(t, registry.releaseLease(claim.Claim()))
+	requireCounts(map[string]int{"backend-c": 1})
+
+	// A snapshot is detached from the registry's own counts.
+	registry.countsByBackend()["backend-c"] = 99
+	requireCounts(map[string]int{"backend-c": 1})
 }
 
 func TestRegistryCountObserverSeesTypedMutationsInOrder(t *testing.T) {

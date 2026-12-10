@@ -166,7 +166,7 @@ func (authority SettlementAuthority) JoinDispatch(
 	}
 	authority.registry.mu.RLock()
 	defer authority.registry.mu.RUnlock()
-	tracked, exists := authority.registry.operations[initiation.token.leaseUUID]
+	tracked, exists := authority.registry.operations.Get(initiation.token.leaseUUID)
 	if !exists || tracked.initiation != initiation || tracked.token != initiation.token ||
 		tracked.record.Phase != PhasePreparing || tracked.claim.Valid() ||
 		tracked.terminalFinished {
@@ -233,10 +233,15 @@ func (authority SettlementAuthority) AbortDispatch(
 }
 
 // BindSettlementAuthority permanently binds this Registry's settlement lane
-// to one coordinator construction. A second binding is refused.
+// to one coordinator construction. A second binding is refused, and so is the
+// binding of a Registry that no constructor made: it has no identity to issue
+// capabilities under and cannot hold an operation.
 func (registry *Registry) BindSettlementAuthority() (SettlementAuthority, error) {
 	if registry == nil {
 		return SettlementAuthority{}, errors.New("operation registry is required")
+	}
+	if !registry.identity.valid() {
+		return SettlementAuthority{}, errors.New("operation registry was not made by a constructor")
 	}
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
@@ -625,7 +630,7 @@ func (authority SettlementAuthority) ObserveDeprovisionOwned(
 	}
 	authority.registry.mu.RLock()
 	defer authority.registry.mu.RUnlock()
-	tracked, exists := authority.registry.operations[leaseUUID]
+	tracked, exists := authority.registry.operations.Get(leaseUUID)
 	if !exists || tracked.record.ID != id || !tracked.claim.Valid() ||
 		tracked.claim.actor != settlementDeprovision ||
 		tracked.record.Settlement != SettlementDeprovision {
