@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"testing/synctest"
@@ -24,7 +26,9 @@ func TestFutureDatedTokenReplayRemainsConsumedAcrossRestart(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, token.Validate("manifest"))
 		require.Equal(t, time.Unix(token.Timestamp, 0).Add(MaxTokenAge), token.replay.expiresAt)
-		require.NoError(t, tracker.TryUse(token.replay))
+		claim, matched := token.ReplayClaimForLease(testutil.ValidUUID1)
+		require.True(t, matched)
+		require.NoError(t, tracker.TryUse(claim))
 		time.Sleep(MaxTokenAge + time.Second)
 		require.NoError(t, tracker.Close())
 		tracker, err = NewTokenTracker(TokenTrackerConfig{DBPath: path})
@@ -33,9 +37,11 @@ func TestFutureDatedTokenReplayRemainsConsumedAcrossRestart(t *testing.T) {
 		replayed, err := ParseAuthToken(encoded)
 		require.NoError(t, err)
 		require.NoError(t, replayed.Validate("manifest"), "token is still inside its signed validity window")
-		require.ErrorIs(t, tracker.TryUse(replayed.replay), ErrTokenAlreadyUsed)
+		replayedClaim, matched := replayed.ReplayClaimForLease(testutil.ValidUUID1)
+		require.True(t, matched)
+		require.ErrorIs(t, tracker.TryUse(replayedClaim), ErrTokenAlreadyUsed)
 		time.Sleep(time.Until(token.replay.expiresAt))
-		require.ErrorIs(t, tracker.TryUse(token.replay), ErrInvalidReplayClaim)
+		require.ErrorIs(t, tracker.TryUse(claim), ErrInvalidReplayClaim)
 		require.Error(t, replayed.Validate("manifest"))
 		require.Equal(t, TokenReplayClaim{}, replayed.replay, "failed revalidation revokes the cached claim")
 	})
@@ -46,9 +52,12 @@ func TestReplayTrackerRetainsLegacyRowsThroughFutureSkew(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "tokens.db")
 		tracker, err := NewTokenTracker(TokenTrackerConfig{DBPath: path})
 		require.NoError(t, err)
-		claim := TokenReplayClaim{signature: "legacy-canonical-signature", expiresAt: time.Now().Add(MaxTokenAge + MaxFutureClockSkew)}
+		claim := LeaseReplayClaim{
+			claim:     TokenReplayClaim{signature: "legacy-canonical-signature", expiresAt: time.Now().Add(MaxTokenAge + MaxFutureClockSkew)},
+			leaseUUID: testutil.ValidUUID1,
+		}
 		require.NoError(t, tracker.db.Update(func(tx *bolt.Tx) error {
-			return tx.Bucket(bucketName).Put([]byte(claim.signature), util.TimeToBytes(time.Now().Add(MaxTokenAge)))
+			return tx.Bucket(bucketName).Put([]byte(claim.claim.signature), util.TimeToBytes(time.Now().Add(MaxTokenAge)))
 		}))
 		require.NoError(t, tracker.Close())
 		time.Sleep(MaxTokenAge + time.Second)
@@ -59,8 +68,36 @@ func TestReplayTrackerRetainsLegacyRowsThroughFutureSkew(t *testing.T) {
 		time.Sleep(MaxFutureClockSkew)
 		require.NoError(t, tracker.cleanup())
 		require.NoError(t, tracker.db.View(func(tx *bolt.Tx) error {
-			require.Nil(t, tx.Bucket(bucketName).Get([]byte(claim.signature)))
+			require.Nil(t, tx.Bucket(bucketName).Get([]byte(claim.claim.signature)))
 			return nil
 		}))
 	})
+}
+
+func TestAuthenticateLeaseToken_LeaseUUIDMismatchDoesNotConsumeReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.db")
+	tracker, err := NewTokenTracker(TokenTrackerConfig{DBPath: path})
+	require.NoError(t, err)
+	defer tracker.Close()
+
+	h := &Handlers{
+		bech32Prefix: "manifest",
+		tokenTracker: tracker,
+	}
+	key := testutil.NewTestKeyPair("mismatch-replay")
+	encoded := testutil.CreateTestToken(key, testutil.ValidUUID1, time.Now())
+
+	wrongReq := httptest.NewRequest(http.MethodGet, "/v1/leases/"+testutil.ValidUUID2+"/status", nil)
+	wrongReq.Header.Set("Authorization", "Bearer "+encoded)
+	_, status, err := h.authenticateLeaseToken(wrongReq, testutil.ValidUUID2, true)
+	require.Error(t, err)
+	require.Equal(t, http.StatusUnauthorized, status)
+
+	// The same token must still succeed for its intended lease UUID.
+	rightReq := httptest.NewRequest(http.MethodGet, "/v1/leases/"+testutil.ValidUUID1+"/status", nil)
+	rightReq.Header.Set("Authorization", "Bearer "+encoded)
+	tok, status, err := h.authenticateLeaseToken(rightReq, testutil.ValidUUID1, true)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, testutil.ValidUUID1, tok.LeaseUUID)
 }

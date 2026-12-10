@@ -403,6 +403,7 @@ func TestFleet_DurableBaselineSurvivesRestartAndBackendOutage(t *testing.T) {
 func TestFleet_DegradedAdmissionIsPendingOnlyAndRequiresBothInventories(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t, fleetOptions{backendSKUs: map[int][]string{
+		1: {"sku-preferred-but-ineligible"},
 		2: {"sku-preferred-but-ineligible"},
 	}})
 	require.NoError(t, f.sweep(), "establish durable topology baseline")

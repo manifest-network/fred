@@ -215,12 +215,16 @@ func EnsureFunding(ctx context.Context, bankQ bankQuerier, broadcaster txBroadca
 	}
 
 	// Check provider balance first
-	providerBal, err := bankQ.Balance(ctx, &banktypes.QueryBalanceRequest{
+	providerResp, err := bankQ.Balance(ctx, &banktypes.QueryBalanceRequest{
 		Address: providerAddr,
 		Denom:   minBalance.Denom,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to query provider balance: %w", err)
+	}
+	providerAmount, err := checkedCoinBalance(providerResp, minBalance.Denom)
+	if err != nil {
+		return fmt.Errorf("invalid provider balance for %s: %w", providerAddr, err)
 	}
 
 	var needsFunding []string
@@ -233,7 +237,12 @@ func EnsureFunding(ctx context.Context, bankQ bankQuerier, broadcaster txBroadca
 			slog.Warn("failed to query sub-signer balance", "address", addr, "error", err)
 			continue
 		}
-		if bal.Balance.Amount.LT(minBalance.Amount) {
+		amount, err := checkedCoinBalance(bal, minBalance.Denom)
+		if err != nil {
+			slog.Warn("invalid sub-signer balance response", "address", addr, "error", err)
+			continue
+		}
+		if amount.LT(minBalance.Amount) {
 			needsFunding = append(needsFunding, addr)
 		}
 	}
@@ -246,14 +255,15 @@ func EnsureFunding(ctx context.Context, bankQ bankQuerier, broadcaster txBroadca
 	// Check provider can afford the top-ups
 	totalNeeded := topUpAmount.Amount.Mul(math.NewInt(int64(len(needsFunding))))
 	gasReserve := math.NewInt(1_000_000) // 1 MFX reserve for gas
-	if providerBal.Balance.Amount.LT(totalNeeded.Add(gasReserve)) {
+	if providerAmount.LT(totalNeeded.Add(gasReserve)) {
+		providerCoin := sdk.NewCoin(minBalance.Denom, providerAmount)
 		slog.Warn("provider balance too low for sub-signer funding",
-			"provider_balance", providerBal.Balance,
+			"provider_balance", providerCoin,
 			"needed", totalNeeded,
 			"sub_signers_needing_funding", len(needsFunding),
 		)
 		return fmt.Errorf("provider balance %s insufficient to fund %d sub-signers (need %s + gas reserve)",
-			providerBal.Balance, len(needsFunding), sdk.NewCoin(minBalance.Denom, totalNeeded))
+			providerCoin, len(needsFunding), sdk.NewCoin(minBalance.Denom, totalNeeded))
 	}
 
 	var sendMsgs []sdk.Msg
@@ -274,7 +284,13 @@ func EnsureFunding(ctx context.Context, bankQ bankQuerier, broadcaster txBroadca
 	slog.Info("funding sub-signers", "count", len(needsFunding), "amount_each", topUpAmount)
 
 	if _, err := broadcaster.broadcastMultiMsgTx(ctx, sendMsgs); err != nil {
-		slog.Warn("batched funding tx failed, falling back to individual", "error", err)
+		// Only a proven-unexecuted rejection authorizes falling back to individual
+		// sends; an ambiguous broadcast or confirmation failure could otherwise
+		// double-fund sub-signers if the original batch committed on chain.
+		if _, unexecuted := errors.AsType[*txUnexecutedError](err); !unexecuted {
+			return fmt.Errorf("batched funding tx outcome unknown; refusing individual fallback: %w", err)
+		}
+		slog.Warn("batched funding tx rejected unexecuted, falling back to individual", "error", err)
 		for _, msg := range sendMsgs {
 			if _, err := broadcaster.broadcastTx(ctx, msg); err != nil {
 				return fmt.Errorf("failed to fund sub-signer: %w", err)
@@ -284,4 +300,21 @@ func EnsureFunding(ctx context.Context, bankQ bankQuerier, broadcaster txBroadca
 
 	slog.Info("sub-signers funded", "count", len(needsFunding))
 	return nil
+}
+
+// checkedCoinBalance validates a bank balance response at the gRPC boundary so
+// funding logic only ever receives a non-nil, non-negative math.Int for the
+// expected denomination (a protobuf Coin with an empty Amount field leaves
+// math.Int uninitialized and panics on Amount.LT).
+func checkedCoinBalance(resp *banktypes.QueryBalanceResponse, expectedDenom string) (math.Int, error) {
+	if resp == nil || resp.Balance == nil {
+		return math.Int{}, errors.New("empty balance")
+	}
+	if resp.Balance.Denom != expectedDenom {
+		return math.Int{}, fmt.Errorf("unexpected denom %q (want %q)", resp.Balance.Denom, expectedDenom)
+	}
+	if resp.Balance.Amount.IsNil() || resp.Balance.Amount.IsNegative() {
+		return math.Int{}, fmt.Errorf("invalid amount for denom %q", expectedDenom)
+	}
+	return resp.Balance.Amount, nil
 }

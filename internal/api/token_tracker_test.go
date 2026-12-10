@@ -106,8 +106,14 @@ func TestTokenTracker_TryUse(t *testing.T) {
 		tracker, err := NewTokenTracker(TokenTrackerConfig{DBPath: filepath.Join(t.TempDir(), "tokens.db")})
 		require.NoError(t, err)
 		defer tracker.Close()
-		assert.ErrorIs(t, tracker.TryUse(TokenReplayClaim{signature: "expired", expiresAt: time.Now()}), ErrInvalidReplayClaim)
-		assert.ErrorIs(t, tracker.TryUse(TokenReplayClaim{}), ErrInvalidReplayClaim)
+		assert.ErrorIs(t, tracker.TryUse(LeaseReplayClaim{
+			claim:     TokenReplayClaim{signature: "expired", expiresAt: time.Now()},
+			leaseUUID: "lease-1",
+		}), ErrInvalidReplayClaim)
+		assert.ErrorIs(t, tracker.TryUse(LeaseReplayClaim{
+			claim: TokenReplayClaim{signature: "no-lease", expiresAt: time.Now().Add(time.Hour)},
+		}), ErrInvalidReplayClaim)
+		assert.ErrorIs(t, tracker.TryUse(LeaseReplayClaim{}), ErrInvalidReplayClaim)
 	})
 }
 
@@ -231,6 +237,9 @@ func TestBytesToTime_InvalidInput(t *testing.T) {
 }
 
 // Cache mechanics fixtures do not bypass cryptographic validation in production.
-func replayClaimForTest(signature string) TokenReplayClaim {
-	return TokenReplayClaim{signature: signature, expiresAt: time.Now().Add(time.Hour)}
+func replayClaimForTest(signature string) LeaseReplayClaim {
+	return LeaseReplayClaim{
+		claim:     TokenReplayClaim{signature: signature, expiresAt: time.Now().Add(time.Hour)},
+		leaseUUID: "test-lease",
+	}
 }

@@ -64,6 +64,17 @@ func (t *AuthToken) Validate(bech32Prefix string) error {
 	return nil
 }
 
+// ReplayClaimForLease issues a lease-bound replay claim only when t is a
+// validated AuthToken matching leaseUUID. Passing this distinct type to
+// TokenTracker.TryUse makes consuming a token before verifying lease ownership
+// unrepresentable at compile time.
+func (t *AuthToken) ReplayClaimForLease(leaseUUID string) (LeaseReplayClaim, bool) {
+	if t == nil || leaseUUID == "" || t.LeaseUUID != leaseUUID || t.replay.signature == "" {
+		return LeaseReplayClaim{}, false
+	}
+	return LeaseReplayClaim{claim: t.replay, leaseUUID: leaseUUID}, true
+}
+
 // createSignData creates the message data to be signed.
 func (t *AuthToken) createSignData() []byte {
 	return auth.FormatSignData(t.Tenant, t.LeaseUUID, t.Timestamp)

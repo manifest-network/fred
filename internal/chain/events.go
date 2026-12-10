@@ -358,10 +358,15 @@ func (s *EventSubscriber) Start(ctx context.Context) error {
 		default:
 		}
 
-		// Connect and run until error
-		err := s.connectAndRun(ctx)
+		// Connect and run until error. Reset backoff only if the connection stayed
+		// subscribed for at least reconnectMax, so a peer that accepts and
+		// immediately drops the socket still backs off.
+		held, err := s.runSession(ctx)
 		if err != nil {
 			slog.Error("websocket error", "error", err)
+		}
+		if backoffStable(held, s.reconnectMax) {
+			expBackoff.Reset()
 		}
 
 		// Check if we should stop
@@ -387,8 +392,17 @@ func (s *EventSubscriber) Start(ctx context.Context) error {
 	}
 }
 
-// connectAndRun connects to the websocket and processes messages until an error occurs.
-func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
+// backoffStable reports whether a subscribed WebSocket session lasted long
+// enough to reset reconnect backoff. A zero held duration (never subscribed)
+// or non-positive threshold never resets backoff.
+func backoffStable(held, stabilityWindow time.Duration) bool {
+	return stabilityWindow > 0 && held >= stabilityWindow
+}
+
+// runSession connects to the websocket, subscribes, and processes messages
+// until an error or shutdown occurs, returning how long the connection remained
+// subscribed (zero if it failed before finishing subscriptions).
+func (s *EventSubscriber) runSession(ctx context.Context) (time.Duration, error) {
 	// Connect
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
@@ -396,7 +410,7 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 
 	conn, _, err := dialer.DialContext(ctx, s.url, nil)
 	if err != nil {
-		return fmt.Errorf("failed to connect: %w", err)
+		return 0, fmt.Errorf("failed to connect: %w", err)
 	}
 
 	s.mu.Lock()
@@ -441,7 +455,7 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 	// the server's pong pushes the deadline out well before it expires.
 	readWait := 2 * s.pingInterval
 	if err := conn.SetReadDeadline(time.Now().Add(readWait)); err != nil {
-		return fmt.Errorf("failed to set initial read deadline: %w", err)
+		return 0, fmt.Errorf("failed to set initial read deadline: %w", err)
 	}
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(readWait))
@@ -449,10 +463,11 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 
 	for _, sub := range s.subscriptions {
 		if err := s.subscribe(conn, sub.query, sub.id); err != nil {
-			return fmt.Errorf("failed to subscribe to %s events: %w", sub.name, err)
+			return 0, fmt.Errorf("failed to subscribe to %s events: %w", sub.name, err)
 		}
 		slog.Info("subscribed to chain events", "subscription", sub.name, "query", sub.query)
 	}
+	subscribedAt := time.Now()
 
 	// Start ping ticker to keep connection alive
 	pingTicker := time.NewTicker(s.pingInterval)
@@ -483,20 +498,21 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return time.Since(subscribedAt), ctx.Err()
 		case <-s.done:
-			return nil
+			return time.Since(subscribedAt), nil
 		case err := <-readErr:
-			return fmt.Errorf("read error: %w", err)
+			return time.Since(subscribedAt), fmt.Errorf("read error: %w", err)
 		case <-pingTicker.C:
 			if err := conn.WriteControl(websocket.PingMessage, []byte{}, time.Now().Add(10*time.Second)); err != nil {
-				return fmt.Errorf("ping error: %w", err)
+				return time.Since(subscribedAt), fmt.Errorf("ping error: %w", err)
 			}
 		}
 	}
 }
 
-// subscribe sends a subscription request.
+// subscribe sends a subscription request with a bounded write deadline so a
+// stalled peer cannot hang the reconnect loop indefinitely.
 func (s *EventSubscriber) subscribe(conn *websocket.Conn, query string, id int) error {
 	req := jsonRPCRequest{
 		JSONRPC: "2.0",
@@ -507,6 +523,10 @@ func (s *EventSubscriber) subscribe(conn *websocket.Conn, query string, id int) 
 		},
 	}
 
+	if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
 	return conn.WriteJSON(req)
 }
 

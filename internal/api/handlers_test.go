@@ -2676,11 +2676,11 @@ func TestGetLeaseStatus(t *testing.T) {
 
 // mockTokenTracker implements a mock TokenTracker for testing.
 type mockTokenTracker struct {
-	tryUseFunc  func(claim TokenReplayClaim) error
+	tryUseFunc  func(claim LeaseReplayClaim) error
 	healthyFunc func() error
 }
 
-func (m *mockTokenTracker) TryUse(claim TokenReplayClaim) error {
+func (m *mockTokenTracker) TryUse(claim LeaseReplayClaim) error {
 	if m.tryUseFunc != nil {
 		return m.tryUseFunc(claim)
 	}
@@ -2749,7 +2749,7 @@ func TestTokenTracker_FailClosed(t *testing.T) {
 	t.Run("database_error_returns_503", func(t *testing.T) {
 		// Create a mock token tracker that returns a database error
 		mockTracker := &mockTokenTracker{
-			tryUseFunc: func(claim TokenReplayClaim) error {
+			tryUseFunc: func(claim LeaseReplayClaim) error {
 				return fmt.Errorf("bbolt: database not open")
 			},
 		}
@@ -2781,7 +2781,7 @@ func TestTokenTracker_FailClosed(t *testing.T) {
 	t.Run("replay_detected_returns_401", func(t *testing.T) {
 		// Ensure replay detection still returns 401, not 503
 		mockTracker := &mockTokenTracker{
-			tryUseFunc: func(claim TokenReplayClaim) error {
+			tryUseFunc: func(claim LeaseReplayClaim) error {
 				return ErrTokenAlreadyUsed
 			},
 		}
@@ -2813,7 +2813,7 @@ func TestTokenTracker_FailClosed(t *testing.T) {
 	t.Run("success_returns_200", func(t *testing.T) {
 		// Ensure successful token use still works
 		mockTracker := &mockTokenTracker{
-			tryUseFunc: func(claim TokenReplayClaim) error {
+			tryUseFunc: func(claim LeaseReplayClaim) error {
 				return nil // Success
 			},
 		}
@@ -2849,7 +2849,7 @@ func TestTokenTracker_FailClosed(t *testing.T) {
 		for _, dbErr := range dbErrors {
 			t.Run(dbErr.Error(), func(t *testing.T) {
 				mockTracker := &mockTokenTracker{
-					tryUseFunc: func(claim TokenReplayClaim) error {
+					tryUseFunc: func(claim LeaseReplayClaim) error {
 						return dbErr
 					},
 				}

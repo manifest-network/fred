@@ -48,7 +48,10 @@ func TestRestoredBackupAttestationStopsADuplicateProvisionOfADispatchedLease(t *
 			f := newFleet(t, fleetOptions{
 				interval:     time.Second,
 				placementAge: time.Hour,
-				backendSKUs:  map[int][]string{3: {"sku-three"}},
+				backendSKUs: map[int][]string{
+					1: {"sku-three"},
+					3: {"sku-three"},
+				},
 			})
 			require.NoError(t, f.sweep(), "establish baseline")
 			f.addLease(unchanged, billingtypes.LEASE_STATE_ACTIVE)
@@ -61,9 +64,13 @@ func TestRestoredBackupAttestationStopsADuplicateProvisionOfADispatchedLease(t *
 			require.NoError(t, err)
 			f.restartReconciler()
 
+			// Keep initial placement on backend-3 deterministic while backend-1 also
+			// serves sku-three so the unattested control can still dispatch to a peer.
+			f.backendAt(1).setFault(faultConnReset)
 			f.addLease(dispatched, billingtypes.LEASE_STATE_PENDING, "sku-three")
 			require.NoError(t, f.sweep())
 			require.Equal(t, 1, f.backendAt(3).provisionCount(dispatched))
+			f.backendAt(1).setFault(faultNone)
 
 			// The primary is lost before acknowledgement; the older copy is
 			// restored while the lease's owner is unreachable.

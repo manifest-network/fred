@@ -1310,37 +1310,24 @@ func verifyMaintenanceCommandJournal(tx *bolt.Tx) error {
 	if err != nil {
 		return err
 	}
-	if err := verifyMaintenanceCommandBuckets(pending, records); err != nil {
-		return err
-	}
 	// A pending command and its routing authority form one cross-domain fact.
-	// Prove that fact while the same read transaction pins every source: a
-	// process must never rehydrate a lease claim for a command whose placement,
-	// lifecycle generation, provider, or storage identity has already moved.
-	return pending.ForEach(func(leaseKey, encodedID []byte) error {
-		id, parseErr := maintenanceid.Parse(string(encodedID))
-		if parseErr != nil {
-			return fmt.Errorf("%w: invalid pending ID", ErrMaintenanceJournalCorrupt)
-		}
-		encoded := records.Get(maintenanceReceiptKey(string(leaseKey), id))
-		command, outcome, _, _, _, decodeErr := decodeMaintenanceCommand(encoded)
-		if decodeErr != nil || outcome != MaintenanceOutcomePending {
-			return fmt.Errorf(
-				"%w: invalid pending command authority for lease %q",
-				ErrMaintenanceJournalCorrupt, leaseKey,
-			)
-		}
+	// Prove that fact inline while visiting each row so decoded update payloads
+	// are discarded immediately instead of retained across the whole scan.
+	return verifyMaintenanceCommandBuckets(pending, records, func(command MaintenanceCommand) error {
 		if validationErr := validateMaintenanceAdmissionTx(tx, command); validationErr != nil {
 			return fmt.Errorf(
 				"%w: pending command authority for lease %q: %w",
-				ErrMaintenanceJournalCorrupt, leaseKey, validationErr,
+				ErrMaintenanceJournalCorrupt, command.leaseUUID, validationErr,
 			)
 		}
 		return nil
 	})
 }
 
-func verifyMaintenanceCommandBuckets(pending, records *bolt.Bucket) error {
+func verifyMaintenanceCommandBuckets(
+	pending, records *bolt.Bucket,
+	onPending func(MaintenanceCommand) error,
+) error {
 	if pending == nil || records == nil {
 		return fmt.Errorf("%w: pending or command bucket missing", ErrMaintenanceJournalCorrupt)
 	}
@@ -1359,7 +1346,7 @@ func verifyMaintenanceCommandBuckets(pending, records *bolt.Bucket) error {
 		return err
 	}
 
-	pendingRecords := make(map[string]maintenanceid.ID)
+	pendingRecords := make(map[string]maintenanceid.ID, len(heads))
 	recordCounts := make(map[string]int)
 	if err := records.ForEach(func(key, value []byte) error {
 		if value == nil {
@@ -1385,6 +1372,11 @@ func verifyMaintenanceCommandBuckets(pending, records *bolt.Bucket) error {
 			pendingRecords[command.leaseUUID] = command.id
 			if !isHead || head != command.id {
 				return fmt.Errorf("%w: pending command has no exact head", ErrMaintenanceJournalCorrupt)
+			}
+			if onPending != nil {
+				if err := onPending(command); err != nil {
+					return err
+				}
 			}
 		} else if isHead && head == command.id {
 			return fmt.Errorf("%w: terminal command remains a pending head", ErrMaintenanceJournalCorrupt)
@@ -1414,5 +1406,5 @@ func verifyMaintenanceCommandJournalInMetadata(metadata *bolt.Bucket) error {
 	if pending == nil || records == nil {
 		return fmt.Errorf("%w: pending or command bucket missing", ErrMaintenanceJournalCorrupt)
 	}
-	return verifyMaintenanceCommandBuckets(pending, records)
+	return verifyMaintenanceCommandBuckets(pending, records, nil)
 }

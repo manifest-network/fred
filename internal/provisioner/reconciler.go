@@ -870,6 +870,7 @@ type provisionStartDisposition uint8
 const (
 	provisionStartInvalid provisionStartDisposition = iota
 	provisionStartAccepted
+	provisionStartDeferred
 	provisionStartUncertain
 	provisionStartValidationRefused
 )
@@ -885,6 +886,10 @@ type provisionStartResult struct {
 
 func acceptedProvisionStart() provisionStartResult {
 	return provisionStartResult{disposition: provisionStartAccepted}
+}
+
+func deferredProvisionStart() provisionStartResult {
+	return provisionStartResult{disposition: provisionStartDeferred}
 }
 
 func uncertainProvisionStart(err error) provisionStartResult {
@@ -1075,6 +1080,9 @@ func (r *Reconciler) doStartProvisioning(
 	result := r.coordinator.Provision(
 		ctx, authority.action, requestPayload, attemptPayloadFingerprint,
 	)
+	if result.Deferred() {
+		return deferredProvisionStart()
+	}
 	if result.Err() != nil {
 		switch {
 		case errors.Is(result.Err(), placement.ErrReconciliationBoundaryStale):
@@ -2094,6 +2102,14 @@ func (r *Reconciler) processLease(
 		}
 	}()
 	handleStartResult := func(result provisionStartResult) {
+		if result.disposition == provisionStartDeferred {
+			deferred.Add(1)
+			metrics.ReconcilerDeferredLeasesTotal.Inc()
+			slog.Debug("reconcile: deferring lease until an eligible matching backend answers",
+				"lease_uuid", leaseUUID,
+			)
+			return
+		}
 		err := result.Err()
 		if errors.Is(err, errPlacementSnapshotStale) || errors.Is(err, errTrackerSnapshotStale) {
 			deferred.Add(1)

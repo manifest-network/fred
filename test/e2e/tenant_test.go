@@ -295,41 +295,61 @@ func TestBackend_SymlinkedVolumeDirectoryIsRefused(t *testing.T) {
 	closeLease(t, b, lease.LeaseUUID)
 }
 
-// TestBackend_LinkedVolumeDoesNotBlockOtherLeases has one tenant arrange links
-// inside its own volume so that the path Docker reports for one of its mounts
-// no longer resolves. Before a launch, the backend looks at every container
-// that could write to the volume it is about to use. That look must not fail
-// on another lease's unresolvable path: one tenant would stop every stateful
-// launch on the backend (ENG-2181).
+// TestBackend_LinkedVolumeDoesNotBlockOtherLeases verifies two invariants:
+//  1. Deploying an image whose declared VOLUME traverses a tenant-planted
+//     intermediate symlink inside its volume is refused and counted.
+//  2. When a running container's reported bind source stops resolving (for
+//     example, after a parent component becomes a symlink loop host-side),
+//     volumeWriterMountEvidence must not fail other tenants' stateful launches
+//     (ENG-2181).
 //
-// Guard: volumeWriterMountEvidence, internal/backend/docker/volume_launch.go.
-// Proof: with a writer's source resolved whole, the other tenant's lease
-// fails.
+// Guard: ensureAndChownRealDir (provision.go) and volumeWriterMountEvidence
+// (internal/backend/docker/volume_launch.go).
 func TestBackend_LinkedVolumeDoesNotBlockOtherLeases(t *testing.T) {
 	b := StartBackend(t)
+
+	// 1) Intermediate symlink planted by a tenant inside /data must be refused
+	// when a follow-up deploy declares VOLUME /data/a/c.
 	linked := Spec{LeaseUUID: uuid.NewString(), Tenant: "tenant-a", SKU: StatefulSKU, Manifest: sleeper(RedisImage)}
 	require.NoError(t, b.Client.Apply(t.Context(), linked))
 	requireStatus(t, b, linked.LeaseUUID, statusReady)
 	first := requireOneRunningContainer(t, b, linked.LeaseUUID)
-	// The first deploy has one volume, /data. In it the tenant makes a a link
-	// to b/l, and b/l a link back to b.
 	b.Exec(t, first.ID, "sh", "-c", "mkdir /data/b && ln -s . /data/b/l && ln -s b/l /data/a")
 
-	// The next deploy's image declares volumes at /data/b and /data/a/c. The
-	// second is created through the tenant's links.
 	b.KillContainers(t, linked.LeaseUUID)
 	requireStatus(t, b, linked.LeaseUUID, statusFailed)
+
+	const refusals = "fred_docker_backend_volume_bind_symlink_rejected_total"
+	refusedBefore := b.Metric(t, refusals)
 	linked.Manifest = sleeper(NestedVolumesImage)
 	require.NoError(t, b.Client.Apply(t.Context(), linked))
-	requireStatus(t, b, linked.LeaseUUID, statusReady)
-	second := requireOneRunningContainer(t, b, linked.LeaseUUID)
-	through := volumeSource(t, second, "/data/a/c")
-	_, err := filepath.EvalSymlinks(through)
-	require.NoError(t, err, "the mount's source resolves until the tenant changes its link")
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		assert.Greater(collect, b.metricOrZero(refusals), refusedBefore,
+			"a deploy traversing an intermediate in-root symlink must be refused and counted")
+	}, 2*time.Minute, time.Second)
+	require.Equal(t, refusedBefore+1, b.Metric(t, refusals), "one intermediate-symlink deploy is one refusal")
 
-	// The running workload turns its link into a loop. Its mounts do not
-	// move; only the path Docker reports for one of them stops resolving.
-	b.Exec(t, second.ID, "ln", "-sfn", "l", "/data/b/l")
+	// 2) A running container whose reported mount source stops resolving
+	// host-side after launch must not block another tenant's stateful deploy.
+	broken := Spec{LeaseUUID: uuid.NewString(), Tenant: "tenant-a", SKU: StatefulSKU, Manifest: sleeper(NestedVolumesImage)}
+	require.NoError(t, b.Client.Apply(t.Context(), broken))
+	requireStatus(t, b, broken.LeaseUUID, statusReady)
+	running := requireOneRunningContainer(t, b, broken.LeaseUUID)
+	through := volumeSource(t, running, "/data/a/c")
+	_, err := filepath.EvalSymlinks(through)
+	require.NoError(t, err, "the mount's source resolves before the parent path is broken")
+
+	// Replace the parent directory (.../data/a) host-side with a self-referencing
+	// symlink loop. The running container's mounted bind stays attached, while
+	// the path Docker reports for it stops resolving.
+	parentDir := filepath.Dir(through)
+	movedParent := parentDir + "-moved"
+	require.NoError(t, os.Rename(parentDir, movedParent))
+	require.NoError(t, os.Symlink(filepath.Base(parentDir), parentDir))
+	t.Cleanup(func() {
+		_ = os.Remove(parentDir)
+		_ = os.Rename(movedParent, parentDir)
+	})
 	_, err = filepath.EvalSymlinks(through)
 	require.Error(t, err, "the reported source must no longer resolve, or the test shows nothing")
 

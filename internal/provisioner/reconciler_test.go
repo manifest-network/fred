@@ -3097,6 +3097,75 @@ func TestReconciler_ReconcileAll_PendingValidationError_Rejects(t *testing.T) {
 	assert.Equal(t, "invalid SKU", rejectedReason)
 }
 
+func TestReconciler_ReconcileAll_PartialSweepSilentSKUBackendDoesNotRejectViaDefault(t *testing.T) {
+	var rejectedLeases []string
+	var pending []billingtypes.Lease
+	var mu sync.Mutex
+
+	mockChain := &chaintest.MockClient{
+		GetPendingLeasesFunc: func(context.Context, string) ([]billingtypes.Lease, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]billingtypes.Lease(nil), pending...), nil
+		},
+		RejectLeasesFunc: func(_ context.Context, leaseUUIDs []string, _ string) (uint64, []string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			rejectedLeases = append(rejectedLeases, leaseUUIDs...)
+			return uint64(len(leaseUUIDs)), []string{"tx-hash"}, nil
+		},
+	}
+
+	_, defaultBackend := provisionResponseBackendForTest(
+		t, "default-cpu", http.StatusBadRequest,
+		`{"error":"unknown SKU: sku-gpu","validation_code":"unknown_sku"}`,
+	)
+	gpuBackend := &mockReconcilerBackend{name: "gpu"}
+
+	router, err := backend.NewRouter(backend.RouterConfig{
+		Backends: []backend.BackendEntry{
+			{Backend: defaultBackend, Match: backend.MatchCriteria{SKUs: []string{"sku-cpu"}}, IsDefault: true},
+			{Backend: gpuBackend, Match: backend.MatchCriteria{SKUs: []string{"sku-gpu"}}},
+		},
+	})
+	require.NoError(t, err)
+
+	reconciler, err := newTestReconciler(t, ReconcilerConfig{}, mockChain, noopAck, router, nil, nil)
+	require.NoError(t, err)
+
+	// Pass 1: both backends answer so fleet inventory bootstrap completes.
+	require.NoError(t, reconciler.ReconcileAll(t.Context()))
+
+	// Pass 2: the sole backend matching sku-gpu is silent during a partial sweep
+	// while a new recordless pending lease arrives. It must wait rather than
+	// falling back to default-cpu (which would return unknown_sku and reject on chain).
+	gpuBackend.mu.Lock()
+	gpuBackend.listErr = errors.New("gpu backend unavailable")
+	gpuBackend.mu.Unlock()
+
+	mu.Lock()
+	pending = []billingtypes.Lease{{
+		Uuid:   "lease-gpu-1",
+		Tenant: "tenant-1",
+		State:  billingtypes.LEASE_STATE_PENDING,
+		Items:  []billingtypes.LeaseItem{{SkuUuid: "sku-gpu", Quantity: 1}},
+	}}
+	mu.Unlock()
+
+	deferredBefore := promtestutil.ToFloat64(metrics.ReconcilerDeferredLeasesTotal)
+	leaseErrorsBefore := promtestutil.ToFloat64(metrics.ReconcilerActions.LeaseError)
+
+	require.NoError(t, reconciler.ReconcileAll(t.Context()))
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, rejectedLeases, "partial sweep must not fall back a matched SKU to default and reject it on chain")
+	assert.InDelta(t, deferredBefore+1, promtestutil.ToFloat64(metrics.ReconcilerDeferredLeasesTotal), 0,
+		"silent matching backend must count as a deferred lease, not an error")
+	assert.InDelta(t, leaseErrorsBefore, promtestutil.ToFloat64(metrics.ReconcilerActions.LeaseError), 0,
+		"expected SKU deferral during a partial sweep must not record a lease error")
+}
+
 func TestReconciler_ReconcileAll_AmbiguousLegacyValidationNeverTerminatesChain(t *testing.T) {
 	for _, test := range []struct {
 		name  string

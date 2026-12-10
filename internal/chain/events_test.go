@@ -577,10 +577,11 @@ func TestEventSubscriber_ConnectAndRunSubscriptions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Run connectAndRun in a goroutine
+	// Run runSession in a goroutine
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- sub.connectAndRun(ctx)
+		_, err := sub.runSession(ctx)
+		errCh <- err
 	}()
 
 	// Collect all 5 subscription requests
@@ -863,5 +864,27 @@ func TestEventSubscriber_BroadcastAndChannelRetirementShareOwnership(t *testing.
 		for range second {
 		}
 		require.Nil(t, sub.Subscribe())
+	}
+}
+
+func TestBackoffStable(t *testing.T) {
+	tests := []struct {
+		name   string
+		held   time.Duration
+		window time.Duration
+		want   bool
+	}{
+		{name: "never subscribed (zero held)", held: 0, window: time.Minute, want: false},
+		{name: "negative held", held: -time.Second, window: time.Minute, want: false},
+		{name: "flapping short session", held: 5 * time.Second, window: time.Minute, want: false},
+		{name: "exact stability threshold", held: time.Minute, window: time.Minute, want: true},
+		{name: "long healthy session", held: time.Hour, window: time.Minute, want: true},
+		{name: "non-positive window fails closed", held: time.Hour, window: 0, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, backoffStable(tt.held, tt.window))
+		})
 	}
 }

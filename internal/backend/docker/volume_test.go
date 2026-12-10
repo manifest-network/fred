@@ -244,6 +244,18 @@ func TestBuildStatefulVolumeBinds(t *testing.T) {
 		assert.Empty(t, binds, "no bind may be emitted once the leaf is refused")
 	})
 
+	t.Run("in-root intermediate symlink to reserved _wp is rejected without creating _wp", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "data"), 0o700))
+		require.NoError(t, os.Symlink("..", filepath.Join(dir, "data", "up")))
+
+		binds, err := buildStatefulVolumeBindsContext(context.Background(), dir, []string{"/data/up/" + writablePathSubdir}, os.Getuid(), os.Getgid())
+		require.Error(t, err, "an intermediate in-root symlink must be rejected")
+		assert.Empty(t, binds)
+		_, statErr := os.Lstat(filepath.Join(dir, writablePathSubdir))
+		assert.ErrorIs(t, statErr, os.ErrNotExist, "rejecting before MkdirAll must not create _wp through the symlink")
+	})
+
 	// The refusal is SCOPED to the leaves the current image declares, and that scoping is
 	// the operational contract: volume_bind_symlink_rejected_total's Help and the
 	// CHANGELOG both promise a planted link does not wedge the volume and needs no

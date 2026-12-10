@@ -4423,13 +4423,24 @@ func verifyAuthorityBuckets(tx *bolt.Tx) error {
 	if err := verifyExactAuthorityBucketSet(tx); err != nil {
 		return err
 	}
+	metadata, err := loadTopologyMetadata(tx)
+	if err != nil {
+		return fmt.Errorf("placement topology metadata: %w", err)
+	}
 	placements := tx.Bucket(bucketName)
 	if err := placements.ForEach(func(key, value []byte) error {
 		if value == nil {
 			return fmt.Errorf("placement record %q is a nested bucket", key)
 		}
-		if _, _, err := decodeCurrentPlacementRecord(value); err != nil {
+		current, _, err := decodeCurrentPlacementRecord(value)
+		if err != nil {
 			return fmt.Errorf("placement record %q is not current schema: %w", key, err)
+		}
+		if current.LostBackend != "" {
+			if _, retired := metadata.RetiredBackends[current.LostBackend]; !retired {
+				return fmt.Errorf("placement record %q is lost to backend %q, which was never retired",
+					key, current.LostBackend)
+			}
 		}
 		return nil
 	}); err != nil {
@@ -4442,26 +4453,6 @@ func verifyAuthorityBuckets(tx *bolt.Tx) error {
 		}
 		if _, err := decodeLifecycleCapability(value); err != nil {
 			return fmt.Errorf("placement lifecycle capability %q is invalid: %w", key, err)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	metadata, err := loadTopologyMetadata(tx)
-	if err != nil {
-		return fmt.Errorf("placement topology metadata: %w", err)
-	}
-	if err := placements.ForEach(func(key, value []byte) error {
-		current, _, err := decodeCurrentPlacementRecord(value)
-		if err != nil {
-			return fmt.Errorf("placement record %q is not current schema: %w", key, err)
-		}
-		if current.LostBackend == "" {
-			return nil
-		}
-		if _, retired := metadata.RetiredBackends[current.LostBackend]; !retired {
-			return fmt.Errorf("placement record %q is lost to backend %q, which was never retired",
-				key, current.LostBackend)
 		}
 		return nil
 	}); err != nil {

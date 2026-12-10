@@ -113,7 +113,7 @@ func TestEnsureGrants_BatchFails_FallbackToIndividual(t *testing.T) {
 	authzQ := &mockAuthzQuerier{} // all missing
 	broadcaster := &mockTxBroadcaster{
 		broadcastMultiMsgFn: func(ctx context.Context, msgs []sdk.Msg) (string, error) {
-			return "", errors.New("batch failed")
+			return "", &txUnexecutedError{err: errors.New("batch failed")}
 		},
 		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
 			individualCount.Add(1)
@@ -369,7 +369,7 @@ func TestEnsureFunding_BatchFails_FallbackToIndividual(t *testing.T) {
 	}
 	broadcaster := &mockTxBroadcaster{
 		broadcastMultiMsgFn: func(ctx context.Context, msgs []sdk.Msg) (string, error) {
-			return "", errors.New("batch failed")
+			return "", &txUnexecutedError{err: errors.New("batch failed")}
 		},
 		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
 			individualCount.Add(1)
@@ -458,4 +458,88 @@ func TestEnsureGrants_batchCarriesSimulatedGas(t *testing.T) {
 	if declaredGas != 216000 {
 		t.Fatalf("grant batch declared gas = %d, want 216000 (simulated, not static gas_limit)", declaredGas)
 	}
+}
+
+func TestCheckedCoinBalance_RejectsMalformedCoinsWithoutPanicking(t *testing.T) {
+	tests := []struct {
+		name    string
+		resp    *banktypes.QueryBalanceResponse
+		wantErr bool
+	}{
+		{name: "nil response", resp: nil, wantErr: true},
+		{name: "nil balance", resp: &banktypes.QueryBalanceResponse{}, wantErr: true},
+		{name: "nil math.Int amount", resp: &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx"}}, wantErr: true},
+		{name: "negative amount", resp: &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.NewInt(-1)}}, wantErr: true},
+		{name: "wrong denom", resp: &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "uatom", Amount: math.NewInt(10)}}, wantErr: true},
+		{name: "valid coin", resp: &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.NewInt(42)}}, wantErr: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			amt, err := checkedCoinBalance(tt.resp, "umfx")
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, amt.Equal(math.NewInt(42)))
+		})
+	}
+}
+
+func TestEnsureFunding_AmbiguousBatchRefusesDuplicateIndividualFallback(t *testing.T) {
+	pool := newTestSignerPool(t, 2)
+	var individualCalls atomic.Int32
+
+	bankQ := &mockBankQuerier{
+		balanceFn: func(ctx context.Context, in *banktypes.QueryBalanceRequest, opts ...grpc.CallOption) (*banktypes.QueryBalanceResponse, error) {
+			if in.Address == pool.ProviderAddress() {
+				return &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.NewInt(500_000_000)}}, nil
+			}
+			return &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.ZeroInt()}}, nil
+		},
+	}
+	broadcaster := &mockTxBroadcaster{
+		broadcastMultiMsgFn: func(ctx context.Context, msgs []sdk.Msg) (string, error) {
+			return "", &TxOutcomeUnknownError{TxHash: "BATCH-HASH-123", Err: errors.New("confirmation timed out")}
+		},
+		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
+			individualCalls.Add(1)
+			return "dup-hash", nil
+		},
+	}
+
+	err := EnsureFunding(t.Context(), bankQ, broadcaster, pool, sdk.NewCoin("umfx", math.NewInt(10_000_000)), sdk.NewCoin("umfx", math.NewInt(50_000_000)))
+	require.Error(t, err)
+	assert.Zero(t, individualCalls.Load(), "ambiguous batch outcome must never trigger duplicate individual transfers")
+	var unknownErr *TxOutcomeUnknownError
+	require.ErrorAs(t, err, &unknownErr)
+	assert.Equal(t, "BATCH-HASH-123", unknownErr.TxHash, "original tx hash must be preserved for reconciliation")
+}
+
+func TestEnsureFunding_UnexecutedBatchAllowsIndividualFallback(t *testing.T) {
+	pool := newTestSignerPool(t, 2)
+	var individualCalls atomic.Int32
+
+	bankQ := &mockBankQuerier{
+		balanceFn: func(ctx context.Context, in *banktypes.QueryBalanceRequest, opts ...grpc.CallOption) (*banktypes.QueryBalanceResponse, error) {
+			if in.Address == pool.ProviderAddress() {
+				return &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.NewInt(500_000_000)}}, nil
+			}
+			return &banktypes.QueryBalanceResponse{Balance: &sdk.Coin{Denom: "umfx", Amount: math.ZeroInt()}}, nil
+		},
+	}
+	broadcaster := &mockTxBroadcaster{
+		broadcastMultiMsgFn: func(ctx context.Context, msgs []sdk.Msg) (string, error) {
+			return "", &txUnexecutedError{err: &ChainTxError{Code: 11, Codespace: "sdk", RawLog: "out of gas"}}
+		},
+		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
+			individualCalls.Add(1)
+			return "indiv-hash", nil
+		},
+	}
+
+	err := EnsureFunding(t.Context(), bankQ, broadcaster, pool, sdk.NewCoin("umfx", math.NewInt(10_000_000)), sdk.NewCoin("umfx", math.NewInt(50_000_000)))
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), individualCalls.Load(), "definitively unexecuted batch rejection authorizes individual fallback")
 }

@@ -6,9 +6,9 @@
 // docker_projid_audit, docker_seccomp_census, docker_runtime_inventory,
 // docker_runtime_refresh and docker_volume_delete_hold workers. The
 // goroutine-panic counter is written by providerd for its payload-writer,
-// ack-batcher, withdraw-scheduler, timeout-checker and maintenance-recovery
-// goroutines, and by the docker backend for its callback-replay workers and its
-// container-death overflow reporter.
+// ack-batcher, withdraw-scheduler, timeout-checker, maintenance-recovery and
+// router-load-stats goroutines, and by the docker backend for its
+// callback-replay workers and its container-death overflow reporter.
 //
 // It exists as a package of its own because its parent, internal/metrics, is
 // providerd's. Those collectors are registered on the default registerer at

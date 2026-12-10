@@ -33,6 +33,13 @@ type TokenReplayClaim struct {
 	expiresAt time.Time
 }
 
+// LeaseReplayClaim proves that a validated AuthToken matched the requested
+// lease UUID before replay consumption.
+type LeaseReplayClaim struct {
+	claim     TokenReplayClaim
+	leaseUUID string
+}
+
 // TokenTracker tracks used authentication tokens to prevent replay attacks.
 // It uses bbolt for persistence across restarts.
 type TokenTracker struct {
@@ -98,19 +105,20 @@ func NewTokenTracker(cfg TokenTrackerConfig) (*TokenTracker, error) {
 	return t, nil
 }
 
-// TryUse atomically consumes a validated token for its entire signed lifetime.
-// bbolt serializes write transactions; retrying a closed database cannot repair it.
-func (t *TokenTracker) TryUse(claim TokenReplayClaim) error {
+// TryUse atomically consumes a lease-matched validated token for its entire
+// signed lifetime. bbolt serializes write transactions; retrying a closed
+// database cannot repair it.
+func (t *TokenTracker) TryUse(matched LeaseReplayClaim) error {
 	return t.db.Update(func(tx *bolt.Tx) error {
-		if claim.signature == "" || !time.Now().Before(claim.expiresAt) {
+		if matched.leaseUUID == "" || matched.claim.signature == "" || !time.Now().Before(matched.claim.expiresAt) {
 			return ErrInvalidReplayClaim
 		}
 		b := tx.Bucket(bucketName)
-		key := []byte(claim.signature)
+		key := []byte(matched.claim.signature)
 		if b.Get(key) != nil {
 			return ErrTokenAlreadyUsed
 		}
-		return b.Put(key, util.TimeToBytes(claim.expiresAt))
+		return b.Put(key, util.TimeToBytes(matched.claim.expiresAt))
 	})
 }
 

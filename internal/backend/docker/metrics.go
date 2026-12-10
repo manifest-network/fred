@@ -642,12 +642,12 @@ var (
 	})
 
 	// volumeBindSymlinkRejectedTotal counts stateful-volume bind sources refused
-	// because the declared VOLUME's leaf was a symlink (ENG-795). Only a tenant that
-	// planted the link inside its own read-write volume can produce one, so an
-	// increment is an attempt, not a fred fault.
+	// because a component along the declared VOLUME path was a symlink (ENG-795).
+	// Only a tenant that planted the link inside its own read-write volume can
+	// produce one, so an increment is an attempt, not a fred fault.
 	//
 	// It counts ATTEMPTS, not wedged volumes, and the distinction is load-bearing for
-	// anyone alerting on it: the guard inspects only the leaves the CURRENT image
+	// anyone alerting on it: the guard inspects only the paths the CURRENT image
 	// declares, so the same volume provisions normally under an image that does not
 	// declare the poisoned path — and that container can then remove the link, since
 	// its parent is mounted read-write. A failed update also rolls back to the previous
@@ -657,7 +657,7 @@ var (
 		Namespace: metricsNamespace,
 		Subsystem: metricsSubsystem,
 		Name:      "volume_bind_symlink_rejected_total",
-		Help:      "Stateful-volume bind-source rejection ATTEMPTS because the declared VOLUME leaf is a symlink (tenant-planted; the volume is not wedged and needs no operator cleanup) — see ENG-795",
+		Help:      "Stateful-volume bind-source rejection ATTEMPTS because a component of the declared VOLUME path is a symlink (tenant-planted; the volume is not wedged and needs no operator cleanup) — see ENG-795",
 	})
 
 	// restoreDemoteRefusedTotal counts restores refused by the demote
