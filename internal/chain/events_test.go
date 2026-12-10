@@ -150,7 +150,7 @@ func TestSafeIndex(t *testing.T) {
 	}
 }
 
-func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
+func TestEventSubscriber_ParseTxEvents(t *testing.T) {
 	sub, err := NewEventSubscriber(EventSubscriberConfig{
 		URL:          "ws://localhost:26657/websocket",
 		ProviderUUID: testProviderUUID,
@@ -158,12 +158,16 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 	require.NoError(t, err)
 
 	tests := []struct {
-		name   string
-		events map[string][]string
-		want   []LeaseEvent
+		name string
+		// eventType is the event type of the subscription the message
+		// arrived on.
+		eventType LeaseEventType
+		events    map[string][]string
+		want      []LeaseEvent
 	}{
 		{
-			name: "single lease_created event",
+			name:      "single lease_created event",
+			eventType: LeaseCreated,
 			events: map[string][]string{
 				"lease_created.lease_uuid":    {"lease-uuid-1"},
 				"lease_created.provider_uuid": {testProviderUUID},
@@ -174,18 +178,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "single lease_acknowledged event",
-			events: map[string][]string{
-				"lease_acknowledged.lease_uuid":    {"lease-uuid-2"},
-				"lease_acknowledged.provider_uuid": {testProviderUUID},
-				"lease_acknowledged.tenant":        {"tenant-addr"},
-			},
-			want: []LeaseEvent{
-				{Type: LeaseAcknowledged, LeaseUUID: "lease-uuid-2", ProviderUUID: testProviderUUID, Tenant: "tenant-addr"},
-			},
-		},
-		{
-			name: "event for different provider - ignored",
+			name:      "event for different provider - ignored",
+			eventType: LeaseCreated,
 			events: map[string][]string{
 				"lease_created.lease_uuid":    {"lease-uuid-3"},
 				"lease_created.provider_uuid": {"other-provider"},
@@ -194,7 +188,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			want: nil,
 		},
 		{
-			name: "single auto_closed event",
+			name:      "single auto_closed event",
+			eventType: LeaseAutoClosed,
 			events: map[string][]string{
 				"lease_auto_closed.lease_uuid":    {"lease-uuid-4"},
 				"lease_auto_closed.provider_uuid": {"any-provider"},
@@ -206,13 +201,15 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name:   "no relevant events",
-			events: map[string][]string{},
-			want:   nil,
+			name:      "no relevant events",
+			eventType: LeaseCreated,
+			events:    map[string][]string{},
+			want:      nil,
 		},
 		// Batch scenarios
 		{
-			name: "batch lease_closed - 3 events same provider",
+			name:      "batch lease_closed - 3 events same provider",
+			eventType: LeaseClosed,
 			events: map[string][]string{
 				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
 				"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID, testProviderUUID},
@@ -225,7 +222,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "batch lease_closed - mixed providers filters correctly",
+			name:      "batch lease_closed - mixed providers filters correctly",
+			eventType: LeaseClosed,
 			events: map[string][]string{
 				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
 				"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID2, testProviderUUID},
@@ -237,7 +235,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "batch lease_closed - all other provider returns nil",
+			name:      "batch lease_closed - all other provider returns nil",
+			eventType: LeaseClosed,
 			events: map[string][]string{
 				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2"},
 				"lease_closed.provider_uuid": {testProviderUUID2, testProviderUUID2},
@@ -246,7 +245,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			want: nil,
 		},
 		{
-			name: "batch auto_closed - multiple events",
+			name:      "batch auto_closed - multiple events",
+			eventType: LeaseAutoClosed,
 			events: map[string][]string{
 				"lease_auto_closed.lease_uuid":    {"uuid-1", "uuid-2"},
 				"lease_auto_closed.provider_uuid": {"prov-1", "prov-2"},
@@ -259,7 +259,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "empty UUID in middle of batch - skipped",
+			name:      "empty UUID in middle of batch - skipped",
+			eventType: LeaseClosed,
 			events: map[string][]string{
 				"lease_closed.lease_uuid":    {"uuid-1", "", "uuid-3"},
 				"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID, testProviderUUID},
@@ -271,7 +272,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "mismatched tenant array - shorter than lease_uuid",
+			name:      "mismatched tenant array - shorter than lease_uuid",
+			eventType: LeaseClosed,
 			events: map[string][]string{
 				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
 				"lease_closed.provider_uuid": {testProviderUUID, testProviderUUID, testProviderUUID},
@@ -284,7 +286,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "mismatched provider_uuid array - shorter entries warned and skipped",
+			name:      "mismatched provider_uuid array - shorter entries warned and skipped",
+			eventType: LeaseClosed,
 			events: map[string][]string{
 				"lease_closed.lease_uuid":    {"uuid-1", "uuid-2", "uuid-3"},
 				"lease_closed.provider_uuid": {testProviderUUID},
@@ -295,7 +298,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "auto_closed takes priority over lease_closed in same message",
+			name:      "auto_closed and lease_closed in same message - auto-close subscription yields the auto-close",
+			eventType: LeaseAutoClosed,
 			events: map[string][]string{
 				"lease_auto_closed.lease_uuid":    {"uuid-ac"},
 				"lease_auto_closed.provider_uuid": {"any-provider"},
@@ -310,7 +314,24 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "auto_closed mismatched provider_uuid - events still emitted with warning",
+			name:      "auto_closed and lease_closed in same message - close subscription yields the close",
+			eventType: LeaseClosed,
+			events: map[string][]string{
+				"lease_auto_closed.lease_uuid":    {"uuid-ac"},
+				"lease_auto_closed.provider_uuid": {"any-provider"},
+				"lease_auto_closed.tenant":        {"tenant-ac"},
+				"lease_auto_closed.reason":        {"credit_exhausted"},
+				"lease_closed.lease_uuid":         {"uuid-lc"},
+				"lease_closed.provider_uuid":      {testProviderUUID},
+				"lease_closed.tenant":             {"tenant-lc"},
+			},
+			want: []LeaseEvent{
+				{Type: LeaseClosed, LeaseUUID: "uuid-lc", ProviderUUID: testProviderUUID, Tenant: "tenant-lc"},
+			},
+		},
+		{
+			name:      "auto_closed mismatched provider_uuid - events still emitted with warning",
+			eventType: LeaseAutoClosed,
 			events: map[string][]string{
 				"lease_auto_closed.lease_uuid":    {"uuid-1", "uuid-2"},
 				"lease_auto_closed.provider_uuid": {"prov-1"},
@@ -323,7 +344,8 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 			},
 		},
 		{
-			name: "auto_closed mismatched tenant - entries without tenant warned and skipped",
+			name:      "auto_closed mismatched tenant - entries without tenant warned and skipped",
+			eventType: LeaseAutoClosed,
 			events: map[string][]string{
 				"lease_auto_closed.lease_uuid":    {"uuid-1", "uuid-2"},
 				"lease_auto_closed.provider_uuid": {"prov-1", "prov-2"},
@@ -338,7 +360,7 @@ func TestEventSubscriber_ParseLeaseEvents(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sub.parseLeaseEvents(tt.events)
+			got := sub.parseTxEvents(tt.events, tt.eventType)
 			if tt.want == nil {
 				assert.Empty(t, got)
 				return
@@ -410,6 +432,23 @@ func TestEventSubscriber_HandleMessage(t *testing.T) {
 						Code:    -1,
 						Message: "some error",
 					},
+				}
+				data, _ := json.Marshal(resp)
+				return string(data)
+			}(),
+			expectEvent: false,
+		},
+		{
+			name: "message with the ID of no subscription",
+			message: func() string {
+				resp := jsonRPCResponse{
+					JSONRPC: "2.0",
+					ID:      99,
+					Result: makeResultJSON(map[string][]string{
+						"lease_created.lease_uuid":    {"lease-uuid-1"},
+						"lease_created.provider_uuid": {testProviderUUID},
+						"lease_created.tenant":        {"tenant-addr"},
+					}),
 				}
 				data, _ := json.Marshal(resp)
 				return string(data)

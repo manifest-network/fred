@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- providerd no longer loses a lease event when one transaction emits lease events of two kinds. A transaction that created one lease of the provider and closed another matched two event subscriptions, and the node delivered it once for each; providerd took the first event kind it found from both deliveries, so it handled the create twice and never the close. The closed lease's workload kept running until the next reconciliation (`reconciliation_interval`, 5 minutes by default). The same happened to a `lease_closed` that shared a transaction with a `lease_auto_closed`. providerd now takes from each delivery only the event kind of the subscription it answers. A message that carries the ID of no subscription is dropped.
+
 ### Security
 
 ## [0.15.0] - 2026-12-08

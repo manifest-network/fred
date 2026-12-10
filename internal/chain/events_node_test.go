@@ -287,3 +287,42 @@ func TestEventSubscriber_ReceivesLeaseCreatedFromTransaction(t *testing.T) {
 		{Type: LeaseCreated, LeaseUUID: "lease-ours", ProviderUUID: testProviderUUID, Tenant: "tenant-a"},
 	}, events)
 }
+
+// A tenant can create one lease and close another in one transaction. The
+// transaction matches the lease_created and the lease_closed query, so the
+// node delivers it twice, each time with both events.
+func TestEventSubscriber_TransactionMatchingTwoQueriesYieldsEachEventOnce(t *testing.T) {
+	node := newTestNode(t)
+
+	node.publishTx(
+		leaseABCIEvent(LeaseCreated, "lease-created", "tenant-a", testProviderUUID),
+		leaseABCIEvent(LeaseClosed, "lease-closed", "tenant-a", testProviderUUID),
+	)
+
+	messages, events := node.deliver()
+
+	assert.Equal(t, 2, messages)
+	assert.ElementsMatch(t, []LeaseEvent{
+		{Type: LeaseCreated, LeaseUUID: "lease-created", ProviderUUID: testProviderUUID, Tenant: "tenant-a"},
+		{Type: LeaseClosed, LeaseUUID: "lease-closed", ProviderUUID: testProviderUUID, Tenant: "tenant-a"},
+	}, events)
+}
+
+// On x/billing v2 the MsgWithdraw that auto-closes leases can share a
+// transaction with a MsgCloseLease.
+func TestEventSubscriber_TransactionWithAutoCloseAndCloseYieldsBoth(t *testing.T) {
+	node := newTestNode(t)
+
+	node.publishTx(
+		leaseABCIEvent(LeaseAutoClosed, "lease-auto-closed", "tenant-a", testProviderUUID2, creditExhausted()),
+		leaseABCIEvent(LeaseClosed, "lease-closed", "tenant-b", testProviderUUID),
+	)
+
+	messages, events := node.deliver()
+
+	assert.Equal(t, 2, messages)
+	assert.ElementsMatch(t, []LeaseEvent{
+		{Type: LeaseAutoClosed, LeaseUUID: "lease-auto-closed", ProviderUUID: testProviderUUID2, Tenant: "tenant-a"},
+		{Type: LeaseClosed, LeaseUUID: "lease-closed", ProviderUUID: testProviderUUID, Tenant: "tenant-b"},
+	}, events)
+}

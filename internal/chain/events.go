@@ -79,10 +79,16 @@ type subscription struct {
 	name  string
 	query string
 
-	// blockEvent is the event type the subscription delivers from a block's
-	// own events, those of its BeginBlocker and EndBlocker. It is empty for a
-	// subscription to transaction events.
-	blockEvent LeaseEventType
+	// event is the one event type the subscription delivers. A message says
+	// only that its query matched: a transaction's message carries every event
+	// of the transaction and a block's every event of the block, so a message
+	// that matches two queries arrives once per query. Each delivery yields
+	// its own query's events, and no event is broadcast twice or left out.
+	event LeaseEventType
+
+	// block is true when the query matches a block's own events, those of its
+	// BeginBlocker and EndBlocker, and false when it matches a transaction's.
+	block bool
 }
 
 // leaseSubscriptions returns the queries a provider subscribes to.
@@ -107,28 +113,33 @@ func leaseSubscriptions(providerUUID string) []subscription {
 			id:    subscriptionIDLeaseCreated,
 			name:  "lease created",
 			query: fmt.Sprintf("tm.event='Tx' AND lease_created.provider_uuid='%s'", providerUUID),
+			event: LeaseCreated,
 		},
 		{
 			id:    subscriptionIDAutoClose,
 			name:  "lease auto-closed by a transaction",
 			query: "tm.event='Tx' AND lease_auto_closed.reason='credit_exhausted'",
+			event: LeaseAutoClosed,
 		},
 		{
 			id:    subscriptionIDLeaseClosed,
 			name:  "lease closed",
 			query: fmt.Sprintf("tm.event='Tx' AND lease_closed.provider_uuid='%s'", providerUUID),
+			event: LeaseClosed,
 		},
 		{
-			id:         subscriptionIDLeaseExpired,
-			name:       "lease expired",
-			query:      fmt.Sprintf("tm.event='NewBlockEvents' AND lease_expired.provider_uuid='%s'", providerUUID),
-			blockEvent: LeaseExpired,
+			id:    subscriptionIDLeaseExpired,
+			name:  "lease expired",
+			query: fmt.Sprintf("tm.event='NewBlockEvents' AND lease_expired.provider_uuid='%s'", providerUUID),
+			event: LeaseExpired,
+			block: true,
 		},
 		{
-			id:         subscriptionIDAutoCloseBlock,
-			name:       "lease auto-closed by the EndBlocker",
-			query:      "tm.event='NewBlockEvents' AND lease_auto_closed.reason='credit_exhausted'",
-			blockEvent: LeaseAutoClosed,
+			id:    subscriptionIDAutoCloseBlock,
+			name:  "lease auto-closed by the EndBlocker",
+			query: "tm.event='NewBlockEvents' AND lease_auto_closed.reason='credit_exhausted'",
+			event: LeaseAutoClosed,
+			block: true,
 		},
 	}
 }
@@ -490,6 +501,14 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 		return
 	}
 
+	// The ID says which query the message matched, and so which events to
+	// take from it.
+	sub, ok := s.subscriptionByID(resp.ID)
+	if !ok {
+		s.trackInvalidMessage("unknown_subscription_id", nil)
+		return
+	}
+
 	// Reset invalid message counter on successful event processing
 	s.mu.Lock()
 	s.invalidMsgCount = 0
@@ -500,25 +519,24 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 	// and a single block several expiries and auto-closes, so we must iterate
 	// all extracted events.
 	var events []LeaseEvent
-	if eventType, ok := s.blockEventType(resp.ID); ok {
-		events = s.parseBlockEvents(result.Data.Value.Events, eventType)
+	if sub.block {
+		events = s.parseBlockEvents(result.Data.Value.Events, sub.event)
 	} else {
-		events = s.parseLeaseEvents(result.Events)
+		events = s.parseTxEvents(result.Events, sub.event)
 	}
 	for _, event := range events {
 		s.broadcast(event)
 	}
 }
 
-// blockEventType returns the event type the subscription with this ID delivers
-// from a block's own events. It reports false for a transaction subscription.
-func (s *EventSubscriber) blockEventType(id int) (LeaseEventType, bool) {
+// subscriptionByID returns the subscription whose request had this ID.
+func (s *EventSubscriber) subscriptionByID(id int) (subscription, bool) {
 	for _, sub := range s.subscriptions {
-		if sub.id == id && sub.blockEvent != "" {
-			return sub.blockEvent, true
+		if sub.id == id {
+			return sub, true
 		}
 	}
-	return "", false
+	return subscription{}, false
 }
 
 // trackInvalidMessage tracks invalid messages and escalates logging if threshold exceeded.
@@ -545,93 +563,81 @@ func (s *EventSubscriber) trackInvalidMessage(reason string, err error) {
 	// After threshold, stop logging to avoid spam
 }
 
-// parseLeaseEvents extracts all LeaseEvents from CometBFT events.
+// parseTxEvents extracts the LeaseEvents of one type from a transaction's
+// events.
+//
 // A single Cosmos TX can contain multiple lease operations (e.g. batch close),
 // so event attributes are parallel arrays that must be iterated in lockstep.
-// By design, this returns events for only the first lease event type in the
-// check order that produces results for this provider, or nil if no events
-// match. CometBFT TXs typically contain only one lease event type; if multiple
-// lease event types are present in the same TX payload, later types are
-// intentionally ignored rather than emitted alongside the first match.
-func (s *EventSubscriber) parseLeaseEvents(events map[string][]string) []LeaseEvent {
-	// Check for lease_auto_closed events first (these are not filtered by provider)
-	if result := s.parseAutoClosedEvents(events); len(result) > 0 {
-		return result
+//
+// It keeps one event type because a transaction that matches several queries
+// is delivered once per query, each time with every event of the transaction.
+// A transaction that creates one lease of this provider and closes another
+// arrives on the lease_created and on the lease_closed subscription: the first
+// delivery yields the create and the second the close. Taking every type from
+// every delivery would broadcast both twice; taking the first type found would
+// broadcast the create twice and never the close.
+//
+// lease_auto_closed is kept for every provider; any other type only for this
+// provider.
+func (s *EventSubscriber) parseTxEvents(events map[string][]string, eventType LeaseEventType) []LeaseEvent {
+	if eventType == LeaseAutoClosed {
+		return s.parseAutoClosedEvents(events)
 	}
 
-	// Check for provider-specific event types
-	eventTypes := []LeaseEventType{
-		LeaseCreated,
-		LeaseAcknowledged,
-		LeaseRejected,
-		LeaseClosed,
-		LeaseExpired,
-	}
+	prefix := string(eventType)
 
-	for _, eventType := range eventTypes {
-		prefix := string(eventType)
+	leaseUUIDs := events[prefix+".lease_uuid"]
+	providerUUIDs := events[prefix+".provider_uuid"]
+	tenants := events[prefix+".tenant"]
 
-		leaseUUIDs := events[prefix+".lease_uuid"]
-		if len(leaseUUIDs) == 0 {
+	var result []LeaseEvent
+	for i, leaseUUID := range leaseUUIDs {
+		if leaseUUID == "" {
+			slog.Warn("skipping lease event: empty lease_uuid at index",
+				"index", i, "event_type", eventType,
+				"lease_uuid_array_len", len(leaseUUIDs),
+			)
 			continue
 		}
 
-		providerUUIDs := events[prefix+".provider_uuid"]
-		tenants := events[prefix+".tenant"]
-
-		var result []LeaseEvent
-		for i, leaseUUID := range leaseUUIDs {
-			if leaseUUID == "" {
-				slog.Warn("skipping lease event: empty lease_uuid at index",
-					"index", i, "event_type", eventType,
-					"lease_uuid_array_len", len(leaseUUIDs),
-				)
-				continue
-			}
-
-			providerUUID := safeIndex(providerUUIDs, i)
-			if providerUUID == "" {
-				slog.Warn("skipping lease event: missing provider_uuid at index",
-					"index", i, "lease_uuid", leaseUUID, "event_type", eventType,
-					"provider_uuid_array_len", len(providerUUIDs),
-					"lease_uuid_array_len", len(leaseUUIDs),
-				)
-				continue
-			}
-			if providerUUID != s.providerUUID {
-				continue
-			}
-
-			tenant := safeIndex(tenants, i)
-			if tenant == "" && i >= len(tenants) {
-				slog.Warn("lease event has missing tenant at index",
-					"index", i, "lease_uuid", leaseUUID, "event_type", eventType,
-					"tenant_array_len", len(tenants),
-					"lease_uuid_array_len", len(leaseUUIDs),
-				)
-			}
-
-			slog.Info("received lease event",
-				"type", eventType,
-				"lease_uuid", leaseUUID,
-				"provider_uuid", providerUUID,
-				"tenant", tenant,
+		providerUUID := safeIndex(providerUUIDs, i)
+		if providerUUID == "" {
+			slog.Warn("skipping lease event: missing provider_uuid at index",
+				"index", i, "lease_uuid", leaseUUID, "event_type", eventType,
+				"provider_uuid_array_len", len(providerUUIDs),
+				"lease_uuid_array_len", len(leaseUUIDs),
 			)
-
-			result = append(result, LeaseEvent{
-				Type:         eventType,
-				LeaseUUID:    leaseUUID,
-				ProviderUUID: providerUUID,
-				Tenant:       tenant,
-			})
+			continue
+		}
+		if providerUUID != s.providerUUID {
+			continue
 		}
 
-		if len(result) > 0 {
-			return result
+		tenant := safeIndex(tenants, i)
+		if tenant == "" && i >= len(tenants) {
+			slog.Warn("lease event has missing tenant at index",
+				"index", i, "lease_uuid", leaseUUID, "event_type", eventType,
+				"tenant_array_len", len(tenants),
+				"lease_uuid_array_len", len(leaseUUIDs),
+			)
 		}
+
+		slog.Info("received lease event",
+			"type", eventType,
+			"lease_uuid", leaseUUID,
+			"provider_uuid", providerUUID,
+			"tenant", tenant,
+		)
+
+		result = append(result, LeaseEvent{
+			Type:         eventType,
+			LeaseUUID:    leaseUUID,
+			ProviderUUID: providerUUID,
+			Tenant:       tenant,
+		})
 	}
 
-	return nil
+	return result
 }
 
 // parseBlockEvents extracts the LeaseEvents of one type from a block's own
