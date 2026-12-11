@@ -14,10 +14,11 @@
 # patched github.com/docker/docker version on v28 (the fix ships under
 # github.com/moby/moby/v2 v2.0.0-beta.25 / Docker 29.8.2). The advisory covers
 # frame injection in encrypted Docker Swarm overlay networks (daemon/libnetwork
-# code); Fred is strictly a Docker API client and links no daemon or libnetwork
-# packages, so the module-wide match through client operations does not execute
-# the affected code. Re-evaluate once the advisory is reviewed/symbol-narrowed
-# or the legacy docker/docker dependency is removed.
+# overlay driver); Fred creates bridge networks and does not link the affected
+# Swarm overlay driver, so the module-wide match through Docker API client and
+# helper packages does not execute the affected code. Re-evaluate once the
+# advisory is reviewed/symbol-narrowed or the legacy docker/docker dependency
+# is removed.
 #
 # Fred's direct legacy client calls live in the Docker lifecycle and imageexec
 # boundaries; compose v5 and docker/cli v29 use github.com/moby/moby/client.
@@ -26,13 +27,6 @@
 # module-granularity advisory may remain called through any linkage. Measure
 # with govulncheck before assuming.
 GO-2026-7067   legacy docker/docker module — unreviewed Swarm overlay advisory, no v28 fix
-#
-# golang.org/x/crypto/openpgp is unmaintained/frozen ("Fixed in: N/A"); its OSV
-# entry has `introduced: 0` with no `fixed` event at all, so no release will
-# ever clear it. fred reaches only the openpgp/armor ASCII-encoding envelope via
-# cosmos-sdk keyring ExportPrivKeyArmor/ImportPrivKey
-# (internal/chain/signer_pool.go), not openpgp message/signature crypto.
-GO-2026-5932   x/crypto/openpgp unmaintained — reached only via cosmos-sdk keyring armor
 #
 # ── Category B is empty. ─────────────────────────────────────────────────────
 # It previously deferred the containerd/buildkit fixes that sat behind the

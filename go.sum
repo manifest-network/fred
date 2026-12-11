@@ -745,8 +745,8 @@ github.com/lithammer/shortuuid/v3 v3.0.7/go.mod h1:vMk8ke37EmiewwolSO1NLW8vP4ZaK
 github.com/lyft/protoc-gen-validate v0.0.13/go.mod h1:XbGvPuh87YZc5TdIa2/I4pLk0QoUACkjt2znoq26NVQ=
 github.com/magiconair/properties v1.8.9 h1:nWcCbLq1N2v/cpNsy5WvQ37Fb+YElfq20WJ/a8RkpQM=
 github.com/magiconair/properties v1.8.9/go.mod h1:Dhd985XPs7jluiymwWYZ0G4Z61jb3vdS329zhj2hYo0=
-github.com/manifest-network/cosmos-sdk v0.50.14-liftedinit.1 h1:51XJsBI88Ppq0Z+ZEAZhXLUPL1K5gVeIr7GXtlexYTo=
-github.com/manifest-network/cosmos-sdk v0.50.14-liftedinit.1/go.mod h1:hrWEFMU1eoXqLJeE6VVESpJDQH67FS1nnMrQIjO2daw=
+github.com/manifest-network/cosmos-sdk v0.50.14-liftedinit.3 h1:/QgXDpFZCanCoTpVGFAtPJ+89miRRpNx5DiVOiOLhTo=
+github.com/manifest-network/cosmos-sdk v0.50.14-liftedinit.3/go.mod h1:I2e+fPK8mkOXaP6wTroRRuNWgsYC3bpWhu7cw35paDg=
 github.com/manifest-network/manifest-ledger v1.0.15-0.20260708141240-9fc5763c29e5 h1:dAa1gWbKGPqbGtlwgGK8bLPdyLI3N5XdE3uPBMaDRRk=
 github.com/manifest-network/manifest-ledger v1.0.15-0.20260708141240-9fc5763c29e5/go.mod h1:defLrgtOSBK+SqEaAK74p7hszRbSz8N+0wUagLlQVsw=
 github.com/manifoldco/promptui v0.9.0 h1:3V4HzJk1TtXW1MTZMP7mdlwbBpIinw3HztaIlYthEiA=
