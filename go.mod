@@ -335,7 +335,7 @@ require (
 replace (
 	// Match manifest-ledger replace directives
 	cosmossdk.io/core => cosmossdk.io/core v0.11.3
-	github.com/cosmos/cosmos-sdk => github.com/manifest-network/cosmos-sdk v0.50.14-liftedinit.3
+	github.com/cosmos/cosmos-sdk => github.com/manifest-network/cosmos-sdk v0.50.14-liftedinit.3 // ahead of manifest-ledger's .1 to clear GO-2026-5932
 	github.com/manifest-network/manifest-ledger => github.com/manifest-network/manifest-ledger v1.0.15-0.20260708141240-9fc5763c29e5
 	github.com/spf13/viper => github.com/spf13/viper v1.17.0
 	github.com/syndtr/goleveldb => github.com/syndtr/goleveldb v1.0.1-0.20210819022825-2ae1ddf74ef7
