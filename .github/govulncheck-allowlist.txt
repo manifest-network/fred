@@ -10,28 +10,23 @@
 # entries as fixes land. Tracking: ENG-415.
 #
 # ── Category A: no upstream fix available (govulncheck "Fixed in: N/A") ──────
-# The OSV records list no patched github.com/docker/docker version; their fix
-# is tracked under the separate github.com/moby/moby/v2 module. Both advisories
-# remain in the called set through Docker client operations, including image
-# inspection, container creation, and cleanup. Their module-wide matches do not
-# establish that Fred executes the affected daemon plugin code. Keep them while
-# measuring the legacy dependency's removal; deleting them alone fails the gate.
+# The OSV record is UNREVIEWED with empty ecosystem_specific and lists no
+# patched github.com/docker/docker version on v28 (the fix ships under
+# github.com/moby/moby/v2 v2.0.0-beta.25 / Docker 29.8.2). The advisory covers
+# frame injection in encrypted Docker Swarm overlay networks (daemon/libnetwork
+# overlay driver); Fred creates bridge networks and does not link the affected
+# Swarm overlay driver, so the module-wide match through Docker API client and
+# helper packages does not execute the affected code. Re-evaluate once the
+# advisory is reviewed/symbol-narrowed or the legacy docker/docker dependency
+# is removed.
 #
 # Fred's direct legacy client calls live in the Docker lifecycle and imageexec
 # boundaries; compose v5 and docker/cli v29 use github.com/moby/moby/client.
 # Consolidating those boundaries onto the newer SDK remains worth measuring:
-# buildx still reaches docker/docker via pkg/namesgenerator, and both
-# advisories are module-granularity (empty ecosystem_specific), so any linkage
-# may keep them called. Measure with govulncheck before assuming.
-GO-2026-4887   legacy docker/docker module — no patched version in the OSV record
-GO-2026-4883   legacy docker/docker module — no patched version in the OSV record
-#
-# golang.org/x/crypto/openpgp is unmaintained/frozen ("Fixed in: N/A"); its OSV
-# entry has `introduced: 0` with no `fixed` event at all, so no release will
-# ever clear it. fred reaches only the openpgp/armor ASCII-encoding envelope via
-# cosmos-sdk keyring ExportPrivKeyArmor/ImportPrivKey
-# (internal/chain/signer_pool.go), not openpgp message/signature crypto.
-GO-2026-5932   x/crypto/openpgp unmaintained — reached only via cosmos-sdk keyring armor
+# buildx still reaches docker/docker via pkg/namesgenerator, and an unreviewed
+# module-granularity advisory may remain called through any linkage. Measure
+# with govulncheck before assuming.
+GO-2026-7067   legacy docker/docker module — unreviewed Swarm overlay advisory, no v28 fix
 #
 # ── Category B is empty. ─────────────────────────────────────────────────────
 # It previously deferred the containerd/buildkit fixes that sat behind the
