@@ -292,21 +292,22 @@ tenant_rate_limit_burst: 10
 #
 # BACKEND API:
 #   Backends must implement the Provider Backend API (BACKEND_GUIDE.md).
+#   For every POST, replace {storage_id} with the backend's storage UUID.
 #   Required:
-#   - POST /provision          - Start provisioning a resource
-#   - POST /deprovision        - Remove a provisioned resource
+#   - POST /_fred/storage/{storage_id}/provision   - Start provisioning a resource
+#   - POST /_fred/storage/{storage_id}/deprovision - Remove a provisioned resource
+#   - POST /_fred/storage/{storage_id}/restart     - Restart a provisioned resource
+#   - POST /_fred/storage/{storage_id}/update      - Apply a new manifest
+#   - POST /_fred/storage/{storage_id}/reconcile_custom_domain - Re-apply custom-domain routing
 #   - GET  /info/{uuid}        - Get connection details for a provisioned resource
 #   - GET  /provisions         - List all provisioned resources (for reconciliation)
 #   - GET  /provisions/{uuid}  - Get provision status for a single resource
 #   - GET  /logs/{uuid}        - Get container logs for a provisioned resource
 #   - GET  /retentions         - List retained leases (empty without retention)
-#   - POST /reconcile_custom_domain - Re-apply custom-domain routing (each sweep)
+#   - GET  /releases/{uuid}    - Get release history for a provisioned resource
 #   - GET  /health             - Health check
 #   Optional:
-#   - POST /restore            - Restore retained data into a new lease
-#   - POST /restart            - Restart a provisioned resource
-#   - POST /update             - Update a provisioned resource with a new manifest
-#   - GET  /releases/{uuid}    - Get release history for a provisioned resource
+#   - POST /_fred/storage/{storage_id}/restore - Restore retained data into a new lease
 #   - GET  /stats              - Resource-load snapshot (CPU) for least-loaded routing
 
 backends:

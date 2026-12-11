@@ -10,13 +10,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- providerd no longer falls back an explicitly matched SKU to the `default` backend during a partial inventory sweep (`RouteForProvisionAmong`). Previously, when every backend configured for a SKU missed a sweep, providerd routed a new recordless PENDING lease to `default`, which refused an unknown SKU and caused reconciliation to reject the lease on chain with `invalid SKU`. Such leases — as well as leases whose matching backends are all fenced or whose default backend is unavailable — are now deferred (`fred_provisioner_reconciler_deferred_leases_total`, logged at WARN with the SKU) until an open eligible backend can serve them. Trade-off: a pending lease with no open eligible backend waits and may expire at the chain's pending timeout rather than landing on `default`.
-- providerd's scheduled `WithdrawScheduler` timer cycles now recover panics and back off by `credit_check_retry_interval` (incrementing `fred_background_goroutine_panics_total{component="withdraw_scheduler"}`) instead of exiting `providerd` through the component supervisor. A persistent panic therefore keeps `providerd` running while withdrawals and credit-exhaustion closes pause; alert on `fred_background_goroutine_panics_total`.
-- providerd per-IP rate limiting no longer falls through to `X-Real-IP` when `X-Forwarded-For` is present (all-trusted or unparsable `X-Forwarded-For` chains now key on the connecting trusted proxy's address instead of `X-Real-IP`). Trusted-proxy parsing now trims surrounding whitespace and skips CIDR prefixes with leading-zero lengths (e.g. `/08`).
-
 ### Deprecated
 
 ### Removed
+
+### Fixed
+
+### Security
+
+## [0.15.0-rc.2] - 2026-12-11
+
+**Upgrading from 0.14.** Let every held volume deletion finish on 0.14. Check that `sum(fred_docker_backend_volume_delete_holds)` is zero while 0.14 is running and that the volume root contains no `.fred-xfs-delete-*` entry after stopping it. A 0.15 backend refuses to start on an unfinished 0.14 delete stage. This corrects the RC1 release note. [Upgrade procedure](OPERATIONS.md#upgrading-from-014)
+
+**Image fetching.** The docker-backend fetches and verifies lease images through `imagefetch` before loading them into Docker. That path does not call the containerd image handler affected by `GO-2026-7007`. This corrects the rationale in the RC1 security note.
+
+### Changed
+
+- providerd no longer falls back an explicitly matched SKU to the `default` backend during a partial inventory sweep (`RouteForProvisionAmong`). Previously, when every backend configured for a SKU missed a sweep, providerd routed a new recordless PENDING lease to `default`, which refused an unknown SKU and caused reconciliation to reject the lease on chain with `invalid SKU`. Such leases — as well as leases whose matching backends are all fenced or whose default backend is unavailable — are now deferred (`fred_provisioner_reconciler_deferred_leases_total`, logged at WARN with the SKU) until an open eligible backend can serve them. Trade-off: a pending lease with no open eligible backend waits and may expire at the chain's pending timeout rather than landing on `default`.
+- providerd's scheduled `WithdrawScheduler` timer cycles now recover panics and back off by `credit_check_retry_interval` (incrementing `fred_background_goroutine_panics_total{component="withdraw_scheduler"}`) instead of exiting `providerd` through the component supervisor. A persistent panic therefore keeps `providerd` running while withdrawals and credit-exhaustion closes pause; alert on `fred_background_goroutine_panics_total`.
+- providerd per-IP rate limiting no longer falls through to `X-Real-IP` when `X-Forwarded-For` is present (all-trusted or unparsable `X-Forwarded-For` chains now key on the connecting trusted proxy's address instead of `X-Real-IP`). Trusted-proxy parsing now trims surrounding whitespace and skips CIDR prefixes with leading-zero lengths (e.g. `/08`).
 
 ### Fixed
 
