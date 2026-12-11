@@ -511,11 +511,15 @@ func TestEnsureFunding_AmbiguousBatchRefusesDuplicateIndividualFallback(t *testi
 	}
 	broadcaster := &mockTxBroadcaster{
 		broadcastMultiMsgFn: func(ctx context.Context, msgs []sdk.Msg) (string, error) {
+			if len(msgs) == 1 {
+				individualCalls.Add(1)
+				return "dup-hash", nil
+			}
 			return "", &TxOutcomeUnknownError{TxHash: "BATCH-HASH-123", Err: errors.New("confirmation timed out")}
 		},
 		broadcastTxFn: func(ctx context.Context, msg sdk.Msg) (string, error) {
-			individualCalls.Add(1)
-			return "dup-hash", nil
+			t.Fatal("EnsureFunding must not call retrying broadcastTx")
+			return "", nil
 		},
 	}
 
@@ -698,4 +702,15 @@ func TestEnsureFunding_ProductionSigner_LostIndividualReplyDoesNotDoublePay(t *t
 	require.Error(t, err, "lost RPC reply on an individual transfer must return an error")
 	assert.Equal(t, int32(1), acceptedBroadcasts.Load(),
 		"single-attempt individual send must not re-sign and double-pay after a lost RPC reply")
+}
+
+func TestSigner_EmptyAccountAnyRejectedWithoutPanicking(t *testing.T) {
+	signer := newTestSigner(t)
+	emptyAny := &codectypes.Any{}
+
+	_, err := signer.BuildSimTx(nil, emptyAny, simDeclaredGas)
+	require.Error(t, err, "BuildSimTx must reject empty-type-URL Any without panicking")
+
+	_, err = signer.signTxInternal(t.Context(), nil, emptyAny, nil, nil)
+	require.Error(t, err, "signTxInternal must reject empty-type-URL Any without panicking")
 }

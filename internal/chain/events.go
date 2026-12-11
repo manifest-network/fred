@@ -544,7 +544,7 @@ func (s *EventSubscriber) subscribe(conn *websocket.Conn, query string, id int) 
 
 // handleMessage processes a received WebSocket message. It returns a non-nil
 // error only when the peer returns a JSON-RPC error for one of the required
-// subscriptions, signalling runSession to tear down and reconnect.
+// subscriptions, signaling runSession to tear down and reconnect.
 func (s *EventSubscriber) handleMessage(message []byte) error {
 	var resp jsonRPCResponse
 	if err := json.Unmarshal(message, &resp); err != nil {

@@ -273,8 +273,8 @@ func TestBuildStatefulVolumeBinds(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "data"), 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "data", "file"), []byte("x"), 0o600))
 
-		binds, err := buildStatefulVolumeBindsContext(context.Background(), dir, []string{"/data/file/sub"}, os.Getuid(), os.Getgid())
-		require.Error(t, err, "a regular file in a VOLUME path must be rejected as non-directory")
+		binds, err := buildStatefulVolumeBindsContext(context.Background(), dir, []string{"/data/file"}, os.Getuid(), os.Getgid())
+		require.Error(t, err, "a regular file as a VOLUME path must be rejected as non-directory")
 		assert.Empty(t, binds)
 	})
 

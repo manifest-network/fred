@@ -290,7 +290,9 @@ func (c *Client) simulateGas(ctx context.Context, signer *Signer, msgs []sdktype
 	}
 	simBytes, err := signer.BuildSimTx(msgs, accResp.Account, simDeclaredGas) // small fixed declared gas (NOT gasLimit/maxGasLimit)
 	if err != nil {
-		return 0, accResp.Account, fmt.Errorf("simulate: build: %w", err)
+		// Do not return an account that BuildSimTx rejected (e.g., an empty-type-URL
+		// Any that unpacked to nil) for reuse by the signing fallback path.
+		return 0, nil, fmt.Errorf("simulate: build: %w", err)
 	}
 	simCtx, cancel := context.WithTimeout(ctx, simTimeout)
 	defer cancel()
