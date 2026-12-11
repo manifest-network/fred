@@ -113,7 +113,7 @@ func (n *testNode) deliver() (messages int, events []LeaseEvent) {
 			wire, err := json.Marshal(response)
 			require.NoError(n.t, err)
 
-			n.subscriber.handleMessage(wire)
+			require.NoError(n.t, n.subscriber.handleMessage(wire))
 			messages++
 		}
 	}

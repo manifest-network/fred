@@ -285,9 +285,14 @@ func (c *Client) simulateGas(ctx context.Context, signer *Signer, msgs []sdktype
 	if err != nil {
 		return 0, nil, fmt.Errorf("simulate: query account: %w", err)
 	}
+	if accResp == nil || accResp.Account == nil {
+		return 0, nil, fmt.Errorf("simulate: empty account for %s", signer.Address())
+	}
 	simBytes, err := signer.BuildSimTx(msgs, accResp.Account, simDeclaredGas) // small fixed declared gas (NOT gasLimit/maxGasLimit)
 	if err != nil {
-		return 0, accResp.Account, fmt.Errorf("simulate: build: %w", err)
+		// Do not return an account that BuildSimTx rejected (e.g., an empty-type-URL
+		// Any that unpacked to nil) for reuse by the signing fallback path.
+		return 0, nil, fmt.Errorf("simulate: build: %w", err)
 	}
 	simCtx, cancel := context.WithTimeout(ctx, simTimeout)
 	defer cancel()
@@ -653,8 +658,10 @@ func (c *Client) broadcastTxWithSigner(ctx context.Context, held heldSigner, msg
 		case errors.Is(simErr, errGasExceedsCap):
 			// Simulate itself succeeded — the result merely exceeded the cap.
 			// Count it as a success so a cap-reject doesn't trip the breaker.
+			// No transaction was broadcast, so mark unexecuted for callers that
+			// can safely split a rejected batch (e.g. EnsureFunding).
 			c.simBreaker.recordSuccess()
-			return "", simErr
+			return "", &txUnexecutedError{err: simErr}
 		case ctx.Err() != nil:
 			return "", ctx.Err()
 		case simErr != nil:
@@ -827,6 +834,36 @@ func (c *Client) isRetryableGRPCCode(code codes.Code) bool {
 	}
 }
 
+// txUnexecutedError marks a broadcast failure that left the transaction
+// unexecuted on chain (pre-broadcast failure such as gas-cap simulation
+// refusal or account/sign error, CheckTx rejection other than code 19
+// already-in-mempool or sequence mismatch, or confirmed non-zero DeliverTx
+// code). Callers such as EnsureFunding fall back to individual sends only
+// when this marker is present; every other error is treated as ambiguous.
+type txUnexecutedError struct {
+	err error
+}
+
+func (e *txUnexecutedError) Error() string { return e.err.Error() }
+func (e *txUnexecutedError) Unwrap() error { return e.err }
+
+// TxOutcomeUnknownError reports that a transaction may have been accepted by
+// the node or committed on chain, but confirmation could not be verified.
+// TxHash carries the original hash when known so callers can reconcile.
+type TxOutcomeUnknownError struct {
+	TxHash string
+	Err    error
+}
+
+func (e *TxOutcomeUnknownError) Error() string {
+	if e.TxHash != "" {
+		return fmt.Sprintf("tx %s outcome unknown: %v", e.TxHash, e.Err)
+	}
+	return fmt.Sprintf("tx outcome unknown: %v", e.Err)
+}
+
+func (e *TxOutcomeUnknownError) Unwrap() error { return e.Err }
+
 // doBroadcastTxWithSigner performs a single broadcast attempt using the given signer.
 // If seqOverride is non-nil, its value is used instead of the on-chain sequence. This
 // handles races where the queried sequence is already stale by the time the transaction
@@ -849,7 +886,10 @@ func (c *Client) doBroadcastTxWithSigner(ctx context.Context, held heldSigner, m
 			Address: signer.Address(),
 		})
 		if err != nil {
-			return "", fmt.Errorf("failed to query account: %w", err)
+			return "", &txUnexecutedError{err: fmt.Errorf("failed to query account: %w", err)}
+		}
+		if accResp == nil || accResp.Account == nil {
+			return "", &txUnexecutedError{err: fmt.Errorf("account query for %s returned empty account", signer.Address())}
 		}
 		accountAny = accResp.Account
 	}
@@ -859,7 +899,7 @@ func (c *Client) doBroadcastTxWithSigner(ctx context.Context, held heldSigner, m
 	// use it instead of the potentially stale on-chain sequence.
 	txBytes, err := signer.signTxInternal(ctx, msgs, accountAny, seqOverride, gasLimitOverride)
 	if err != nil {
-		return "", fmt.Errorf("failed to sign transaction: %w", err)
+		return "", &txUnexecutedError{err: fmt.Errorf("failed to sign transaction: %w", err)}
 	}
 
 	resp, err := c.txService.BroadcastTx(ctx, &tx.BroadcastTxRequest{
@@ -868,6 +908,9 @@ func (c *Client) doBroadcastTxWithSigner(ctx context.Context, held heldSigner, m
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to broadcast transaction: %w", err)
+	}
+	if resp == nil || resp.TxResponse == nil {
+		return "", &TxOutcomeUnknownError{Err: errors.New("broadcast transaction returned empty tx response")}
 	}
 
 	// SYNC mode only confirms mempool acceptance, not execution
@@ -889,38 +932,53 @@ func (c *Client) doBroadcastTxWithSigner(ctx context.Context, held heldSigner, m
 			txHash := resp.TxResponse.TxHash
 			execResp, err := c.waitForTx(ctx, txHash)
 			if err != nil {
-				// Tx was in mempool but didn't confirm in time. Preserve both
-				// the wait error (for timeout/cancel classification) and the
-				// code 19 ChainTxError (non-retryable) to prevent the retry
-				// loop from re-broadcasting identical bytes.
-				return "", fmt.Errorf("tx %s in mempool but did not confirm: %w", txHash, errors.Join(err, chainErr))
+				// Tx was in mempool but didn't confirm in time. Preserve the tx hash,
+				// wait error (for timeout/cancel classification), and code 19
+				// ChainTxError (non-retryable) so callers neither re-broadcast nor
+				// treat the outcome as unexecuted.
+				return "", &TxOutcomeUnknownError{
+					TxHash: txHash,
+					Err:    fmt.Errorf("tx %s in mempool but did not confirm: %w", txHash, errors.Join(err, chainErr)),
+				}
 			}
 			if execResp.TxResponse.Code != 0 {
-				return "", &ChainTxError{
+				return "", &txUnexecutedError{err: &ChainTxError{
 					Code:      execResp.TxResponse.Code,
 					Codespace: execResp.TxResponse.Codespace,
 					RawLog:    execResp.TxResponse.RawLog,
-				}
+				}}
 			}
 			return txHash, nil
 		}
 
-		return "", chainErr
+		if chainErr.IsTxInMempool() {
+			return "", &TxOutcomeUnknownError{Err: chainErr}
+		}
+		// Sequence mismatch can indicate an earlier tx from the same key is still
+		// pending in the mempool, so do not classify it as unexecuted for
+		// fallback callers.
+		if chainErr.IsSequenceMismatch() {
+			return "", chainErr
+		}
+		return "", &txUnexecutedError{err: chainErr}
 	}
 
 	// Wait for tx to be included in a block and check execution result
 	txHash := resp.TxResponse.TxHash
 	execResp, err := c.waitForTx(ctx, txHash)
 	if err != nil {
-		return "", fmt.Errorf("failed waiting for tx %s: %w", txHash, err)
+		return "", &TxOutcomeUnknownError{
+			TxHash: txHash,
+			Err:    fmt.Errorf("failed waiting for tx %s: %w", txHash, err),
+		}
 	}
 
 	if execResp.TxResponse.Code != 0 {
-		return "", &ChainTxError{
+		return "", &txUnexecutedError{err: &ChainTxError{
 			Code:      execResp.TxResponse.Code,
 			Codespace: execResp.TxResponse.Codespace,
 			RawLog:    execResp.TxResponse.RawLog,
-		}
+		}}
 	}
 
 	return txHash, nil
@@ -978,6 +1036,10 @@ func (c *Client) waitForTx(ctx context.Context, txHash string) (*tx.GetTxRespons
 
 				// Keep polling - tx may not be indexed yet
 				continue
+			}
+
+			if resp == nil || resp.TxResponse == nil {
+				return nil, fmt.Errorf("tx %s confirmation returned empty tx response", txHash)
 			}
 
 			if pollAttempts > 1 {

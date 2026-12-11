@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,47 +20,66 @@ import (
 
 // TrustedProxyConfig holds parsed trusted proxy CIDR ranges.
 type TrustedProxyConfig struct {
-	cidrs []*net.IPNet
+	prefixes []netip.Prefix
 }
 
 // NewTrustedProxyConfig parses CIDR strings into a trusted proxy configuration.
 // Invalid CIDR strings are logged and skipped.
 func NewTrustedProxyConfig(cidrs []string) *TrustedProxyConfig {
 	config := &TrustedProxyConfig{}
-	for _, cidr := range cidrs {
-		// Handle bare IPs by converting to CIDR notation
-		if !strings.Contains(cidr, "/") {
-			if strings.Contains(cidr, ":") {
-				cidr += "/128" // IPv6
-			} else {
-				cidr += "/32" // IPv4
+	for _, raw := range cidrs {
+		entry := strings.TrimSpace(raw)
+		if strings.Contains(entry, "/") {
+			prefix, err := netip.ParsePrefix(entry)
+			if err != nil {
+				slog.Warn("invalid trusted proxy CIDR, skipping", "cidr", raw, "error", err)
+				continue
 			}
-		}
-		_, ipNet, err := net.ParseCIDR(cidr)
-		if err != nil {
-			slog.Warn("invalid trusted proxy CIDR, skipping", "cidr", cidr, "error", err)
+			// Mask in the original address family first. Only a prefix wholly
+			// contained inside ::ffff:0:0/96 corresponds to an IPv4 network;
+			// wider prefixes like ::ffff:192.0.2.1/24 or /64 stay masked IPv6
+			// networks instead of widening or becoming invalid IPv4 prefixes.
+			prefix = prefix.Masked()
+			if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96).Masked()
+			}
+			config.prefixes = append(config.prefixes, prefix)
 			continue
 		}
-		config.cidrs = append(config.cidrs, ipNet)
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			slog.Warn("invalid trusted proxy CIDR, skipping", "cidr", raw, "error", err)
+			continue
+		}
+		if addr.Zone() != "" {
+			slog.Warn("scoped IPv6 trusted proxy not supported, skipping", "cidr", raw)
+			continue
+		}
+		addr = addr.Unmap()
+		config.prefixes = append(config.prefixes, netip.PrefixFrom(addr, addr.BitLen()))
 	}
 	return config
 }
 
-// IsTrusted returns true if the given IP address is within a trusted proxy range.
-func (c *TrustedProxyConfig) IsTrusted(ipStr string) bool {
-	if c == nil || len(c.cidrs) == 0 {
+func (c *TrustedProxyConfig) isTrustedAddr(addr netip.Addr) bool {
+	if c == nil || len(c.prefixes) == 0 || !addr.IsValid() || addr.Zone() != "" {
 		return false
 	}
-	ip := net.ParseIP(ipStr)
-	if ip == nil {
-		return false
-	}
-	for _, cidr := range c.cidrs {
-		if cidr.Contains(ip) {
+	addr = addr.Unmap()
+	for _, prefix := range c.prefixes {
+		if prefix.Contains(addr) {
 			return true
 		}
 	}
 	return false
+}
+
+func parseNormalizedAddr(raw string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil || addr.Zone() != "" {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 const (
@@ -183,41 +203,63 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 // non-trusted IP. This prevents spoofing in multi-proxy chains where an
 // attacker can prepend arbitrary IPs to the header.
 func (rl *RateLimiter) getClientIP(r *http.Request) string {
-	// Extract the direct connection IP first
+	// Parse and canonicalize the direct peer address once at the boundary.
+	directAddr, directOK := extractDirectAddr(r.RemoteAddr)
 	directIP := extractDirectIP(r.RemoteAddr)
+	if directOK {
+		directIP = directAddr.String()
+	}
 
-	// Only trust forwarded headers if the direct connection is from a trusted proxy
-	if rl.trustedProxies != nil && rl.trustedProxies.IsTrusted(directIP) {
-		// Check X-Forwarded-For header (may contain multiple IPs)
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			// Rightmost-trusted: walk from right to left, skip trusted proxies.
-			// The first non-trusted IP is the real client. This prevents spoofing
-			// because only trusted proxies append IPs, so we trust the chain from
-			// the right (closest to us) until we hit a non-trusted IP.
-			parts := strings.Split(xff, ",")
-			for i := len(parts) - 1; i >= 0; i-- {
-				ip := strings.TrimSpace(parts[i])
-				if validIP := net.ParseIP(ip); validIP != nil {
-					if !rl.trustedProxies.IsTrusted(ip) {
-						return ip
+	// Only trust forwarded headers if the direct connection is from a trusted proxy.
+	if directOK && rl.trustedProxies != nil && rl.trustedProxies.isTrustedAddr(directAddr) {
+		// Check all X-Forwarded-For header lines (RFC 9110 §5.3: multiple lines are
+		// equivalent to comma-joining them in order). Walking from the last header
+		// and rightmost comma-separated entry ensures a proxy appending a new
+		// header line cannot be defeated by a spoofed earlier header line.
+		if xffValues := r.Header.Values("X-Forwarded-For"); len(xffValues) > 0 {
+			for h := len(xffValues) - 1; h >= 0; h-- {
+				parts := strings.Split(xffValues[h], ",")
+				for i := len(parts) - 1; i >= 0; i-- {
+					addr, ok := parseNormalizedAddr(parts[i])
+					if !ok {
+						// Fail closed on the first unparsable hop so a malformed
+						// proxy entry cannot step left into client-supplied values.
+						return directIP
+					}
+					if !rl.trustedProxies.isTrustedAddr(addr) {
+						return addr.String()
 					}
 				}
 			}
-			// All IPs are trusted proxies or invalid, fall through to X-Real-IP
+			// Do not fall through to X-Real-IP when X-Forwarded-For was present:
+			// otherwise an attacker behind a proxy that only sets XFF could spoof
+			// X-Forwarded-For: <trusted-proxy> + X-Real-IP: <spoofed-ip>.
+			return directIP
 		}
 
-		// Check X-Real-IP header
+		// Check X-Real-IP header only when X-Forwarded-For is absent
 		if xri := r.Header.Get("X-Real-IP"); xri != "" {
-			ip := strings.TrimSpace(xri)
-			// Validate it's a real IP address
-			if validIP := net.ParseIP(ip); validIP != nil {
-				return ip
+			if addr, ok := parseNormalizedAddr(xri); ok {
+				return addr.String()
 			}
 			// Invalid IP in header, fall through to RemoteAddr
 		}
 	}
 
 	return directIP
+}
+
+func extractDirectAddr(remoteAddr string) (netip.Addr, bool) {
+	// Preserve any IPv6 zone on the direct peer address so scoped link-local
+	// peers cannot match an unscoped trusted-proxy entry across interfaces.
+	if ap, err := netip.ParseAddrPort(strings.TrimSpace(remoteAddr)); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(extractDirectIP(remoteAddr)))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 // extractDirectIP extracts the IP address from RemoteAddr (host:port format).

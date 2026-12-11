@@ -2,7 +2,6 @@ package chain
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"math/big"
 	"strconv"
@@ -131,8 +130,9 @@ func (c *SignerBalanceCollector) Collect(ch chan<- prometheus.Metric) {
 				results[i] = result{err: err}
 				return
 			}
-			if resp == nil || resp.Balance == nil {
-				results[i] = result{err: errors.New("nil balance response")}
+			amount, err := checkedCoinBalance(resp, c.denom)
+			if err != nil {
+				results[i] = result{err: err}
 				return
 			}
 			// Convert math.Int → float64 directly via an arbitrary-precision
@@ -143,7 +143,7 @@ func (c *SignerBalanceCollector) Collect(ch chan<- prometheus.Metric) {
 			// ≤ 2^53; above that the ~2^-52 relative rounding is irrelevant for
 			// threshold alerting. Float64() stays finite far below any realistic
 			// balance, so the discarded big.Accuracy is safe to ignore.
-			f, _ := new(big.Float).SetInt(resp.Balance.Amount.BigInt()).Float64()
+			f, _ := new(big.Float).SetInt(amount.BigInt()).Float64()
 			results[i] = result{amount: f}
 		}(i)
 	}

@@ -257,10 +257,10 @@ func TestFencedGaugeAndHealthReportTheFence(t *testing.T) {
 	require.InDelta(t, 0.0, promtestutil.ToFloat64(healthy.WithLabelValues("fenced-node")), 0)
 }
 
-// The fence alone never sends a matched SKU to the default. A SKU whose other
-// matching backend merely did not answer keeps the existing degraded-admission
-// behavior, which may use the eligible default.
-func TestRouteForProvisionAmongKeepsSilenceSemanticsBesideAFence(t *testing.T) {
+// A matched SKU whose configured backends are fenced or silent in a partial
+// sweep defers admission (returns nil) instead of falling back to default,
+// preventing permanent on-chain invalid-SKU rejections or wrong-tier placement.
+func TestRouteForProvisionAmongDoesNotFallbackMatchedSKUWhenSilent(t *testing.T) {
 	t.Parallel()
 
 	fenced := newNamedFencedClientForTest(t, "fenced")
@@ -274,8 +274,7 @@ func TestRouteForProvisionAmongKeepsSilenceSemanticsBesideAFence(t *testing.T) {
 	require.NoError(t, err)
 
 	got := router.RouteForProvisionAmong(t.Context(), "shared", map[string]struct{}{"default": {}}, nil)
-	require.NotNil(t, got)
-	require.Equal(t, "default", got.Name())
+	require.Nil(t, got)
 }
 
 // Not parallel: it replaces the default logger.

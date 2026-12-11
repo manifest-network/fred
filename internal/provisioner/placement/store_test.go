@@ -2,6 +2,7 @@ package placement
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -2981,6 +2982,81 @@ func TestStore_HealthyRejectsMissingOrCorruptTopologyMetadata(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "malformed")
 	})
+}
+
+func TestStore_HealthyRejectsCorruptAuthorityAndJournalRecords(t *testing.T) {
+	const leaseUUID = "11111111-1111-4111-8111-111111111111"
+	const maintID = "22222222-2222-4222-8222-222222222222"
+
+	tests := []struct {
+		name        string
+		corrupt     func(*bolt.Tx) error
+		errContains string
+	}{
+		{
+			name: "corrupt placement record",
+			corrupt: func(tx *bolt.Tx) error {
+				return tx.Bucket(bucketName).Put([]byte(leaseUUID), []byte(`{not-json`))
+			},
+			errContains: "not current schema",
+		},
+		{
+			name: "unretired lost backend",
+			corrupt: func(tx *bolt.Tx) error {
+				raw, err := json.Marshal(record{
+					Schema:      placementRecordSchema,
+					Revision:    1,
+					LostBackend: "never-retired-backend",
+					SetAt:       time.Unix(1_700_000_000, 0).UTC(),
+				})
+				if err != nil {
+					return err
+				}
+				return tx.Bucket(bucketName).Put([]byte(leaseUUID), raw)
+			},
+			errContains: "never retired",
+		},
+		{
+			name: "corrupt lifecycle capability",
+			corrupt: func(tx *bolt.Tx) error {
+				return tx.Bucket(lifecycleCapabilityBucketName).Put([]byte(leaseUUID), []byte(`{bad`))
+			},
+			errContains: "lifecycle capability",
+		},
+		{
+			name: "orphan pending maintenance head",
+			corrupt: func(tx *bolt.Tx) error {
+				pending, _, err := maintenanceCommandBuckets(tx)
+				if err != nil {
+					return err
+				}
+				return pending.Put([]byte(leaseUUID), []byte(maintID))
+			},
+			errContains: "pending head has no exact command",
+		},
+		{
+			name: "corrupt maintenance command record",
+			corrupt: func(tx *bolt.Tx) error {
+				_, records, err := maintenanceCommandBuckets(tx)
+				if err != nil {
+					return err
+				}
+				return records.Put([]byte(leaseUUID+"/"+maintID), []byte(`{bad`))
+			},
+			errContains: "decode command record",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestStore(t)
+			require.NoError(t, s.Healthy(), "baseline store must be healthy")
+			require.NoError(t, s.db.Update(tt.corrupt))
+			err := s.Healthy()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.errContains)
+		})
+	}
 }
 
 func TestErrorsAreDistinctSemanticSentinels(t *testing.T) {

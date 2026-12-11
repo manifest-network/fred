@@ -44,7 +44,7 @@ type ChainClient interface {
 // TokenTrackerInterface defines the interface for token replay protection.
 // This interface allows for testing with mock implementations.
 type TokenTrackerInterface interface {
-	TryUse(claim TokenReplayClaim) error
+	TryUse(claim LeaseReplayClaim) error
 	Healthy() error
 	Close() error
 }
@@ -262,9 +262,21 @@ func (h *Handlers) authenticateLeaseToken(r *http.Request, leaseUUID string, che
 		}
 	}
 
+	// Issue a lease-bound replay claim only when the validated token matches
+	// the requested lease UUID; TryUse accepts only LeaseReplayClaim so a
+	// mismatched request cannot consume replay state.
+	replayClaim, matched := token.ReplayClaimForLease(leaseUUID)
+	if !matched {
+		slog.Warn("lease UUID mismatch",
+			"token_lease_uuid", token.LeaseUUID,
+			"request_lease_uuid", leaseUUID,
+		)
+		return nil, http.StatusUnauthorized, errors.New(errMsgUnauthorized)
+	}
+
 	// Check for token replay attack (if tracker is configured and checkReplay is true)
 	if checkReplay && h.tokenTracker != nil {
-		if err := h.tokenTracker.TryUse(token.replay); err != nil {
+		if err := h.tokenTracker.TryUse(replayClaim); err != nil {
 			if errors.Is(err, ErrTokenAlreadyUsed) || errors.Is(err, ErrInvalidReplayClaim) {
 				slog.Warn("token replay detected",
 					"lease_uuid", leaseUUID,
@@ -277,15 +289,6 @@ func (h *Handlers) authenticateLeaseToken(r *http.Request, leaseUUID string, che
 			slog.Error("token tracker unavailable", "error", err)
 			return nil, http.StatusServiceUnavailable, errors.New(errMsgServiceUnavailable)
 		}
-	}
-
-	// Verify the token's lease UUID matches the request
-	if token.LeaseUUID != leaseUUID {
-		slog.Warn("lease UUID mismatch",
-			"token_lease_uuid", token.LeaseUUID,
-			"request_lease_uuid", leaseUUID,
-		)
-		return nil, http.StatusUnauthorized, errors.New(errMsgUnauthorized)
 	}
 
 	return token, http.StatusOK, nil

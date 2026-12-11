@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -31,8 +32,9 @@ type Router struct {
 	allocatedCPURatio *prometheus.GaugeVec // labels: backend
 	routingFallback   prometheus.Counter
 
-	// Optional Prometheus counter for panics inside a concurrent health probe.
+	// Optional Prometheus counters for panics inside concurrent backend calls.
 	healthProbePanics prometheus.Counter
+	loadStatsPanics   prometheus.Counter
 }
 
 type backendEntry struct {
@@ -65,6 +67,10 @@ type RouterConfig struct {
 	// HealthProbePanics, when non-nil, counts panics recovered inside a
 	// per-backend health probe goroutine. Non-zero is always a bug.
 	HealthProbePanics prometheus.Counter
+
+	// LoadStatsPanics, when non-nil, counts panics recovered inside a
+	// per-backend load-stats goroutine during provision routing.
+	LoadStatsPanics prometheus.Counter
 }
 
 // BackendEntry pairs a backend with its matching criteria.
@@ -86,6 +92,7 @@ func NewRouter(cfg RouterConfig) (*Router, error) {
 		allocatedCPURatio: cfg.AllocatedCPURatio,
 		routingFallback:   cfg.RoutingFallback,
 		healthProbePanics: cfg.HealthProbePanics,
+		loadStatsPanics:   cfg.LoadStatsPanics,
 	}
 
 	for i, entry := range cfg.Backends {
@@ -149,13 +156,11 @@ func (r *Router) RouteAll(sku string) []Backend {
 	return matches
 }
 
-// routeRoundRobin selects only from candidates. fallback is used solely when
-// candidates is empty, which lets eligibility-aware callers retain the normal
-// default-backend behavior without widening their candidate set.
-func (r *Router) routeRoundRobin(candidates []Backend, fallback Backend) Backend {
+// routeRoundRobin selects only from candidates using the shared tie-break counter.
+func (r *Router) routeRoundRobin(candidates []Backend) Backend {
 	switch len(candidates) {
 	case 0:
-		return fallback
+		return nil
 	case 1:
 		return candidates[0]
 	default:
@@ -202,26 +207,22 @@ const cpuRatioEpsilon = 1e-9
 // backends serve yields nil, so its lease waits for the fence to lift rather
 // than landing on a backend the operator never assigned that SKU to.
 func (r *Router) RouteForProvision(ctx context.Context, sku string, inFlightByBackend map[string]int) Backend {
-	matches := r.RouteAll(sku)
-	candidates := withoutFenced(matches)
-	if len(matches) != 0 && len(candidates) == 0 {
-		return nil
-	}
-	return r.routeForProvision(ctx, candidates, r.provisionFallback(), inFlightByBackend)
+	return r.routeForProvision(ctx, r.provisionCandidates(sku), inFlightByBackend)
 }
 
 // RouteForProvisionAmong selects a provision backend using the same SKU,
 // default, and load-balancing rules as RouteForProvision, but treats
 // eligibleNames as a hard routing boundary. An empty set, or a set containing
-// neither a matching backend nor the default backend, yields nil.
+// neither an open matching backend nor (for unmatched SKUs) the open default
+// backend, yields nil.
 //
 // When matching candidates expose no usable load stats, round-robin fallback is
 // restricted to those eligible candidates. The default backend is considered
-// only when no eligible backend matches the SKU, and only when it is itself
-// eligible. Fenced backends are excluded exactly as in RouteForProvision. A SKU
-// that only fenced backends serve yields nil, never the default; this is
-// decided before eligibility, because a fenced backend never answers and so is
-// never eligible.
+// only when no configured backend explicitly matches the SKU, and only when it
+// is itself eligible. A SKU explicitly matched by one or more configured
+// backends yields nil whenever none of those matching backends is open and
+// eligible — never falling back to default, which could reject an unknown SKU
+// permanently on chain or place the workload on the wrong hardware class.
 func (r *Router) RouteForProvisionAmong(
 	ctx context.Context,
 	sku string,
@@ -231,57 +232,89 @@ func (r *Router) RouteForProvisionAmong(
 	if len(eligibleNames) == 0 {
 		return nil
 	}
-
-	matches := r.RouteAll(sku)
-	unfenced := withoutFenced(matches)
-	if len(matches) != 0 && len(unfenced) == 0 {
-		return nil
-	}
-	candidates := make([]Backend, 0, len(unfenced))
-	for _, candidate := range unfenced {
-		if _, eligible := eligibleNames[candidate.Name()]; eligible {
-			candidates = append(candidates, candidate)
+	all := r.provisionCandidates(sku)
+	eligible := make([]Backend, 0, len(all))
+	for _, candidate := range all {
+		if _, ok := eligibleNames[candidate.Name()]; ok {
+			eligible = append(eligible, candidate)
 		}
 	}
-
-	var fallback Backend
-	if provisionDefault := r.provisionFallback(); provisionDefault != nil {
-		if _, eligible := eligibleNames[provisionDefault.Name()]; eligible {
-			fallback = provisionDefault
-		}
-	}
-
-	return r.routeForProvision(ctx, candidates, fallback, inFlightByBackend)
+	return r.routeForProvision(ctx, eligible, inFlightByBackend)
 }
 
-// provisionFallback is the default backend unless it is fenced.
-func (r *Router) provisionFallback() Backend {
+// provisionCandidates resolves the open backends eligible to provision sku
+// before any sweep-eligibility filter is applied. When any configured backend
+// explicitly matches sku, only open matching backends are returned — never the
+// default backend. When no configured backend matches sku, the open default
+// backend is returned.
+func (r *Router) provisionCandidates(sku string) []Backend {
+	matches := r.RouteAll(sku)
+	if len(matches) != 0 {
+		candidates := make([]Backend, 0, len(matches))
+		for _, candidate := range matches {
+			if !IsFenced(candidate) {
+				candidates = append(candidates, candidate)
+			}
+		}
+		return candidates
+	}
 	if IsFenced(r.defaultBackend) {
 		return nil
 	}
-	return r.defaultBackend
+	return []Backend{r.defaultBackend}
 }
 
-// withoutFenced keeps the backends that may receive a new provision.
-func withoutFenced(backends []Backend) []Backend {
-	open := make([]Backend, 0, len(backends))
-	for _, b := range backends {
-		if !IsFenced(b) {
-			open = append(open, b)
+type candidateLoad struct {
+	backend      Backend
+	ratio        float64
+	ok           bool
+	diskWithheld bool
+}
+
+// queryLoadStats fetches one candidate's /stats under a panic boundary so a
+// panicking backend client excludes only itself instead of crashing providerd.
+func (r *Router) queryLoadStats(ctx context.Context, b Backend) (load candidateLoad) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Error("backend load stats query panicked",
+				"backend", b.Name(),
+				"panic", rec,
+				"stack", string(debug.Stack()),
+			)
+			if r.loadStatsPanics != nil {
+				r.loadStatsPanics.Inc()
+			}
+			load = candidateLoad{}
 		}
+	}()
+
+	stats, err := b.GetLoadStats(ctx)
+	if err != nil {
+		return candidateLoad{} // ok stays false → excluded; error counted by doGet's request metric
 	}
-	return open
+	ratio, ok := stats.CPUAllocatedRatio()
+	if !ok {
+		return candidateLoad{}
+	}
+	if r.allocatedCPURatio != nil {
+		r.allocatedCPURatio.WithLabelValues(b.Name()).Set(ratio)
+	}
+	return candidateLoad{
+		backend:      b,
+		ratio:        ratio,
+		ok:           true,
+		diskWithheld: stats.DiskWithheld,
+	}
 }
 
 func (r *Router) routeForProvision(
 	ctx context.Context,
 	candidates []Backend,
-	fallback Backend,
 	inFlightByBackend map[string]int,
 ) Backend {
 	switch len(candidates) {
 	case 0:
-		return fallback
+		return nil
 	case 1:
 		return candidates[0]
 	}
@@ -291,37 +324,14 @@ func (r *Router) routeForProvision(
 	statsCtx, cancel := context.WithTimeout(ctx, statsFetchTimeout)
 	defer cancel()
 
-	type candidateLoad struct {
-		backend      Backend
-		ratio        float64
-		ok           bool
-		diskWithheld bool
-	}
 	// Each goroutine writes only its own loads[i] slot (disjoint indices, no
 	// shared-write race); wg.Wait() establishes happens-before for the reads below.
-	// Loop vars i, b have per-iteration scope (go 1.22+), so direct capture is safe.
 	loads := make([]candidateLoad, len(candidates))
 	var wg sync.WaitGroup
 	for i, b := range candidates {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			loads[i].backend = b
-			stats, err := b.GetLoadStats(statsCtx)
-			if err != nil {
-				return // ok stays false → excluded; error counted by doGet's request metric
-			}
-			ratio, ok := stats.CPUAllocatedRatio()
-			if !ok {
-				return
-			}
-			loads[i].ratio = ratio
-			loads[i].ok = true
-			loads[i].diskWithheld = stats.DiskWithheld
-			if r.allocatedCPURatio != nil {
-				r.allocatedCPURatio.WithLabelValues(b.Name()).Set(ratio)
-			}
-		}()
+		wg.Go(func() {
+			loads[i] = r.queryLoadStats(statsCtx, b)
+		})
 	}
 	wg.Wait()
 
@@ -336,7 +346,7 @@ func (r *Router) routeForProvision(
 		if r.routingFallback != nil {
 			r.routingFallback.Inc()
 		}
-		return r.routeRoundRobin(candidates, fallback)
+		return r.routeRoundRobin(candidates)
 	}
 	// 0) A backend that withholds disk refuses every disk-bearing provision,
 	// and fred cannot tell which SKUs carry disk: prefer the candidates that

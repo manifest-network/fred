@@ -762,9 +762,10 @@ credit_check_zero_grace_period: "5m"
 credit_check_error_threshold: 3
 
 # Delay before an earlier follow-up credit check. Applies after
-# credit_check_error_threshold consecutive errors, and while an empty balance
-# is inside its credit_check_zero_grace_period, so it is re-confirmed promptly
-# rather than at the next full credit check.
+# credit_check_error_threshold consecutive errors, while an empty balance is
+# inside its credit_check_zero_grace_period so it is re-confirmed promptly
+# rather than at the next full credit check, and as the backoff delay after a
+# recovered panic in a withdrawal scheduler cycle.
 credit_check_retry_interval: "30s"
 
 # =============================================================================

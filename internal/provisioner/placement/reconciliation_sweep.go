@@ -1016,11 +1016,13 @@ func (authority *ReconciliationCoordinator) ReleaseAction(
 type ReconciliationProvisionResult struct {
 	backendName string
 	dispatch    DispatchResult
+	deferred    bool
 	err         error
 }
 
 func (result ReconciliationProvisionResult) BackendName() string      { return result.backendName }
 func (result ReconciliationProvisionResult) Dispatch() DispatchResult { return result.dispatch }
+func (result ReconciliationProvisionResult) Deferred() bool           { return result.deferred }
 func (result ReconciliationProvisionResult) Err() error               { return result.err }
 
 // Provision owns the complete claim -> route -> initiation -> durable attempt
@@ -1091,6 +1093,11 @@ func (authority *ReconciliationCoordinator) Provision(
 		return invalid(err)
 	}
 	if !route.valid() {
+		// On a partial sweep, no eligible matching backend answered; defer the
+		// lease instead of counting a provisioning error.
+		if !projected.complete {
+			return ReconciliationProvisionResult{deferred: true}
+		}
 		return invalid(errors.New("no backend available"))
 	}
 	if !owned.Valid() && !scope.Allows(route.backend()) {

@@ -358,10 +358,15 @@ func (s *EventSubscriber) Start(ctx context.Context) error {
 		default:
 		}
 
-		// Connect and run until error
-		err := s.connectAndRun(ctx)
+		// Connect and run until error. Reset backoff only if the connection stayed
+		// subscribed for at least reconnectMax, so a peer that accepts and
+		// immediately drops the socket still backs off.
+		held, err := s.runSession(ctx)
 		if err != nil {
 			slog.Error("websocket error", "error", err)
+		}
+		if backoffStable(held, s.reconnectMax) {
+			expBackoff.Reset()
 		}
 
 		// Check if we should stop
@@ -387,8 +392,17 @@ func (s *EventSubscriber) Start(ctx context.Context) error {
 	}
 }
 
-// connectAndRun connects to the websocket and processes messages until an error occurs.
-func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
+// backoffStable reports whether a subscribed WebSocket session lasted long
+// enough to reset reconnect backoff. A zero held duration (never subscribed)
+// or non-positive threshold never resets backoff.
+func backoffStable(held, stabilityWindow time.Duration) bool {
+	return stabilityWindow > 0 && held >= stabilityWindow
+}
+
+// runSession connects to the websocket, subscribes, and processes messages
+// until an error or shutdown occurs, returning how long the connection remained
+// subscribed (zero if it failed before finishing subscriptions).
+func (s *EventSubscriber) runSession(ctx context.Context) (time.Duration, error) {
 	// Connect
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
@@ -396,7 +410,7 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 
 	conn, _, err := dialer.DialContext(ctx, s.url, nil)
 	if err != nil {
-		return fmt.Errorf("failed to connect: %w", err)
+		return 0, fmt.Errorf("failed to connect: %w", err)
 	}
 
 	s.mu.Lock()
@@ -441,7 +455,7 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 	// the server's pong pushes the deadline out well before it expires.
 	readWait := 2 * s.pingInterval
 	if err := conn.SetReadDeadline(time.Now().Add(readWait)); err != nil {
-		return fmt.Errorf("failed to set initial read deadline: %w", err)
+		return 0, fmt.Errorf("failed to set initial read deadline: %w", err)
 	}
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(readWait))
@@ -449,17 +463,19 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 
 	for _, sub := range s.subscriptions {
 		if err := s.subscribe(conn, sub.query, sub.id); err != nil {
-			return fmt.Errorf("failed to subscribe to %s events: %w", sub.name, err)
+			return 0, fmt.Errorf("failed to subscribe to %s events: %w", sub.name, err)
 		}
 		slog.Info("subscribed to chain events", "subscription", sub.name, "query", sub.query)
 	}
+	subscribedAt := time.Now()
 
 	// Start ping ticker to keep connection alive
 	pingTicker := time.NewTicker(s.pingInterval)
 	defer pingTicker.Stop()
 
-	// Channel to signal read errors and completion
+	// Channel to signal read errors, subscription refusals, and completion
 	readErr := make(chan error, 1)
+	subErr := make(chan error, 1)
 	readDone = make(chan struct{})
 
 	// Read messages in a goroutine
@@ -475,7 +491,13 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 				}
 				return
 			}
-			s.handleMessage(message)
+			if err := s.handleMessage(message); err != nil {
+				select {
+				case subErr <- err:
+				default:
+				}
+				return
+			}
 		}
 	}()
 
@@ -483,20 +505,26 @@ func (s *EventSubscriber) connectAndRun(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return time.Since(subscribedAt), ctx.Err()
 		case <-s.done:
-			return nil
+			return time.Since(subscribedAt), nil
+		case err := <-subErr:
+			// A required subscription was refused by the peer; return 0 held
+			// duration so reconnect backoff does not reset on a peer that keeps
+			// the socket open while rejecting subscriptions.
+			return 0, err
 		case err := <-readErr:
-			return fmt.Errorf("read error: %w", err)
+			return time.Since(subscribedAt), fmt.Errorf("read error: %w", err)
 		case <-pingTicker.C:
 			if err := conn.WriteControl(websocket.PingMessage, []byte{}, time.Now().Add(10*time.Second)); err != nil {
-				return fmt.Errorf("ping error: %w", err)
+				return time.Since(subscribedAt), fmt.Errorf("ping error: %w", err)
 			}
 		}
 	}
 }
 
-// subscribe sends a subscription request.
+// subscribe sends a subscription request with a bounded write deadline so a
+// stalled peer cannot hang the reconnect loop indefinitely.
 func (s *EventSubscriber) subscribe(conn *websocket.Conn, query string, id int) error {
 	req := jsonRPCRequest{
 		JSONRPC: "2.0",
@@ -507,15 +535,21 @@ func (s *EventSubscriber) subscribe(conn *websocket.Conn, query string, id int) 
 		},
 	}
 
+	if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
 	return conn.WriteJSON(req)
 }
 
-// handleMessage processes a received WebSocket message.
-func (s *EventSubscriber) handleMessage(message []byte) {
+// handleMessage processes a received WebSocket message. It returns a non-nil
+// error only when the peer returns a JSON-RPC error for one of the required
+// subscriptions, signaling runSession to tear down and reconnect.
+func (s *EventSubscriber) handleMessage(message []byte) error {
 	var resp jsonRPCResponse
 	if err := json.Unmarshal(message, &resp); err != nil {
 		s.trackInvalidMessage("json_unmarshal_error", err)
-		return
+		return nil
 	}
 
 	// Check for RPC errors
@@ -525,19 +559,23 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 			"code", resp.Error.Code,
 			"message", resp.Error.Message,
 		)
-		return
+		if sub, ok := s.subscriptionByID(resp.ID); ok {
+			return fmt.Errorf("subscription %q (id %d) rejected by RPC (code %d): %s",
+				sub.name, resp.ID, resp.Error.Code, resp.Error.Message)
+		}
+		return nil
 	}
 
 	if len(resp.Result) == 0 {
 		// This is normal for subscription confirmations
-		return
+		return nil
 	}
 
 	// Parse the result to extract events
 	var result eventResult
 	if err := json.Unmarshal(resp.Result, &result); err != nil {
 		s.trackInvalidMessage("result_unmarshal_error", err)
-		return
+		return nil
 	}
 
 	// The ID says which query the message matched, and so which events to
@@ -545,7 +583,7 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 	sub, ok := s.subscriptionByID(resp.ID)
 	if !ok {
 		s.trackInvalidMessage("unknown_subscription_id", nil)
-		return
+		return nil
 	}
 
 	// Reset invalid message counter on successful event processing
@@ -560,6 +598,7 @@ func (s *EventSubscriber) handleMessage(message []byte) {
 	for _, event := range sub.parseEvents(sub.events(&result)) {
 		s.broadcast(event)
 	}
+	return nil
 }
 
 // subscriptionByID returns the subscription whose request had this ID.

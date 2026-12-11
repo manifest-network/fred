@@ -453,7 +453,7 @@ func TestEventSubscriber_HandleMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sub.handleMessage(tt.message)
+			_ = sub.handleMessage(tt.message)
 
 			// Check if event was emitted
 			select {
@@ -467,11 +467,11 @@ func TestEventSubscriber_HandleMessage(t *testing.T) {
 
 	// Test batch message: verify all events arrive in order with correct content
 	t.Run("batch lease_closed emits multiple events in order", func(t *testing.T) {
-		sub.handleMessage(txMessage(t, subscriptionIDLeaseClosed,
+		require.NoError(t, sub.handleMessage(txMessage(t, subscriptionIDLeaseClosed,
 			leaseTestEvent(LeaseClosed, "lease_uuid", "uuid-1", "tenant", "tenant-1", "provider_uuid", testProviderUUID),
 			leaseTestEvent(LeaseClosed, "lease_uuid", "uuid-2", "tenant", "tenant-2", "provider_uuid", testProviderUUID),
 			leaseTestEvent(LeaseClosed, "lease_uuid", "uuid-3", "tenant", "tenant-3", "provider_uuid", testProviderUUID),
-		))
+		)))
 
 		var received []LeaseEvent
 		for len(events) > 0 {
@@ -524,8 +524,8 @@ func TestEventSubscriber_Close(t *testing.T) {
 	}
 }
 
-func TestEventSubscriber_ConnectAndRunSubscriptions(t *testing.T) {
-	// Collect subscription requests sent by connectAndRun
+func TestEventSubscriber_RunSessionSubscriptions(t *testing.T) {
+	// Collect subscription requests sent by runSession
 	type subRequest struct {
 		ID    int
 		Query string
@@ -577,10 +577,11 @@ func TestEventSubscriber_ConnectAndRunSubscriptions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Run connectAndRun in a goroutine
+	// Run runSession in a goroutine
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- sub.connectAndRun(ctx)
+		_, err := sub.runSession(ctx)
+		errCh <- err
 	}()
 
 	// Collect all 5 subscription requests
@@ -595,12 +596,12 @@ func TestEventSubscriber_ConnectAndRunSubscriptions(t *testing.T) {
 		}
 	}
 
-	// Cancel context to stop connectAndRun and wait for goroutine to exit
+	// Cancel context to stop runSession and wait for goroutine to exit
 	cancel()
 	select {
 	case <-errCh:
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for connectAndRun to exit")
+		t.Fatal("timed out waiting for runSession to exit")
 	}
 
 	// Verify we got exactly 5 subscriptions
@@ -634,7 +635,7 @@ func TestEventSubscriber_Start_ReconnectsOnFailure(t *testing.T) {
 		if err != nil {
 			return
 		}
-		// Close immediately to trigger a read error in connectAndRun,
+		// Close immediately to trigger a read error in runSession,
 		// which will cause Start() to reconnect.
 		conn.Close()
 	}))
@@ -699,7 +700,7 @@ func TestEventSubscriber_Start_ReconnectsOnHalfOpenPeer(t *testing.T) {
 		}
 		defer conn.Close()
 
-		// Answer the four subscription requests so connectAndRun reaches its steady
+		// Answer the subscription requests so runSession reaches its steady
 		// read loop, then stop reading entirely (never auto-pong) and hold the
 		// connection open (never send FIN/RST) — a classic half-open peer.
 		for i := 0; i < 4; i++ {
@@ -864,4 +865,67 @@ func TestEventSubscriber_BroadcastAndChannelRetirementShareOwnership(t *testing.
 		}
 		require.Nil(t, sub.Subscribe())
 	}
+}
+
+func TestBackoffStable(t *testing.T) {
+	tests := []struct {
+		name   string
+		held   time.Duration
+		window time.Duration
+		want   bool
+	}{
+		{name: "never subscribed (zero held)", held: 0, window: time.Minute, want: false},
+		{name: "negative held", held: -time.Second, window: time.Minute, want: false},
+		{name: "flapping short session", held: 5 * time.Second, window: time.Minute, want: false},
+		{name: "exact stability threshold", held: time.Minute, window: time.Minute, want: true},
+		{name: "long healthy session", held: time.Hour, window: time.Minute, want: true},
+		{name: "non-positive window fails closed", held: time.Hour, window: 0, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, backoffStable(tt.held, tt.window))
+		})
+	}
+}
+
+func TestEventSubscriber_RunSessionRefusedSubscriptionFailsUnstable(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req jsonRPCRequest
+			if err := json.Unmarshal(msg, &req); err != nil {
+				continue
+			}
+			if req.Method == "subscribe" {
+				_ = conn.WriteJSON(jsonRPCResponse{
+					JSONRPC: "2.0",
+					ID:      req.ID,
+					Error:   &rpcError{Code: -32603, Message: "max subscriptions reached"},
+				})
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/websocket"
+	sub, err := NewEventSubscriber(EventSubscriberConfig{
+		URL:          wsURL,
+		ProviderUUID: testProviderUUID,
+		PingInterval: time.Hour,
+	})
+	require.NoError(t, err)
+
+	held, err := sub.runSession(t.Context())
+	require.Error(t, err, "peer refusing a required subscription must fail the session")
+	assert.Zero(t, held, "refused subscription must not report positive held duration or reset backoff")
 }

@@ -656,54 +656,93 @@ func buildStatefulVolumeBindsContext(ctx context.Context, hostPath string, image
 		if sanitized == writablePathSubdir || strings.HasPrefix(sanitized, writablePathSubdir+"/") {
 			return nil, fmt.Errorf("image declares VOLUME %q that collides with the reserved writable-path directory %q", volPath, writablePathSubdir)
 		}
-		if err := root.MkdirAll(sanitized, 0o700); err != nil {
-			return nil, fmt.Errorf("volume subdir %q: %w", filepath.Join(hostPath, sanitized), err)
-		}
-		// MkdirAll succeeding does NOT mean the leaf is a directory. os.Root's
-		// MkdirAll mirrors os.MkdirAll and returns nil when the leaf is a symlink
-		// that resolves — within the root — to a directory, leaving the leaf a
-		// symlink on disk. The bind Source emitted below is the raw joined string,
-		// which Docker resolves host-side (runc trusts the mount source and lets the
-		// kernel follow it), so a symlinked leaf silently redirects the mount to
-		// whatever the link names. A tenant that planted `{root}/data/x -> ".."` on
-		// an earlier deploy and then declares VOLUME /data/x gets its own volume
-		// ROOT mounted read-write: that is where the .fred-project-id quota marker
-		// lives (volume_xfs.go reads it back unvalidated on Destroy/EnsureQuota) and
-		// whose unwritability isWritablePathOnly's close-time classification assumes.
+		// Never call root.MkdirAll on a multi-component tenant volume path:
+		// os.Root's MkdirAll mirrors os.MkdirAll and returns nil when an
+		// intermediate or leaf component is an in-scope symlink resolving to a
+		// directory within the root. The bind Source emitted below is the raw
+		// joined string, which Docker resolves host-side (runc trusts the mount
+		// source and lets the kernel follow it), so a symlinked component
+		// silently redirects the mount to whatever the link names. A tenant that
+		// planted `{root}/data/x -> ".."` on an earlier deploy and then declares
+		// VOLUME /data/x or VOLUME /data/x/_wp would get its volume root or
+		// reserved `_wp` directory mounted read-write and chowned.
 		//
-		// Fail closed at the bind-construction boundary. Unlike the writable-path
-		// equivalent in setupWritablePathBinds — which SKIPS, because a
-		// _wp path may legitimately go unseeded — a stateful VOLUME has no safe
-		// fallback: omitting the bind would run the workload on the container's
-		// ephemeral layer and lose its data at the next replace. ErrNotExist is an
-		// error here too; MkdirAll just created this path. (ENG-795)
+		// Descend one bare component at a time inside root: current.Lstat(part)
+		// rejects any symlink (escaping or in-root, intermediate or leaf) and any
+		// non-directory before current.OpenRoot(part) descends (OpenRoot itself
+		// confines traversal to root but follows in-root symlinks, so the Lstat
+		// guard is what refuses them). Lchown the bare leaf on its verified parent
+		// handle. Always chown, root included: production runs the backend as a
+		// non-root service account, so skipping chown for uid 0 left a root
+		// container (all capabilities dropped) unable to write its own 0700 VOLUME
+		// (ENG-2091, ENG-795, CVE-2026-32282).
 		//
 		// The complete launch workflow retains physical-volume exclusion from
 		// writer retirement through Docker Start. Its durable launch journal
 		// rejects outstanding ambiguous requests before issuing this capability,
 		// so an old tenant cannot exchange this path after validation (ENG-797).
-		info, lerr := root.Lstat(sanitized)
-		if lerr != nil {
-			return nil, fmt.Errorf("resolve volume subdir %q: %w", filepath.Join(hostPath, sanitized), lerr)
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			volumeBindSymlinkRejectedTotal.Inc()
-			return nil, fmt.Errorf("volume subdir %q resolves through a symlink", filepath.Join(hostPath, sanitized))
-		}
-		// Always chown, root included. MkdirAll created the leaf as this process,
-		// and production runs the backend as a non-root service account, so
-		// skipping the chown for uid 0 left a root container (all capabilities
-		// dropped) unable to write its own 0700 VOLUME (ENG-2091).
-		//
-		// Lchown, never Chown: the guard above has established the leaf is a real
-		// directory, and Lchown never follows a symlink even if one were raced in
-		// (CVE-2026-32282).
-		if err := root.Lchown(sanitized, uid, gid); err != nil {
-			return nil, fmt.Errorf("chown volume subdir %q: %w", filepath.Join(hostPath, sanitized), err)
+		if err := ensureAndChownRealDir(ctx, root, hostPath, sanitized, uid, gid); err != nil {
+			return nil, err
 		}
 		binds[filepath.Join(hostPath, sanitized)] = volPath
 	}
 	return binds, nil
+}
+
+// ensureAndChownRealDir walks sanitized one bare component at a time inside
+// root using verified *os.Root handles (O(1) open FDs, O(depth) lookups),
+// checking ctx between components, creating each missing component with
+// current.Mkdir, verifying every component is a real directory via Lstat, and
+// Lchowning the bare leaf on its verified parent handle.
+func ensureAndChownRealDir(ctx context.Context, root *os.Root, hostPath, sanitized string, uid, gid int) error {
+	fullPath := filepath.Join(hostPath, sanitized)
+	current := root
+	var closeCurrent func()
+	defer func() {
+		if closeCurrent != nil {
+			closeCurrent()
+		}
+	}()
+
+	parts := strings.Split(sanitized, "/")
+	for i, part := range parts {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("volume subdir %q: %w", fullPath, err)
+		}
+		info, err := current.Lstat(part)
+		if errors.Is(err, fs.ErrNotExist) {
+			if mkErr := current.Mkdir(part, 0o700); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+				return fmt.Errorf("volume subdir %q: %w", fullPath, mkErr)
+			}
+			info, err = current.Lstat(part)
+		}
+		if err != nil {
+			return fmt.Errorf("resolve volume subdir %q: %w", fullPath, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			volumeBindSymlinkRejectedTotal.Inc()
+			return fmt.Errorf("volume subdir %q resolves through a symlink", fullPath)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("volume subdir %q: component %q is not a directory", fullPath, part)
+		}
+		if i == len(parts)-1 {
+			if err := current.Lchown(part, uid, gid); err != nil {
+				return fmt.Errorf("chown volume subdir %q: %w", fullPath, err)
+			}
+			return nil
+		}
+		next, err := current.OpenRoot(part)
+		if err != nil {
+			return fmt.Errorf("descend volume subdir %q: %w", fullPath, err)
+		}
+		if closeCurrent != nil {
+			closeCurrent()
+		}
+		current = next
+		closeCurrent = func() { _ = next.Close() }
+	}
+	return nil
 }
 
 // writablePathSubdir is the single fixed subdirectory inside a managed volume

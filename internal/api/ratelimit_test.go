@@ -273,39 +273,131 @@ func TestGetClientIP_AllTrustedProxiesInXFF(t *testing.T) {
 	assert.Equal(t, "127.0.0.1", ip, "should fall through to RemoteAddr when all XFF IPs are trusted")
 }
 
+func TestGetClientIP_MultipleXFFHeadersPreventSpoofing(t *testing.T) {
+	// Proxy appends a second X-Forwarded-For header line instead of merging into
+	// the attacker's first X-Forwarded-For header line (RFC 9110 §5.3).
+	trustedProxies := NewTrustedProxyConfig([]string{"10.0.0.1", "10.0.0.2"})
+	rl := NewRateLimiter(10, 10, trustedProxies)
+
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Add("X-Forwarded-For", "1.2.3.4")
+	req.Header.Add("X-Forwarded-For", "203.0.113.50, 10.0.0.1")
+	req.RemoteAddr = "10.0.0.2:12345"
+
+	assert.Equal(t, "203.0.113.50", rl.getClientIP(req))
+}
+
+func TestGetClientIP_AllTrustedXFFDoesNotFallThroughToSpoofedXRealIP(t *testing.T) {
+	// Attacker behind a proxy that only sets XFF sends X-Real-IP alongside
+	// trusted-proxy XFF entries; must fall back to directIP, not spoofed X-Real-IP.
+	trustedProxies := NewTrustedProxyConfig([]string{"10.0.0.0/8", "127.0.0.1"})
+	rl := NewRateLimiter(10, 10, trustedProxies)
+
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Set("X-Forwarded-For", "10.0.0.1")
+	req.Header.Set("X-Real-IP", "198.51.100.77")
+	req.RemoteAddr = "127.0.0.1:12345"
+
+	assert.Equal(t, "127.0.0.1", rl.getClientIP(req))
+}
+
+func TestGetClientIP_CanonicalizesIPv6AndIPv4MappedAddresses(t *testing.T) {
+	trustedProxies := NewTrustedProxyConfig([]string{"127.0.0.1"})
+	rl := NewRateLimiter(10, 10, trustedProxies)
+
+	req1 := httptest.NewRequest("GET", "/test", nil)
+	req1.Header.Set("X-Forwarded-For", "2001:0db8:0000:0000:0000:0000:0000:0001")
+	req1.RemoteAddr = "127.0.0.1:12345"
+
+	req2 := httptest.NewRequest("GET", "/test", nil)
+	req2.Header.Set("X-Forwarded-For", "2001:db8::1")
+	req2.RemoteAddr = "127.0.0.1:12345"
+
+	req3 := httptest.NewRequest("GET", "/test", nil)
+	req3.Header.Set("X-Forwarded-For", "::ffff:203.0.113.9")
+	req3.RemoteAddr = "127.0.0.1:12345"
+
+	assert.Equal(t, "2001:db8::1", rl.getClientIP(req1))
+	assert.Equal(t, rl.getClientIP(req2), rl.getClientIP(req1))
+	assert.Equal(t, "203.0.113.9", rl.getClientIP(req3))
+}
+
+func TestGetClientIP_UnparsableRightmostXFFStopsWalk(t *testing.T) {
+	// If a trusted proxy appends an unparsable entry (e.g. ip:port), the walk
+	// must fail closed to directIP instead of continuing left into client-supplied IPs.
+	trustedProxies := NewTrustedProxyConfig([]string{"10.0.0.1", "10.0.0.2"})
+	rl := NewRateLimiter(10, 10, trustedProxies)
+
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.50:9999, 10.0.0.1")
+	req.RemoteAddr = "10.0.0.2:12345"
+
+	assert.Equal(t, "10.0.0.2", rl.getClientIP(req))
+}
+
 func TestTrustedProxyConfig(t *testing.T) {
+	isTrusted := func(cfg *TrustedProxyConfig, peer string) bool {
+		rl := NewRateLimiter(10, 10, cfg)
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("X-Forwarded-For", "198.51.100.42")
+		req.RemoteAddr = peer
+		return rl.getClientIP(req) == "198.51.100.42"
+	}
+
 	t.Run("parses CIDR blocks", func(t *testing.T) {
 		config := NewTrustedProxyConfig([]string{"10.0.0.0/8", "192.168.1.0/24"})
 
-		assert.True(t, config.IsTrusted("10.0.0.1"))
-		assert.True(t, config.IsTrusted("10.255.255.255"))
-		assert.True(t, config.IsTrusted("192.168.1.100"))
-		assert.False(t, config.IsTrusted("192.168.2.1"))
+		assert.True(t, isTrusted(config, "10.0.0.1:1234"))
+		assert.True(t, isTrusted(config, "10.255.255.255:1234"))
+		assert.True(t, isTrusted(config, "192.168.1.100:1234"))
+		assert.False(t, isTrusted(config, "192.168.2.1:1234"))
 	})
 
 	t.Run("parses bare IPs", func(t *testing.T) {
 		config := NewTrustedProxyConfig([]string{"127.0.0.1", "::1"})
 
-		assert.True(t, config.IsTrusted("127.0.0.1"))
-		assert.True(t, config.IsTrusted("::1"))
-		assert.False(t, config.IsTrusted("127.0.0.2"))
+		assert.True(t, isTrusted(config, "127.0.0.1:1234"))
+		assert.True(t, isTrusted(config, "[::1]:1234"))
+		assert.False(t, isTrusted(config, "127.0.0.2:1234"))
+	})
+
+	t.Run("handles IPv4-mapped IPv6 prefixes without widening", func(t *testing.T) {
+		// /120 is wholly inside ::ffff:0:0/96 and maps cleanly to 192.0.2.0/24.
+		mapped120 := NewTrustedProxyConfig([]string{"::ffff:192.0.2.1/120"})
+		assert.True(t, isTrusted(mapped120, "192.0.2.99:1234"))
+		assert.True(t, isTrusted(mapped120, "[::ffff:192.0.2.99]:1234"))
+		assert.False(t, isTrusted(mapped120, "192.0.3.1:1234"))
+
+		// /24 and /64 on a mapped address are NOT IPv4 networks and must not widen
+		// to trust arbitrary IPv4 peers or produce invalid prefixes.
+		mapped24 := NewTrustedProxyConfig([]string{"::ffff:192.0.2.1/24"})
+		assert.False(t, isTrusted(mapped24, "192.0.2.99:1234"))
+		for _, p := range mapped24.prefixes {
+			assert.True(t, p.IsValid())
+		}
+
+		mapped64 := NewTrustedProxyConfig([]string{"::ffff:192.0.2.1/64"})
+		assert.False(t, isTrusted(mapped64, "192.0.2.99:1234"))
+		for _, p := range mapped64.prefixes {
+			assert.True(t, p.IsValid())
+		}
 	})
 
 	t.Run("handles invalid CIDR gracefully", func(t *testing.T) {
 		config := NewTrustedProxyConfig([]string{"not-valid", "10.0.0.0/8"})
 
 		// Should still work with valid entry
-		assert.True(t, config.IsTrusted("10.0.0.1"))
+		assert.True(t, isTrusted(config, "10.0.0.1:1234"))
 	})
 
-	t.Run("nil config returns false", func(t *testing.T) {
+	t.Run("nil config trusts nothing", func(t *testing.T) {
 		var config *TrustedProxyConfig
-		assert.False(t, config.IsTrusted("127.0.0.1"))
+		assert.False(t, isTrusted(config, "127.0.0.1:1234"))
 	})
 
-	t.Run("empty config returns false", func(t *testing.T) {
+	t.Run("empty config trusts nothing", func(t *testing.T) {
 		config := NewTrustedProxyConfig([]string{})
-		assert.False(t, config.IsTrusted("127.0.0.1"))
+		assert.False(t, isTrusted(config, "127.0.0.1:1234"))
 	})
 }
 
@@ -764,4 +856,33 @@ func TestTenantRateLimiter_PayloadAuthMiddleware_IncrementsRateLimitRejectionsTo
 
 	after := promtestutil.ToFloat64(metrics.RateLimitRejections.Tenant)
 	assert.Equal(t, 1.0, after-before, "tenant rate limit rejection metric should increment by 1 on payload auth")
+}
+
+func TestTrustedProxyConfig_ScopedIPv6RejectedAndPeerZonePreserved(t *testing.T) {
+	t.Run("scoped trusted proxy config entry is skipped", func(t *testing.T) {
+		rl := NewRateLimiter(10, 10, NewTrustedProxyConfig([]string{"fe80::1%eth0"}))
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.RemoteAddr = "[fe80::1%eth1]:12345"
+		req.Header.Set("X-Forwarded-For", "198.51.100.42")
+		assert.Equal(t, "fe80::1%eth1", rl.getClientIP(req),
+			"scoped IPv6 proxy config must not trust link-local peers on another interface")
+	})
+
+	t.Run("scoped peer does not match unscoped link-local proxy config", func(t *testing.T) {
+		rl := NewRateLimiter(10, 10, NewTrustedProxyConfig([]string{"fe80::1"}))
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.RemoteAddr = "[fe80::1%eth0]:12345"
+		req.Header.Set("X-Forwarded-For", "198.51.100.42")
+		assert.Equal(t, "fe80::1%eth0", rl.getClientIP(req),
+			"scoped link-local peer must preserve its zone and fail closed against unscoped trust entries")
+	})
+
+	t.Run("zoned XFF hop is rejected as unparsable", func(t *testing.T) {
+		rl := NewRateLimiter(10, 10, NewTrustedProxyConfig([]string{"10.0.0.1"}))
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", "198.51.100.1, fe80::1%eth0")
+		assert.Equal(t, "10.0.0.1", rl.getClientIP(req),
+			"zoned IPv6 address in X-Forwarded-For must fail closed to direct proxy IP")
+	})
 }

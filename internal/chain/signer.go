@@ -153,6 +153,24 @@ func (s *Signer) Address() string {
 	return s.address
 }
 
+// unpackAccount decodes accountAny into a guaranteed non-nil AccountI.
+// Protobuf Any values with an empty type URL unpack to nil without returning
+// an error from UnpackAny, so both simulation and signing decode through this
+// single boundary.
+func (s *Signer) unpackAccount(accountAny *codectypes.Any) (authtypes.AccountI, error) {
+	if accountAny == nil {
+		return nil, fmt.Errorf("empty account")
+	}
+	var account authtypes.AccountI
+	if err := s.cdc.UnpackAny(accountAny, &account); err != nil {
+		return nil, fmt.Errorf("failed to unpack account: %w", err)
+	}
+	if account == nil {
+		return nil, fmt.Errorf("unpacked nil account")
+	}
+	return account, nil
+}
+
 // signTxInternal is the shared implementation for signing transactions.
 // If seqOverride is non-nil, its value is used instead of the account's on-chain
 // sequence. A pointer is used because sequence 0 is a valid Cosmos SDK value
@@ -160,9 +178,9 @@ func (s *Signer) Address() string {
 // If gasLimitOverride is non-nil, its value is used instead of the configured
 // gas limit, and the fee is recalculated accordingly.
 func (s *Signer) signTxInternal(ctx context.Context, msgs []sdk.Msg, accountAny *codectypes.Any, seqOverride *uint64, gasLimitOverride *uint64) ([]byte, error) {
-	var account authtypes.AccountI
-	if err := s.cdc.UnpackAny(accountAny, &account); err != nil {
-		return nil, fmt.Errorf("failed to unpack account: %w", err)
+	account, err := s.unpackAccount(accountAny)
+	if err != nil {
+		return nil, err
 	}
 
 	seq := account.GetSequence()
@@ -331,9 +349,9 @@ const simDeclaredGas = 200000
 // adjustment via uint64(adj*float64(GasUsed)) — the float→uint64 truncation
 // fred deliberately replaced with deterministic cosmossdk.io/math (see adjustGas).
 func (s *Signer) BuildSimTx(msgs []sdk.Msg, accountAny *codectypes.Any, declaredGas uint64) ([]byte, error) {
-	var account authtypes.AccountI
-	if err := s.cdc.UnpackAny(accountAny, &account); err != nil {
-		return nil, fmt.Errorf("failed to unpack account: %w", err)
+	account, err := s.unpackAccount(accountAny)
+	if err != nil {
+		return nil, err
 	}
 	txBuilder, err := s.buildUnsignedTx(msgs, declaredGas, true /*zeroFee*/)
 	if err != nil {

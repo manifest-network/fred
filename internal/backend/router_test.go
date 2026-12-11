@@ -955,3 +955,32 @@ func TestRouter_RouteForProvisionAmong_DefaultMustBeEligible(t *testing.T) {
 	assert.Nil(t, router.RouteForProvisionAmong(context.Background(), "s", nil, nil),
 		"an empty eligibility set must not route anywhere")
 }
+
+type panickingLoadStatsBackend struct {
+	*routedBackend
+}
+
+func (p *panickingLoadStatsBackend) GetLoadStats(context.Context) (*LoadStats, error) {
+	panic("synthetic load stats panic")
+}
+
+func TestRouter_RouteForProvision_RecoversGetLoadStatsPanic(t *testing.T) {
+	panicker := &panickingLoadStatsBackend{routedBackend: newRoutedBackend("panicker")}
+	healthy := newRoutedBackend("healthy")
+	healthy.SetLoadStats(&LoadStats{TotalCPUCores: 10, AllocatedCPUCores: 2})
+	panics := prometheus.NewCounter(prometheus.CounterOpts{Name: "test_load_stats_panics_total", Help: "test"})
+
+	router, err := NewRouter(RouterConfig{
+		Backends: []BackendEntry{
+			{Backend: panicker, Match: MatchCriteria{SKUs: []string{"s"}}},
+			{Backend: healthy, Match: MatchCriteria{SKUs: []string{"s"}}},
+		},
+		LoadStatsPanics: panics,
+	})
+	require.NoError(t, err)
+
+	got := router.RouteForProvision(t.Context(), "s", nil)
+	require.NotNil(t, got)
+	assert.Equal(t, "healthy", got.Name(), "a panicking candidate must be excluded without crashing providerd")
+	assert.InDelta(t, 1.0, promtestutil.ToFloat64(panics), 0, "load stats panic counter must increment")
+}

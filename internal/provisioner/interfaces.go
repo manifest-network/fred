@@ -21,8 +21,9 @@ type backendRouter interface {
 	RouteForProvision(ctx context.Context, sku string, inFlightByBackend map[string]int) backend.Backend
 
 	// RouteForProvisionAmong applies the same provision routing policy while
-	// treating eligibleNames as a hard boundary. It returns nil when neither an
-	// eligible SKU match nor the eligible default backend exists.
+	// treating eligibleNames as a hard boundary. It returns nil when an
+	// explicitly matched SKU has no open eligible matching backend, or when an
+	// unmatched SKU's default backend is fenced or absent from eligibleNames.
 	RouteForProvisionAmong(ctx context.Context, sku string, eligibleNames map[string]struct{}, inFlightByBackend map[string]int) backend.Backend
 
 	// GetBackendByName returns a backend by its name. Returns nil if not found.

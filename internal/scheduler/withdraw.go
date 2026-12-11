@@ -80,16 +80,16 @@ type WithdrawScheduler struct {
 	tenants map[string]*tenantState
 	mu      sync.Mutex
 
-	// nextCheckTime is dynamically adjusted based on estimated depletion times
-	nextCheckTime time.Time
-
 	// ctx is the context for the scheduler, protected by ctxMu
-	ctx    context.Context
-	cancel context.CancelFunc
-	ctxMu  sync.RWMutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+	stopped bool
+	ctxMu   sync.RWMutex
 
-	// wg tracks spawned goroutines for graceful shutdown
-	wg *sync.WaitGroup // Pointer to avoid copy-by-value issues
+	// triggerCh coalesces on-demand TriggerWithdraw requests into Start's loop
+	// so bursts cannot spawn unbounded concurrent withdrawal cycles or race with
+	// shutdown.
+	triggerCh chan struct{}
 }
 
 // WithdrawSchedulerConfig holds configuration for the withdrawal scheduler.
@@ -135,7 +135,7 @@ func NewWithdrawScheduler(client ChainClient, cfg WithdrawSchedulerConfig) *With
 		tenants:                    make(map[string]*tenantState),
 		ctx:                        ctx,
 		cancel:                     cancel,
-		wg:                         &sync.WaitGroup{},
+		triggerCh:                  make(chan struct{}, 1),
 	}
 }
 
@@ -150,54 +150,38 @@ func (s *WithdrawScheduler) WithdrawOnce(ctx context.Context) error {
 	return nil
 }
 
-// TriggerWithdraw triggers an immediate withdrawal cycle.
-// This can be called from event handlers when cross-provider credit depletion is detected.
-// Uses the scheduler's context so it can be canceled on shutdown.
+// TriggerWithdraw requests an immediate forced withdrawal cycle in Start's
+// loop. Multiple rapid calls coalesce into one queued cycle, and calls after
+// Stop() or context cancellation are ignored.
 func (s *WithdrawScheduler) TriggerWithdraw() {
 	slog.Info("withdrawal triggered by cross-provider credit depletion")
 
-	// Get context under read lock - always valid since initialized in NewWithdrawScheduler
 	s.ctxMu.RLock()
-	ctx := s.ctx
+	stopped := s.stopped || s.ctx.Err() != nil
 	s.ctxMu.RUnlock()
 
-	// Check if context is already canceled (scheduler stopped)
-	if ctx.Err() != nil {
-		slog.Debug("ignoring TriggerWithdraw, scheduler context canceled")
+	if stopped {
+		slog.Debug("ignoring TriggerWithdraw, scheduler stopped or context canceled")
 		return
 	}
 
-	// Track the goroutine for graceful shutdown (using WaitGroup.Go for Go 1.25+).
-	// Panic recovery: withdrawAndCheckCredits invokes chain RPCs (cosmos
-	// SDK marshaling). A panic there would otherwise crash fred. Log +
-	// metric and exit; the next TriggerWithdraw or interval tick retries.
-	s.wg.Go(func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("withdrawal scheduler panic — recovering to keep fred alive",
-					"panic", r,
-					"stack", string(debug.Stack()),
-				)
-				withdrawSchedulerPanics.Inc()
-			}
-		}()
-		s.withdrawAndCheckCredits(ctx, true)
-	})
+	select {
+	case s.triggerCh <- struct{}{}:
+	default:
+		// A forced withdrawal cycle is already queued.
+	}
 }
 
-// Stop cancels the scheduler's internal context, stopping all operations.
-// This is useful for testing or for cases where you want to stop the scheduler
-// without canceling the parent context passed to Start().
-// After Stop() is called, TriggerWithdraw() calls will be ignored.
+// Stop cancels the scheduler's internal context, stopping Start().
+// After Stop() is called, TriggerWithdraw() calls are ignored.
 func (s *WithdrawScheduler) Stop() {
 	s.ctxMu.Lock()
+	s.stopped = true
 	if s.cancel != nil {
 		s.cancel()
 	}
 	s.ctxMu.Unlock()
 
-	// Wait for any in-flight operations to complete
-	s.wg.Wait()
 	slog.Info("withdrawal scheduler stopped via Stop()")
 }
 
@@ -206,8 +190,8 @@ func (s *WithdrawScheduler) Stop() {
 // that must complete before other operations.
 //
 // Context inheritance: Start() creates an internal context derived from the passed ctx.
-// When ctx is canceled, the internal context is also canceled, which stops any
-// TriggerWithdraw goroutines that were spawned during operation.
+// When ctx is canceled, the internal context is also canceled, aborting any in-flight
+// cycle in Start's loop.
 func (s *WithdrawScheduler) Start(ctx context.Context) error {
 	slog.Info("starting withdrawal scheduler",
 		"provider_uuid", s.providerUUID,
@@ -230,6 +214,12 @@ func (s *WithdrawScheduler) Start(ctx context.Context) error {
 	// 3. Cancel old context (any TriggerWithdraw reading context will get the new one)
 	newCtx, newCancel := context.WithCancel(ctx)
 	s.ctxMu.Lock()
+	if s.stopped {
+		s.ctxMu.Unlock()
+		newCancel()
+		slog.Info("withdrawal scheduler already stopped before Start()")
+		return nil
+	}
 	oldCancel := s.cancel
 	s.ctx = newCtx
 	s.cancel = newCancel
@@ -250,18 +240,10 @@ func (s *WithdrawScheduler) Start(ctx context.Context) error {
 		s.ctxMu.Unlock()
 	}()
 
-	// Set initial next check time
-	s.mu.Lock()
-	s.nextCheckTime = time.Now().Add(s.creditCheckInterval)
-	s.mu.Unlock()
+	nextCheck := time.Now().Add(s.creditCheckInterval)
 
 	for {
-		s.mu.Lock()
-		waitDuration := time.Until(s.nextCheckTime)
-		if waitDuration < 0 {
-			waitDuration = 0
-		}
-		s.mu.Unlock()
+		waitDuration := max(time.Until(nextCheck), 0)
 
 		timer := time.NewTimer(waitDuration)
 
@@ -270,64 +252,80 @@ func (s *WithdrawScheduler) Start(ctx context.Context) error {
 		internalCtx := s.ctx
 		s.ctxMu.RUnlock()
 
+		mode := cycleScheduled
 		select {
 		case <-ctx.Done():
-			if !timer.Stop() {
-				// Drain the channel if timer already fired
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			// Wait for any TriggerWithdraw goroutines to complete.
-			// Since s.ctx is a child of ctx, it's already canceled,
-			// so TriggerWithdraw goroutines should exit promptly.
-			s.wg.Wait()
+			timer.Stop()
 			slog.Info("withdrawal scheduler stopped")
 			return ctx.Err()
 
 		case <-internalCtx.Done():
 			// Stop() was called - exit the loop
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			s.wg.Wait()
+			timer.Stop()
 			slog.Info("withdrawal scheduler stopped via Stop()")
 			return nil
+
+		case <-s.triggerCh:
+			timer.Stop()
+			mode = cycleForced
 
 		case <-timer.C:
 			// Timer consumed - proceed to work
 		}
 
-		// Check if we should stop before doing work
+		// Check if we should stop before doing work, preserving parent ctx.Err().
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if internalCtx.Err() != nil {
-			s.wg.Wait()
 			return nil
 		}
 
 		// Use internalCtx (not the parent ctx) so Stop() — which cancels only the
 		// internal context — aborts in-flight chain RPCs instead of waiting out the
-		// current cycle, and so this matches TriggerWithdraw (which also uses s.ctx).
-		// internalCtx is a child of the parent ctx, so a parent-cancel still cancels it.
-		s.withdrawAndCheckCredits(internalCtx, false)
+		// current cycle. internalCtx is a child of the parent ctx, so a parent
+		// cancel still cancels it.
+		candidateNext := s.runCyclePanicSafe(internalCtx, mode)
+		if mode != cycleForced || !nextCheck.After(time.Now()) || candidateNext.Before(nextCheck) {
+			nextCheck = candidateNext
+		}
 	}
 }
 
+type cycleMode uint8
+
+const (
+	cycleScheduled cycleMode = iota
+	cycleForced
+)
+
+// runCyclePanicSafe executes one withdrawal + credit-check cycle under a panic
+// boundary so a chain-SDK marshaling panic cannot crash providerd or wedge the
+// scheduler loop. Returning the next schedule directly guarantees every path —
+// including panic recovery — produces a future deadline.
+func (s *WithdrawScheduler) runCyclePanicSafe(ctx context.Context, mode cycleMode) (nextCheck time.Time) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("withdrawal scheduler panic — recovering to keep fred alive",
+				"panic", r,
+				"stack", string(debug.Stack()),
+			)
+			withdrawSchedulerPanics.Inc()
+			nextCheck = time.Now().Add(s.creditCheckRetryInterval)
+		}
+	}()
+	return s.withdrawAndCheckCredits(ctx, mode)
+}
+
 // withdrawAndCheckCredits checks tenant credits (always) and performs the
-// paid withdrawal (gated by the cadence guard, unless force is set), then
-// schedules the next check based on estimated depletion times.
-//
-// force bypasses the guard for on-demand triggers (TriggerWithdraw), where
-// an immediate withdraw is the whole point of the call.
-func (s *WithdrawScheduler) withdrawAndCheckCredits(ctx context.Context, force bool) {
+// paid withdrawal (gated by the cadence guard unless mode == cycleForced), then
+// returns the next scheduled check time.
+func (s *WithdrawScheduler) withdrawAndCheckCredits(ctx context.Context, mode cycleMode) time.Time {
 	s.mu.Lock()
 	last := s.lastWithdrawTime
 	s.mu.Unlock()
 
-	if force || !s.guardActive || time.Since(last) >= s.withdrawInterval {
+	if mode == cycleForced || !s.guardActive || time.Since(last) >= s.withdrawInterval {
 		if err := s.withdraw(ctx); err != nil {
 			slog.Error("withdrawal failed", "error", err)
 		}
@@ -341,13 +339,8 @@ func (s *WithdrawScheduler) withdrawAndCheckCredits(ctx context.Context, force b
 
 	// Then check credits and auto-close depleted leases
 	nextCheck := s.checkCreditsAndClose(ctx)
-
-	// Schedule next check
-	s.mu.Lock()
-	s.nextCheckTime = nextCheck
-	s.mu.Unlock()
-
 	slog.Debug("next credit check scheduled", "at", nextCheck, "in", time.Until(nextCheck))
+	return nextCheck
 }
 
 // setLastWithdraw records "provider is drained as of now" to anchor the paid
@@ -506,7 +499,7 @@ func (s *WithdrawScheduler) checkCreditsAndClose(ctx context.Context) time.Time 
 	// Apply results under the scheduler lock. Extracted so the lock is released
 	// via defer even if the body panics — a panic here previously leaked s.mu
 	// and wedged the scheduler (ENG-500).
-	earliestDepletion, leasesToClose, tenantsToClose := s.applyCreditResults(tenantLeases, results, now)
+	earliestDepletion, earliestRetry, leasesToClose, tenantsToClose := s.applyCreditResults(tenantLeases, results, now)
 
 	// Check for context cancellation before making chain call
 	if ctx.Err() != nil {
@@ -535,22 +528,26 @@ func (s *WithdrawScheduler) checkCreditsAndClose(ctx context.Context) time.Time 
 		}
 	}
 
-	// Determine next check time
-	if !earliestDepletion.IsZero() && earliestDepletion.Before(defaultNextCheck) {
-		// Schedule check before estimated depletion to catch it in time
-		nextCheck := earliestDepletion.Add(-depletionCheckBuffer)
-		if nextCheck.Before(now) {
-			// If depletion is imminent, check again after the buffer period
-			nextCheck = now.Add(depletionCheckBuffer)
+	// Determine next check time: burn-rate depletion estimates lead by
+	// depletionCheckBuffer; explicit retry schedules (consecutive query errors
+	// and grace-period re-checks) honor creditCheckRetryInterval verbatim.
+	nextCheck := defaultNextCheck
+	if !earliestDepletion.IsZero() && earliestDepletion.Before(nextCheck) {
+		depletionCheck := earliestDepletion.Add(-depletionCheckBuffer)
+		if depletionCheck.Before(now) {
+			depletionCheck = now.Add(depletionCheckBuffer)
 		}
 		slog.Info("tenant approaching credit depletion, scheduling early check",
 			"depletion_estimate", earliestDepletion,
-			"next_check", nextCheck,
+			"next_check", depletionCheck,
 		)
-		return nextCheck
+		nextCheck = depletionCheck
+	}
+	if !earliestRetry.IsZero() && earliestRetry.Before(nextCheck) {
+		nextCheck = earliestRetry
 	}
 
-	return defaultNextCheck
+	return nextCheck
 }
 
 // creditResult holds the fetched credit balance (or error) for one tenant.
@@ -560,10 +557,10 @@ type creditResult struct {
 }
 
 // applyCreditResults folds the fetched per-tenant credit results into burn-rate
-// state, returning the earliest estimated depletion, any leases whose credit is
-// exhausted, and the tenants those leases belong to. The scheduler lock is taken
-// here and released via defer, so a panic in the body cannot leak it and wedge the
-// scheduler (ENG-500).
+// state, returning the earliest estimated depletion, the earliest explicit
+// retry deadline, any leases whose credit is exhausted, and the tenants those
+// leases belong to. The scheduler lock is taken here and released via defer, so
+// a panic in the body cannot leak it and wedge the scheduler (ENG-500).
 //
 // The to-close tenants' state is deliberately NOT deleted here: the CloseLeases RPC
 // runs after this returns (and outside the lock), so the caller deletes their state
@@ -571,7 +568,7 @@ type creditResult struct {
 // close would restart the whole credit_check_zero_grace_period before the next
 // attempt — turning a transient close error into a multi-minute closure delay
 // (ENG-591 / Copilot review).
-func (s *WithdrawScheduler) applyCreditResults(tenantLeases map[string][]string, results map[string]creditResult, now time.Time) (earliestDepletion time.Time, leasesToClose []string, tenantsToClose []string) {
+func (s *WithdrawScheduler) applyCreditResults(tenantLeases map[string][]string, results map[string]creditResult, now time.Time) (earliestDepletion time.Time, earliestRetry time.Time, leasesToClose []string, tenantsToClose []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -601,8 +598,8 @@ func (s *WithdrawScheduler) applyCreditResults(tenantLeases map[string][]string,
 			// but don't close leases yet (could be transient network issue)
 			if state.consecutiveErrs >= s.creditCheckErrorThreshold {
 				earlyRetry := now.Add(s.creditCheckRetryInterval)
-				if earliestDepletion.IsZero() || earlyRetry.Before(earliestDepletion) {
-					earliestDepletion = earlyRetry
+				if earliestRetry.IsZero() || earlyRetry.Before(earliestRetry) {
+					earliestRetry = earlyRetry
 				}
 			}
 			continue
@@ -674,13 +671,11 @@ func (s *WithdrawScheduler) applyCreditResults(tenantLeases map[string][]string,
 			// an early re-check the next sample could be a full creditCheckInterval away
 			// (up to withdraw_interval when coupled), leaving the empty balance
 			// unconfirmed and delaying a genuine closure well past the grace deadline.
-			// checkCreditsAndClose subtracts depletionCheckBuffer when turning this into
-			// the next check time (same as the error path), so the effective re-check
-			// lands ~depletionCheckBuffer sooner than retryInterval — immaterial against
-			// the minutes-scale grace window.
+			// Carried through earliestRetry so it honors creditCheckRetryInterval
+			// verbatim instead of subtracting depletionCheckBuffer.
 			earlyRetry := now.Add(s.creditCheckRetryInterval)
-			if earliestDepletion.IsZero() || earlyRetry.Before(earliestDepletion) {
-				earliestDepletion = earlyRetry
+			if earliestRetry.IsZero() || earlyRetry.Before(earliestRetry) {
+				earliestRetry = earlyRetry
 			}
 			continue
 		}

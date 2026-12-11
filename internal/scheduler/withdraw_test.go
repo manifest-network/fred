@@ -467,7 +467,7 @@ func TestWithdrawScheduler_ZeroBalance_GraceDefersThenCloses(t *testing.T) {
 	t0 := time.Now()
 
 	// First zero read: stamps firstZeroAt, defers.
-	_, toClose, _ := s.applyCreditResults(tenantLeases, zero, t0)
+	_, _, toClose, _ := s.applyCreditResults(tenantLeases, zero, t0)
 	assert.Empty(t, toClose, "first zero read must defer, not close")
 	s.mu.Lock()
 	require.NotNil(t, s.tenants[tenant])
@@ -475,7 +475,7 @@ func TestWithdrawScheduler_ZeroBalance_GraceDefersThenCloses(t *testing.T) {
 	s.mu.Unlock()
 
 	// Second zero read still inside the grace window: still defers, firstZeroAt unchanged.
-	_, toClose, _ = s.applyCreditResults(tenantLeases, zero, t0.Add(4*time.Minute))
+	_, _, toClose, _ = s.applyCreditResults(tenantLeases, zero, t0.Add(4*time.Minute))
 	assert.Empty(t, toClose, "zero read within grace window must keep deferring")
 	s.mu.Lock()
 	assert.True(t, s.tenants[tenant].firstZeroAt.Equal(t0), "firstZeroAt must not advance while pending")
@@ -484,7 +484,7 @@ func TestWithdrawScheduler_ZeroBalance_GraceDefersThenCloses(t *testing.T) {
 	// Zero read at/after the grace boundary: returns both leases (and their tenant)
 	// to close. State is deliberately RETAINED here — the caller deletes it only
 	// after CloseLeases succeeds, so a failed close retries without re-gracing.
-	_, toClose, tenantsToClose := s.applyCreditResults(tenantLeases, zero, t0.Add(5*time.Minute))
+	_, _, toClose, tenantsToClose := s.applyCreditResults(tenantLeases, zero, t0.Add(5*time.Minute))
 	assert.ElementsMatch(t, []string{"lease-1", "lease-2"}, toClose, "sustained zero past grace must close")
 	assert.Equal(t, []string{tenant}, tenantsToClose, "the closing tenant is returned for post-success cleanup")
 	s.mu.Lock()
@@ -525,7 +525,7 @@ func TestWithdrawScheduler_ZeroBalance_RecoveryResetsGrace(t *testing.T) {
 
 	// A later zero read starts a FRESH window — must not close even though the
 	// original observation was >grace ago.
-	_, toClose, _ := s.applyCreditResults(tenantLeases, zero, t0.Add(6*time.Minute))
+	_, _, toClose, _ := s.applyCreditResults(tenantLeases, zero, t0.Add(6*time.Minute))
 	assert.Empty(t, toClose, "post-recovery zero must start a fresh grace window, not inherit the old one")
 }
 
@@ -554,7 +554,7 @@ func TestWithdrawScheduler_ZeroBalance_RecoveryResetsBurnBaseline(t *testing.T) 
 	s.applyCreditResults(tenantLeases, zero, t0.Add(time.Minute))
 	// Recover to a LOWER non-zero balance (Y<X) at t0+2m. A naive burn rate over
 	// (t0 .. t0+2m) would be diluted by the zero gap.
-	earliest, _, _ := s.applyCreditResults(tenantLeases, low, t0.Add(2*time.Minute))
+	earliest, _, _, _ := s.applyCreditResults(tenantLeases, low, t0.Add(2*time.Minute))
 
 	// No depletion estimate is scheduled from the recovery cycle (baseline reset).
 	assert.True(t, earliest.IsZero(), "recovery from a zero window must not schedule a diluted depletion estimate")
@@ -968,13 +968,20 @@ func TestWithdrawScheduler_TriggerWithdraw(t *testing.T) {
 		WithdrawInterval: time.Minute,
 	})
 
-	// Set context (normally done in Start)
-	s.ctx = context.Background()
+	startDone := make(chan struct{})
+	go func() {
+		_ = s.Start(t.Context())
+		close(startDone)
+	}()
+	t.Cleanup(func() {
+		s.Stop()
+		<-startDone
+	})
 
 	wg.Add(1)
 	s.TriggerWithdraw()
 
-	// Wait for the goroutine to complete
+	// Wait for the triggered cycle to complete
 	wg.Wait()
 
 	assert.Equal(t, int32(1), atomic.LoadInt32(&withdrawCalled))
@@ -1241,19 +1248,26 @@ func TestWithdrawScheduler_TriggerWithdrawBypassesGuard(t *testing.T) {
 	})
 	require.True(t, s.guardActive, "guard must be active for this test to be meaningful")
 
-	// Set context (normally done in Start)
-	s.ctx = context.Background()
-
 	// Seed a fresh stamp: under the periodic path this would suppress a
 	// withdraw for the next hour. The force path must ignore it.
 	s.mu.Lock()
 	s.lastWithdrawTime = time.Now()
 	s.mu.Unlock()
 
+	startDone := make(chan struct{})
+	go func() {
+		_ = s.Start(t.Context())
+		close(startDone)
+	}()
+	t.Cleanup(func() {
+		s.Stop()
+		<-startDone
+	})
+
 	wg.Add(1)
 	s.TriggerWithdraw()
 
-	// Wait for the goroutine to complete
+	// Wait for the triggered cycle to complete
 	wg.Wait()
 
 	assert.Equal(t, int32(1), atomic.LoadInt32(&withdrawCalled),
@@ -1577,4 +1591,191 @@ func TestTriggerWithdraw_PanicDoesNotCrashFred(t *testing.T) {
 		return callCount.Load() >= 2
 	}, 2*time.Second, 10*time.Millisecond,
 		"second TriggerWithdraw must proceed to WithdrawByProvider — scheduler must still be functional")
+}
+
+func TestTriggerWithdraw_ConcurrentWithStopIsRaceFree(t *testing.T) {
+	client := &mockChainClient{
+		GetProviderWithdrawableFunc: func(ctx context.Context, _ string) (sdktypes.Coins, error) {
+			return sdktypes.NewCoins(), nil
+		},
+		GetActiveLeasesByProviderFunc: func(ctx context.Context, _ string) ([]billingtypes.Lease, error) {
+			return nil, nil
+		},
+	}
+
+	for range 20 {
+		s := NewWithdrawScheduler(client, WithdrawSchedulerConfig{
+			ProviderUUID:     "test-provider",
+			WithdrawInterval: time.Hour,
+		})
+		startDone := make(chan struct{})
+		go func() {
+			_ = s.Start(t.Context())
+			close(startDone)
+		}()
+
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				s.TriggerWithdraw()
+			})
+		}
+		s.Stop()
+		wg.Wait()
+		<-startDone
+	}
+}
+
+func TestCheckCreditsAndClose_RetryIntervalHonoredVerbatim(t *testing.T) {
+	const retryInterval = 10 * time.Second
+
+	t.Run("first zero balance inside grace period", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tenant := generateTestAddress(t, "manifest")
+			client := &mockChainClient{
+				GetActiveLeasesByProviderFunc: func(ctx context.Context, _ string) ([]billingtypes.Lease, error) {
+					return []billingtypes.Lease{{Uuid: "lease-1", Tenant: tenant}}, nil
+				},
+				GetCreditAccountFunc: func(ctx context.Context, _ string) (*billingtypes.CreditAccount, sdktypes.Coins, error) {
+					return &billingtypes.CreditAccount{}, sdktypes.NewCoins(), nil
+				},
+			}
+			s := NewWithdrawScheduler(client, WithdrawSchedulerConfig{
+				ProviderUUID:               "test-provider",
+				WithdrawInterval:           time.Hour,
+				CreditCheckRetryInterval:   retryInterval,
+				CreditCheckZeroGracePeriod: time.Minute,
+			})
+
+			before := time.Now()
+			nextCheck := s.checkCreditsAndClose(t.Context())
+			assert.Equal(t, retryInterval, nextCheck.Sub(before),
+				"grace-period re-check must honor creditCheckRetryInterval without subtracting depletionCheckBuffer")
+		})
+	})
+
+	t.Run("consecutive credit-check query errors", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tenant := generateTestAddress(t, "manifest")
+			client := &mockChainClient{
+				GetActiveLeasesByProviderFunc: func(ctx context.Context, _ string) ([]billingtypes.Lease, error) {
+					return []billingtypes.Lease{{Uuid: "lease-1", Tenant: tenant}}, nil
+				},
+				GetCreditAccountFunc: func(ctx context.Context, _ string) (*billingtypes.CreditAccount, sdktypes.Coins, error) {
+					return nil, nil, assert.AnError
+				},
+			}
+			s := NewWithdrawScheduler(client, WithdrawSchedulerConfig{
+				ProviderUUID:              "test-provider",
+				WithdrawInterval:          time.Hour,
+				CreditCheckErrorThreshold: 1,
+				CreditCheckRetryInterval:  retryInterval,
+			})
+
+			before := time.Now()
+			nextCheck := s.checkCreditsAndClose(t.Context())
+			assert.Equal(t, retryInterval, nextCheck.Sub(before),
+				"error retry must honor creditCheckRetryInterval without subtracting depletionCheckBuffer")
+		})
+	})
+}
+
+func TestWithdrawScheduler_ForcedCyclePreservesEarlierArmedCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tenant := generateTestAddress(t, "manifest")
+		var checkCount atomic.Int32
+		client := &mockChainClient{
+			GetProviderWithdrawableFunc: func(ctx context.Context, _ string) (sdktypes.Coins, error) {
+				return sdktypes.Coins{}, nil
+			},
+			GetActiveLeasesByProviderFunc: func(ctx context.Context, _ string) ([]billingtypes.Lease, error) {
+				return []billingtypes.Lease{{Uuid: "lease-1", Tenant: tenant}}, nil
+			},
+			GetCreditAccountFunc: func(ctx context.Context, _ string) (*billingtypes.CreditAccount, sdktypes.Coins, error) {
+				n := checkCount.Add(1)
+				if n == 1 {
+					// First scheduled check sees empty balance -> arms 30s grace re-check.
+					return &billingtypes.CreditAccount{}, sdktypes.NewCoins(), nil
+				}
+				// Forced trigger 1s later sees non-zero balance (no burn estimate yet ->
+				// would otherwise push nextCheck out a full 1h WithdrawInterval).
+				return &billingtypes.CreditAccount{}, sdktypes.NewCoins(sdktypes.NewInt64Coin("umfx", 1000)), nil
+			},
+		}
+
+		s := NewWithdrawScheduler(client, WithdrawSchedulerConfig{
+			ProviderUUID:               "test-provider",
+			WithdrawInterval:           time.Hour,
+			CreditCheckInterval:        5 * time.Minute,
+			CreditCheckRetryInterval:   30 * time.Second,
+			CreditCheckZeroGracePeriod: 5 * time.Minute,
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		startDone := make(chan struct{})
+		go func() {
+			_ = s.Start(ctx)
+			close(startDone)
+		}()
+
+		// Scheduled check #1 runs at t=5m -> sees empty balance -> arms 30s re-check at t=5m30s.
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, int32(1), checkCount.Load())
+
+		// Forced trigger 1s later returns a 5m candidate deadline; scheduler must keep
+		// the already-armed earlier t=5m30s deadline instead of pushing it to t=10m01s.
+		time.Sleep(time.Second)
+		s.TriggerWithdraw()
+		synctest.Wait()
+		require.Equal(t, int32(2), checkCount.Load())
+
+		// Advance 30s past t=5m01s (to t=5m31s): the preserved t=5m30s check must have fired.
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, int32(3), checkCount.Load(),
+			"forced cycle must preserve an already-armed earlier check deadline")
+
+		cancel()
+		<-startDone
+	})
+}
+
+func TestWithdrawScheduler_ConsecutiveTimerPanicsBackOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		client := &mockChainClient{
+			GetProviderWithdrawableFunc: func(ctx context.Context, _ string) (sdktypes.Coins, error) {
+				calls.Add(1)
+				panic("persistent timer-cycle panic")
+			},
+		}
+
+		s := NewWithdrawScheduler(client, WithdrawSchedulerConfig{
+			ProviderUUID:             "test-provider",
+			WithdrawInterval:         10 * time.Second,
+			CreditCheckRetryInterval: 30 * time.Second,
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		startDone := make(chan struct{})
+		go func() {
+			_ = s.Start(ctx)
+			close(startDone)
+		}()
+
+		// First timer fires at t=10s and panics; recovery must push the next check
+		// out by creditCheckRetryInterval (30s) rather than spinning tightly.
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, int32(1), calls.Load(), "must not tight-loop after a timer-driven panic")
+
+		// At t=45s (past 10s + 30s retry), a second panic fires and backs off again.
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, int32(2), calls.Load(), "second cycle must fire after creditCheckRetryInterval")
+
+		cancel()
+		<-startDone
+	})
 }

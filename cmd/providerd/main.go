@@ -25,6 +25,7 @@ import (
 	"github.com/manifest-network/fred/internal/config"
 	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/metrics"
+	"github.com/manifest-network/fred/internal/metrics/background"
 	"github.com/manifest-network/fred/internal/provisioner"
 	maintenanceapp "github.com/manifest-network/fred/internal/provisioner/maintenance"
 	"github.com/manifest-network/fred/internal/provisioner/payload"
@@ -33,6 +34,8 @@ import (
 	"github.com/manifest-network/fred/internal/scheduler"
 	"github.com/manifest-network/fred/internal/watcher"
 )
+
+var routerLoadStatsPanics = background.GoroutinePanics("router_load_stats")
 
 // demoteOnGrantSetupError reports whether a failed startup grant setup justifies
 // falling back to single-signer for the rest of the process.
@@ -357,6 +360,7 @@ func run(cmd *cobra.Command, args []string) error {
 		AllocatedCPURatio: metrics.BackendAllocatedCPURatio,
 		RoutingFallback:   metrics.RoutingFallbackTotal,
 		HealthProbePanics: metrics.BackendHealthProbePanicsTotal,
+		LoadStatsPanics:   routerLoadStatsPanics,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create backend router: %w", err)
@@ -743,8 +747,8 @@ func run(cmd *cobra.Command, args []string) error {
 	// Stop the callback settlement runtime after ingress has drained.
 	cancel()
 
-	// Stop withdrawal scheduler and wait for any in-flight withdrawal to complete.
-	// Its chain work was already canceled with the ordinary work context.
+	// Stop withdrawal scheduler so no further cycles start; comps.Wait below
+	// joins Start() within shutdownCtx.
 	withdrawScheduler.Stop()
 
 	// Close event subscriber to unblock any components waiting on events.
