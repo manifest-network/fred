@@ -53,6 +53,9 @@ type ResourcePool struct {
 	// labels or overwrite the known, immutable resource ledger.
 	accountingHolds map[*resourceAccountingHoldState]struct{}
 
+	// Destination reservations precede lease creation and survive resets.
+	destinations destinationLedger
+
 	// Per-lease tracking
 	allocations map[string]ResourceAllocation
 
@@ -327,7 +330,7 @@ func (p *ResourcePool) tryAllocateLocked(leaseUUID, sku, tenant string, gateDisk
 // stateful library resolver cannot make the aggregate disk gate and committed
 // reservation disagree.
 func (p *ResourcePool) tryAllocateProfileLocked(leaseUUID, sku, tenant string, profile SKUProfile, gateDisk bool) error {
-	if len(p.accountingHolds) != 0 {
+	if p.accountingBlockedLocked() {
 		return ErrResourceAccountingIncomplete
 	}
 	if _, exists := p.allocations[leaseUUID]; exists {
@@ -350,7 +353,7 @@ func (p *ResourcePool) tryAllocateProfileLocked(leaseUUID, sku, tenant string, p
 
 	// Check per-tenant quota if configured
 	if p.tenantQuota != nil && tenant != "" {
-		usage := p.tenantUsage[tenant]
+		usage := p.tenantWithDestinationsLocked(tenant)
 		if profile.CPUCores > availableCPU(p.tenantQuota.MaxCPUCores, usage.CPUCores) {
 			return fmt.Errorf("tenant %s CPU quota exceeded: need %.2f cores, have %.2f available (quota: %.2f)",
 				tenant, profile.CPUCores, availableCPU(p.tenantQuota.MaxCPUCores, usage.CPUCores), p.tenantQuota.MaxCPUCores)
@@ -398,6 +401,10 @@ func (p *ResourcePool) tryAllocateProfileLocked(leaseUUID, sku, tenant string, p
 		}
 	}
 
+	if err := p.destinations.checkLive(nextCPU, nextMemory, nextDisk); err != nil {
+		return err
+	}
+
 	// Reserve resources only after every aggregate is known representable.
 	p.allocatedCPU = nextCPU
 	p.allocatedMemory = nextMemory
@@ -421,16 +428,16 @@ func (p *ResourcePool) tryAllocateProfileLocked(leaseUUID, sku, tenant string, p
 }
 
 func (p *ResourcePool) availableCPULocked() float64 {
-	return availableCPU(p.totalCPU, p.allocatedCPU)
+	return availableCPU(p.totalCPU, p.allocatedCPU+p.destinations.total.resources.CPUCores)
 }
 
 func (p *ResourcePool) availableMemoryLocked() int64 {
-	return availableInt64(p.totalMemory, p.allocatedMemory)
+	return availableInt64(p.totalMemory, p.allocatedMemory, p.destinations.total.resources.MemoryMB)
 }
 
 // availableDiskLocked is every disk gate's headroom.
 func (p *ResourcePool) availableDiskLocked() int64 {
-	return availableInt64(p.totalDisk, p.allocatedDisk, p.retainedDisk)
+	return availableInt64(p.totalDisk, p.allocatedDisk, p.retainedDisk, p.destinations.total.resources.DiskMB)
 }
 
 // availableCPU and availableInt64 calculate headroom without adding usage to a
@@ -573,16 +580,17 @@ func (p *ResourcePool) Stats() ResourceStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	held := p.destinations.total
 	return ResourceStats{
 		TotalCPU:          p.totalCPU,
 		TotalMemoryMB:     p.totalMemory,
 		TotalDiskMB:       p.totalDisk,
-		AllocatedCPU:      p.allocatedCPU,
-		AllocatedMemoryMB: p.allocatedMemory,
-		AllocatedDiskMB:   p.allocatedDisk,
+		AllocatedCPU:      p.allocatedCPU + held.resources.CPUCores,
+		AllocatedMemoryMB: p.allocatedMemory + held.resources.MemoryMB,
+		AllocatedDiskMB:   p.allocatedDisk + held.resources.DiskMB,
 		RetainedDiskMB:    p.retainedDisk,
-		AllocationCount:   len(p.allocations),
-		AccountingHeld:    len(p.accountingHolds) != 0,
+		AllocationCount:   len(p.allocations) + held.instances,
+		AccountingHeld:    p.accountingBlockedLocked(),
 	}
 }
 
@@ -594,7 +602,7 @@ func (p *ResourcePool) TenantStats(tenant string) ResourceStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	usage := p.tenantUsage[tenant]
+	usage := p.tenantWithDestinationsLocked(tenant)
 	stats := ResourceStats{
 		AllocatedCPU:      usage.CPUCores,
 		AllocatedMemoryMB: usage.MemoryMB,
@@ -787,6 +795,9 @@ func (p *ResourcePool) reset(
 	allocatedCPU, allocatedMemory, allocatedDisk, tenantUsage, err := aggregateAllocations(rebuilt)
 	if err != nil {
 		return fmt.Errorf("rebuild resource allocations: %w", err)
+	}
+	if err := p.destinations.checkLive(allocatedCPU, allocatedMemory, allocatedDisk); err != nil {
+		return err
 	}
 	p.allocations = rebuilt
 	p.tenantUsage = tenantUsage

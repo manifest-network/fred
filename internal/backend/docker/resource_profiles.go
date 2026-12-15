@@ -1,7 +1,9 @@
 package docker
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
@@ -51,6 +53,8 @@ func snapshotDockerResourceProfiles(
 	return snapshot, nil
 }
 
+// resolveResourceProfilesForConfig snapshots a previously unpriced set.
+// Existing migration bookings must use their original recorded sizing.
 func resolveResourceProfilesForConfig(
 	cfg Config,
 	items []backend.LeaseItem,
@@ -125,4 +129,42 @@ func (b *Backend) resolveResourceProfiles(
 	items []backend.LeaseItem,
 ) ([]shared.SKUResourceSnapshot, error) {
 	return resolveResourceProfilesForConfig(b.cfg, items)
+}
+
+// MigrationSizingResolver freezes local SKU mappings and XFS settings for
+// one opened destination. It prices only new bookings. Existing reservations
+// recover from their recorded profiles and per-project hard limits.
+func (c Config) MigrationSizingResolver() func([]backend.LeaseItem) (shared.DestinationSizing, error) {
+	c.SKUMapping = maps.Clone(c.SKUMapping)
+	c.SKUProfiles = maps.Clone(c.SKUProfiles)
+	return func(items []backend.LeaseItem) (shared.DestinationSizing, error) {
+		var none shared.DestinationSizing
+		if c.VolumeDataPath == "" || c.VolumeMountPath == "" || (c.VolumeFilesystem != "" && c.VolumeFilesystem != "xfs") {
+			return none, errors.New("destination requires managed XFS volumes")
+		}
+		if err := validateComposeServiceNames(items); err != nil {
+			return none, err
+		}
+		for _, item := range items {
+			if !isManagedVolumeServiceName(item.ServiceName) {
+				return none, errors.New("invalid destination service name")
+			}
+		}
+		profiles, err := resolveResourceProfilesForConfig(c, items)
+		if err != nil {
+			return none, err
+		}
+		limits := make([]int64, len(profiles))
+		for i, profile := range profiles {
+			disk, err := profile.EffectiveDiskMB()
+			if err != nil {
+				return none, err
+			}
+			if _, ok := volumeByteLimit(disk); !ok {
+				return none, errors.New("destination quota outside the supported byte range")
+			}
+			limits[i] = inodeHardLimit(disk, c.GetMinAvgFileBytes())
+		}
+		return shared.DestinationSizing{Profiles: profiles, InodesPerSKU: limits}, nil
+	}
 }
