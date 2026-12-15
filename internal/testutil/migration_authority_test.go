@@ -35,11 +35,13 @@ var migrationBoundaries = []migrationBoundary{
 			"inbound":              {"type ImportSession", "Destination.Pull", "ImportSession.Close"},
 			"exporter":             {"type Source", "NewSource", "Source.Accept"},
 			"importer":             {"type Destination", "NewDestination", "Destination.Pull"},
-			"link":                 {"type session", "session.close", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull"},
+			"link":                 {"type session", "session.shutdown", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull"},
 			"newEndpoint":          {"newEndpoint", "NewSource", "NewDestination"},
 			"config":               {"type endpoint", "newEndpoint", "Source.Accept", "Destination.Pull"},
 			"DialContext":          {"Destination.Pull"},
-			"NetConn":              {"session.close"},
+			"NetConn":              {"session.shutdown"},
+			"shutdown":             {"admission.attach", "session.close", "session.shutdown"},
+			"detachExpiry":         {"type session", "admission.attach", "session.close"},
 			"Server":               {"Source.Accept"},
 			"Client":               {"Destination.Pull"},
 			"attach":               {"admission.attach", "Source.Accept", "Destination.Pull"},
@@ -59,6 +61,8 @@ func bypass() {
     _=newEndpoint
     _=e.config
     _=s.link.NetConn
+    _=s.shutdown
+    _=s.detachExpiry
     _=dialer.DialContext
     _=tls.Server
     _=tls.Client
