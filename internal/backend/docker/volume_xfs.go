@@ -2667,7 +2667,7 @@ func (x *xfsVolumeManager) readProjectQuotaRow(
 	}
 	if !row.found {
 		if report.diagnostic != "" {
-			return xfsProjectQuotaRow{}, fmt.Errorf("xfs_quota cannot prove project %d absent: %s", projID, report.diagnostic)
+			return xfsProjectQuotaRow{}, fmt.Errorf("xfs_quota cannot prove quota state for project %d: %s", projID, report.diagnostic)
 		}
 		return row, nil
 	}

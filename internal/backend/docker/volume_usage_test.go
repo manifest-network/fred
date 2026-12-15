@@ -40,9 +40,17 @@ func TestXFSUsageRequiresMeasuredBlockRow(t *testing.T) {
 	require.NoError(t, err)
 	negative := row
 	negative.used = -1
-	for _, invalid := range []xfsProjectQuotaRow{{}, missing, inodes, negative} {
-		_, err := invalid.usageBytes()
-		require.Error(t, err)
+	for _, tc := range []struct {
+		row  xfsProjectQuotaRow
+		want string
+	}{
+		{xfsProjectQuotaRow{}, "parsed XFS block report"},
+		{inodes, "parsed XFS block report"},
+		{missing, "project id 42 not found"},
+		{negative, "outside the supported byte range"},
+	} {
+		_, err := tc.row.usageBytes()
+		require.ErrorContains(t, err, tc.want)
 	}
 }
 
