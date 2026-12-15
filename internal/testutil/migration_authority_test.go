@@ -76,7 +76,16 @@ func bypass(v Verifier,a AbortSource) {
 			"pinRetainedSource":           {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
 			"writeMigrationSource":        {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
 			"sourceClaim":                 {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource"},
-			"migrationAuthority":          {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination"},
+			"migrationAuthority":          {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose"},
+			"runningSource":               {"type RunningSourcePin", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
+			"runningFence":                {"type RunningSourcePin", "RunningSourcePin.Fence", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
+			"runningConfig":               {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRunningSource"},
+			"sourceCommands":              {"type RetentionStore", "CloseSettlement.lockMigrationSource"},
+			"writeRunningRequest":         {"writeRunningRequest", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose"},
+			"runningRequestsBucket":       {"package scope", "runningBuckets", "runningRecord.validate", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding"},
+			"runningOwnersBucket":         {"package scope", "runningBuckets", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding", "inspectCallbackStoreReadOnlyFile"},
+			"runningSlotMarker":           {"package scope", "validateLeaseMutationUUIDSlotsContextTx", "readRunningRequest", "writeRunningRequest"},
+			"runningOwner":                {"runningOwner", "validateLeaseMutationUUIDSlotsContextTx", "applyLeaseMutationTx", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningLease"},
 			"writeDestination":            {"ResourcePool.writeDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination"},
 			"migrationDestinationsBucket": {"package scope", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
 			"bookingKey":                  {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
@@ -99,6 +108,14 @@ func bypass(store *RetentionStore) {
     _=store.destinationConfig.Pool.writeDestination
     store.destinationConfig.Pool.destinations=destinationLedger{}
     _=migrationDestinationsBucket
+    _=RunningSourcePin{runningSource:fake,runningFence:5}
+    store.runningConfig=RunningSourceConfig{}
+    store.sourceCommands.Unlock()
+    _=writeRunningRequest
+    _=runningOwner
+    _=runningRequestsBucket
+    _=runningOwnersBucket
+    _=runningSlotMarker
 }`,
 	},
 }

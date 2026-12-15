@@ -844,7 +844,11 @@ func validateLeaseMutationUUIDSlotsContextTx(ctx context.Context, tx *bolt.Tx) e
 		if err := validateCanonicalLeaseUUID(string(key)); err != nil {
 			return fmt.Errorf("callback lease mutation UUID slot has invalid key: %w", err)
 		}
-		if !bytes.Equal(value, leaseMutationUUIDSlotValue) {
+		if bytes.Equal(value, runningSlotMarker) {
+			if owner, err := runningOwner(tx, string(key)); err != nil || owner == nil {
+				return fmt.Errorf("callback lease mutation UUID slot %q has no matching running hold", key)
+			}
+		} else if !bytes.Equal(value, leaseMutationUUIDSlotValue) {
 			return fmt.Errorf("callback lease mutation UUID slot %q has invalid marker", key)
 		}
 		count++
@@ -872,7 +876,7 @@ func validateLeaseMutationUUIDSlotsContextTx(ctx context.Context, tx *bolt.Tx) e
 		if value == nil {
 			return fmt.Errorf("callback lease mutation head %q is a nested bucket", key)
 		}
-		if !bytes.Equal(slots.Get(key), leaseMutationUUIDSlotValue) {
+		if marker := slots.Get(key); !bytes.Equal(marker, leaseMutationUUIDSlotValue) && !bytes.Equal(marker, runningSlotMarker) {
 			return fmt.Errorf("callback lease mutation head %q has no exact UUID slot", key)
 		}
 		return nil
@@ -900,6 +904,13 @@ func applyLeaseMutationTx(
 	next, err := validateLeaseMutationTransition(current, present, transition)
 	if err != nil {
 		return nil, err
+	}
+	// The check and the head write must share a transaction. In particular
+	// stale work must not even reserve a receipt or archive a predecessor.
+	if owner, err := runningOwner(tx, leaseUUID); err != nil {
+		return nil, err
+	} else if owner != nil {
+		return nil, ErrRunningSourceConflict
 	}
 	// Every transition revalidates the permanent UUID reservation. On first
 	// admission the marker and head commit atomically; later transitions reuse

@@ -461,14 +461,35 @@ They do not expose routes, sign customer transactions or stop a service.
 The [running-source model](../models/quint/migration_live.qnt) separates
 the journal commits, physical renames and external close permission.
 
+The [running hold](../internal/backend/shared/migration_running.go)
+binds a non-legacy active release to a settled callback head. The host
+prices the right to keep the entire durable quota from the release's
+immutable profiles. Dedicated limits apply to the host, tenant and
+partition, including the default partition. This does not change the
+physical charge for a running lease. A retry uses the frozen allowance
+even if new admissions are disabled or the configured limits shrink.
+
+The [callback journal](../internal/backend/shared/migration_running_journal.go)
+keeps the request and fence in `migration_running_requests_v1`. While the
+hold is active, `migration_running_owners_v1` binds the lease to that
+exact record, and the lease's permanent mutation slot carries a guard.
+The ordinary mutation writer checks both in the same transaction before
+changing a head or spending a receipt slot. An abort before authorization
+leaves a terminal fence. An abort after authorization enters
+`awaiting_exclusion` and retains the charge. Only a matching exclusion
+can release it while the lease is still running. The two source journals
+also reject reuse of a request ID across stopped and running operations.
+
 The local inode and recovery limits here are dedicated migration budgets.
 The feature remains disabled pending host headroom checks, policy wiring,
-running-source protection, staging, handoff and recovery. A quote or
+protected close, staging, handoff and recovery. Until the protected close
+path is connected, a running hold blocks every local close. A quote or
 reservation alone never authorizes a process or filesystem mutation.
 
 Each accepted request, including an abort that arrives first, occupies
-one permanent slot on each participating host in `migration_sources_v1`
-or `migration_destinations_v1` in its retention journal.
+a permanent slot on each participating host. A running source uses its
+callback journal. A retained source or destination uses
+`migration_sources_v1` or `migration_destinations_v1` in its retention journal.
 The first such write makes the journal incompatible with older binaries.
 The store checks the existing 100,000-row and 256 MiB inspection limits,
 with room for cancellation in each source slot. A canceled destination

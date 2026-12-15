@@ -294,6 +294,12 @@ func inspectCallbackStoreReadOnlyFile(
 		if err := validateCallbackRootBuckets(tx); err != nil {
 			return err
 		}
+		if err := inspectRunningJournal(context.Background(), tx, ""); err != nil {
+			return err
+		}
+		if owners := tx.Bucket(runningOwnersBucket); owners != nil {
+			inspection.Pending += owners.Stats().KeyN
+		}
 		if err := visitImageInspectionsTx(tx, func(r imageInspectionRecord) error {
 			encoded, err := encodeImageInspection(r)
 			if err != nil {
@@ -524,7 +530,13 @@ func finishCallbackStoreOpen(
 		cleanupInterval:   cfg.CleanupInterval,
 		onCleanupPanic:    cfg.OnCleanupPanic,
 	}
-	if schemaErr := s.update(initializeSchema); schemaErr != nil {
+	if schemaErr := s.update(func(tx *bolt.Tx) error {
+		if err := initializeSchema(tx); err != nil {
+			return err
+		}
+		name, _ := s.journalBackendIdentity("")
+		return inspectRunningJournal(context.Background(), tx, name)
+	}); schemaErr != nil {
 		_ = base.Close()
 		return nil, fmt.Errorf("failed to verify callback journal schema: %w", schemaErr)
 	}
@@ -567,6 +579,9 @@ func PrepareBoundCallbackStoreStorage(
 }
 
 func validateCallbackStoreBeforeBinding(tx *bolt.Tx) error {
+	if tx.Bucket(runningRequestsBucket) != nil || tx.Bucket(runningOwnersBucket) != nil {
+		return errors.New("running migration history cannot be rebound")
+	}
 	if err := visitImagePinsContextTx(context.Background(), tx, func(ImagePin) error {
 		return errors.New("image pins already belong to initialized backend storage")
 	}); err != nil {
@@ -670,6 +685,8 @@ func validateCallbackRootBuckets(tx *bolt.Tx) error {
 		string(volumeLaunchDebtBucketName):    {},
 		string(maintenanceCompensationBucket): {},
 		string(maintenanceLineageBucketName):  {},
+		string(runningRequestsBucket):         {},
+		string(runningOwnersBucket):           {},
 	}
 	for _, bucketName := range callbackCurrentSchemaBuckets() {
 		allowed[string(bucketName)] = struct{}{}
@@ -739,6 +756,15 @@ func requireEmptyBucket(bucket *bolt.Bucket) error {
 	return nil
 }
 
+func checkRunningJournal(backendName string) func(*bolt.Tx) error {
+	return func(tx *bolt.Tx) error {
+		if err := requireCompleteCallbackSchema(tx); err != nil {
+			return err
+		}
+		return inspectRunningJournal(context.Background(), tx, backendName)
+	}
+}
+
 // CheckBoundCallbackStoreStorage verifies a prepared callback journal through
 // its retained physical-parent capability.
 func CheckBoundCallbackStoreStorage(
@@ -750,7 +776,7 @@ func CheckBoundCallbackStoreStorage(
 	}
 	return checkIdentityBoundBoltStoreBound(
 		path, callbackBucketName, "callback", authoritativeStoreCallbacks, storage.ID(),
-		requireCompleteCallbackSchema,
+		checkRunningJournal(""),
 	)
 }
 
@@ -765,14 +791,14 @@ func VerifyBoundCallbackStoreStorage(
 	}
 	return checkIdentityBoundBoltStoreBound(
 		path, callbackBucketName, "callback", authoritativeStoreCallbacks, storage.ID(),
-		requireCompleteCallbackSchema,
+		checkRunningJournal(storage.BackendName()),
 	)
 }
 
 func VerifyCallbackStoreStorage(dbPath string, storage backendidentity.VerifiedStorage) error {
 	return verifyIdentityBoundBoltStore(
 		dbPath, callbackBucketName, "callback", authoritativeStoreCallbacks, storage,
-		requireCompleteCallbackSchema,
+		checkRunningJournal(storage.BackendName()),
 	)
 }
 
@@ -1446,6 +1472,10 @@ func (s *CallbackStore) HealthyContext(ctx context.Context) error {
 			return err
 		}
 		if err := requireCompleteCallbackSchema(tx); err != nil {
+			return err
+		}
+		name, _ := s.journalBackendIdentity("")
+		if err := inspectRunningJournal(ctx, tx, name); err != nil {
 			return err
 		}
 		if err := visitImageInspectionsContextTx(ctx, tx, func(r imageInspectionRecord) error {
