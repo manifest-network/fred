@@ -108,6 +108,25 @@ test-models-exhaustive:
 	python3 -m unittest discover -s models/quint -p '*_test.py'
 	python3 models/quint/verify.py
 
+# Veil needs a newer CLI than the simulation and TLC runners. See models/quint/README.md.
+LEAN_DIR := $(CURDIR)/models/quint/results/lean-cli
+QUINT_LEAN_DIR := $(CURDIR)/models/quint/lean-cli
+QUINT_LEAN ?= $(QUINT_LEAN_DIR)/node_modules/.bin/quint
+QUINT_LEAN_VERSION := 0.35.0
+.PHONY: setup-models-lean test-models-lean
+setup-models-lean test-models-lean: export QUINT_HOME ?= $(LEAN_DIR)/quint-home
+setup-models-lean test-models-lean: export ELAN_HOME ?= $(LEAN_DIR)/elan-home
+setup-models-lean:
+	npm ci --prefix "$(QUINT_LEAN_DIR)" --ignore-scripts --no-audit --no-fund
+	"$(QUINT_LEAN)" veil install
+
+test-models-lean:
+	@test "$$("$(QUINT_LEAN)" --version)" = "$(QUINT_LEAN_VERSION)" || { echo "Run make setup-models-lean first" >&2; exit 1; }
+	cd models/quint && "$(QUINT_LEAN)" verify cross_node_restore.qnt --backend=veil --main=crossNodeRestore --invariant=protocolSafety --proofs=cross_node_restore.lean
+	cd models/quint && "$(QUINT_LEAN)" verify migration_fit.qnt --backend=veil --main=migrationFit --invariant=allFit --proofs=migration_fit.lean
+	cd models/quint && "$(QUINT_LEAN)" verify migration_generation.qnt --backend=veil --main=migrationGeneration --invariant=latest --proofs=migration_generation.lean
+	cd models/quint && "$(QUINT_LEAN)" verify migration_pool.qnt --backend=veil --main=migrationPool --invariant=safe --proofs=migration_pool.lean
+
 # Run volume unit tests (no special requirements)
 test-volume:
 	@echo "Running volume unit tests..."
@@ -261,6 +280,8 @@ help:
 	@echo "  test                    - Run tests"
 	@echo "  test-models             - Run the pinned Quint simulation suite"
 	@echo "  test-models-exhaustive  - Check the exhaustive Quint cases in every reachable state (Java)"
+	@echo "  setup-models-lean       - Install Quint $(QUINT_LEAN_VERSION) and build the Veil backend separately"
+	@echo "  test-models-lean        - Check the migration proofs with Quint and Lean"
 	@echo "  test-volume             - Run volume unit tests"
 	@echo "  test-integration               - Run Docker integration tests (sudo, Docker, xfsprogs)"
 	@echo "  test-e2e                - Run the black-box suite in test/e2e (sudo, Docker, xfsprogs, capsh)"

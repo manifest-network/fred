@@ -1,0 +1,450 @@
+# Cross-node restore under one provider
+
+**Proposal · ENG-2307 / ENG-2308 · based on v0.15.0.** The routes, journal
+extensions and Go types below are design contracts. No running installation
+understands them yet. The [local restore](../README.md#restore-lease) keeps its
+existing admission, quota delta, rollback and retry behavior.
+
+A tenant can move a stopped set of volumes to a fresh lease on another XFS
+backend, keeping the same service names, instance numbers and quantities.
+Changing the SKU in either direction is allowed when each volume fits. A
+running source can reserve the move before the tenant closes it. Both hosts
+must participate. There is no live copy, shared filesystem, cross-provider
+trust, or recovery from a lost disk in this version.
+
+**Commit transfers the right to write.** Source A stops and durably excludes
+every other use of its generation. Destination B prepares a private copy that
+survives a crash. Only then can the provider decide once, in its placement
+database, between abort and commit. After commit the tenant must recover on B,
+even if B never reports Ready. A workload can write and then fail its first
+health check. A's bytes would then be stale and A's old quota might be too
+small. Waiting for Ready to choose the owner would lose that write.
+
+```text
+Reserve A and B before asking the tenant to close
+    |
+Stop A, pull into private staging on B, verify and sync
+    |
+Create and bind the target, fence A, prepare B
+    |
+Durable decision ------- abort -----> protect A, drain and discard B
+    | commit                          reconcile any late target creation
+    v
+Durable custody on B --- receipt ---> retire only the fenced generation on A
+    |
+Adopt every instance and attempt activation once
+    |                              |
+ACTIVE and Ready                   expiry, rejection or failure
+    |                              |
+Hand off to normal service         protect the newest set on B
+```
+
+Abort can win at any undecided phase. After commit, recovery never follows
+the abort branch. Source retirement and activation can proceed independently
+once B has taken custody.
+
+## Identity and durable records
+
+The provider assigns one operation to an authenticated tenant's request UUID.
+The key includes provider and tenant. The first transaction fixes source lease,
+confirmed placement revision, source lifecycle generation, A and B (immutable
+backend names and storage IDs), service/instance set, requested SKUs, frozen
+resource profiles, policy version and protocol version. Store a canonical digest
+of the intent. Use an ordered schema, reject duplicates and ambiguous encodings,
+and compare the complete identity on reuse. Resolve profiles on the owning
+hosts. B need not serve the old SKU. Reject a changed profile before reservation.
+
+There are two write-once additions to the intent.
+
+1. A running source has no retention row yet. Pin its exact active release,
+   lifecycle and expected close first. Bind the retained generation, actual
+   manifest digest, immutable source profiles and complete volume map under
+   that pin when close settles. A retained source supplies these at entry.
+   Advance a durable per-source fence when claiming the set. An ordinary
+   retention row's `Generation` alone is insufficient. A close retry can merge
+   names without advancing it. Block merges after sealing the complete set.
+2. After verification, bind one target creation intent, then its transaction's
+   fresh UUID, exact ordered items, operation ID and typed callback pair.
+   Never retarget a command by changing its body. A new target after abort
+   needs a new operation and fence.
+
+Each command includes the operation, phase, participant identities, expected
+revision and all bindings made so far. Later evidence must extend the exact
+earlier prefix. Store command outcomes and terminal fences durably, including
+abort before a delayed prepare arrives. Re-delivery of identical work returns
+the recorded result. A different intent under the same key conflicts. Keep a
+high-water mark or terminal record past data deletion so that delayed traffic
+cannot recreate authority. No wall-clock timeout can replace that record.
+
+| Owner | Durable evidence | What it excludes |
+| --- | --- | --- |
+| providerd placement store | Intent, unique source and target claims, immutable receipts, decision, target attempt and completion facts | Another migration, ordinary dispatch, payload admission, repair or an old inventory projection deciding either lease |
+| A, under the lease actor and retention authority | Close protection, exact frozen generation, export grant, final source fence and retirement record | Competing restore, maintenance changing the source, eviction, ordinary reaping or reuse |
+| B, under the allocation and volume owners | Full resource hold, private project set, transfer epoch, verified seal, local custody and activation journal | Spending capacity twice, ordinary inventory adoption, stale transfer writes and activation from an unverified set |
+
+Serialize each local check and claim in the owning transaction. Span independent
+stores with durable intent *before* the first effect, then confirm exact
+postconditions before advancing. No cross-machine transaction or long-held
+Go lock is assumed. Rebuild claims before accepting work at startup. An unknown
+row, unavailable store, identity change or contradictory evidence fences the
+affected work, preserves bytes and keeps its charges.
+
+## Tenant and integrator contract
+
+Proposed opt-in API under `/v1/leases/{source}/migrations/{id}`. Use the
+existing authenticated tenant and exact provider/lease reads. Require fresh
+replay-protected ADR-036 authorization binding the operation, verb and request
+digest on mutations. The existing lease-only signature does not cover those
+fields. Never take an arbitrary backend, path, quota, grant or callback URL
+from the tenant. Check authorization on status and retries too.
+
+| Request | Durable result or next action |
+| --- | --- |
+| `PUT` with target items | Journal intent and begin reservation. A running tenant waits for `reserved`. A retained source proceeds directly to copying once protected. |
+| `POST /close-intent` | From `reserved`, persist the client's intent to close. Confirm it before the client submits the chain transaction. Fred never closes a customer's lease merely because a move was requested. |
+| `GET` | Return phase, revision, bound lease IDs, the sealed manifest digest once verified, last verified progress, decision if known, retry advice and bounded failure reason. Only `awaiting_target` invites a creation intent. |
+| `POST /target-intent` | After B's seal, register the CometBFT hash of the signed creation transaction before broadcast. Acknowledge the same intent on replay. Cancellation must now account for a possible late creation. |
+| `PUT /target` with target lease UUID | Authenticate and bind one fresh deployable PENDING lease. The provider drives commit, adoption, activation and chain acknowledgment. |
+| `POST /cancel` | Compete with commit at the same durable decision. A committed operation answers `409 already_committed` including the destination recovery path. A pending cancellation keeps both holds until resolved. |
+
+`202` means accepted for processing. A repeat reads the same operation with
+a fresh token. Use `400` for invalid shape or billing-only targets, `409` for
+busy leases, changed intent, existing payload or stale phase, `422` for the
+existing smaller-tier fit refusal, and retryable `503` for unavailable capacity
+or unverified authority. Distinguish unsupported peers before close. Preserve
+the [existing refusal prefix and numeric code](../README.md#restore-lease).
+An asynchronous failure records the equivalent code, reason, affected service
+and safe next action on the status resource. Do not leak paths, credentials or
+other tenants' existence. A missing reply prompts a lookup by the original key.
+
+A subscription integrator must durably bind an authenticated customer to the
+source, one request ID and the eventual target before dispatch. A retention
+partition is cooperative accounting metadata. Fred cannot distinguish end
+customers who share a chain tenant. The integrator owns chain transactions,
+payment authorization, refunds and routing. On an unknown close/create result,
+reconcile the transaction and exact lease before submitting anything else.
+Never send `/data` for a target. Require the new lease's nonempty
+`meta_hash` to equal the SHA-256 of the exact manifest bytes covered by
+B's seal. Return that digest to the integrator before it signs. This keeps
+ordinary reconciliation from provisioning an empty workload. A's retained
+release supplies those bytes. Its original lease hash can predate an update.
+
+Switch the endpoint and finalize the plan only after exact chain ACTIVE and
+destination Ready for the same generation. Reconcile each external effect by
+its own idempotency key. A payment or route failure after commit calls for
+retry or compensation on B. It cannot undo ownership. These are required
+client behaviors. The third-party client's actual billing order, compensation
+terms and tolerable outage still need confirmation in ENG-2306.
+
+### The gap before a target UUID exists
+
+The [existing chain client](../test/e2e/chain/tenant.go) learns the UUID from
+its transaction's `lease_created` event. Persist the signed transaction and
+its CometBFT transaction hash at the integrator before requesting
+`/target-intent`. Send Fred only the hash, encoded as 64 lowercase hex
+digits. It is the SHA-256 of the exact signed bytes submitted to the chain.
+A lost reply to either operation requires lookup by that hash. Never build
+a second transaction because a lease lookup returned nothing. The provider
+must obtain the successful transaction result from its trusted chain reader,
+check the returned bytes against the registered hash and require exactly
+one matching creation event. Verify the UUID against that event and read
+the lease to check provider, tenant, ordered items and sealed manifest hash.
+Ambiguous or unavailable evidence keeps the operation pending. Bind the
+observed UUID once, including on the cancellation path for
+reconciliation only. Creating a new target cannot reset an expired deadline.
+
+An abort can win while the transaction is in flight. Return the source to
+protected recovery and drain B independently. Keep tracking creation until
+the integrator durably rules out submission, the exact transaction has
+definitively failed with retries excluded, or the created lease is known
+terminal. A deadline can expire while this is unresolved. The operation
+must keep reporting pending cancellation. Positive conflicting payload or
+placement evidence requires reconciliation before any chain cleanup. Fred
+does not close a lease by inference from matching items or a shared tenant.
+
+## Progress and failure rules
+
+1. **Reserve before disruption.** Check the feature on all three parties,
+   topology, eligibility, transfer limits, known fit and support for the
+   manifest. Claim A's exact source against ordinary restore and maintenance.
+   Reserve protected retention on A, including count, disk and partition
+   budgets, independently of B's full CPU, RAM, disk and inode reservation.
+   B charges every instance plus bounded scratch and transfer overhead.
+   It also reserves the right to keep the target if activation fails.
+   Neither a capacity snapshot nor the disk growth alone can pay for a
+   second physical copy. Serialize competing admissions at each owner.
+   Return `reserved` only after both hold receipts are durable. Failure
+   before close leaves the service running. An already-retained generation
+   must still be eligible when pinned.
+2. **Stop and seal A.** A close, expiry or rejection can race preparation.
+   Journal protection before a close can be authorized. Under A's command
+   fence, hand the pin to the durable close intent and then to the retained
+   set without an unprotected interval. Re-read the terminal chain state and
+   require all writers stopped, the complete retained set and no pending
+   substrate mutation. Pin even a partial close until recovery resolves it.
+   Stop normal expiry, eviction, orphan deletion and local restore for that
+   set, including sweeps selected before the pin. A running size check was
+   advisory. Recheck every stopped volume using the frozen profiles.
+3. **Pull and verify.** B allocates fresh local projects and enforces both
+   limits before receiving bytes. A authorizes a read-only export to B for
+   this exact stopped generation. B initiates bounded rsync over a private
+   mutually authenticated stream. The provider never relays data. Close all
+   transfer grants and prove writer quiescence before sealing B. Verify the
+   full manifest, volume set, content, metadata and actual destination quotas.
+   Sync files, directories, parent renames and the durable seal before replying.
+   A crash during partial work resumes only against the identical generation
+   in private staging. A crash after sealing cannot reopen a write stream.
+4. **Bind late.** Only after verification, authorize target creation. This
+   keeps transfer time out of PENDING. Under the existing UUID-ordered lifecycle
+   claims, verify the registered transaction's creation event, re-read both
+   leases and compare the target's nonempty `meta_hash` to the sealed
+   manifest digest. Check eligibility, provider, tenant, shape, sealed
+   profiles, exact source fence, target absence, payload exclusion and the
+   inventory barrier. Journal target exclusion before releasing the claims.
+   Allow enough remaining chain time for activation, readiness, callback,
+   acknowledgment and a safety margin. Use current chain time, creation time
+   and the observed pending timeout. Refuse unknown or inadequate budgets.
+   The close and transfer phases have independent work budgets. They do not
+   extend the chain deadline or consume the normal callback timeout.
+5. **Decide once.** A persists a final fence forbidding use of the old set.
+   B confirms that the sealed set is bound to this target and will survive
+   restarts and timeouts. Both promises last until an exact durable decision.
+   Check both receipts and current target eligibility again. In one placement
+   transaction compare the undecided revision, record commit, retire A as a
+   restore source and install B's exact target attempt. Abort competes in
+   that transaction. Dispatch neither decision before commit to disk.
+   An ambiguous write requires re-reading durable authority. A cached
+   `undecided` answer cannot issue abort. A chain transition can still race
+   the last read. Safety never depends on an atomic chain and bbolt update.
+6. **Adopt on B.** B verifies the provider's committed decision and records
+   exclusive local custody before exposing the set. Transfer the reservation
+   to destination ownership once. Journal each volume adoption, complete the
+   set and use normal local activation machinery only after this point.
+   Exclude ordinary local source handback. Recheck eligibility before launch.
+   Redelivery must join the same actor operation. If the target closed,
+   expired or was rejected, quiesce and retain the newest set on B under
+   that terminal target. A late start failure, failed quota check, lost
+   callback or failed acknowledgment cannot release B's data. Retry a safe
+   restart or restore from B into a fresh lease when eligible. Keep the
+   recovery allowance until an exact acceptance transfers responsibility
+   to normal service or the protected data goes to an authorized successor.
+7. **Retire A.** Only a matching durable B custody receipt, recorded against
+   the commit, allows A to retire the exact fenced generation. Record a
+   tombstone before destructive work, detach only that volume set and retry
+   partial cleanup through the existing deletion accounting. Charge A until
+   actual reclamation or a durable transfer to counted deletion holds.
+   Never delete a volume by matching a reused name or project ID alone.
+
+### What a reservation covers
+
+Both hosts need a bounded recovery allowance in addition to physical
+admission. It guarantees a protected place for the complete set even if
+ordinary retention fills up during the move. It is a right to **keep**
+already charged bytes. Never bill the same physical volume twice. Use the
+source's immutable size on A and the full new quota on B, even when the
+import was nearly empty. A protected move must not take an unrelated
+customer's promised retention to cover failure.
+
+The [ordinary close path](../internal/backend/docker/deprovision.go) rolls
+the count window and can destroy incoming data on disk refusal. Serialize
+against that path before it selects a destructive branch. An already
+protected close consumes its exact reserved allowance instead. A late
+refusal, crash or uncertain ledger means keep the protected set and repair
+the accounting. Neither host may silently retry as an ordinary close.
+Rebuild these entitlements from the durable journal before admission,
+including failed and unacknowledged activations.
+
+On B, a Ready callback alone cannot release the allowance. Under the target
+claim, require exact ACTIVE and Ready evidence for the committed attempt,
+then durably hand off to normal service. If a close or failure wins first,
+convert directly to protected recovery. A late success cannot consume that
+protection. Future closes after a successful handoff use ordinary policy.
+The destination still owns the newest data.
+
+For each host, sum live and reserved instances, retained sets, migration
+stages, temporary space and unreclaimed deletion work, counting each
+physical obligation once at its full bound. Check bytes and inodes
+separately. Also enforce the local retention, tenant and applicable
+partition budgets. Reducing a labeled customer's history from five to
+three affects future eviction choices on that host. It does not free
+unlabeled records, another machine's disk or a single byte still in
+reaping. Never base a reservation on expected future eviction.
+
+### Transfer contract
+
+Use [Incus pull migration](https://linuxcontainers.org/incus/docs/main/howto/storage_move_volume/)
+as the precedent for separating export and import. Use rsync on the two
+deployment machines. A and B authenticate each other over the private
+network. Each independently verifies a short-lived provider grant bound
+to the operation, exact peer and storage identity, role, frozen manifest,
+generation, instance and transfer epoch. Rotate the epoch on retry. The
+grant authorizes one stream. Expiry stops new access but cannot certify
+that a previous process has exited.
+
+Only the adapters choose the executable, fixed arguments and local roots.
+Connect the sender and receiver over a mutually authenticated TLS stream.
+Expose no remote shell or general rsync daemon. Confine each process to
+the intended data tree. Reject escapes, nested mounts and unsupported file
+types. Never follow tenant symlinks outside the tree. A cannot write. B
+can write only into fresh private quota-enforced staging. Keep root
+`.fred-project-id` and Fred's sibling stage and deletion directories under
+local control. Never transfer a source XFS project ID as authority.
+
+Define a versioned metadata policy before enabling transfers. Verify file
+bytes, relative names, symlink targets, numeric owners, modes, timestamps,
+hard-link groups, sparse allocation, supported ACLs and xattrs. Refuse
+unsupported metadata or unsafe privilege changes instead of silently
+dropping or applying them. Validate the received tree independently against
+the stopped set. Recheck actual block and inode usage on B. A successful
+rsync exit alone cannot issue the seal.
+
+Reserve and rate-limit transfer work at **both** endpoints, including
+verification, sync, retries and cleanup. Bound concurrent streams,
+temporary space, disk I/O, CPU and network use. Deny new transfers when
+paid-service headroom is unknown or exhausted. Drain surviving workers
+before verification, retry or reclamation. Set numeric limits only after
+two-host measurements under paid load. A smaller ordinary retention count
+can free space, but never overrides a protection pin or funds remote disk.
+
+### Cancellation, timeout and restart
+
+| Observed durable state | Permitted recovery |
+| --- | --- |
+| Preparing or reserved, no close intent | Expiry may request abort. Record it before releasing holds. Reject a delayed prepare even if abort reached a peer first. |
+| Close authorized, submission unknown | Preserve A's pin across cancellation. A current ACTIVE read cannot disprove a delayed transaction. Resolve the transaction or keep protection and request operator reconciliation. |
+| Source stopped, undecided | Retry the exact transfer. On refusal or cancellation, decide abort, fence and drain transfer workers, discard only matching private staging and release B after accounting settles. Hand A directly to protected recovery. |
+| Creation authorized, UUID unknown | Track the original transaction through cancellation. Reconcile any late target. Do not claim cancellation is complete or authorize a replacement while the original can land. |
+| Target bound, still undecided | A terminal target or insufficient time requests abort. Reconcile or cancel the unused target on chain. Release target exclusion only after positive terminal evidence. A new attempt must acquire A's pin without an eviction gap. |
+| Decision or receipt unknown | Read the same journal revision and retry exact commands. Keep claims, bytes and charges. Missing inventory, a transient error, silence and an old receipt cannot resolve an unknown decision. |
+| Committed, including a lost commit response | Finish B's adoption even if activation is now impossible. Keep A fenced. Ignore every abort or expiry request for that generation. Retry cleanup separately. |
+| Contradictory decisions, lost authority, restored older database or storage identity mismatch | Stop both affected paths. Require offline reconciliation of the provider and both host journals against the exact storage seals. Never recreate a decision from listings or select an older copy for convenience. |
+
+An abort after close does not resurrect a closed lease. Offer a successor
+operation from A, including an original-tier restore if capacity permits.
+Carry the recovery pin until an exact successor takes it or a deliberate
+authorized release transfers it to funded retention with a fresh recovery
+window. Apply the same protection on B after failed activation. Bound the
+number and cost of outstanding pins at admission. Alert on old pins and
+unresolved decisions. A timeout is a reason to reconcile, never permission
+to drop data. Recovery needs surviving durable storage, one active provider
+authority, eventual communication, repeated reconciliation and a cooperative
+client for chain actions. A permanent partition can block progress indefinitely.
+
+### Inventory, compatibility and rollout
+
+Keep A's original placement for diagnostics with an explicit migration fence.
+B reports private stages only through authenticated migration status. It never
+advertises A's lease or publishes a normal target from a partial set. Before
+any projection, re-read both fences under the placement store lock. Reject
+stale listings captured before reservation or retirement. After adoption,
+only the exact paired target generation at B can confirm the target. Preserve
+conflicting positives for repair. A late A report cannot revive restore.
+Startup, callback settlement, timeout, ordinary reconciliation, delayed local
+restore, close, inventory repair and operator tools obey the same fences.
+
+Default off. Require authenticated version and storage-identity negotiation
+on both hosts, a compatible placement schema and an eligible destination.
+Unsupported peers refuse the new request before close. Never reinterpret
+one as a fresh provision or a local restore. Explicit local restores retain
+their existing API. Disabling admission leaves recovery, cleanup and status
+running. Drain or repair all operations and attest compatible durable state
+before rolling binaries back. Old readers must fail closed on new authority
+records. Pool exclusivity and CPU overcommit remain separate rollout decisions.
+
+When pools are enabled, close **new** admission before changing a host's
+role. Maintain the old profiles and recovery/export paths while draining.
+Include held bookings, live workloads, retained sets and incomplete cleanup
+in the drain check. Require complete journal and inventory evidence.
+Change roles only after these obligations have settled or moved safely.
+Revalidate queued requests under the new local policy before booking.
+Unknown inventory blocks new work without removing existing authority.
+A paid subscription price or a routing preference is never an admission
+credential. A mixed stack cannot qualify for the free-only discount.
+
+## Go boundaries for implementation and review
+
+Extend the existing owners. These proposed method signatures show the
+private calls behind a coordinator, with package-local names. HTTP handlers
+submit authenticated requests and obtain read-only outcomes. No handler
+constructs an effect argument or chooses an outcome.
+
+| Sole effect owner | Proposed signature | Issuer and check at consumption |
+| --- | --- | --- |
+| `placement` | `(*Store).reserveMove(authorizedMove) (moveIntent, error)` | Coordinator joins exact chain observations under ordered claims. Store checks placement revision, issuer, inventory barrier and exclusion in its write. |
+| `placement` | `(*Store).authorizeClose(reservedMove) (closeIntent, error)` | Coordinator supplies both hold receipts. Store rechecks the active source and exact undecided revision before authorizing one client close. |
+| `shared` on A | `(*CloseSettlement).protectMove(closeProtection) (sourcePin, error)` | Local command owner joins verified command to release or eligible retention evidence. Serialize against close, claims and reap. |
+| `shared` on B | `(*ResourcePool).holdMove(pricedMove) (heldMove, error)` | Allocation owner resolves complete immutable profiles and checks durable budget and generation under admission serialization before issuing a hold. |
+| `docker` on A / B | `(*exporter).send(ctx context.Context, grant exportGrant) error` and `(*importer).pull(ctx context.Context, grant importGrant) error` | Each local adapter binds verified peer, role, fence, volume set and worker epoch. It alone resolves roots and starts a process. |
+| `docker` on B | `(*importer).seal(drainedImport) (verifiedImport, error)` | The staging owner drains all writers, proves whole-set fit, identity and content, and syncs before publishing a receipt. |
+| `placement` | `(*Store).authorizeCreation(sealedMove) (creationIntent, error)` | Coordinator verifies the seal and tenant's transaction digest. Store checks the same protected intent, absence of a prior different digest and no cancellation. |
+| `placement` | `(*Store).bindMove(unclaimedTarget) (boundMove, error)` | Under ordered lifecycle claims the coordinator verifies the event for the registered hash, exact UUID, provider, tenant, items and nonempty `meta_hash` matching the sealed manifest. Store rechecks that creation intent, exclusion and exact target absence before installing the claim. |
+| `shared` on A | `(*RetentionStore).fenceMove(boundSource) (fencedSource, error)` | Retention authority checks the pin, stopped manifest, target binding and current generation. Its transaction records the irrevocable promise to wait for a decision. |
+| `shared` on B | `(*RestoreSettlement).prepareMove(boundImport) (preparedImport, error)` | Receiving authority joins the exact seal, transfer epoch, booking and target binding. Persist the promise before returning preparation evidence. |
+| `placement` | `(*Store).commitMove(preparedMove) (committedMove, error)` and `(*Store).abortMove(abortableMove) (abortedMove, error)` | Coordinator checks authenticated preparation or cancellation evidence. Store rechecks exact undecided revision and claims in the decision transaction. No public `SetOwner`. |
+| `shared` on B | `(*RestoreSettlement).adoptMove(localCommit) (ownedImport, error)` | The receiving authority validates the committed command against the local seal and ledger. The actor checks current custody again before issuing a start. |
+| `shared` on B | `(*RestoreSettlement).acceptMove(servingTarget) error` | The target actor joins exact ACTIVE and Ready to committed custody. Settlement rechecks the live attempt, excludes close, records ordinary ownership and releases only that recovery allowance. |
+| `shared` on A or B | `(*CloseSettlement).retainMove(protectedClose) error` | The actor binds a stopped generation to its local allowance. Settlement takes protected custody before any ordinary cap refusal or reaper can act. |
+| `docker` on B | `(*activation).start(ctx context.Context, work admittedStart) error` | Actor admits only a complete owned import under the exact live target operation and close fence. |
+| `docker` on B | `(*importer).discard(abortedStage) error` | The stage owner joins durable abort to a drained, unadopted stage before exact destruction. |
+| `shared` on B | `(*ResourcePool).releaseMove(settledAbort) error` | The allocation owner requires local cleanup settlement and exact abort. It can release only the still-held booking, never an adopted allocation. |
+| `shared` on A | `(*CloseSettlement).cancelMove(resolvedClose) error` | The source owner requires matching abort and definitive submission outcome. It transfers a stopped set to protection or releases a never-used pin. |
+| `shared` on A | `(*RetentionStore).retireMove(retirement) error` | Settlement joins commit and B custody with the current fenced source, then issues only the corresponding deletion claim. |
+
+Use domain types with unexported fields and package-private constructors.
+Keep raw methods off consumer interfaces. Reuse Fred's storage IDs, lifecycle
+generations, resource snapshots, operation IDs and typed transport outcomes.
+A receipt, JSON row or callback is data. Decode strictly, validate against
+the current authoritative transaction and mint a fresh local capability
+inside the owner. Never deserialize a live capability. Distinguish absence,
+refusal, unknown and success. Recovery and repair enter the same boundaries.
+
+For example, passing a `verifiedImport` value to `activation.start` must fail
+to typecheck. The actor must issue an `admittedStart` first.
+A copied `admittedStart` typechecks but must produce zero starts when replayed
+after close. Likewise a zero, nil, foreign or stale hold cannot spend or
+release capacity. Pin the first property with a negative compilation fixture
+or an architecture guard shown to catch a deliberate bypass. Test the second
+by counting effects and comparing durable rows and pool totals across races,
+lost replies and process restart. Characterize the current local path before
+refactoring. Review type changes independently from policy changes.
+
+The current local change is narrower. In
+[`volume_xfs.go`](../internal/backend/docker/volume_xfs.go) `usageBytes`
+requires an `xfsProjectQuotaRow` receiver. A raw integer cannot call it. The
+[constructor guard and its violation fixtures](../internal/backend/docker/volume_delete_hold_pins_test.go)
+pin provenance to `parseXfsReportRow`. At runtime a missing project, an
+inode row, a zero-value row or an unrepresentable block count cannot prove
+volume fit. The local downgrade gate also rejects a negative reading from
+any volume manager. Its [refusal tests](../internal/backend/docker/restore_test.go)
+check the retained record, renames, allocation and new provision. This does
+not yet grant any cross-node authority.
+
+## Counterexamples to reproduce in Go
+
+The [Quint cases and bounds](../models/quint/README.md#cross-node-restore)
+make the following failures reproducible by disabling individual rules.
+Exercise the real command owners across restart and record effect counts.
+These are implementation acceptance cases. The existing local restore tests
+cover only part of the fit behavior.
+
+| Fault and schedule | Required assertion |
+| --- | --- |
+| `activeMeansCanceled`. Authorize close, submit, lose the result, observe ACTIVE, cancel, deliver close late. | Retention stays funded and pinned. Recovery produces one protected set. |
+| `staleSweep` and `sameLease`. Select a retained row, then pin it or cycle a local restore before applying a stale command. | Zero removals or stale grants. Reload the exact generation, status and set in the consuming transaction. |
+| `trustQuote` and `localDelta`. Two callers see room, then contend for one slot. Credit bytes held only on A. | Only a full, current booking on B succeeds. Check all resource totals before and after restart. |
+| `trustOldQuote`. Quote free work, drain and convert the empty host, reserve paid work, then deliver the old request. | No free booking, no change to paid ownership or accounting. An outstanding hold or retained set must block conversion first. |
+| `trustMemory` and `staleGrant`. Lose the supervisor with the receiver still alive. Retry an earlier grant against the same path. | No verification or deletion with a writer. A late grant starts zero processes. |
+| `firstOnly` and `noSync`. Pass one instance, overflow another or power off between copying and syncing. | Zero adoptions and zero source removals. Equality passes. Include unreadable, negative, overflowing, inode-limited and durable-to-scratch cases. |
+| `forgetCreate` and `freshRetry`. Lose the creation reply, cancel, restart and deliver the event late. | Identify the sole target by the original transaction. Do not finish cancellation before resolving it. No replacement broadcast. |
+| `staleUpload` and `ignoreUpload`. Race a prechecked upload with binding on the same UUID. | Exactly one admission wins, including across restart. After restore binds, upload returns `409` and stores nothing. |
+| `lostReply`. Commit, drop the result and deliver an old abort or ordinary listing. | No source release, no second booking and no ordinary target deployment. Restart and adopt once on B. |
+| `cleanupOnFence`. Abort, discard B, then deliver cleanup to A without a custody receipt. | No deletion on A. A fence proves exclusion only. Even a commit alone cannot start cleanup. |
+| `rollbackOnFailure` and `replayStart`. Start, exceed A's old quota, fail health and redeliver start. | One start for the original operation. Read the new bytes from B after restart and a subsequent restore. |
+| `ordinaryClose` and `releaseOnReady`. Fill ordinary history, receive Ready, then expire the target before acknowledgment. | One protected set on B. Neither an ordinary disk refusal nor a late success can drop its recovery allowance. |
+| `creditReaping`. Mark two of five records for deletion and request another transfer. | Refuse while the disk charges remain. Admit only after actual reclamation and rechecking all budgets. |
+| `lateRelease` and `restoreLiveOnly`. Restart during a hold or cleanup, then replay release after conversion to a live owner. | No missing charges and no double release. A stale abort cannot spend a successor's capacity. |
+| `bySlot`. Upgrade from A to B, reclaim A, downgrade to A, then deliver the original retirement command again. | Zero deletes and zero project releases for the returned generation, even if its storage slot was reused. |
+
+Run the mixed-version, two-host XFS and loaded paid-service tests separately.
+A passing safety invariant cannot establish network bandwidth, failure-free
+workloads or responsiveness under contention.
