@@ -53,181 +53,214 @@ func (s *RetentionStore) currentDestination(tx *bolt.Tx, key string) (*destinati
 		return nil, err
 	}
 	held, exists := ledger.held[key]
-	if exists != (stored != nil && stored.Phase == destinationHeld) || held != cost {
+	if exists != (stored != nil && stored.active()) || held != cost {
 		return nil, errors.New("destination reservation projection disagrees with durable state")
 	}
 	return stored, nil
 }
 
-func (s *RetentionStore) bookingForRequest(tx *bolt.Tx, req migration.DestinationRequest) (*destinationRecord, error) {
-	peer := req.Source.Intent.Destination
-	if s.binding.backendName != peer.Backend || s.binding.storageID.String() != peer.StorageID {
-		return nil, errors.New("wrong migration destination")
+// A signed command is checked inside this transaction while holding the
+// pool lock. Only its five typed entry points can request a journal change.
+// A nil change means exact replay, with no new fence or second debit.
+func (s *RetentionStore) changeDestination(change func(*bolt.Tx) (*destinationRecord, error)) error {
+	p, err := s.destinationPool()
+	if err != nil {
+		return err
 	}
-	record, err := s.currentDestination(tx, req.Source.Intent.Key())
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next := p.destinations
+	err = s.update(func(tx *bolt.Tx) error {
+		record, err := change(tx)
+		if err != nil || record == nil {
+			return err
+		}
+		next, err = p.writeDestination(tx, *record)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	p.destinations = next
+	return nil
+}
+
+func (s *RetentionStore) bookingForOrigin(tx *bolt.Tx, origin destinationOrigin) (*destinationRecord, error) {
+	intent, err := origin.intent()
 	if err != nil {
 		return nil, err
 	}
-	// The source includes the canonical digest of every target field,
-	// checked during both authenticated decoding and durable recovery.
-	if record != nil && record.Source != req.Source {
+	peer := intent.Destination
+	if s.binding.backendName != peer.Backend || s.binding.storageID.String() != peer.StorageID {
+		return nil, errors.New("wrong migration destination")
+	}
+	record, err := s.currentDestination(tx, intent.Key())
+	if err != nil {
+		return nil, err
+	}
+	if record != nil && !record.matches(origin) {
 		return nil, errors.New("destination request conflicts with recorded intent")
 	}
 	return record, nil
 }
 
-func newDestinationRecord(tx *bolt.Tx, req migration.DestinationRequest) (destinationRecord, error) {
+func newDestinationRecord(tx *bolt.Tx, origin destinationOrigin) (*destinationRecord, error) {
 	journal, err := tx.CreateBucketIfNotExists(migrationDestinationsBucket)
 	if err != nil {
-		return destinationRecord{}, err
+		return nil, err
 	}
 	if journal.Sequence() >= maxAuthoritativeInspectionRows {
-		return destinationRecord{}, errors.New("destination journal is full")
+		return nil, errors.New("destination journal is full")
 	}
 	fence, err := journal.NextSequence()
 	if err != nil {
-		return destinationRecord{}, err
+		return nil, err
 	}
-	return destinationRecord{Source: req.Source, Fence: fence}, nil
+	return &destinationRecord{destinationOrigin: origin, Fence: fence}, nil
+}
+
+func (s *RetentionStore) reserveBooking(tx *bolt.Tx, origin destinationOrigin, target migration.Target) (uint64, *destinationRecord, error) {
+	existing, err := s.bookingForOrigin(tx, origin)
+	if err != nil {
+		return 0, nil, err
+	}
+	if existing != nil {
+		if !existing.active() {
+			return 0, nil, errors.New("destination reservation already canceled")
+		}
+		return existing.Fence, nil, nil
+	}
+	cfg := s.destinationConfig
+	quote, err := cfg.quote(target.Items)
+	if err != nil {
+		return 0, nil, err
+	}
+	hash, err := quote.Digest()
+	if err != nil || hash != target.DestinationQuoteSHA256 || quote.PolicyRevision != target.PolicyRevision {
+		return 0, nil, errors.New("migration destination quote changed")
+	}
+	charge, err := quote.charge(target.Items)
+	if err != nil {
+		return 0, nil, err
+	}
+	intent, err := origin.intent()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := cfg.Pool.allowDestinationLocked(cfg, intent.Tenant, charge); err != nil {
+		return 0, nil, err
+	}
+	record, err := newDestinationRecord(tx, origin)
+	if err != nil {
+		return 0, nil, err
+	}
+	record.Phase = destinationHeld
+	if origin.Running != nil {
+		record.Phase = destinationWaiting
+	}
+	record.Booking = &destinationPayload{Target: target, Quote: quote}
+	return record.Fence, record, nil
+}
+
+func (s *RetentionStore) abortBooking(tx *bolt.Tx, origin destinationOrigin) (*destinationRecord, error) {
+	record, err := s.bookingForOrigin(tx, origin)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case record == nil:
+		record, err = newDestinationRecord(tx, origin)
+		if err != nil {
+			return nil, err
+		}
+	case record.Phase == destinationCanceled:
+		return nil, nil
+	case record.Phase == destinationHeld || record.Phase == destinationWaiting || record.Phase == destinationBound:
+		record.Booking = nil
+	default:
+		return nil, errors.New("destination booking cannot be refunded")
+	}
+	record.Phase = destinationCanceled
+	return record, nil
 }
 
 // ReserveDestination admits the complete remote footprint under the same
 // mutex as fresh provision, updates, local restore and inventory recovery.
 // In particular this API has no oldRetainedDiskMB parameter.
 func (s *RetentionStore) ReserveDestination(command migration.ReserveDestination) (DestinationReservation, error) {
-	var none DestinationReservation
+	var receipt DestinationReservation
+	err := s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
+		request, err := s.migrationAuthority.Reserve(command)
+		if err != nil {
+			return nil, err
+		}
+		fence, change, err := s.reserveBooking(tx, destinationOrigin{Source: &request.Source}, request.Target)
+		if err != nil {
+			return nil, err
+		}
+		receipt = DestinationReservation{issuer: s, bookingKey: request.Source.Intent.Key(), bookingFence: fence}
+		return change, nil
+	})
+	if err != nil {
+		return DestinationReservation{}, fmt.Errorf("reserve migration destination: %w", err)
+	}
+	return receipt, nil
+}
+
+func (s *RetentionStore) heldDestination(issuer *RetentionStore, key string, fence uint64) (*destinationRecord, error) {
 	p, err := s.destinationPool()
 	if err != nil {
-		return none, err
+		return nil, err
+	}
+	if issuer != s || fence == 0 {
+		return nil, errors.New("missing or foreign destination reservation")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	next := p.destinations
-	var receipt DestinationReservation
-	err = s.update(func(tx *bolt.Tx) error {
-		request, err := s.migrationAuthority.Reserve(command)
+	var current *destinationRecord
+	err = s.view(func(tx *bolt.Tx) error {
+		var err error
+		current, err = s.currentDestination(tx, key)
 		if err != nil {
 			return err
 		}
-		existing, err := s.bookingForRequest(tx, request)
-		if err != nil {
-			return err
+		if current == nil || current.Fence != fence || !current.active() {
+			return errors.New("stale destination reservation")
 		}
-		intent := request.Source.Intent
-		receipt = DestinationReservation{issuer: s, bookingKey: intent.Key()}
-		if existing != nil {
-			if existing.Phase != destinationHeld {
-				return errors.New("destination reservation already canceled")
-			}
-			receipt.bookingFence = existing.Fence
-			return nil
-		}
-		quote, err := s.destinationConfig.quote(request.Target.Items)
-		if err != nil {
-			return err
-		}
-		hash, err := quote.Digest()
-		if err != nil || hash != request.Target.DestinationQuoteSHA256 || quote.PolicyRevision != request.Target.PolicyRevision {
-			return errors.New("migration destination quote changed")
-		}
-		charge, err := quote.charge(request.Target.Items)
-		if err != nil {
-			return err
-		}
-		if err := p.allowDestinationLocked(s.destinationConfig, intent.Tenant, charge); err != nil {
-			return err
-		}
-		record, err := newDestinationRecord(tx, request)
-		if err != nil {
-			return err
-		}
-		record.Phase = destinationHeld
-		record.Booking = &destinationPayload{Target: request.Target, Quote: quote}
-		receipt.bookingFence = record.Fence
-		next, err = p.writeDestination(tx, record)
-		return err
+		return nil
 	})
 	if err != nil {
-		return none, fmt.Errorf("reserve migration destination: %w", err)
+		return nil, err
 	}
-	p.destinations = next
-	return receipt, nil
+	return current, nil
 }
 
 // ReservedDestination is a read of the durable booking. Its results never
 // alias the journal, command or resource owner's memory.
 func (s *RetentionStore) ReservedDestination(receipt DestinationReservation) (migration.DestinationRequest, DestinationQuote, error) {
-	var request migration.DestinationRequest
-	var quote DestinationQuote
-	p, err := s.destinationPool()
-	if err != nil {
-		return request, quote, err
-	}
-	if receipt.issuer != s || receipt.bookingFence == 0 {
-		return request, quote, errors.New("missing or foreign destination reservation")
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	err = s.view(func(tx *bolt.Tx) error {
-		record, err := s.currentDestination(tx, receipt.bookingKey)
-		if err != nil {
-			return err
-		}
-		if record == nil || record.Fence != receipt.bookingFence || record.Phase != destinationHeld {
-			return errors.New("stale destination reservation")
-		}
-		request = migration.DestinationRequest{Source: record.Source, Target: record.Booking.Target}
-		quote = record.Booking.Quote
-		return nil
-	})
+	record, err := s.heldDestination(receipt.issuer, receipt.bookingKey, receipt.bookingFence)
 	if err != nil {
 		return migration.DestinationRequest{}, DestinationQuote{}, err
 	}
-	return request, quote, nil
+	if record.Phase != destinationHeld {
+		return migration.DestinationRequest{}, DestinationQuote{}, errors.New("expected retained destination reservation")
+	}
+	return migration.DestinationRequest{Source: *record.Source, Target: record.Booking.Target}, record.Booking.Quote, nil
 }
 
 // AbortDestination records cancellation even before reserve is delivered.
 // Only an untouched booking is fully refundable. A phase with possible
 // staging writes must retain its charge through proven cleanup.
 func (s *RetentionStore) AbortDestination(command migration.AbortDestination) error {
-	p, err := s.destinationPool()
-	if err != nil {
-		return err
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	next := p.destinations
-	err = s.update(func(tx *bolt.Tx) error {
+	err := s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
 		request, err := s.migrationAuthority.AbortDestination(command)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		current, err := s.bookingForRequest(tx, request)
-		if err != nil {
-			return err
-		}
-		var record destinationRecord
-		switch {
-		case current == nil:
-			record, err = newDestinationRecord(tx, request)
-			if err != nil {
-				return err
-			}
-		case current.Phase == destinationCanceled:
-			return nil
-		case current.Phase == destinationHeld:
-			record = *current
-			record.Booking = nil
-		default:
-			return errors.New("destination booking cannot be refunded")
-		}
-		record.Phase = destinationCanceled
-		next, err = p.writeDestination(tx, record)
-		return err
+		return s.abortBooking(tx, destinationOrigin{Source: &request.Source})
 	})
 	if err != nil {
 		return fmt.Errorf("abort migration destination: %w", err)
 	}
-	p.destinations = next
 	return nil
 }

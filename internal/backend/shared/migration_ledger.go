@@ -18,6 +18,7 @@ type destinationLedger struct {
 }
 
 type heldBooking struct {
+	growth      int // prepaid bytes for a stopped extension
 	digest      string
 	tenant      string
 	sourceLease string

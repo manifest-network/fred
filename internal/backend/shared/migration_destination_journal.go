@@ -17,27 +17,92 @@ type destinationPhase string
 
 const (
 	destinationHeld     destinationPhase = "held"
+	destinationWaiting  destinationPhase = "waiting"
+	destinationBound    destinationPhase = "bound"
 	destinationCanceled destinationPhase = "canceled"
 )
+
+// The two origins have independent command types. On disk exactly one
+// must be present, including in an abort-before-reserve tombstone.
+// Keeping source first preserves the original retained encoding byte for byte.
+type destinationOrigin struct {
+	Source  *migration.RetainedSource `json:"source,omitempty"`
+	Running *migration.RunningOrigin  `json:"running,omitempty"`
+}
+
+func (o destinationOrigin) intent() (migration.Intent, error) {
+	switch {
+	case o.Source != nil && o.Running == nil:
+		return o.Source.Intent, o.Source.Validate()
+	case o.Running != nil && o.Source == nil:
+		return o.Running.Source.Intent, o.Running.Validate()
+	default:
+		return migration.Intent{}, errors.New("expected one migration destination origin")
+	}
+}
+
+// Both records have already been validated. The canonical intent digest
+// covers every target field, including their order.
+func (o destinationOrigin) matches(other destinationOrigin) bool {
+	if o.Source != nil {
+		return other.Source != nil && *o.Source == *other.Source
+	}
+	return o.Running != nil && other.Running != nil && *o.Running == *other.Running
+}
 
 // Terminal records retain the complete source identity and intent digest.
 // Dropping the active payload always shrinks the record, so cancellation
 // needs no additional inspection space or new replay slot.
 type destinationRecord struct {
-	Source  migration.RetainedSource `json:"source"`
-	Fence   uint64                   `json:"fence"`
-	Phase   destinationPhase         `json:"phase"`
-	Booking *destinationPayload      `json:"booking,omitempty"`
+	destinationOrigin
+	Fence   uint64              `json:"fence"`
+	Phase   destinationPhase    `json:"phase"`
+	Booking *destinationPayload `json:"booking,omitempty"`
 }
 
 type destinationPayload struct {
-	Target migration.Target `json:"target"`
-	Quote  DestinationQuote `json:"quote"`
+	Target  migration.Target  `json:"target"`
+	Quote   DestinationQuote  `json:"quote"`
+	Stopped *stoppedExtension `json:"stopped,omitempty"`
+}
+
+// Only the suffix is new. Derive the signed prefix and B's fence from
+// the original immutable booking so that the journal cannot disagree
+// with itself about either identity.
+type stoppedExtension struct {
+	TransactionSHA256 string `json:"transaction_sha256"`
+	CloseIntentID     string `json:"close_intent_id"`
+	RetentionFence    uint64 `json:"retention_fence"`
+	Generation        int    `json:"generation"`
+	RowSHA256         string `json:"row_sha256"`
+}
+
+func (r destinationRecord) stopped() (migration.StoppedSource, error) {
+	if r.Phase != destinationBound || r.Running == nil || r.Booking == nil || r.Booking.Stopped == nil {
+		return migration.StoppedSource{}, errors.New("destination has no stopped binding")
+	}
+	x := r.Booking.Stopped
+	stop := migration.StoppedSource{
+		Close: migration.CloseBinding{
+			Source: r.Running.Source, SourceFence: r.Running.SourceFence,
+			DestinationFence: r.Fence, TransactionSHA256: x.TransactionSHA256,
+		},
+		CloseIntentID: x.CloseIntentID, RetentionFence: x.RetentionFence,
+		Generation: x.Generation, RowSHA256: x.RowSHA256,
+	}
+	return stop, stop.Validate()
+}
+
+func (r destinationRecord) active() bool {
+	return r.Phase == destinationHeld || r.Phase == destinationWaiting || r.Phase == destinationBound
 }
 
 func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge, error) {
 	var none destinationCharge
-	intent := r.Source.Intent
+	intent, err := r.intent()
+	if err != nil {
+		return none, err
+	}
 	journal := tx.Bucket(migrationDestinationsBucket)
 	identity := tx.Bucket(storeIdentityBucketName)
 	if journal == nil || identity == nil || string(identity.Get(storeIdentityStorageIDKey)) != intent.Destination.StorageID ||
@@ -45,21 +110,55 @@ func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge,
 		return none, errors.New("migration destination identity or fence mismatch")
 	}
 	if r.Phase == destinationCanceled && r.Booking == nil {
-		return none, r.Source.Validate()
+		return none, nil
 	}
-	if r.Phase != destinationHeld || r.Booking == nil {
-		return none, errors.New("invalid destination phase or booking")
+	if r.Booking == nil {
+		return none, errors.New("missing destination booking")
 	}
-	request := migration.DestinationRequest{Source: r.Source, Target: r.Booking.Target}
-	if err := request.Validate(); err != nil {
+	target := r.Booking.Target
+	switch {
+	case r.Phase == destinationHeld && r.Source != nil && r.Booking.Stopped == nil:
+		err = (migration.DestinationRequest{Source: *r.Source, Target: target}).Validate()
+	case r.Phase == destinationWaiting && r.Running != nil && r.Booking.Stopped == nil:
+		err = (migration.RunningDestinationRequest{Origin: *r.Running, Target: target}).Validate()
+	case r.Phase == destinationBound && r.Running != nil:
+		if _, err = r.stopped(); err != nil {
+			return none, err
+		}
+		err = (migration.RunningDestinationRequest{Origin: *r.Running, Target: target}).Validate()
+	default:
+		return none, errors.New("incompatible destination phase and origin")
+	}
+	if err != nil {
 		return none, err
 	}
 	q := r.Booking.Quote
 	hash, err := q.Digest()
-	if err != nil || hash != request.Target.DestinationQuoteSHA256 || q.PolicyRevision != request.Target.PolicyRevision {
+	if err != nil || hash != target.DestinationQuoteSHA256 || q.PolicyRevision != target.PolicyRevision {
 		return none, errors.New("destination pricing differs from the migration intent")
 	}
-	return q.charge(request.Target.Items)
+	return q.charge(target.Items)
+}
+
+// The maximum extension contains two 64-byte hex digests, one canonical
+// UUID, two nonnegative decimal integers and the fixed JSON keys. A test
+// encodes the maximum values to keep this bound live across schema changes.
+const stoppedExtensionAllowance = 512
+
+func (r destinationRecord) growth() int {
+	if r.Phase == destinationWaiting {
+		return stoppedExtensionAllowance
+	}
+	return 0
+}
+
+func (r destinationRecord) chargeGrowth(budget *authoritativeInspectionBudget, size int) error {
+	extra := r.growth()
+	if extra > budget.limits.maxRecordBytes-size || int64(extra) > budget.limits.maxTotalBytes-budget.bytes {
+		return errors.New("insufficient destination journal space for stopped binding")
+	}
+	budget.bytes += int64(extra)
+	return nil
 }
 
 func readDestination(tx *bolt.Tx, key string) (*destinationRecord, heldBooking, error) {
@@ -90,8 +189,11 @@ func readDestination(tx *bolt.Tx, key string) (*destinationRecord, heldBooking, 
 	if record.Phase == destinationCanceled {
 		return &record, none, nil
 	}
-	intent := record.Source.Intent
-	return &record, heldBooking{sourceLease: intent.SourceLease, tenant: intent.Tenant, charge: cost, digest: sourceDigest(raw)}, nil
+	intent, err := record.intent()
+	if err != nil {
+		return nil, none, err
+	}
+	return &record, heldBooking{growth: record.growth(), sourceLease: intent.SourceLease, tenant: intent.Tenant, charge: cost, digest: sourceDigest(raw)}, nil
 }
 
 // Every sequence number is permanent, including abort-before-reserve.
@@ -112,14 +214,21 @@ func inspectDestinations(tx *bolt.Tx, backendName string) (destinationLedger, er
 		if err != nil {
 			return err
 		}
-		if record == nil || (backendName != "" && backendName != record.Source.Intent.Destination.Backend) {
+		if record == nil {
+			return errors.New("missing migration destination record")
+		}
+		if err := record.chargeGrowth(&l.budget, len(raw)); err != nil {
+			return err
+		}
+		intent, err := record.intent()
+		if err != nil || (backendName != "" && backendName != intent.Destination.Backend) {
 			return errors.New("missing or foreign migration destination record")
 		}
 		if _, ok := seen[record.Fence]; ok {
 			return errors.New("repeated destination reservation fence")
 		}
 		seen[record.Fence] = struct{}{}
-		if record.Phase == destinationHeld {
+		if record.active() {
 			l.held[key] = held
 		}
 		return nil
@@ -176,7 +285,11 @@ func (s *RetentionStore) recoverDestinations() error {
 func (p *ResourcePool) writeDestination(tx *bolt.Tx, record destinationRecord) (destinationLedger, error) {
 	var none destinationLedger
 	journal := tx.Bucket(migrationDestinationsBucket)
-	key := record.Source.Intent.Key()
+	intent, err := record.intent()
+	if err != nil {
+		return none, err
+	}
+	key := intent.Key()
 	body, err := json.Marshal(record)
 	if err != nil {
 		return none, err
@@ -184,9 +297,12 @@ func (p *ResourcePool) writeDestination(tx *bolt.Tx, record destinationRecord) (
 	next := p.destinations
 	if previous := journal.Get([]byte(key)); previous != nil {
 		next.budget.rows--
-		next.budget.bytes -= int64(len(key) + len(previous))
+		next.budget.bytes -= int64(len(key) + len(previous) + next.held[key].growth)
 	}
 	if err := next.budget.observe([]byte(key), body); err != nil {
+		return none, err
+	}
+	if err := record.chargeGrowth(&next.budget, len(body)); err != nil {
 		return none, err
 	}
 	if err := journal.Put([]byte(key), body); err != nil {

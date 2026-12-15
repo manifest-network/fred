@@ -69,11 +69,15 @@ func (r DestinationRequest) Validate() error {
 	if err := r.Source.Validate(); err != nil {
 		return err
 	}
-	digest, err := r.Target.Digest()
+	return r.Target.validateFor(r.Source.Intent)
+}
+
+func (t Target) validateFor(intent Intent) error {
+	digest, err := t.Digest()
 	if err != nil {
 		return err
 	}
-	if r.Source.Intent.IntentSHA256 != digest {
+	if intent.IntentSHA256 != digest {
 		return errors.New("migration target differs from intent")
 	}
 	return nil
