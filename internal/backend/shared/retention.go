@@ -495,7 +495,7 @@ func newRetentionStore(
 
 func validateRetentionRootBuckets(tx *bolt.Tx) error {
 	return validateAuthoritativeRootBuckets(
-		tx, "retention", retentionBucketName, storeIdentityBucketName, migrationSourcesBucket, migrationDestinationsBucket,
+		tx, "retention", retentionBucketName, storeIdentityBucketName, migrationSourcesBucket, migrationDestinationsBucket, []byte(exportEpochs), []byte(importEpochs),
 	)
 }
 

@@ -14,7 +14,11 @@ import (
 
 func (f *runningFixture) stopForMigration(t *testing.T, armed, cancel bool) migration.CloseBinding {
 	t.Helper()
-	live := f.seed(t, "custody")
+	return f.stopRunningForTest(t, f.seed(t, "custody"), armed, cancel)
+}
+
+func (f *runningFixture) stopRunningForTest(t *testing.T, live migration.RunningSource, armed, cancel bool) migration.CloseBinding {
+	t.Helper()
 	pin, err := f.settlement.PinRunningSource(f.pin(t, live))
 	require.NoError(t, err)
 	binding := runningBinding(live, pin)
