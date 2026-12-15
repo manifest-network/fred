@@ -17,6 +17,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/leasesm"
+	"github.com/manifest-network/fred/internal/backend/shared/leasesm/failurecause"
 )
 
 const eventCloseLeaseUUID = "0192f1a0-1111-4abc-8def-000000000977"
@@ -40,7 +41,7 @@ func newEventDispatchFixture(t *testing.T, mock *mockDockerClient) (*Backend, sh
 }
 
 func TestContainerEventLoopCloseDeathIsNotDropped(t *testing.T) {
-	events := make(chan ContainerEvent)
+	events := make(chan ContainerEvent, 1)
 	eventErrors := make(chan error)
 	removing := make(chan struct{})
 	releaseRemove := make(chan struct{})
@@ -86,11 +87,6 @@ func TestContainerEventLoopCloseDeathIsNotDropped(t *testing.T) {
 		Image: "busybox", Status: "running", CreatedAt: time.Now().Add(-time.Minute),
 	}
 	before := testutil.ToFloat64(dieEventDroppedTotal.WithLabelValues("event_loop"))
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		b.containerEventLoop()
-	}()
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- b.Deprovision(t.Context(), eventCloseLeaseUUID) }()
 	select {
@@ -100,20 +96,22 @@ func TestContainerEventLoopCloseDeathIsNotDropped(t *testing.T) {
 	case <-time.After(asyncTestResultTimeout):
 		t.Fatal("close never reached container removal")
 	}
-	// Sending the second unbuffered event proves that the loop finished routing
-	// the die event while the real close callback was still removing its runtime.
-	for _, event := range []ContainerEvent{
-		{ContainerID: "close-container", Action: "die"},
-		{Action: "test barrier"},
-	} {
-		select {
-		case events <- event:
-		case <-loopDone:
-			t.Fatal("event loop stopped before consuming the close event")
-		case <-time.After(asyncTestResultTimeout):
-			t.Fatal("event loop did not consume the close event")
-		}
-	}
+	// A second send on the input channel only synchronizes with the reader.
+	// The recorder and dispatcher can still be behind it. Drain one finite
+	// subscription through all three stages while Compose is blocked, with
+	// room for the single observation in each queue.
+	events <- ContainerEvent{ContainerID: "close-container", Action: containerEventDie}
+	close(events)
+	subscriptions := make(chan (<-chan failurecause.Provenance), 1)
+	dispatch := make(chan failurecause.Provenance, 1)
+	overflow := newContainerDeathOverflow()
+	delivered, err := b.consumeContainerEventSubscription(subscriptions, overflow)
+	require.NoError(t, err)
+	require.True(t, delivered)
+	close(subscriptions)
+	b.recordLiveContainerDeaths(subscriptions, dispatch, overflow)
+	require.Len(t, dispatch, 1, "the close death must reach the dispatcher")
+	b.dispatchLiveContainerDeaths(dispatch)
 	assert.Equal(t, before, testutil.ToFloat64(dieEventDroppedTotal.WithLabelValues("event_loop")))
 	releaseOnce.Do(func() { close(releaseRemove) })
 	select {
@@ -123,7 +121,6 @@ func TestContainerEventLoopCloseDeathIsNotDropped(t *testing.T) {
 		t.Fatal("close did not complete after container removal")
 	}
 	b.stopCancel()
-	<-loopDone
 	b.wg.Wait()
 	assert.Zero(t, inspections.Load(), "the close-owned death must not inspect or fail the runtime it is removing")
 	assert.NotContains(t, logs.String(), "die event dropped")
