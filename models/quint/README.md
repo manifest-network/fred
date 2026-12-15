@@ -118,6 +118,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | File | Bounds and guarantee | Distinct states in the safe variant |
 | --- | --- | ---: |
 | [migration_reservation](migration_reservation.qnt) | One running or retained source, two generations, one retention slot and one destination booking. Close authorization requires both holds. A pending submission, stale sweep or partial close cannot open an eviction gap. | 793 |
+| [migration_source](migration_source.qnt) | One stopped source, two versions of its volume list at the same generation, two requests and a delayed cancellation. Only the settled exact row can be pinned. Protection survives abort and restart until an authenticated successor takes over. | 70 |
 | [migration_capacity](migration_capacity.qnt) | Three requests of the same shape on one host under four resource conditions. Recheck the entire stack and full remote charge at admission. Keep holds, ownership and cleanup funded across restart and pool conversion. | 1,647 |
 | [migration_pool](migration_pool.qnt) | One free and one paid request compete on a host changing roles. Stale quotes cannot mix classes. Held, live and retained work all block conversion and removal of a needed profile. | 324 |
 | [migration_import](migration_import.qnt) | Two instances, one worker and two transfer epochs. Revoke and drain before checking or discarding. Only synchronized, complete data survives a host crash and only a whole adoption can be published. | 230 |
