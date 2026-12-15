@@ -13,12 +13,15 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -241,8 +244,9 @@ func TestTransferAdmissionSpendsOnceAcrossHostsAndRestart(t *testing.T) {
 		b stream.ImportSession
 	}
 	var connections []pair
+	exp, imp := p.signer().export(t, p.scope), p.b.receive(t, p.scope)
 	for range 2 {
-		a, b := p.connect(t, p.scope)
+		a, b := p.peers.connect(t, t.Context(), exp, imp)
 		connections = append(connections, pair{a, b})
 	}
 	start := make(chan struct{})
@@ -478,4 +482,111 @@ func TestTransferAdmissionRejectsDelayedFirstSession(t *testing.T) {
 	require.Equal(t, p.scope, got)
 	require.NoError(t, p.a.stores.retentions.Healthy())
 	require.NoError(t, p.b.store.Healthy())
+}
+
+func TestTransferAdmissionOlderCheckpointCannotReleaseSender(t *testing.T) {
+	p := newAdmissionPair(t)
+	s := p.a.stores.retentions
+	key := p.scope.Source.Intent.Key()
+	require.NoError(t, p.a.settlement.RetireExport(p.pin, p.booking.Target, p.signer().retire(t, p.scope)))
+	earlier := epochRows(t, s, exportEpochs)[key]
+	require.NotEmpty(t, earlier)
+	p.scope.Epoch++
+	out, _ := p.connect(t, p.scope)
+	a, err := p.a.settlement.AdmitExport(p.pin, p.booking.Target, out)
+	require.NoError(t, err)
+	_, err = a.Current()
+	require.NoError(t, err)
+	require.NoError(t, s.Healthy())
+	require.NoError(t, s.update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(exportEpochs)).Put([]byte(key), []byte(earlier))
+	}))
+	before := p.signer().stoppedBytes(t)
+	_, err = a.Current()
+	require.ErrorIs(t, err, errInvalidCheckpoint)
+	require.ErrorIs(t, p.a.settlement.AbortRetainedSource(p.a.abort(t, p.a.snapshot)), errInvalidCheckpoint)
+	second, _ := p.connect(t, p.scope)
+	retry, err := p.a.settlement.AdmitExport(p.pin, p.booking.Target, second)
+	require.ErrorIs(t, err, errInvalidCheckpoint)
+	require.Zero(t, retry)
+	require.Equal(t, before, p.signer().stoppedBytes(t))
+	require.Equal(t, earlier, epochRows(t, s, exportEpochs)[key])
+	require.ErrorIs(t, s.Healthy(), errInvalidCheckpoint)
+}
+
+func TestTransferAdmissionRejectsInactiveSessions(t *testing.T) {
+	for _, why := range []string{"expired grant", "canceled context", "deadline"} {
+		for _, when := range []string{"before admission", "after admission"} {
+			t.Run(why+"/"+when, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := newAdmissionPair(t)
+					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+					defer cancel()
+					reqA, bodyA := p.signer().signed(t, p.scope, migration.ExportPath)
+					reqB, bodyB := p.b.signed(t, p.scope, migration.ImportPath)
+					if why == "expired grant" {
+						// Only the grant expires in this case. The session,
+						// parent context and certificates are still fresh.
+						stamp := time.Now().Add(-4*time.Minute - 50*time.Second)
+						reqA.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(migrationSecret, reqA.Method, reqA.URL.RequestURI(), bodyA, stamp))
+						reqB.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(migrationSecret, reqB.Method, reqB.URL.RequestURI(), bodyB, stamp))
+					}
+					exp, err := p.a.verifier.VerifyExport(reqA, bodyA)
+					require.NoError(t, err)
+					imp, err := p.b.verifier.VerifyImport(reqB, bodyB)
+					require.NoError(t, err)
+					out, in := p.peers.connect(t, ctx, exp, imp)
+					var a ExportAttempt
+					var b ImportAttempt
+					if when == "after admission" {
+						a, err = p.a.settlement.AdmitExport(p.pin, p.booking.Target, out)
+						require.NoError(t, err)
+						b, err = p.b.store.AdmitRetainedImport(p.reservation, in)
+						require.NoError(t, err)
+						_, err = a.Current()
+						require.NoError(t, err)
+						_, err = b.Current()
+						require.NoError(t, err)
+					}
+					beforeA, beforeB := p.signer().stoppedBytes(t), p.b.snapshot(t)
+					src, dst := epochRows(t, p.a.stores.retentions, exportEpochs), epochRows(t, p.b.store, importEpochs)
+					total := p.b.pool.destinations.total
+					switch why {
+					case "expired grant":
+						time.Sleep(11 * time.Second)
+						require.NoError(t, ctx.Err())
+						_, err = p.a.stores.retentions.migrationAuthority.Export(exp)
+						require.Error(t, err)
+						_, err = p.b.store.migrationAuthority.Import(imp)
+						require.Error(t, err)
+					case "deadline":
+						time.Sleep(31 * time.Second)
+					case "canceled context":
+						cancel()
+					}
+					if when == "before admission" {
+						a, err = p.a.settlement.AdmitExport(p.pin, p.booking.Target, out)
+						require.ErrorIs(t, err, stream.ErrPeer)
+						require.Zero(t, a)
+						b, err = p.b.store.AdmitRetainedImport(p.reservation, in)
+						require.ErrorIs(t, err, stream.ErrPeer)
+						require.Zero(t, b)
+					} else {
+						_, err = a.Current()
+						require.ErrorIs(t, err, stream.ErrPeer)
+						_, err = b.Current()
+						require.ErrorIs(t, err, stream.ErrPeer)
+						_, refund := p.b.commands(t, p.booking)
+						require.ErrorIs(t, p.a.settlement.AbortRetainedSource(p.a.abort(t, p.a.snapshot)), ErrTransferBusy)
+						require.ErrorIs(t, p.b.store.AbortDestination(refund), ErrTransferBusy)
+					}
+					require.Equal(t, beforeA, p.signer().stoppedBytes(t))
+					require.Equal(t, beforeB, p.b.snapshot(t))
+					require.Equal(t, src, epochRows(t, p.a.stores.retentions, exportEpochs))
+					require.Equal(t, dst, epochRows(t, p.b.store, importEpochs))
+					require.Equal(t, total, p.b.pool.destinations.total)
+				})
+			})
+		}
+	}
 }

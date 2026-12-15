@@ -36,11 +36,12 @@ func (c ExportSession) Close() error { return c.outbound.close() }
 func (c ImportSession) Close() error { return c.inbound.close() }
 
 type session struct {
-	link  *tls.Conn
-	scope migration.Transfer
-	lease *admission
-	stop  sync.Once
-	err   error
+	link         *tls.Conn
+	scope        migration.Transfer
+	lease        *admission
+	stop         sync.Once
+	detachExpiry func() bool
+	err          error
 }
 
 type admission struct {
@@ -78,7 +79,9 @@ func (a *admission) release() {
 
 func (a *admission) attach(conn *tls.Conn, scope migration.Transfer) *session {
 	s := &session{link: conn, scope: scope, lease: a}
-	context.AfterFunc(a.ctx, func() { _ = s.close() })
+	// Cancellation may run the callback before AfterFunc returns.
+	// Only explicit Close reads detachExpiry, after attach returns.
+	s.detachExpiry = context.AfterFunc(a.ctx, func() { _ = s.shutdown() })
 	return s
 }
 
@@ -86,6 +89,11 @@ func (s *session) close() error {
 	if s == nil {
 		return nil
 	}
+	s.detachExpiry()
+	return s.shutdown()
+}
+
+func (s *session) shutdown() error {
 	s.stop.Do(func() {
 		// Never let a non-reading peer delay cancellation with a close
 		// notification. Truncation always needs separate worker reconciliation.

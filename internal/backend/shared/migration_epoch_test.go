@@ -57,10 +57,16 @@ func testEpochTarget(t *testing.T, profiles []SKUResourceSnapshot) migration.Tar
 
 func newEpochSource(t *testing.T) (*sourceFixture, RetainedSourcePin, migration.Target, migration.Transfer) {
 	t.Helper()
-	a := sourceFixtureForTest(t, true)
+	return newEpochSourceWithVolumes(t, 1)
+}
+
+func newEpochSourceWithVolumes(t *testing.T, quantity int) (*sourceFixture, RetainedSourcePin, migration.Target, migration.Transfer) {
+	t.Helper()
+	a := sourceVolumesFixtureForTest(t, true, quantity)
 	row, err := a.stores.retentions.Get(a.snapshot.Intent.SourceLease)
 	require.NoError(t, err)
 	target := testEpochTarget(t, row.ResourceProfiles)
+	target.Items[0].Quantity = quantity
 	a.snapshot.Intent.IntentSHA256, err = target.Digest()
 	require.NoError(t, err)
 	pin, err := a.settlement.PinRetainedSource(a.pin(t, a.snapshot))
@@ -447,6 +453,50 @@ func TestTransferOlderValidCheckpointCannotSurviveReopen(t *testing.T) {
 	require.ErrorIs(t, b.store.Healthy(), errInvalidCheckpoint)
 	require.NoError(t, b.store.Close())
 	reopened, err := OpenIdentityBoundRetentionStore(RetentionStoreConfig{DBPath: b.stores.retentionPath, Destination: testDestinationConfig()}, b.stores.storage, b.stores.gate)
+	require.ErrorIs(t, err, errInvalidCheckpoint)
+	require.Nil(t, reopened)
+}
+
+func TestTransferExportAcrossVolumesRejectsRollback(t *testing.T) {
+	f, pin, target, scope := newEpochSourceWithVolumes(t, 2)
+	a := runningFixture{stores: f.stores, verifier: f.verifier}
+	s := f.stores.retentions
+	key := scope.Source.Intent.Key()
+	require.NoError(t, f.settlement.RetireExport(pin, target, a.retire(t, scope)))
+	first := epochRows(t, s, exportEpochs)
+	require.NotEmpty(t, first[key])
+	before := a.stoppedBytes(t)
+
+	// Both volumes share a single monotonically increasing epoch.
+	scope.Volume++
+	_, err := f.settlement.InspectExport(pin, target, a.export(t, scope))
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Error(t, f.settlement.RetireExport(pin, target, a.retire(t, scope)))
+	require.Equal(t, first, epochRows(t, s, exportEpochs))
+	require.Equal(t, before, a.stoppedBytes(t))
+
+	scope.Epoch++
+	_, err = f.settlement.InspectExport(pin, target, a.export(t, scope))
+	require.NoError(t, err)
+	require.NoError(t, f.settlement.RetireExport(pin, target, a.retire(t, scope)))
+	_, err = f.settlement.InspectExport(pin, target, a.export(t, scope))
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.NoError(t, s.Healthy())
+	require.NoError(t, s.update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(exportEpochs)).Put([]byte(key), []byte(first[key]))
+	}))
+	// A valid export checkpoint from volume one cannot roll back volume two.
+	corrupt := epochRows(t, s, exportEpochs)
+	held := a.stoppedBytes(t)
+	_, err = f.settlement.InspectExport(pin, target, a.export(t, scope))
+	require.ErrorIs(t, err, errInvalidCheckpoint)
+	require.ErrorIs(t, f.settlement.RetireExport(pin, target, a.retire(t, scope)), errInvalidCheckpoint)
+	require.ErrorIs(t, f.settlement.AbortRetainedSource(f.abort(t, f.snapshot)), errInvalidCheckpoint)
+	require.Equal(t, corrupt, epochRows(t, s, exportEpochs))
+	require.Equal(t, held, a.stoppedBytes(t))
+	require.ErrorIs(t, s.Healthy(), errInvalidCheckpoint)
+	require.NoError(t, s.Close())
+	reopened, err := OpenIdentityBoundRetentionStore(RetentionStoreConfig{DBPath: f.stores.retentionPath}, f.stores.storage, f.stores.gate)
 	require.ErrorIs(t, err, errInvalidCheckpoint)
 	require.Nil(t, reopened)
 }

@@ -119,7 +119,7 @@ func TestTransferRetainedSourceJoinsBothHosts(t *testing.T) {
 	pin, err := a.settlement.PinRetainedSource(a.pin(t, observed))
 	require.NoError(t, err)
 	booking := migration.DestinationRequest{Source: observed, Target: target}
-	hold, cancel := b.commands(t, booking)
+	hold, _ := b.commands(t, booking)
 	reservation, err := b.store.ReserveDestination(hold)
 	require.NoError(t, err)
 	baseline := b.snapshot(t)
@@ -155,6 +155,20 @@ func TestTransferRetainedSourceJoinsBothHosts(t *testing.T) {
 		require.Error(t, err)
 	}
 	require.Equal(t, baseline, b.snapshot(t))
+	cfg.Pool = testDestinationConfig().Pool
+	b.reopen(t, cfg)
+	retry, cancel := b.commands(t, booking)
+	restored, err := b.store.ReserveDestination(retry)
+	require.NoError(t, err)
+	freshImport := b.receive(t, scope)
+	_, err = b.store.InspectRetainedImport(reservation, freshImport)
+	require.Error(t, err)
+	_, err = b.store.InspectRetainedImport(restored, grant)
+	require.Error(t, err)
+	in, err = b.store.InspectRetainedImport(restored, freshImport)
+	require.NoError(t, err)
+	require.Equal(t, scope, in)
+	require.Equal(t, baseline, b.snapshot(t))
 	a.reopen(t, time.Hour)
 	_, err = a.settlement.InspectExport(pin, target, request)
 	require.Error(t, err)
@@ -169,8 +183,10 @@ func TestTransferRetainedSourceJoinsBothHosts(t *testing.T) {
 	_, err = a.settlement.InspectExport(fresh, target, newGrant)
 	require.Error(t, err)
 	require.NoError(t, b.store.AbortDestination(cancel))
-	_, err = b.store.InspectRetainedImport(reservation, grant)
+	afterAbort := b.snapshot(t)
+	_, err = b.store.InspectRetainedImport(restored, freshImport)
 	require.Error(t, err)
+	require.Equal(t, afterAbort, b.snapshot(t))
 	require.Zero(t, b.pool.destinations.total)
 }
 
