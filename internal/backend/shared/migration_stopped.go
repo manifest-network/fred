@@ -96,7 +96,7 @@ func (a *armedCloseReceipt) stoppedRecord(tx *bolt.Tx) (migrationSourceRecord, m
 // authenticated command. It discloses neither a callback nor a volume path.
 func (s *CloseSettlement) ObserveStoppedSource(binding migration.CloseBinding) (migration.StoppedSource, error) {
 	var observed migration.StoppedSource
-	if !s.valid() {
+	if !s.valid() || binding.Validate() != nil || !s.retentions.ownsMigrationSource(binding.Source.Intent) {
 		return observed, ErrRunningSourceConflict
 	}
 	unlock := s.lockMigrationSource(binding.Source.Intent.SourceLease)
@@ -128,6 +128,9 @@ func (s *CloseSettlement) BindStoppedSource(command migration.BindStopped) (Reta
 	request, err := store.migrationAuthority.BindStopped(command)
 	if err != nil {
 		return none, err
+	}
+	if !store.ownsMigrationSource(request.Close.Source.Intent) {
+		return none, ErrRunningSourceConflict
 	}
 	unlock := s.lockMigrationSource(request.Close.Source.Intent.SourceLease)
 	defer unlock()

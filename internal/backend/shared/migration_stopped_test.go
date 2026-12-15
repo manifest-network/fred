@@ -37,9 +37,38 @@ func (f *runningFixture) stopForMigration(t *testing.T, armed, cancel bool) migr
 	_, err = f.settlement.ObserveStoppedSource(binding)
 	require.ErrorIs(t, err, ErrRunningSourceConflict)
 	require.Equal(t, before, f.snapshot(t))
+	f.requireSealingRefusal(t, binding)
 	_, err = completeRetainedForTest(f.settlement, claim, proof)
 	require.NoError(t, err)
 	return binding
+}
+
+// Use the actual sealing identity even when the public observation
+// refuses to disclose it. A signed guess at the exact row still needs a
+// permanent close receipt and the original uncanceled submission.
+func (f *runningFixture) requireSealingRefusal(t *testing.T, binding migration.CloseBinding) {
+	t.Helper()
+	var stopped migration.StoppedSource
+	require.NoError(t, f.stores.retentions.view(func(tx *bolt.Tx) error {
+		row, err := readMigrationSource(tx, binding.Source.Intent.Key())
+		if err != nil {
+			return err
+		}
+		require.NotNil(t, row)
+		require.Equal(t, sourceSealing, row.Phase)
+		stopped = migration.StoppedSource{
+			Close: binding, CloseIntentID: row.CloseIntentID, RetentionFence: row.Fence,
+			Generation: row.Request.Generation, RowSHA256: row.ProtectedSHA256,
+		}
+		return nil
+	}))
+	command := f.bindStopped(t, stopped)
+	before, journal := f.snapshot(t), f.stoppedBytes(t)
+	none, err := f.settlement.BindStoppedSource(command)
+	require.ErrorIs(t, err, ErrRunningSourceConflict)
+	require.Zero(t, none)
+	require.Equal(t, before, f.snapshot(t))
+	require.Equal(t, journal, f.stoppedBytes(t))
 }
 
 func (f *runningFixture) bindStopped(t *testing.T, source migration.StoppedSource) migration.BindStopped {
@@ -145,6 +174,7 @@ func TestStoppedSourceRetainsOneChargeThroughSuccessors(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, ErrRunningSourceConflict)
+				f.requireSealingRefusal(t, b)
 			}
 			require.NoError(t, f.settlement.AbortRunningSource(f.abort(t, b.Source)))
 			_, err = f.stores.retentions.PinnedSource(old)
