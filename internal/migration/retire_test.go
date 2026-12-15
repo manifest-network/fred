@@ -34,13 +34,23 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	}
 	src, dst := scope.Source.Intent.Source, scope.Source.Intent.Destination
 	for _, peer := range []Peer{src, dst} {
-		for _, action := range []string{ExportPath, ImportPath, RetireExportPath, RetireImportPath} {
+		for _, action := range []string{ExportPath, ImportPath, RetireExportPath, RetireImportPath, DrainExportPath, DrainImportPath} {
 			r := request(peer, action)
-			if action == RetireExportPath || action == RetireImportPath {
+			if action != ExportPath && action != ImportPath {
 				_, err := v.VerifyExport(r, body)
 				require.Error(t, err)
 				_, err = v.VerifyImport(r, body)
 				require.Error(t, err)
+			}
+			if action != DrainExportPath || peer != src {
+				none, err := v.VerifyDrainExport(r, body)
+				require.Error(t, err)
+				require.Zero(t, none)
+			}
+			if action != DrainImportPath || peer != dst {
+				none, err := v.VerifyDrainImport(r, body)
+				require.Error(t, err)
+				require.Zero(t, none)
 			}
 			if action != RetireExportPath || peer != src {
 				none, err := v.VerifyRetireExport(r, body)
@@ -58,6 +68,14 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	require.NoError(t, err)
 	in, err := v.VerifyRetireImport(request(dst, RetireImportPath), body)
 	require.NoError(t, err)
+	send, err := v.VerifyDrainExport(request(src, DrainExportPath), body)
+	require.NoError(t, err)
+	recv, err := v.VerifyDrainImport(request(dst, DrainImportPath), body)
+	require.NoError(t, err)
+	_, err = (Verifier{}).VerifyDrainExport(request(src, DrainExportPath), body)
+	require.Error(t, err)
+	_, err = (Verifier{}).VerifyDrainImport(request(dst, DrainImportPath), body)
+	require.Error(t, err)
 	clear(body)
 	for range 2 {
 		export, err := a.RetireExport(out)
@@ -66,8 +84,18 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 		imp, err := a.RetireImport(in)
 		require.NoError(t, err)
 		require.Equal(t, scope, imp)
+		de, err := a.DrainExport(send)
+		require.NoError(t, err)
+		require.Equal(t, scope, de)
+		di, err := a.DrainImport(recv)
+		require.NoError(t, err)
+		require.Equal(t, scope, di)
 	}
 	for _, wrong := range []Authority{{}, foreign} {
+		_, err = wrong.DrainExport(send)
+		require.Error(t, err)
+		_, err = wrong.DrainImport(recv)
+		require.Error(t, err)
 		_, err = wrong.RetireExport(out)
 		require.Error(t, err)
 		_, err = wrong.RetireImport(in)
@@ -77,7 +105,17 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	require.Error(t, err)
 	_, err = a.RetireImport(RetireImport{})
 	require.Error(t, err)
+	_, err = a.DrainExport(DrainExport{})
+	require.Error(t, err)
+	_, err = a.DrainImport(DrainImport{})
+	require.Error(t, err)
 	out.retireExport.expires = time.Now().Add(-time.Second)
+	send.drainExport.expires = out.retireExport.expires
+	recv.drainImport.expires = send.drainExport.expires
+	_, err = a.DrainExport(send)
+	require.Error(t, err)
+	_, err = a.DrainImport(recv)
+	require.Error(t, err)
 	in.retireImport.expires = out.retireExport.expires
 	_, err = a.RetireExport(out)
 	require.Error(t, err)
@@ -86,6 +124,10 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	scope.Epoch = 0
 	body, err = json.Marshal(scope)
 	require.NoError(t, err)
+	_, err = v.VerifyDrainExport(request(src, DrainExportPath), body)
+	require.Error(t, err)
+	_, err = v.VerifyDrainImport(request(dst, DrainImportPath), body)
+	require.Error(t, err)
 	_, err = v.VerifyRetireExport(request(src, RetireExportPath), body)
 	require.Error(t, err)
 	_, err = v.VerifyRetireImport(request(dst, RetireImportPath), body)

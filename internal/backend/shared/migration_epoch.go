@@ -65,7 +65,7 @@ func transferSet(scope migration.Transfer) (string, error) {
 // Never accept an epoch hole. A new volume also needs the next number.
 // Duplicate retirement is idempotent only for the same exact volume.
 func (e epochCheckpoint) next(scope migration.Transfer) error {
-	if e.Phase != workerUnused {
+	if !e.epochSettled() {
 		return ErrTransferBusy
 	}
 	set, err := transferSet(scope)
@@ -77,7 +77,7 @@ func (e epochCheckpoint) next(scope migration.Transfer) error {
 }
 
 func (e epochCheckpoint) retireUnused(scope migration.Transfer) (epochCheckpoint, error) {
-	if e.Phase != workerUnused {
+	if !e.epochSettled() {
 		return epochCheckpoint{}, ErrTransferBusy
 	}
 	set, err := transferSet(scope)
@@ -126,7 +126,7 @@ func (j epochJournal) readEpoch(tx *bolt.Tx, key string, owner []byte, marked bo
 		return none, err
 	}
 	encoded, err := json.Marshal(e)
-	if err != nil || (e.Phase != workerUnused && e.Phase != workerAdmitted) || !bytes.Equal(raw, encoded) || len(key)+len(raw) > epochSlot ||
+	if err != nil || (!e.epochSettled() && e.Phase != workerAdmitted) || !bytes.Equal(raw, encoded) || len(key)+len(raw) > epochSlot ||
 		e.Epoch == 0 || e.Volume < 1 || e.Volume > backend.MaxOperationQuantity {
 		return none, errInvalidCheckpoint
 	}
@@ -144,6 +144,7 @@ func (j epochJournal) readEpoch(tx *bolt.Tx, key string, owner []byte, marked bo
 const epochSlot = maxAuthoritativeInspectionBytes / maxAuthoritativeInspectionRows
 
 func (j epochJournal) writeEpoch(tx *bolt.Tx, key string, owner []byte, e epochCheckpoint) error {
+	previous := e
 	checksum, err := j.checksum(owner, e)
 	if err != nil {
 		return err
@@ -156,6 +157,12 @@ func (j epochJournal) writeEpoch(tx *bolt.Tx, key string, owner []byte, e epochC
 	bucket, err := tx.CreateBucketIfNotExists([]byte(j))
 	if err != nil {
 		return err
+	}
+	if e.Phase == workerDrained {
+		if err := previous.requireUnspent(bucket.Get([]byte(key))); err != nil {
+			return err
+		}
+		return bucket.Put([]byte(key), body)
 	}
 	// Each new retirement or admission raises one live owner's high-water mark by
 	// exactly one. Keep their sum separately so substituting an older
@@ -208,7 +215,7 @@ func (j epochJournal) requireEpochOwners(tx *bolt.Tx, parent []byte) error {
 // makes its owner permanently ineligible for transfer. Even an expired
 // session can have left a live worker or private staging behind.
 func (j epochJournal) dropUnused(tx *bolt.Tx, key string, e epochCheckpoint) error {
-	if e.Phase != workerUnused {
+	if !e.epochSettled() {
 		return ErrTransferBusy
 	}
 	b := tx.Bucket([]byte(j))
@@ -268,12 +275,15 @@ func (r *migrationSourceRecord) decodeExportEpoch(tx *bolt.Tx, key string, raw [
 }
 
 func (r *destinationRecord) decodeImportEpoch(tx *bolt.Tx, key string, raw []byte) error {
-	marked := r.Phase == destinationPulling
+	marked := r.Phase == destinationPulling || r.Phase == destinationDrained
 	e, err := importEpochs.readEpoch(tx, key, raw, marked)
 	if err != nil {
 		return err
 	}
 	if marked {
+		if (r.Phase == destinationDrained) != (e.Phase == workerDrained) {
+			return errInvalidCheckpoint
+		}
 		r.Phase = destinationHeld
 		if r.Running != nil {
 			r.Phase = destinationBound
@@ -319,6 +329,9 @@ func (r destinationRecord) encodeImportEpoch(tx *bolt.Tx, key string) ([]byte, e
 	switch r.Phase {
 	case destinationHeld, destinationBound:
 		r.Phase = destinationPulling
+		if e.Phase == workerDrained {
+			r.Phase = destinationDrained
+		}
 	case destinationCanceled:
 		if err := importEpochs.dropUnused(tx, key, e); err != nil {
 			return nil, err
