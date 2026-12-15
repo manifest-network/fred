@@ -179,6 +179,7 @@ func TestRunningDestinationJoinsBothStoresAcrossRestart(t *testing.T) {
 			confirmed, err := b.store.DestinationBinding(bound)
 			require.NoError(t, err)
 			require.Equal(t, stop, confirmed)
+			checkBoundTransfer(t, a, b, cohort, bound, stop, target)
 			require.NoError(t, b.store.Healthy())
 
 			// Both bindings must be recovered by exact signed redelivery.

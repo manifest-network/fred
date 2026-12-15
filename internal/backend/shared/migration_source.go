@@ -47,6 +47,7 @@ type migrationSourceRecord struct {
 type RetainedSourcePin struct {
 	issuer      *RetentionStore
 	sourceClaim migrationSourceRecord
+	stopBinding migration.CloseBinding
 }
 
 func (p RetainedSourcePin) Fence() uint64 { return p.sourceClaim.Fence }
