@@ -2104,5 +2104,14 @@
     "step": "forgetBusy",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "staleRetire",
+    "exhaustive": true,
+    "sample": false
   }
 ]

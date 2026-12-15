@@ -466,16 +466,111 @@ func TestPeerHandshakeBudgetAndCancellation(t *testing.T) {
 				require.NoError(t, err)
 				defer func() { _ = second.Close() }()
 				require.ErrorIs(t, (<-another).err, ErrBusy)
+				requirePeerEOF(t, second)
 				cancel()
 			}
 			select {
 			case result := <-pending:
 				require.Error(t, result.err)
 				require.Zero(t, result.c)
+				requirePeerEOF(t, raw)
 				require.Empty(t, f.offer.exporter.slots)
 			case <-time.After(2 * time.Second):
 				t.Fatal("handshake did not release its slot")
 			}
 		})
+	}
+}
+
+func requirePeerEOF(t *testing.T, conn net.Conn) {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	var b [1]byte
+	n, err := conn.Read(b[:])
+	require.Zero(t, n)
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestSourceRefusalClosesPeer(t *testing.T) {
+	f := newPair(t)
+	other := newPair(t)
+	grant, _ := f.grants(t, f.transfer)
+	for _, tc := range []struct {
+		name     string
+		source   Source
+		listener *net.TCPListener
+	}{
+		{"zero", Source{}, f.listener},
+		{"different listener", f.offer, other.listener},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := net.Dialer{}
+			client, err := d.DialContext(t.Context(), "tcp", tc.listener.Addr().String())
+			require.NoError(t, err)
+			defer func() { _ = client.Close() }()
+			server, err := tc.listener.AcceptTCP()
+			require.NoError(t, err)
+			got, err := tc.source.Accept(t.Context(), server, grant)
+			require.ErrorIs(t, err, ErrPeer)
+			require.Zero(t, got)
+			requirePeerEOF(t, client)
+			require.Empty(t, f.offer.exporter.slots)
+		})
+	}
+}
+
+func TestChannelLifetimeReleasesEstablishedSessions(t *testing.T) {
+	f := newPair(t)
+	f.limits.Lifetime = time.Second
+	f.limits.Handshake = time.Second
+	var err error
+	f.offer, err = NewSource(f.a, f.route, f.server, f.limits)
+	require.NoError(t, err)
+	f.pull, err = NewDestination(f.b, f.route, f.client, f.limits)
+	require.NoError(t, err)
+	a, b := f.connect(t, t.Context())
+	for _, s := range []*session{a.outbound, b.inbound} {
+		require.Eventually(t, func() bool { return len(s.lease.endpoint.slots) == 0 }, 3*time.Second, time.Millisecond)
+		require.ErrorIs(t, s.lease.ctx.Err(), context.DeadlineExceeded)
+		_, err := s.link.Write([]byte("expired"))
+		require.Error(t, err)
+	}
+	require.NoError(t, a.Close())
+	require.NoError(t, b.Close())
+}
+
+func TestChannelRequiresCompleteIntermediateChain(t *testing.T) {
+	f := newPair(t)
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: uuid.NewString()},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, f.ca.root, pub, f.ca.key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	intermediate := issuerFixture{root: cert, key: key, roots: f.ca.roots}
+	server := intermediate.issue(t, f.route.serverName(), x509.ExtKeyUsageServerAuth)
+	client := intermediate.issue(t, f.route.clientName(), x509.ExtKeyUsageClientAuth)
+	_, err = NewSource(f.a, f.route, server, f.limits)
+	require.Error(t, err)
+	_, err = NewDestination(f.b, f.route, client, f.limits)
+	require.Error(t, err)
+	chain := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	server.CertificatePEM = append(server.CertificatePEM, chain...)
+	client.CertificatePEM = append(client.CertificatePEM, chain...)
+	f.offer, err = NewSource(f.a, f.route, server, f.limits)
+	require.NoError(t, err)
+	f.pull, err = NewDestination(f.b, f.route, client, f.limits)
+	require.NoError(t, err)
+	a, b := f.connect(t, t.Context())
+	for _, s := range []*session{a.outbound, b.inbound} {
+		state := s.link.ConnectionState()
+		require.Len(t, state.VerifiedChains, 1)
+		require.Len(t, state.VerifiedChains[0], 3)
+		require.Equal(t, cert.Raw, state.VerifiedChains[0][1].Raw)
 	}
 }

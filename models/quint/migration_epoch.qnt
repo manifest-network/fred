@@ -39,13 +39,21 @@ module migrationEpoch {
     nondet role = both.oneOf()
     s' = { ...s, live: s.live.exclude(Set(role)) }
   }
-  action retire(check: bool, fenceUnused: bool): bool = {
+  // A retirement can also be an old command from the prior attempt.
+  // Only the next contiguous epoch can change a local fence. Replaying
+  // the latest one can recover its reply without disturbing a new worker.
+  action retire(check: bool, fenceUnused: bool, allowStale: bool): bool = {
     nondet role = both.oneOf()
+    nondet e = Set(1, s.issued).oneOf()
+    val contiguous = e == s.floor.get(role) + 1
+    val change = contiguous or allowStale
     all {
-      check implies not(s.live.contains(role)),
-      s' = { ...s, busy: s.busy.exclude(Set(role)), ack: s.ack.union(Set(role)),
-             floor: if (fenceUnused or s.busy.contains(role)) s.floor.set(role, s.issued)
-                    else s.floor },
+      e <= s.floor.get(role) or contiguous,
+      (change and check) implies not(s.live.contains(role)),
+      s' = { ...s, busy: if (change) s.busy.exclude(Set(role)) else s.busy,
+             ack: if (e == s.issued) s.ack.union(Set(role)) else s.ack,
+             floor: if (change and (fenceUnused or s.busy.contains(role)))
+                    s.floor.set(role, e) else s.floor },
     }
   }
   action restart = s' = { ...s, ack: Set() }
@@ -61,7 +69,7 @@ module migrationEpoch {
     s.ack == both, check implies not(s.dirty), s' = { ...s, refunded: true },
   }
   action step = any {
-    deliver(true), exitWorker, retire(true, true), restart,
+    deliver(true), exitWorker, retire(true, true, false), restart,
     retry(true), discard, refund(true),
   }
 
@@ -76,13 +84,14 @@ module migrationEpoch {
   val neverReclaimed = not(s.discarded and s.refunded and s.started.size() == 4)
   val neverRetriedUnseen = not(s.issued == 2 and s.started == Set())
 
-  action forgetUnused = any { step, retire(true, false) }
+  action forgetUnused = any { step, retire(true, false, false) }
   action oldReply = {
     nondet role = both.oneOf()
     any { step, all { s.issued == 2, s' = { ...s, ack: s.ack.union(Set(role)) } } }
   }
   action replay = any { step, deliver(false) }
-  action inferExit = any { step, retire(false, true) }
+  action inferExit = any { step, retire(false, true, false) }
+  action staleRetire = any { step, retire(true, true, true) }
   action onePeer = any { step, retry(false) }
   action earlyRefund = any { step, refund(false) }
   action forgetBusy = any { step, s' = { ...s, busy: Set(), ack: Set() } }
