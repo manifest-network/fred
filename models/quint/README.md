@@ -101,9 +101,87 @@ its corresponding product change has shipped.
 | `maintenance_commands.qnt` | Maintenance payload, receipt, and recovery consistency | Baseline audit invariants; no new fix claimed |
 | `deletion_settlement.qnt` | Deletion by rename: when a caller or a listing reader may settle, with crashes, failed and independent publications, and a recycled project ID | Proposed plan, revision 6; not implemented |
 | `deletion_quota.qnt` | Deletion by rename: tombstone size, limit and tombstone lifetime against a leftover writer; project-ID allocation with a kernel check | Proposed plan, revision 6; not implemented |
+| [Cross-node restore](#cross-node-restore) | ENG-2307 / ENG-2308, `cross_node_restore.qnt` and `migration_*.qnt` | Proposed protocol. The existing local downgrade gate rejects invalid usage measurements. |
 
 ENG-2128 was a stale comment and unused event cleanup, included in PR #295; it
 has no separate model.
+
+## Cross-node restore
+
+The [protocol and Go acceptance cases](../../docs/cross-node-restore.md)
+map the checks to the effects that must be serialized. Each model isolates
+one decision. The bounds and state counts apply to that model only. TLC
+checks the safe variant and requires a counterexample for each deliberately
+weakened rule. A failing `never…` property in a safe variant is a witness
+that an outcome is reachable, not a guarantee that it eventually occurs.
+
+| File | Bounds and guarantee | Distinct states in the safe variant |
+| --- | --- | ---: |
+| [migration_reservation](migration_reservation.qnt) | One running or retained source, two generations, one retention slot and one destination booking. Close authorization requires both holds. A pending submission, stale sweep or partial close cannot open an eviction gap. | 793 |
+| [migration_capacity](migration_capacity.qnt) | Three requests of the same shape on one host under four resource conditions. Recheck the entire stack and full remote charge at admission. Keep holds, ownership and cleanup funded across restart and pool conversion. | 1,647 |
+| [migration_pool](migration_pool.qnt) | One free and one paid request compete on a host changing roles. Stale quotes cannot mix classes. Held, live and retained work all block conversion and removal of a needed profile. | 324 |
+| [migration_import](migration_import.qnt) | Two instances, one worker and two transfer epochs. Revoke and drain before checking or discarding. Only synchronized, complete data survives a host crash and only a whole adoption can be published. | 230 |
+| [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
+| [migration_target](migration_target.qnt) | One creation transaction, one competing upload and three possible observations of a created target. A late transaction still needs resolution after abort. Upload and target binding exclude each other. | 142 |
+| [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
+| [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
+| [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
+
+The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
+only. Those are illustrative values. RAM, disk, inodes and paid CPU remain
+fully charged. This checks admission arithmetic and exclusion. It cannot
+establish acceptable latency or throughput. The import model abstracts the
+results of content, metadata and quota checks. The target model deliberately
+allows the chain to expire a lease between observation and commit. The
+ownership model must keep the data even then.
+
+Use the [simulation](#run) and [exhaustive](#exhaustive-check) commands
+above. To inspect one group, run
+`python3 models/quint/verify.py --model cross_node_restore` and read the
+per-case logs in `results/exhaustive/`.
+The cases that require a specific long interleaving run only under TLC.
+
+### Lean proofs
+
+The [Quint CLI's Veil backend](https://quint.sh/posts/quint-and-lean)
+checks the proof files against the Quint sources. Install the newer CLI
+separately to keep the simulation and TLC lockfile unchanged. With `elan`
+and its `lake` executable on `PATH`, run these from the repository root.
+Initial setup downloads and builds the toolchain and needs several GiB.
+
+```sh
+make setup-models-lean
+make test-models-lean
+```
+
+The default installation under `results/lean-cli/` uses Quint 0.35.0 and
+Lean 4.35.0. To reuse an existing installation, set `QUINT_LEAN` to the
+absolute CLI path and point `QUINT_HOME` and `ELAN_HOME` to its caches.
+The target omits `--trust-smt`. The proofs use induction on reachable states.
+
+- [`protocolSafety`](cross_node_restore.lean) proves all seven `safe`
+  conditions for `FAULT = "none"`. The induction tracks which receipts
+  remain usable, which host can own the bytes and when a start has already
+  been spent. It covers arbitrary interleavings of the modeled actions
+  with one provider, one source and one destination.
+- [`allFit`](migration_fit.lean) covers an arbitrary finite input set and
+  integer observations. Sealing means the set is nonempty and every member
+  satisfies `fits`. The caller must supply the exact, complete manifest and
+  accurate measurements for one frozen generation.
+- [`latest`](migration_generation.lean) covers every integer generation
+  bound. Each successful move installs the next generation. All retirement
+  receipts refer to older generations, so exactly one slot holds the latest.
+  It assumes serialized compare-and-delete and non-repeating generations.
+- [`safe`](migration_pool.lean) covers any finite set of classified
+  requests. Every held, live or retained request matches the host's role
+  and retains its profile. Booking requires open admission and a retired
+  request cannot be booked again. This assumes stable request identity,
+  accurate classification and authoritative retirement.
+
+The proofs rely on the Quint-to-Lean embedding and Lean's kernel. The
+separate models assume each other's stated prerequisites. No check proves
+their composition, the Go implementation, the effects of rsync or XFS,
+eventual recovery during a partition, or the safety of a lost journal.
 
 ## Deletion by rename: correspondence and limits
 

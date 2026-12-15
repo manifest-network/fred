@@ -384,6 +384,9 @@ A **lost placement** is the terminal record `placement-repair -retire-lost-backe
 
 ### Lease Restore
 
+The [cross-node restore proposal](docs/cross-node-restore.md) covers a future
+transfer between two backends. The deployed restore path below stays local.
+
 Restore adopts a soft-deleted lease's retained data into a new lease (see the [docker backend restore flow](internal/backend/docker/README.md#soft-delete--restore)):
 
 ```
