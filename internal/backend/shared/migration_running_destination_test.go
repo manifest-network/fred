@@ -182,6 +182,10 @@ func TestRunningDestinationJoinsBothStoresAcrossRestart(t *testing.T) {
 			checkBoundTransfer(t, a, b, cohort, bound, stop, target)
 			require.NoError(t, b.store.Healthy())
 
+			protected, err := stop.Protected()
+			require.NoError(t, err)
+			scope := transferExample(protected, stop.Close.DestinationFence)
+			oldGrant := b.receive(t, scope)
 			// Both bindings must be recovered by exact signed redelivery.
 			b.reopen(t, DestinationConfig{Pool: destinationPoolForTest(1, 1, 1, nil)})
 			_, err = b.store.DestinationBinding(bound)
@@ -196,7 +200,20 @@ func TestRunningDestinationJoinsBothStoresAcrossRestart(t *testing.T) {
 			confirmed, err = b.store.DestinationBinding(recovered)
 			require.NoError(t, err)
 			require.Equal(t, stop, confirmed)
+			newGrant := b.receive(t, scope)
+			_, err = b.store.InspectBoundImport(bound, newGrant)
+			require.Error(t, err)
+			_, err = b.store.InspectBoundImport(recovered, oldGrant)
+			require.Error(t, err)
+			gotTransfer, err := b.store.InspectBoundImport(recovered, newGrant)
+			require.NoError(t, err)
+			require.Equal(t, scope, gotTransfer)
+			require.Equal(t, saved, b.snapshot(t))
 			require.NoError(t, b.store.AbortRunningDestination(abort))
+			afterAbort := b.snapshot(t)
+			_, err = b.store.InspectBoundImport(recovered, newGrant)
+			require.Error(t, err)
+			require.Equal(t, afterAbort, b.snapshot(t))
 			require.Zero(t, b.pool.destinations.total)
 			_, err = b.store.DestinationBinding(recovered)
 			require.Error(t, err)
@@ -300,7 +317,9 @@ func TestRunningDestinationPrepaysBinding(t *testing.T) {
 	reserved := f.pool.destinations.budget.bytes
 	raw := f.snapshot(t)[key].([]byte)
 	require.Equal(t, int64(len(key)+len(raw)+stoppedExtensionAllowance), reserved)
-	// Spend the last promised bytes with the widest legal extension.
+	// Bind the widest legal extension at both the last row and byte limits.
+	require.Equal(t, 1, f.pool.destinations.budget.rows)
+	f.pool.destinations.budget.limits.maxRows = 1
 	f.pool.destinations.budget.limits.maxTotalBytes = reserved
 	f.pool.destinations.budget.limits.maxRecordBytes = len(raw) + stoppedExtensionAllowance
 	stop := destinationStopForTest(r, receipt.Fence())
@@ -308,6 +327,8 @@ func TestRunningDestinationPrepaysBinding(t *testing.T) {
 	_, err = f.store.BindRunningDestination(receipt, f.bind(t, stop))
 	require.NoError(t, err)
 	require.LessOrEqual(t, f.pool.destinations.budget.bytes, reserved)
+	require.Equal(t, 1, f.pool.destinations.budget.rows)
+	require.Equal(t, receipt.Fence(), f.snapshot(t)["sequence"])
 	bound := f.snapshot(t)[key].([]byte)
 	require.Equal(t, int64(len(key)+len(bound)), f.pool.destinations.budget.bytes)
 
@@ -329,6 +350,42 @@ func TestRunningDestinationPrepaysBinding(t *testing.T) {
 			require.Equal(t, before, b.snapshot(t))
 		})
 	}
+}
+
+func TestRunningDestinationRefundsWaitingAllowanceAcrossRestart(t *testing.T) {
+	f := newDestinationFixture(t, testDestinationConfig())
+	r := f.liveRequest(t)
+	key := r.Origin.Source.Intent.Key()
+	hold, cancel := f.liveCommands(t, r)
+	receipt, err := f.store.ReserveRunningDestination(hold)
+	require.NoError(t, err)
+	before := f.snapshot(t)
+	raw := before[key].([]byte)
+	require.Equal(t, int64(len(key)+len(raw)+stoppedExtensionAllowance), f.pool.destinations.budget.bytes)
+	require.Equal(t, stoppedExtensionAllowance, f.pool.destinations.held[key].growth)
+
+	// Refund deterministically before binding. Only the replay tombstone
+	// survives, with no prepaid suffix, charge or additional fence.
+	require.NoError(t, f.store.AbortRunningDestination(cancel))
+	after := f.snapshot(t)
+	tombstone := after[key].([]byte)
+	require.Less(t, len(tombstone), len(raw))
+	require.Equal(t, int64(len(key)+len(tombstone)), f.pool.destinations.budget.bytes)
+	require.Equal(t, 1, f.pool.destinations.budget.rows)
+	require.Equal(t, receipt.Fence(), after["sequence"])
+	require.Empty(t, f.pool.destinations.held)
+	require.Zero(t, f.pool.destinations.total)
+	_, err = f.store.BindRunningDestination(receipt, f.bind(t, destinationStopForTest(r, receipt.Fence())))
+	require.Error(t, err)
+	require.Equal(t, after, f.snapshot(t))
+
+	f.reopen(t, testDestinationConfig())
+	require.Equal(t, after, f.snapshot(t))
+	delayed, replay := f.liveCommands(t, r)
+	require.NoError(t, f.store.AbortRunningDestination(replay))
+	_, err = f.store.ReserveRunningDestination(delayed)
+	require.Error(t, err)
+	require.Equal(t, after, f.snapshot(t))
 }
 
 func TestRunningDestinationCannotReplaceAnotherOrigin(t *testing.T) {

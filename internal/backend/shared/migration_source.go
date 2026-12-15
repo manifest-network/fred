@@ -37,6 +37,7 @@ type migrationSourceRecord struct {
 	Phase            sourcePhase              `json:"phase"`
 	Fence            uint64                   `json:"fence"`
 	ProtectedSHA256  string                   `json:"protected_sha256,omitempty"`
+	ExportSHA256     string                   `json:"export_sha256,omitempty"`
 	RunningFence     uint64                   `json:"running_fence,omitempty"`
 	CloseIntentID    string                   `json:"close_intent_id,omitempty"`
 	OriginKey        string                   `json:"origin_key,omitempty"`

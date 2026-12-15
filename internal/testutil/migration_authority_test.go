@@ -38,11 +38,13 @@ var migrationBoundaries = []migrationBoundary{
 			"inbound":              {"type ImportSession", "Destination.Pull", "ImportSession.Close", "ConfirmImport"},
 			"exporter":             {"type Source", "NewSource", "Source.Accept"},
 			"importer":             {"type Destination", "NewDestination", "Destination.Pull"},
-			"link":                 {"type session", "session.close", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull"},
+			"link":                 {"type session", "session.shutdown", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull"},
 			"newEndpoint":          {"newEndpoint", "NewSource", "NewDestination"},
 			"config":               {"type endpoint", "newEndpoint", "Source.Accept", "Destination.Pull"},
 			"DialContext":          {"Destination.Pull"},
-			"NetConn":              {"session.close"},
+			"NetConn":              {"session.shutdown"},
+			"shutdown":             {"admission.attach", "session.close", "session.shutdown"},
+			"detachExpiry":         {"type session", "admission.attach", "session.close"},
 			"Server":               {"Source.Accept"},
 			"Client":               {"Destination.Pull"},
 			"attach":               {"admission.attach", "Source.Accept", "Destination.Pull"},
@@ -65,6 +67,8 @@ func bypass() {
     _=newEndpoint
     _=e.config
     _=s.link.NetConn
+    _=s.shutdown
+    _=s.detachExpiry
     _=dialer.DialContext
     _=tls.Server
     _=tls.Client
@@ -172,18 +176,24 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
-			"ExportAttempt{}":                 {"CloseSettlement.AdmitExport"},
-			"ImportAttempt{}":                 {"RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport"},
-			"exportAttempt":                   {"type exportAttempt", "type ExportAttempt", "CloseSettlement.AdmitExport"},
-			"importAttempt":                   {"type importAttempt", "type ImportAttempt", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport"},
-			"sending":                         {"type ExportAttempt", "CloseSettlement.AdmitExport", "ExportAttempt.Current"},
-			"pulling":                         {"type ImportAttempt", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "ImportAttempt.Current"},
-			"admitWorker":                     {"CloseSettlement.AdmitExport", "RetentionStore.admitImport", "epochCheckpoint.admitWorker"},
-			"admitImport":                     {"RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "RetentionStore.admitImport"},
-			"requireWorker":                   {"ExportAttempt.Current", "ImportAttempt.Current", "epochCheckpoint.requireWorker"},
-			"ConfirmImport":                   {"RetentionStore.admitImport", "ImportAttempt.Current"},
-			"ConfirmExport":                   {"CloseSettlement.AdmitExport", "ExportAttempt.Current"},
-			"exportEpochs":                    {"package scope", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources"},
+			"workerAdmitted":  {"package scope", "epochCheckpoint.admitWorker", "epochCheckpoint.requireWorker", "epochJournal.readEpoch"},
+			"workerUnused":    {"package scope", "epochCheckpoint.next", "epochCheckpoint.retireUnused", "epochJournal.readEpoch", "epochJournal.dropUnused"},
+			"workerPhase":     {"type workerPhase", "package scope", "type epochCheckpoint"},
+			"ExportAttempt{}": {"CloseSettlement.AdmitExport"},
+			"ImportAttempt{}": {"RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport"},
+			"exportAttempt":   {"type exportAttempt", "type ExportAttempt", "CloseSettlement.AdmitExport"},
+			"importAttempt":   {"type importAttempt", "type ImportAttempt", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport"},
+			"sending":         {"type ExportAttempt", "CloseSettlement.AdmitExport", "ExportAttempt.Current"},
+			"pulling":         {"type ImportAttempt", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "ImportAttempt.Current"},
+			"admitWorker":     {"CloseSettlement.AdmitExport", "RetentionStore.admitImport", "epochCheckpoint.admitWorker"},
+			"admitImport":     {"RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "RetentionStore.admitImport"},
+			"requireWorker":   {"ExportAttempt.Current", "ImportAttempt.Current", "epochCheckpoint.requireWorker"},
+			"ConfirmImport":   {"RetentionStore.admitImport", "ImportAttempt.Current"},
+			"ConfirmExport":   {"CloseSettlement.AdmitExport", "ExportAttempt.Current"},
+
+			"ExportSHA256":                    {"type migrationSourceRecord", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
+			"exportCommitment":                {"epochCheckpoint.exportCommitment", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
+			"exportEpochs":                    {"package scope", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources", "epochCheckpoint.exportCommitment"},
 			"importEpochs":                    {"package scope", "validateRetentionRootBuckets", "destinationRecord.encodeImportEpoch", "destinationRecord.decodeImportEpoch", "inspectDestinations"},
 			"epochJournal":                    {"type epochJournal", "package scope", "epochJournal.readEpoch", "epochJournal.writeEpoch", "epochJournal.dropUnused", "epochJournal.requireEpochOwners", "epochJournal.checksum"},
 			"epochCheckpoint{}":               {"epochCheckpoint.admitWorker", "epochJournal.readEpoch", "epochCheckpoint.retireUnused", "migrationSourceRecord.pinIdentity"},
@@ -267,6 +277,9 @@ func bypass(v Verifier,a AbortSource) {
 		},
 		violation: `package shared
 func bypass(store *RetentionStore) {
+    _=workerPhase("arbitrary")
+    _=workerAdmitted
+    _=workerUnused
     _=ExportAttempt{sending:&exportAttempt{}}
     _=ImportAttempt{pulling:&importAttempt{}}
     _=e.admitWorker
@@ -274,6 +287,8 @@ func bypass(store *RetentionStore) {
     _=e.requireWorker
     _=stream.ConfirmExport
     _=stream.ConfirmImport
+    _=r.ExportSHA256
+    _=e.exportCommitment
     _=exportEpochs
     _=importEpochs
     _=epochJournal("other")
