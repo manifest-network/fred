@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/manifest-network/fred/internal/migration"
@@ -36,11 +37,12 @@ func (c ExportSession) Close() error { return c.outbound.close() }
 func (c ImportSession) Close() error { return c.inbound.close() }
 
 type session struct {
-	link  *tls.Conn
-	scope migration.Transfer
-	lease *admission
-	stop  sync.Once
-	err   error
+	pairing atomic.Bool
+	link    *tls.Conn
+	scope   migration.Transfer
+	lease   *admission
+	stop    sync.Once
+	err     error
 }
 
 type admission struct {
