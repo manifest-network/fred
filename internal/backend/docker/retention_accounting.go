@@ -286,9 +286,9 @@ func addLeaseDiskMB(current, perInstance int64, quantity int) (int64, error) {
 type tenantPartition struct{ tenant, partition string }
 
 // computeRetainedDiskMB derives the retained-disk projection from the retention
-// store: the sum of each ACTIVE record's frozen footprint. Returns the total MB,
+// store: the sum of each active or protected record's frozen footprint. Returns the total MB,
 // the active-record count (for the retained_leases gauge), and the number of
-// distinct non-empty (tenant, partition) buckets across ACTIVE+RESTORING records
+// distinct non-empty (tenant, partition) buckets across active, protected and restoring records
 // (for the retention_partitions gauge — same scope as the enforced write-time
 // bound). This is the single source of truth (bbolt) — never an
 // independently-mutated counter. Restoring records are excluded from the
@@ -306,10 +306,10 @@ func (b *Backend) computeRetainedDiskMB() (mb int64, count int, partitions int, 
 	}
 	distinct := make(map[tenantPartition]struct{})
 	for _, e := range entries {
-		if e.Partition != "" && (e.Status == shared.RetentionStatusActive || e.Status == shared.RetentionStatusRestoring) {
+		if e.Partition != "" && (e.HoldsRetainedDisk() || e.Status == shared.RetentionStatusRestoring) {
 			distinct[tenantPartition{e.Tenant, e.Partition}] = struct{}{}
 		}
-		if e.Status != shared.RetentionStatusActive {
+		if !e.HoldsRetainedDisk() {
 			continue
 		}
 		count++
@@ -465,7 +465,7 @@ func (b *Backend) refreshHeldResidualAccounting() error {
 }
 
 // logRetentionBudgetSanity reports, per configured budget, the tenant's current
-// ACTIVE retained holdings vs the budget. One indexed ListByTenant per budget
+// active and protected holdings vs the budget. One indexed ListByTenant per budget
 // entry — budgeted tenants are few (the aggregator allowlist), so this is a
 // negligible boot cost. This is the mechanism that catches budget typos,
 // offboarding edits, and undersized onboarding BEFORE the first destructive
@@ -485,7 +485,7 @@ func (b *Backend) logRetentionBudgetSanity() {
 		var count int
 		var mb int64
 		for _, e := range mine {
-			if e.Status != shared.RetentionStatusActive {
+			if !e.HoldsRetainedDisk() {
 				continue
 			}
 			count++
@@ -650,7 +650,7 @@ func (b *Backend) breachRetentionCapsWithResourceProfiles(
 	}
 	var globalMB, tenantMB, partMB int64
 	for _, e := range entries {
-		if e.Status != shared.RetentionStatusActive {
+		if !e.HoldsRetainedDisk() {
 			continue
 		}
 		emb, sumErr := retentionEntryCapDiskMB(e)

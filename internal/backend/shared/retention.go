@@ -17,6 +17,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/migration"
 )
 
 // RetentionStoreInspection distinguishes an absent journal from an existing,
@@ -75,6 +76,10 @@ var retentionBucketName = []byte("retention")
 
 // RetentionStatusActive is the status of an active (held) retention entry.
 const RetentionStatusActive = "active"
+
+// RetentionStatusMigrating owns the same physical capacity and namespace
+// as Active. Only the source journal can transfer it to another owner.
+const RetentionStatusMigrating = "migrating"
 
 // RetentionStatusRestoring is the status of an entry currently being restored.
 const RetentionStatusRestoring = "restoring"
@@ -140,11 +145,18 @@ type RetentionEntry struct {
 	CallbackURL                     string                  `json:"callback_url"`
 	RetainedVolumeNames             []string                `json:"retained_volume_names"`
 	Status                          string                  `json:"status"`
+	MigrationKey                    string                  `json:"migration_key,omitempty"`
 	NewLeaseUUID                    string                  `json:"new_lease_uuid,omitempty"`
 	Generation                      int                     `json:"generation"`
 	CreatedAt                       time.Time               `json:"created_at"`
 	RestoringSince                  time.Time               `json:"restoring_since,omitempty"`
 	ReapingSince                    time.Time               `json:"reaping_since,omitempty"`
+}
+
+// HoldsRetainedDisk includes protected copies, which ordinary eviction,
+// expiry and restore cannot claim. Reaping has its own physical projection.
+func (e RetentionEntry) HoldsRetainedDisk() bool {
+	return e.Status == RetentionStatusActive || e.Status == RetentionStatusMigrating
 }
 
 type retentionEntryEnvelope struct {
@@ -322,7 +334,7 @@ func validateRetentionSourceAuthorityForBinding(entry *RetentionEntry) error {
 		}
 		seenServices[item.ServiceName] = struct{}{}
 	}
-	if entry.Status == RetentionStatusActive || entry.Status == RetentionStatusRestoring {
+	if entry.HoldsRetainedDisk() || entry.Status == RetentionStatusRestoring {
 		if strings.TrimSpace(entry.CallbackURL) == "" {
 			return errors.New("active/restoring retention source callback URL is required")
 		}
@@ -331,8 +343,8 @@ func validateRetentionSourceAuthorityForBinding(entry *RetentionEntry) error {
 		}
 	}
 	if entry.StackManifest == nil {
-		if entry.Status == RetentionStatusRestoring {
-			return errors.New("restoring retention source manifest is required")
+		if entry.Status == RetentionStatusRestoring || entry.Status == RetentionStatusMigrating {
+			return fmt.Errorf("%s retention source manifest is required", entry.Status)
 		}
 		return nil
 	}
@@ -348,6 +360,10 @@ func validateRetentionSourceAuthorityForBinding(entry *RetentionEntry) error {
 // RetentionStoreConfig configures the retention store.
 type RetentionStoreConfig struct {
 	DBPath string
+	// Zero disables new commands. Existing protection survives disabling.
+	MigrationAuthority migration.Authority
+	// The ordinary retention age policy also applies at first admission.
+	RetentionMaxAge time.Duration
 	// OnReindex (nil-safe) fires after each index build with record count, duration, and
 	// trigger. A callback (not a metrics import) so this package stays
 	// free of internal/metrics — mirrors boltStore.startCleanup's onPanic seam.
@@ -387,10 +403,12 @@ func (t RetentionReindexTrigger) LogValue() slog.Value { return slog.StringValue
 // to this store — they cursor.Delete directly on the bucket and would bypass the index.
 type RetentionStore struct {
 	*boltStore
-	mu        sync.RWMutex
-	byTenant  map[string]map[string]struct{} // tenant -> set of bbolt bucket keys (the authoritative lease UUID; see scanIndex/indexApply)
-	byStatus  map[string]map[string]struct{} // status -> set of bbolt bucket keys (the authoritative lease UUID; see scanIndex/indexApply)
-	onReindex func(count int, dur time.Duration, trigger RetentionReindexTrigger)
+	migrationAuthority migration.Authority
+	retentionMaxAge    time.Duration
+	mu                 sync.RWMutex
+	byTenant           map[string]map[string]struct{} // tenant -> set of bbolt bucket keys (the authoritative lease UUID; see scanIndex/indexApply)
+	byStatus           map[string]map[string]struct{} // status -> set of bbolt bucket keys (the authoritative lease UUID; see scanIndex/indexApply)
+	onReindex          func(count int, dur time.Duration, trigger RetentionReindexTrigger)
 }
 
 // OpenIdentityBoundRetentionStore opens an initialized authoritative
@@ -431,10 +449,15 @@ func newRetentionStore(
 	if err != nil {
 		return nil, err
 	}
-	s := &RetentionStore{boltStore: base, onReindex: cfg.OnReindex}
+	s := &RetentionStore{boltStore: base, onReindex: cfg.OnReindex,
+		migrationAuthority: cfg.MigrationAuthority, retentionMaxAge: cfg.RetentionMaxAge}
 	if err := s.view(validateRetentionRootBuckets); err != nil {
 		_ = base.Close()
 		return nil, fmt.Errorf("validate bound retention journal: %w", err)
+	}
+	if err := s.view(validateMigrationSources); err != nil {
+		_ = base.Close()
+		return nil, fmt.Errorf("validate migration sources: %w", err)
 	}
 	// Derived index: rebuilt from the primary bucket on open, before the store is
 	// published to any other goroutine (so no lock needed). Fail-closed on a malformed
@@ -453,7 +476,7 @@ func newRetentionStore(
 
 func validateRetentionRootBuckets(tx *bolt.Tx) error {
 	return validateAuthoritativeRootBuckets(
-		tx, "retention", retentionBucketName, storeIdentityBucketName,
+		tx, "retention", retentionBucketName, storeIdentityBucketName, migrationSourcesBucket,
 	)
 }
 
@@ -471,6 +494,9 @@ func (s *RetentionStore) Healthy() error {
 }
 
 func inspectRetentionBucket(tx *bolt.Tx, collect func(RetentionEntry)) error {
+	if err := validateMigrationSources(tx); err != nil {
+		return err
+	}
 	bucket := tx.Bucket(retentionBucketName)
 	if bucket == nil {
 		return errors.New("retention bucket is missing")
@@ -489,6 +515,9 @@ func inspectRetentionBucket(tx *bolt.Tx, collect func(RetentionEntry)) error {
 		}
 		if err := validateAuthoritativeRetentionIdentity(key, &entry); err != nil {
 			return fmt.Errorf("validate retention record identity with key length %d: %w", len(key), err)
+		}
+		if err := verifyProtectedRetention(tx, entry); err != nil {
+			return err
 		}
 		if err := validateRetentionSourceAuthorityForBinding(&entry); err != nil {
 			return fmt.Errorf("validate retention record source with key length %d: %w", len(key), err)
@@ -516,8 +545,11 @@ func validateAuthoritativeRetentionIdentity(key []byte, entry *RetentionEntry) e
 	if entry.NewLeaseUUID != "" && !backend.IsCanonicalLeaseUUID(entry.NewLeaseUUID) {
 		return errors.New("destination lease UUID is not canonical")
 	}
+	if (entry.Status == RetentionStatusMigrating) != (entry.MigrationKey != "") {
+		return errors.New("retention migration identity differs from status")
+	}
 	switch entry.Status {
-	case RetentionStatusActive, RetentionStatusRestoring, RetentionStatusReaping:
+	case RetentionStatusActive, RetentionStatusRestoring, RetentionStatusReaping, RetentionStatusMigrating:
 		return nil
 	default:
 		return errors.New("retention status is unsupported")
@@ -652,6 +684,9 @@ func (s *RetentionStore) scanIndex() (byTenant, byStatus map[string]map[string]s
 			}
 			if err := validateAuthoritativeRetentionIdentity(k, &e); err != nil {
 				return fmt.Errorf("invalid retention identity with key length %d: %w", len(k), err)
+			}
+			if err := verifyProtectedRetention(tx, e); err != nil {
+				return err
 			}
 			if err := validateRetentionSourceAuthorityForBinding(&e); err != nil {
 				return fmt.Errorf("invalid retention source with key length %d: %w", len(k), err)

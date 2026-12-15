@@ -409,13 +409,45 @@ any volume manager. Its [refusal tests](../internal/backend/docker/restore_test.
 check the retained record, renames, allocation and new provision. This does
 not yet grant any cross-node authority.
 
+## Implemented backend boundaries
+
+The internal code below has no public endpoint or production command
+issuer yet. A normal installation creates no migration records.
+
+- [Volume fit](../internal/backend/docker/migration_fit.go) derives durable
+  instances from the admitted images and frozen profiles. It checks every
+  stopped volume and requires independent XFS block and inode reports for
+  each receiving project. Fit alone grants no file access.
+- [Source commands](../internal/migration/command.go) use the existing
+  storage-bound paths and request keys. The signed body covers the
+  migration identity and observed retention row. Pin and abort have
+  different paths and Go types. The journal accepts only a command from
+  its paired verifier within the signature lifetime.
+- [Retained-source protection](../internal/backend/shared/migration_source.go)
+  requires a principal-bound completed close and the exact observed row.
+  A partial close, an expired first claim or a merged row fails admission.
+  The source changes to `migrating` in the transaction that issues its
+  fence. The protected record keeps its full disk charge and namespace.
+  Ordinary expiry, reaping, orphan pruning, close retry and local restore
+  cannot claim it. Cancellation keeps a stopped source protected. A new
+  authenticated request can take that protection in one transaction.
+
+Each accepted request, including an abort that arrives first, occupies
+one permanent slot in `migration_sources_v1` in the retention journal.
+The first such write makes the journal incompatible with older binaries.
+The store checks the existing 100,000-row and 256 MiB inspection limits,
+reserving enough room in each slot for a later cancellation. Exhaustion
+refuses new IDs. Existing IDs remain replayable. Long-lived installations
+will need a way to compact that history while retaining replay protection.
+Never clear the bucket to make room. It prevents stale commands from
+reacquiring a generation.
+
 ## Counterexamples to reproduce in Go
 
 The [Quint cases and bounds](../models/quint/README.md#cross-node-restore)
 make the following failures reproducible by disabling individual rules.
 Exercise the real command owners across restart and record effect counts.
-These are implementation acceptance cases. The existing local restore tests
-cover only part of the fit behavior.
+These are implementation acceptance cases.
 
 | Fault and schedule | Required assertion |
 | --- | --- |

@@ -52,7 +52,7 @@ func planMigrationVolumes(
 	var none migrationLayout
 	if !backend.IsCanonicalLeaseUUID(source.OriginalLeaseUUID) ||
 		source.Tenant == "" || !backend.IsCanonicalLeaseUUID(source.ProviderUUID) || source.Generation < 0 ||
-		source.Status != shared.RetentionStatusActive || source.StackManifest == nil {
+		!source.HoldsRetainedDisk() || source.StackManifest == nil {
 		return none, fmt.Errorf("%w: migration requires an active retained source", backend.ErrInvalidState)
 	}
 	if err := validateComposeServiceNames(source.Items); err != nil {
