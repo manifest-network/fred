@@ -3,8 +3,11 @@ package shared
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -397,6 +400,11 @@ func TestRunningMigrationCorruptionNeverGrantsCleanup(t *testing.T) {
 			require.Error(t, err)
 			require.Equal(t, before, f.snapshot(t))
 			require.NoError(t, callbacks.Close())
+			require.Error(t, VerifyCallbackStoreStorage(f.stores.callbackPath, f.stores.storage))
+			bound, err := BindAuthoritativeStorePath(f.stores.callbackPath)
+			require.NoError(t, err)
+			require.Error(t, VerifyBoundCallbackStoreStorage(bound, f.stores.storage))
+			require.NoError(t, bound.Close())
 			_, err = InspectCallbackStoreReadOnly(f.stores.callbackPath)
 			require.Error(t, err)
 			_, err = OpenIdentityBoundCallbackStore(CallbackStoreConfig{DBPath: f.stores.callbackPath}, f.stores.storage, f.stores.gate)
@@ -440,6 +448,8 @@ func TestRunningMigrationFundingAndOwnershipAreAtomic(t *testing.T) {
 			room := RecoveryLimit{Count: 2, DiskMB: 2048}
 			cfg := RunningSourceConfig{Host: room, Tenant: room, Partition: room}
 			switch scope {
+			case "same lease":
+				cfg = oneRunningSlot()
 			case "host":
 				cfg.Host.DiskMB--
 			case "tenant":
@@ -503,9 +513,77 @@ func TestRunningMigrationCannotReuseAStoppedRequestKey(t *testing.T) {
 	require.NoError(t, err)
 	held := f.snapshot(t)
 	require.ErrorIs(t, f.settlement.AbortRetainedSource(delayed), ErrRunningSourceConflict)
+	cmd, err := f.verifier.VerifyPin(f.signed(t, retained, migration.PinPath))
+	require.NoError(t, err)
+	_, err = f.settlement.PinRetainedSource(cmd)
+	require.ErrorIs(t, err, ErrRunningSourceConflict)
 	require.Equal(t, held, f.snapshot(t))
 	require.NoError(t, f.stores.retentions.view(func(tx *bolt.Tx) error {
 		require.Nil(t, tx.Bucket(migrationSourcesBucket).Get([]byte(live.Intent.Key())))
 		return nil
 	}))
+}
+
+func TestRunningMigrationFreezesNamedPartitionsPerTenant(t *testing.T) {
+	cfg := RunningSourceConfig{
+		Host: RecoveryLimit{Count: 4, DiskMB: 4096}, Tenant: RecoveryLimit{Count: 2, DiskMB: 2048},
+		Partition: RecoveryLimit{Count: 1, DiskMB: 1024}, PartitionSource: "manifest.label:customer",
+	}
+	f := newRunningFixture(t, cfg)
+	seed := func(tenant, old, current string) migration.RunningSource {
+		t.Helper()
+		spec := testOperationIntentSpec(t, tenant+"-"+old+"-"+current)
+		spec.Tenant = tenant
+		spec.Manifest = []byte(fmt.Sprintf(`{"services":{"app":{"image":"example.invalid/app:1","labels":{"customer":%q,"project":%q}}}}`, old, current))
+		id, err := parseOperationCallbackID(spec.CallbackURL)
+		require.NoError(t, err)
+		authority, err := NewReleaseRuntimeAuthority(id, spec.Tenant, spec.ProviderUUID, spec.CallbackURL, spec.LifecycleCallbackURL)
+		require.NoError(t, err)
+		require.NoError(t, f.stores.releases.appendActive(spec.LeaseUUID, Release{
+			Manifest: spec.Manifest, Image: "stack", OperationID: id, Items: spec.Items,
+			ResourceProfiles: spec.ResourceProfiles, RuntimeAuthority: &authority,
+		}))
+		return f.observe(t, spec)
+	}
+	pin := func(source migration.RunningSource) error {
+		t.Helper()
+		_, err := f.settlement.PinRunningSource(f.pin(t, source))
+		return err
+	}
+	first := seed("tenant-a", "red", "blue")
+	require.NoError(t, pin(first))
+	cfg.PartitionSource = "manifest.label:project"
+	f.reopen(t, cfg)
+	// The first reservation still owns red under the previous selector.
+	same := seed("tenant-a", "green", "red")
+	before := f.snapshot(t)
+	require.ErrorIs(t, pin(same), backend.ErrInsufficientResources)
+	require.Equal(t, before, f.snapshot(t))
+	require.NoError(t, pin(seed("tenant-a", "green", "blue")))
+	require.ErrorIs(t, pin(seed("tenant-a", "red", "green")), backend.ErrInsufficientResources)
+	require.NoError(t, pin(seed("tenant-b", "green", "red")))
+	require.NoError(t, f.settlement.AbortRunningSource(f.abort(t, first)))
+	require.NoError(t, pin(same))
+}
+
+func TestRunningMigrationHistoryCannotBeAdopted(t *testing.T) {
+	for _, name := range [][]byte{runningRequestsBucket, runningOwnersBucket} {
+		t.Run(string(name), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "callbacks.db")
+			store, err := newUnboundCallbackStoreForTest(CallbackStoreConfig{DBPath: path})
+			require.NoError(t, err)
+			require.NoError(t, store.update(func(tx *bolt.Tx) error {
+				_, err := tx.CreateBucketIfNotExists(name)
+				return err
+			}))
+			require.NoError(t, store.Close())
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			err = prepareExistingBoundStoreForTest(t, path, PrepareBoundCallbackStoreStorage)
+			require.ErrorContains(t, err, "running migration history cannot be rebound")
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
 }

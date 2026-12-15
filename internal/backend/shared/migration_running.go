@@ -285,6 +285,14 @@ func (s *CloseSettlement) PinRunningSource(command migration.PinRunning) (Runnin
 			result = *existing
 			return nil
 		}
+		// An exclusive owner is decisive even under a saturated budget.
+		owner, err := runningOwner(tx, verified.Intent.SourceLease)
+		if err != nil {
+			return err
+		}
+		if owner != nil {
+			return ErrRunningSourceConflict
+		}
 		next, err := store.runningConfig.price(release, verified)
 		if err != nil {
 			return err
