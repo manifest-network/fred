@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Docker restore now refuses a smaller tier if the volume manager reports negative usage or the XFS block count cannot be represented in bytes. The retained data and allocation stay unchanged.
+
 ### Security
 
 ## [0.15.0-rc.2] - 2026-12-11
