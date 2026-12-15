@@ -1518,7 +1518,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 48
+    "distinct_states": 80
   },
   {
     "model": "migration_close.qnt",
@@ -1573,9 +1573,27 @@
   {
     "model": "migration_close.qnt",
     "variant": "migrationClose",
-    "invariant": "terminal",
+    "invariant": "settled",
     "expect_violation": true,
     "step": "trustOtherClose",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "neverForeign",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "neverStale",
+    "expect_violation": true,
+    "step": "step",
     "exhaustive": true,
     "sample": false
   },

@@ -80,16 +80,21 @@ func bypass(v Verifier,a AbortSource) {
 			"runningSource":               {"type RunningSourcePin", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
 			"runningFence":                {"type RunningSourcePin", "RunningSourcePin.Fence", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
 			"runningConfig":               {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRunningSource"},
-			"sourceCommands":              {"type RetentionStore", "CloseSettlement.lockMigrationSource"},
+			"sourceCommands":              {"type RetentionStore", "CloseSettlement.lockMigrationSource", "CloseSettlement.verifySourceCapacity"},
 			"writeRunningRequest":         {"writeRunningRequest", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose"},
+			"runningBuckets":              {"runningBuckets", "readRunningRequest", "runningOwner", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningSources", "CloseSettlement.checkSourceCapacity"},
 			"runningRequestsBucket":       {"package scope", "runningBuckets", "runningRecord.validate", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding"},
 			"runningOwnersBucket":         {"package scope", "runningBuckets", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding", "inspectCallbackStoreReadOnlyFile"},
+			"sourceSlot":                  {"type sourceSlot", "CloseSettlement.sourceSlotFor", "RetentionStore.pinRetainedSource", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
+			"sourceSlot{}":                {"CloseSettlement.sourceSlotFor"},
+			"slotSequence":                {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.allocateSourceFence"},
+			"migrationSourcesBucket":      {"package scope", "validateRetentionRootBuckets", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "readMigrationSource", "validateMigrationSources", "CloseSettlement.checkSourceCapacity", "sourceSlot.allocateSourceFence"},
 			"sourceStore":                 {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches"},
 			"slotKey":                     {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
 			"sourceSlotFor":               {"CloseSettlement.sourceSlotFor", "CloseSettlement.PinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.PinRunningSource"},
 			"allocateSourceFence":         {"sourceSlot.allocateSourceFence", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
 			"runningSlotMarker":           {"package scope", "validateLeaseMutationUUIDSlotsContextTx", "readRunningRequest", "writeRunningRequest"},
-			"runningOwner":                {"runningOwner", "validateLeaseMutationUUIDSlotsContextTx", "applyLeaseMutationTx", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningLease", "CloseSettlement.sourceSlotFor"},
+			"runningOwner":                {"runningOwner", "validateLeaseMutationUUIDSlotsContextTx", "applyLeaseMutationTx", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningLease", "CloseSettlement.PinRunningSource", "CloseSettlement.checkSourceCapacity"},
 			"writeDestination":            {"ResourcePool.writeDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination"},
 			"migrationDestinationsBucket": {"package scope", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
 			"bookingKey":                  {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
@@ -117,11 +122,15 @@ func bypass(store *RetentionStore) {
     store.sourceCommands.Unlock()
     _=writeRunningRequest
     _=runningOwner
+    _=runningBuckets
     _=runningRequestsBucket
     _=runningOwnersBucket
     _=runningSlotMarker
     _=sourceSlot{sourceStore:store,slotKey:"fake"}.allocateSourceFence
     _=CloseSettlement{}.sourceSlotFor
+    slot:=sourceSlot{store,"fake",0}
+    slot.slotSequence=0
+    _=migrationSourcesBucket
 }`,
 	},
 }
@@ -130,6 +139,15 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 	for _, decl := range file.Decls {
 		inspect := func(site string, node ast.Node) {
 			ast.Inspect(node, func(n ast.Node) bool {
+				// Keyed fields alone do not catch positional construction.
+				if lit, ok := n.(*ast.CompositeLit); ok {
+					if id, ok := lit.Type.(*ast.Ident); ok {
+						name := id.Name + "{}"
+						if allowed, guarded := b.allowed[name]; guarded {
+							visit(site, name, slices.Contains(allowed, site))
+						}
+					}
+				}
 				if ident, ok := n.(*ast.Ident); ok {
 					if allowed, guarded := b.allowed[ident.Name]; guarded {
 						visit(site, ident.Name, slices.Contains(allowed, site))

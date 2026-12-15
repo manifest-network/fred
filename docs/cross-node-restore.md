@@ -493,7 +493,9 @@ callback journal. A retained source or destination uses
 A live hold also [reserves space](../internal/backend/shared/migration_source_slots.go)
 for its eventual stopped-source record. New stopped claims and early
 abort tombstones share this admission gate. Count each request once
-even while it appears in both journals. The [close model](../models/quint/migration_close.qnt)
+even while it appears in both journals. Startup verifies the combined
+capacity before admitting any work, including after restoring journals
+from different snapshots. The [close model](../models/quint/migration_close.qnt)
 checks the last-slot race and the intended ordering of the independent
 retention, release and callback commits.
 

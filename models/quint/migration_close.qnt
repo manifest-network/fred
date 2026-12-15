@@ -6,14 +6,14 @@ module migrationClose {
   type Slot = Free | Reserved | Occupied | Other
   type Row = Missing | Sealing | Ordinary | Bound
   type State = {
-    phase: Phase, slot: Slot, row: Row, release: bool, exact: bool,
+    phase: Phase, slot: Slot, row: Row, release: bool, resolvedBy: int, offered: int, boundTo: int,
     generation: int, receipt: int, stopped: bool, moved: int,
     restarted: bool, lostAnswer: bool, grant: bool,
   }
   var s: State
 
   action init = all {
-    s' = { phase: Ready, slot: Free, row: Missing, release: true, exact: true,
+    s' = { phase: Ready, slot: Free, row: Missing, release: true, resolvedBy: 0, offered: 0, boundTo: 0,
            generation: 0, receipt: 0, stopped: false, moved: 0,
            restarted: false, lostAnswer: false, grant: false },
   }
@@ -22,7 +22,7 @@ module migrationClose {
   }
   action takeSlot = all { s.slot == Free, s' = { ...s, slot: Other } }
   action begin = all {
-    s.phase == Guarded, s.exact,
+    s.phase == Guarded,
     s' = { ...s, phase: Closing, generation: 1 },
   }
   action stop = all { s.phase == Closing, s' = { ...s, stopped: true } }
@@ -38,7 +38,7 @@ module migrationClose {
     s' = { ...s, moved: s.moved + 1 },
   }
   action attest = all {
-    s.phase == Closing, s.exact, s.row == Sealing, s.moved == 2, s.stopped,
+    s.phase == Closing, s.row == Sealing, s.moved == 2, s.stopped,
     s' = { ...s, receipt: s.generation },
   }
   action retry = all {
@@ -49,18 +49,28 @@ module migrationClose {
     s.phase == Closing, current,
     s' = { ...s, release: false },
   }
-  action resolve = all {
-    s.phase == Closing, not(s.release), current, s.exact,
-    s' = { ...s, phase: Closed, receipt: 0 },
+  // Keep the evidence actually used at settlement. Retrying can leave
+  // the prior receipt in flight after release retirement.
+  action resolve(check: bool): bool = all {
+    s.phase == Closing, not(s.release), s.receipt > 0, not(check) or current,
+    s' = { ...s, phase: Closed, resolvedBy: s.receipt, receipt: 0 },
   }
   action restart = all {
-    s' = { ...s, receipt: 0,
+    s' = { ...s, receipt: 0, offered: 0,
            restarted: s.restarted or (s.phase == Closing and not(s.release)),
            lostAnswer: s.lostAnswer or (s.phase == Closed and s.row == Sealing) },
   }
-  action seal = all {
-    s.phase == Closed, s.exact, s.row == Sealing,
-    s' = { ...s, row: Bound },
+  // 1 identifies this close, 2 a valid receipt for another close.
+  // Both may arrive and be replayed in either order.
+  action offer = all {
+    s.phase == Closed, s.row == Sealing,
+    nondet id = Set(1, 2).oneOf()
+    s' = { ...s, offered: id },
+  }
+  action seal(check: bool): bool = all {
+    s.phase == Closed, s.row == Sealing, s.offered > 0,
+    not(check) or s.offered == 1,
+    s' = { ...s, row: Bound, boundTo: s.offered },
   }
   // In this model grant means eligibility for the next stage. Host and
   // chain attestations for an actual export are separate obligations.
@@ -69,16 +79,18 @@ module migrationClose {
   }
   action step = any {
     pin, takeSlot, begin, stop, protect, rename, attest, retry,
-    retireRelease, resolve, restart, seal, claim,
+    retireRelease, resolve(true), restart, offer, seal(true), claim,
   }
   val funded = s.phase != Ready implies (s.slot == Reserved or s.slot == Occupied)
-  val exclusive = s.phase != Ready implies (s.row != Ordinary and s.exact)
+  val exclusive = s.phase != Ready implies s.row != Ordinary
   val intact = not(s.release) implies and {
     s.stopped, s.moved == 2, s.slot == Occupied, s.row == Sealing or s.row == Bound,
   }
-  val terminal = s.phase == Closed implies (not(s.release) and s.exact)
-  val settled = (s.row == Bound or s.grant) implies s.phase == Closed
+  val terminal = s.phase == Closed implies (not(s.release) and s.resolvedBy == s.generation)
+  val settled = (s.row == Bound or s.grant) implies (s.phase == Closed and s.boundTo == 1)
   val safe = and { funded, exclusive, intact, terminal, settled }
+  val neverForeign = s.offered != 2
+  val neverStale = not(s.phase == Closing and not(s.release) and s.receipt > 0 and not(current))
   val neverResumed = not(s.restarted and s.generation == 2 and s.grant)
   val neverReplayed = not(s.lostAnswer and s.grant)
 
@@ -91,19 +103,12 @@ module migrationClose {
   action retirePartial = any {
     step, all { s.phase == Closing, s.moved == 1, s' = { ...s, release: false } },
   }
-  action trustOldExecution = any {
-    step, all {
-      s.phase == Closing, s.receipt > 0, not(current), not(s.release),
-      s' = { ...s, phase: Closed, exact: false },
-    },
-  }
+  action trustOldExecution = any { step, resolve(false) }
   action skipRetirement = any {
-    step, all { s.phase == Closing, current, s' = { ...s, phase: Closed } },
+    step, all { s.phase == Closing, current, s' = { ...s, phase: Closed, resolvedBy: s.receipt } },
   }
   action missingMeansClosed = any {
     step, all { s.restarted, s.row == Sealing, s' = { ...s, row: Bound } },
   }
-  action trustOtherClose = any {
-    step, all { s.phase == Closed, s' = { ...s, exact: false, row: Bound } },
-  }
+  action trustOtherClose = any { step, seal(false) }
 }

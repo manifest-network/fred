@@ -13,14 +13,35 @@ import (
 // two successive views without nesting bbolt transactions. Neither a
 // stopped pin nor an abort tombstone may spend the last promised slot.
 type sourceSlot struct {
-	sourceStore *RetentionStore
-	slotKey     string
-	sequence    uint64
+	sourceStore  *RetentionStore
+	slotKey      string
+	slotSequence uint64
 }
 
 func (s *CloseSettlement) sourceSlotFor(i migration.Intent) (sourceSlot, error) {
-	var none sourceSlot
-	key := i.Key()
+	seq, available, err := s.checkSourceCapacity(i.Key())
+	if err != nil || !available {
+		// Replay can check an existing record but cannot issue a second fence.
+		var none sourceSlot
+		return none, err
+	}
+	return sourceSlot{sourceStore: s.retentions, slotKey: i.Key(), slotSequence: seq}, nil
+}
+
+// Check the combined budget once at startup, including a restore of two
+// individually valid journals from different snapshots. All first writes
+// take sourceCommands, so the two views cannot race a new obligation.
+// No lease lock is acquired while holding the source command lock.
+func (s *CloseSettlement) verifySourceCapacity() error {
+	s.retentions.sourceCommands.Lock()
+	defer s.retentions.sourceCommands.Unlock()
+	_, _, err := s.checkSourceCapacity("")
+	return err
+}
+
+// An empty key requests inspection only. Otherwise count the requested
+// key once, whether new or already promised by a running reservation.
+func (s *CloseSettlement) checkSourceCapacity(key string) (uint64, bool, error) {
 	var pending []string
 	if err := s.callbacks.view(func(tx *bolt.Tx) error {
 		_, owners, err := runningBuckets(tx)
@@ -46,21 +67,17 @@ func (s *CloseSettlement) sourceSlotFor(i migration.Intent) (sourceSlot, error) 
 		}
 		return nil
 	}); err != nil {
-		return none, err
+		return 0, false, err
 	}
-	var slot sourceSlot
+	var sequence uint64
+	var allocate bool
 	err := s.retentions.view(func(tx *bolt.Tx) error {
 		journal := tx.Bucket(migrationSourcesBucket)
-		var used uint64
 		if journal != nil {
-			if journal.Get([]byte(key)) != nil {
-				// The replay path must check the existing record. It
-				// receives no authority to allocate a second fence.
-				return nil
-			}
-			used = journal.Sequence()
+			sequence = journal.Sequence()
 		}
-		reserved := used
+		allocate = key != "" && (journal == nil || journal.Get([]byte(key)) == nil)
+		reserved := sequence
 		for _, k := range pending {
 			// During close the same hold appears in both journals.
 			if k == key || (journal != nil && journal.Get([]byte(k)) != nil) {
@@ -71,16 +88,12 @@ func (s *CloseSettlement) sourceSlotFor(i migration.Intent) (sourceSlot, error) 
 			}
 			reserved++
 		}
-		if reserved >= maxAuthoritativeInspectionRows {
+		if reserved > maxAuthoritativeInspectionRows || (allocate && reserved == maxAuthoritativeInspectionRows) {
 			return errors.New("migration source journal is full")
 		}
-		slot = sourceSlot{sourceStore: s.retentions, slotKey: key, sequence: used}
 		return nil
 	})
-	if err != nil {
-		return none, err
-	}
-	return slot, nil
+	return sequence, allocate, err
 }
 
 func (slot sourceSlot) matches(store *RetentionStore, i migration.Intent) bool {
@@ -90,7 +103,7 @@ func (slot sourceSlot) matches(store *RetentionStore, i migration.Intent) bool {
 
 func (slot sourceSlot) allocateSourceFence(store *RetentionStore, journal *bolt.Bucket, i migration.Intent) (uint64, error) {
 	if !slot.matches(store, i) || journal == nil || journal.Tx().DB() != store.db ||
-		journal.Tx().Bucket(migrationSourcesBucket) != journal || journal.Sequence() != slot.sequence ||
+		journal.Tx().Bucket(migrationSourcesBucket) != journal || journal.Sequence() != slot.slotSequence ||
 		journal.Get([]byte(slot.slotKey)) != nil || journal.Sequence() >= maxAuthoritativeInspectionRows {
 		return 0, ErrRunningSourceConflict
 	}
