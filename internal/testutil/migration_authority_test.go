@@ -24,10 +24,15 @@ var migrationBoundaries = []migrationBoundary{
 	{
 		dir: "internal/migration",
 		allowed: map[string][]string{
-			"authenticatedSource": {"Verifier.verifySource", "Authority.accept", "type PinRetained", "type AbortSource", "type authenticatedSource"},
-			"pin":                 {"type PinRetained", "Verifier.VerifyPin", "Authority.Pin"},
-			"abort":               {"type AbortSource", "Verifier.VerifyAbortSource", "Authority.Abort"},
-			"verifySource":        {"Verifier.verifySource", "Verifier.VerifyPin", "Verifier.VerifyAbortSource"},
+			"authenticatedSource":      {"Verifier.verifySource", "Authority.accept", "type PinRetained", "type AbortSource", "type authenticatedSource"},
+			"pin":                      {"type PinRetained", "Verifier.VerifyPin", "Authority.Pin"},
+			"abort":                    {"type AbortSource", "Verifier.VerifyAbortSource", "Authority.Abort"},
+			"verifySource":             {"Verifier.verifySource", "Verifier.VerifyPin", "Verifier.VerifyAbortSource"},
+			"authenticatedDestination": {"type authenticatedDestination", "type ReserveDestination", "type AbortDestination", "Verifier.verifyDestination", "Authority.acceptDestination"},
+			"verifyDestination":        {"Verifier.verifyDestination", "Verifier.VerifyReserve", "Verifier.VerifyAbortDestination"},
+			"verifyEnvelope":           {"Verifier.verifyEnvelope", "Verifier.verifySource", "Verifier.verifyDestination"},
+			"reserve":                  {"type ReserveDestination", "Verifier.VerifyReserve", "Authority.Reserve"},
+			"cancelBooking":            {"type AbortDestination", "Verifier.VerifyAbortDestination", "Authority.AbortDestination"},
 		},
 		violation: `package migration
 func bypass(v Verifier,a AbortSource) {
@@ -35,6 +40,10 @@ func bypass(v Verifier,a AbortSource) {
     _=authenticatedSource{}
     _=v.verifySource
     _=p
+    _=v.verifyDestination
+    _=v.verifyEnvelope
+    _=authenticatedDestination{}
+    _=ReserveDestination{reserve:AbortDestination{}.cancelBooking}
 }`,
 	},
 	{

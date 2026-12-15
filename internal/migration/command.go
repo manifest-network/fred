@@ -183,39 +183,55 @@ func (v Verifier) VerifyAbortSource(r *http.Request, body []byte) (AbortSource, 
 }
 
 func (v Verifier) verifySource(r *http.Request, body []byte, path string) (authenticatedSource, error) {
-	var none authenticatedSource
+	var source RetainedSource
+	expires, err := v.verifyEnvelope(r, body, maxSourceCommandBytes, &source)
+	if err != nil {
+		return authenticatedSource{}, err
+	}
+	if err := source.Validate(); err != nil {
+		return authenticatedSource{}, err
+	}
+	if err := source.Intent.Source.checkPath(r, path); err != nil {
+		return authenticatedSource{}, err
+	}
+	return authenticatedSource{issuer: v.issuer, source: source, expires: expires}, nil
+}
+
+// verifyEnvelope authenticates the exact wire image. Each command verifier
+// still has to validate its domain and bind the right participant and verb.
+func (v Verifier) verifyEnvelope(r *http.Request, body []byte, limit int, target any) (time.Time, error) {
 	if v.issuer == nil || r == nil || r.URL == nil || r.Method != http.MethodPost ||
-		len(body) > maxSourceCommandBytes || len(r.Header.Values(hmacauth.SignatureHeader)) != 1 {
-		return none, errors.New("invalid migration request")
+		len(body) > limit || len(r.Header.Values(hmacauth.SignatureHeader)) != 1 {
+		return time.Time{}, errors.New("invalid migration request")
 	}
 	signature := r.Header.Get(hmacauth.SignatureHeader)
 	if _, err := hmacauth.VerifyRequestKeys(v.keys, r, body, signature, commandLifetime); err != nil {
-		return none, err
+		return time.Time{}, err
 	}
 	stamp, _, ok := hmacauth.ParseSignature(signature)
 	if !ok {
-		return none, errors.New("invalid migration signature")
+		return time.Time{}, errors.New("invalid migration signature")
 	}
-	var source RetainedSource
-	if err := strictjson.DecodeObject(body, maxSourceCommandBytes, &source); err != nil {
-		return none, err
+	if err := strictjson.DecodeObject(body, limit, target); err != nil {
+		return time.Time{}, err
 	}
-	if err := source.Validate(); err != nil {
-		return none, err
-	}
-	canonical, err := json.Marshal(source)
+	canonical, err := json.Marshal(target)
 	if err != nil || !bytes.Equal(canonical, body) {
-		return none, errors.New("noncanonical migration command")
+		return time.Time{}, errors.New("noncanonical migration command")
 	}
-	id, err := source.Intent.Source.identity()
+	return time.Unix(stamp, 0).Add(commandLifetime), nil
+}
+
+func (p Peer) checkPath(r *http.Request, path string) error {
+	id, err := p.identity()
 	if err != nil {
-		return none, err
+		return err
 	}
 	expected, err := backendidentity.BoundPath(id, path)
 	if err != nil || r.URL.RequestURI() != expected {
-		return none, errors.New("wrong migration action or storage path")
+		return errors.New("wrong migration action or storage path")
 	}
-	return authenticatedSource{issuer: v.issuer, source: source, expires: time.Unix(stamp, 0).Add(commandLifetime)}, nil
+	return nil
 }
 
 func (a Authority) Pin(command PinRetained) (RetainedSource, error)   { return a.accept(command.pin) }
