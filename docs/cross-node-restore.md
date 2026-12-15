@@ -102,7 +102,7 @@ from the tenant. Check authorization on status and retries too.
 | --- | --- |
 | `PUT` with target items | Journal intent and begin reservation. A running tenant waits for `reserved`. A retained source proceeds directly to copying once protected. |
 | `POST /close-intent` | From `reserved`, persist the client's intent to close. Confirm it before the client submits the chain transaction. Fred never closes a customer's lease merely because a move was requested. |
-| `GET` | Return phase, revision, bound lease IDs, last verified progress, decision if known, retry advice and bounded failure reason. Only `awaiting_target` invites a creation intent. |
+| `GET` | Return phase, revision, bound lease IDs, the sealed manifest digest once verified, last verified progress, decision if known, retry advice and bounded failure reason. Only `awaiting_target` invites a creation intent. |
 | `POST /target-intent` | After B's seal, register the CometBFT hash of the signed creation transaction before broadcast. Acknowledge the same intent on replay. Cancellation must now account for a possible late creation. |
 | `PUT /target` with target lease UUID | Authenticate and bind one fresh deployable PENDING lease. The provider drives commit, adoption, activation and chain acknowledgment. |
 | `POST /cancel` | Compete with commit at the same durable decision. A committed operation answers `409 already_committed` including the destination recovery path. A pending cancellation keeps both holds until resolved. |
