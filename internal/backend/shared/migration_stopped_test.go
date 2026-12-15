@@ -21,7 +21,12 @@ func (f *runningFixture) stopRunningForTest(t *testing.T, live migration.Running
 	t.Helper()
 	pin, err := f.settlement.PinRunningSource(f.pin(t, live))
 	require.NoError(t, err)
-	binding := runningBinding(live, pin)
+	return f.finishRunningForTest(t, pin, runningBinding(live, pin), armed, cancel)
+}
+
+func (f *runningFixture) finishRunningForTest(t *testing.T, pin RunningSourcePin, binding migration.CloseBinding, armed, cancel bool) migration.CloseBinding {
+	t.Helper()
+	live := binding.Source
 	if armed {
 		require.NoError(t, f.settlement.ArmRunningClose(pin, f.arm(t, binding)))
 	}

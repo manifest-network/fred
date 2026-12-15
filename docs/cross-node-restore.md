@@ -632,6 +632,22 @@ stream does not carry the original control-plane signature. The session
 type exposes only close to consumers. Channel success grants no file
 access, epoch consumption or proof that a worker exited.
 
+[Local worker admission](../internal/backend/shared/migration_admission.go)
+requires the matching session and the original grant behind it, plus
+current custody. A fresh signature cannot extend an old session. Each
+backend records possible worker activity before issuing a process-local
+attempt receipt. At most one channel per role can reserve an epoch.
+The receipt exposes only a rechecked transfer description. It cannot
+expose a socket or launch a process. An admission may outlive its receipt.
+
+Closing the channel, canceling the context or reopening either database
+leaves an admitted epoch busy. An old retirement cannot clear a newer
+admission. Busy epochs block retries and the ordinary abort and refund
+paths. Independent drain and staging cleanup are still required. The two
+hosts could select different connections when the same grant arrives
+twice. Require both admissions on one connection before transferring
+data, and keep the holds if that connection never materializes.
+
 Replacing the endpoints with a bundle containing both CAs permits a
 staged certificate rotation. Retire the old CA after replacing both leaves.
 Revoke old admissions and drain prior sessions separately. Production
