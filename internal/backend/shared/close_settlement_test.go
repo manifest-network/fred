@@ -29,7 +29,13 @@ func seedCloseSettlementRelease(
 	name string,
 ) OperationIntentSpec {
 	t.Helper()
+	return seedSettlementQuantity(t, stores, name, 1)
+}
+
+func seedSettlementQuantity(t *testing.T, stores operationHandoffStores, name string, quantity int) OperationIntentSpec {
+	t.Helper()
 	spec := testOperationIntentSpec(t, name)
+	spec.Items[0].Quantity = quantity
 	operationID, err := parseOperationCallbackID(spec.CallbackURL)
 	require.NoError(t, err)
 	authority, err := NewReleaseRuntimeAuthority(

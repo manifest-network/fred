@@ -170,7 +170,9 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
-			"exportEpochs":                    {"package scope", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources"},
+			"ExportSHA256":                    {"type migrationSourceRecord", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
+			"exportCommitment":                {"epochCheckpoint.exportCommitment", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
+			"exportEpochs":                    {"package scope", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources", "epochCheckpoint.exportCommitment"},
 			"importEpochs":                    {"package scope", "validateRetentionRootBuckets", "destinationRecord.encodeImportEpoch", "destinationRecord.decodeImportEpoch", "inspectDestinations"},
 			"epochJournal":                    {"type epochJournal", "package scope", "epochJournal.readEpoch", "epochJournal.writeEpoch", "epochJournal.dropUnused", "epochJournal.requireEpochOwners", "epochJournal.checksum"},
 			"epochCheckpoint{}":               {"epochJournal.readEpoch", "epochCheckpoint.retireUnused", "migrationSourceRecord.pinIdentity"},
@@ -254,6 +256,8 @@ func bypass(v Verifier,a AbortSource) {
 		},
 		violation: `package shared
 func bypass(store *RetentionStore) {
+    _=r.ExportSHA256
+    _=e.exportCommitment
     _=exportEpochs
     _=importEpochs
     _=epochJournal("other")

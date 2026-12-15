@@ -208,16 +208,42 @@ func (r migrationSourceRecord) pinIdentity() migrationSourceRecord {
 	return r
 }
 
+// Keep the owner the same size or smaller. While sending, the owner's
+// single digest commits to both the protected retention and the current
+// checkpoint. A valid older checkpoint cannot authorize a live retry or
+// abort. Use a distinct prefix from the canonical JSON owner checksum.
+func (e epochCheckpoint) exportCommitment(protected string) (string, error) {
+	return exportEpochs.checksum([]byte("protected/"+protected), e)
+}
+
 func (r *migrationSourceRecord) decodeExportEpoch(tx *bolt.Tx, key string, raw []byte) error {
 	marked := r.Phase == sourceSending
 	e, err := exportEpochs.readEpoch(tx, key, raw, marked)
 	if err != nil {
 		return err
 	}
-	if marked {
-		r.Phase = sourceHeld
-		r.exportCheckpoint = e
+	if !marked {
+		if r.ExportSHA256 != "" {
+			return errInvalidCheckpoint
+		}
+		return nil
 	}
+	rows := tx.Bucket(retentionBucketName)
+	if rows == nil || r.ProtectedSHA256 != "" {
+		return errInvalidCheckpoint
+	}
+	held := rows.Get([]byte(r.Request.Intent.SourceLease))
+	if held == nil {
+		return errInvalidCheckpoint
+	}
+	protected := sourceDigest(held)
+	commitment, err := e.exportCommitment(protected)
+	if err != nil || r.ExportSHA256 != commitment {
+		return errInvalidCheckpoint
+	}
+	r.ProtectedSHA256, r.ExportSHA256 = protected, ""
+	r.Phase = sourceHeld
+	r.exportCheckpoint = e
 	return nil
 }
 
@@ -244,6 +270,11 @@ func (r migrationSourceRecord) encodeExportEpoch(tx *bolt.Tx, key string) ([]byt
 	}
 	switch r.Phase {
 	case sourceHeld:
+		commitment, err := e.exportCommitment(r.ProtectedSHA256)
+		if err != nil {
+			return nil, err
+		}
+		r.ExportSHA256, r.ProtectedSHA256 = commitment, ""
 		r.Phase = sourceSending
 	case sourceRecoverable:
 		if err := exportEpochs.dropUnused(tx, key, e); err != nil {

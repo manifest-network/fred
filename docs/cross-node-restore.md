@@ -596,7 +596,11 @@ and command locks or B's allocation lock. The [checkpoint](../internal/backend/s
 belongs to the same bbolt transaction as its owner. Each role uses at
 most one bounded row per owner, including after many retries. The owner
 tag requires the row, and its checksum covers the role and exact owner.
-Startup and offline inspection also compare the sum of the live epochs
+On A the owner's digest covers both the protected retention and current
+checkpoint. On B the live capacity ledger checks the current checksum.
+These checks catch a superseded row during ordinary reads without a
+scan of unrelated migrations. Startup and offline inspection also
+compare the sum of the live epochs
 with a separate counter. This detects a missing or individually reverted
 checkpoint. A consistent rollback of the entire database is outside this
 check. Never restore a stale backend snapshot into a live transfer.
