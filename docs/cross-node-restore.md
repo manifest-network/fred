@@ -442,11 +442,35 @@ issuer yet. A normal installation creates no migration records.
   cannot claim it. Cancellation keeps a stopped source protected. A new
   authenticated request can take that protection in one transaction.
 
+- [Destination bookings](../internal/backend/shared/migration_destination.go)
+  accept a separately signed request with the stopped generation, ordered
+  target and policy version. B resolves [its own prices](../internal/backend/docker/resource_profiles.go)
+  at admission, including scratch, block and inode limits and a bounded
+  transfer allowance. Only an exact quote match can reserve. The ledger
+  holds the entire second copy and checks an independent limit for
+  keeping the durable bytes on failure. This allowance does not add a
+  second physical charge.
+- [Pool accounting](../internal/backend/shared/migration_ledger.go)
+  serializes the booking with fresh provision, updates and local restore.
+  The hold has no lease ID. An inventory rebuild or ordinary release
+  cannot remove it. The pool projects all held instances into global and
+  tenant usage and rebuilds them from frozen records before startup.
+  An ambiguous commit blocks ordinary admission and routing as well.
+  A fresh signed abort can refund only an untouched reservation. Neither
+  a timeout nor a copied receipt can refund it.
+
+The local inode and recovery limits here are dedicated migration budgets.
+The feature remains disabled pending host headroom checks, policy wiring,
+running-source protection, staging, handoff and recovery. A quote or
+reservation alone never authorizes a process or filesystem mutation.
+
 Each accepted request, including an abort that arrives first, occupies
-one permanent slot in `migration_sources_v1` in the retention journal.
+one permanent slot on each participating host in `migration_sources_v1`
+or `migration_destinations_v1` in its retention journal.
 The first such write makes the journal incompatible with older binaries.
 The store checks the existing 100,000-row and 256 MiB inspection limits,
-reserving enough room in each slot for a later cancellation. Exhaustion
+with room for cancellation in each source slot. A canceled destination
+row keeps its fence and intent digest and drops the full quote. Exhaustion
 refuses new IDs. Existing IDs remain replayable. Long-lived installations
 will need a way to compact that history while retaining replay protection.
 Never clear the bucket to make room. It prevents stale commands from

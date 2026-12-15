@@ -432,7 +432,7 @@ func verifyProtectedRetention(tx *bolt.Tx, entry RetentionEntry) error {
 	return nil
 }
 
-func validateMigrationSources(tx *bolt.Tx) error {
+func validateMigrationSources(tx *bolt.Tx, backendName string) error {
 	journal := tx.Bucket(migrationSourcesBucket)
 	if journal == nil {
 		return nil
@@ -447,8 +447,8 @@ func validateMigrationSources(tx *bolt.Tx) error {
 		if err != nil {
 			return err
 		}
-		if record == nil {
-			return errors.New("missing migration source record")
+		if record == nil || (backendName != "" && record.Request.Intent.Source.Backend != backendName) {
+			return errors.New("missing or foreign migration source record")
 		}
 		if _, ok := seen[record.Fence]; ok {
 			return errors.New("repeated migration source fence")

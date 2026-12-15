@@ -62,7 +62,10 @@ func inspectRetentionStoreReadOnlyFile(
 			// release line. Its existence is reported; its rows are not read.
 			return nil
 		}
-		return inspectRetentionBucket(tx, func(entry RetentionEntry) {
+		if err := validateRetentionRootBuckets(tx); err != nil {
+			return err
+		}
+		return inspectRetentionBucket(tx, "", func(entry RetentionEntry) {
 			inspection.Entries = append(inspection.Entries, entry)
 		})
 	})
@@ -362,6 +365,9 @@ type RetentionStoreConfig struct {
 	DBPath string
 	// Zero disables new commands. Existing protection survives disabling.
 	MigrationAuthority migration.Authority
+	// An opt-in destination shares the ordinary resource owner. A journal
+	// with active bookings cannot reopen without rebuilding that projection.
+	Destination DestinationConfig
 	// The ordinary retention age policy also applies at first admission.
 	RetentionMaxAge time.Duration
 	// OnReindex (nil-safe) fires after each index build with record count, duration, and
@@ -404,6 +410,7 @@ func (t RetentionReindexTrigger) LogValue() slog.Value { return slog.StringValue
 type RetentionStore struct {
 	*boltStore
 	migrationAuthority migration.Authority
+	destinationConfig  DestinationConfig
 	retentionMaxAge    time.Duration
 	mu                 sync.RWMutex
 	byTenant           map[string]map[string]struct{} // tenant -> set of bbolt bucket keys (the authoritative lease UUID; see scanIndex/indexApply)
@@ -449,13 +456,18 @@ func newRetentionStore(
 	if err != nil {
 		return nil, err
 	}
-	s := &RetentionStore{boltStore: base, onReindex: cfg.OnReindex,
-		migrationAuthority: cfg.MigrationAuthority, retentionMaxAge: cfg.RetentionMaxAge}
+	s := &RetentionStore{
+		boltStore: base, onReindex: cfg.OnReindex,
+		migrationAuthority: cfg.MigrationAuthority, retentionMaxAge: cfg.RetentionMaxAge,
+		destinationConfig: cfg.Destination,
+	}
 	if err := s.view(validateRetentionRootBuckets); err != nil {
 		_ = base.Close()
 		return nil, fmt.Errorf("validate bound retention journal: %w", err)
 	}
-	if err := s.view(validateMigrationSources); err != nil {
+	if err := s.view(func(tx *bolt.Tx) error {
+		return validateMigrationSources(tx, s.binding.backendName)
+	}); err != nil {
 		_ = base.Close()
 		return nil, fmt.Errorf("validate migration sources: %w", err)
 	}
@@ -469,6 +481,10 @@ func newRetentionStore(
 		_ = base.Close()
 		return nil, fmt.Errorf("failed to build retention index: %w", err)
 	}
+	if err := s.recoverDestinations(); err != nil {
+		_ = base.Close()
+		return nil, fmt.Errorf("recover migration destinations: %w", err)
+	}
 	s.byTenant, s.byStatus = byTenant, byStatus
 	s.fireReindex(count, time.Since(start), RetentionReindexOpen)
 	return s, nil
@@ -476,7 +492,7 @@ func newRetentionStore(
 
 func validateRetentionRootBuckets(tx *bolt.Tx) error {
 	return validateAuthoritativeRootBuckets(
-		tx, "retention", retentionBucketName, storeIdentityBucketName, migrationSourcesBucket,
+		tx, "retention", retentionBucketName, storeIdentityBucketName, migrationSourcesBucket, migrationDestinationsBucket,
 	)
 }
 
@@ -489,12 +505,17 @@ func (s *RetentionStore) Healthy() error {
 		if err := validateRetentionRootBuckets(tx); err != nil {
 			return err
 		}
-		return inspectRetentionBucket(tx, nil)
+		return inspectRetentionBucket(tx, s.binding.backendName, nil)
 	})
 }
 
-func inspectRetentionBucket(tx *bolt.Tx, collect func(RetentionEntry)) error {
-	if err := validateMigrationSources(tx); err != nil {
+// Offline inspection and pending storage have only the persistent storage ID.
+// Verified and open stores also bind both journals to the local backend name.
+func inspectRetentionBucket(tx *bolt.Tx, backendName string, collect func(RetentionEntry)) error {
+	if _, err := inspectDestinations(tx, backendName); err != nil {
+		return err
+	}
+	if err := validateMigrationSources(tx, backendName); err != nil {
 		return err
 	}
 	bucket := tx.Bucket(retentionBucketName)
@@ -569,7 +590,7 @@ func PrepareBoundRetentionStoreStorage(
 			if err := validateRetentionRootBuckets(tx); err != nil {
 				return err
 			}
-			return inspectRetentionBucket(tx, nil)
+			return inspectRetentionBucket(tx, "", nil)
 		},
 	)
 }
@@ -587,7 +608,7 @@ func CheckBoundRetentionStoreStorage(
 			if err := validateRetentionRootBuckets(tx); err != nil {
 				return err
 			}
-			return inspectRetentionBucket(tx, nil)
+			return inspectRetentionBucket(tx, "", nil)
 		},
 	)
 }
@@ -605,7 +626,7 @@ func VerifyBoundRetentionStoreStorage(
 			if err := validateRetentionRootBuckets(tx); err != nil {
 				return err
 			}
-			return inspectRetentionBucket(tx, nil)
+			return inspectRetentionBucket(tx, storage.BackendName(), nil)
 		},
 	)
 }
@@ -617,7 +638,7 @@ func VerifyRetentionStoreStorage(dbPath string, storage backendidentity.Verified
 			if err := validateRetentionRootBuckets(tx); err != nil {
 				return err
 			}
-			return inspectRetentionBucket(tx, nil)
+			return inspectRetentionBucket(tx, storage.BackendName(), nil)
 		},
 	)
 }

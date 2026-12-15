@@ -22,12 +22,27 @@ type migrationBoundary struct {
 
 var migrationBoundaries = []migrationBoundary{
 	{
+		dir: "internal/backend/docker",
+		allowed: map[string][]string{
+			"resolveResourceProfilesForConfig": {"resolveResourceProfilesForConfig", "Backend.resolveResourceProfiles", "Config.MigrationSizingResolver"},
+		},
+		violation: `package docker
+func repriceOnRestart() {
+    _=resolveResourceProfilesForConfig
+}`,
+	},
+	{
 		dir: "internal/migration",
 		allowed: map[string][]string{
-			"authenticatedSource": {"Verifier.verifySource", "Authority.accept", "type PinRetained", "type AbortSource", "type authenticatedSource"},
-			"pin":                 {"type PinRetained", "Verifier.VerifyPin", "Authority.Pin"},
-			"abort":               {"type AbortSource", "Verifier.VerifyAbortSource", "Authority.Abort"},
-			"verifySource":        {"Verifier.verifySource", "Verifier.VerifyPin", "Verifier.VerifyAbortSource"},
+			"authenticatedSource":      {"Verifier.verifySource", "Authority.accept", "type PinRetained", "type AbortSource", "type authenticatedSource"},
+			"pin":                      {"type PinRetained", "Verifier.VerifyPin", "Authority.Pin"},
+			"abort":                    {"type AbortSource", "Verifier.VerifyAbortSource", "Authority.Abort"},
+			"verifySource":             {"Verifier.verifySource", "Verifier.VerifyPin", "Verifier.VerifyAbortSource"},
+			"authenticatedDestination": {"type authenticatedDestination", "type ReserveDestination", "type AbortDestination", "Verifier.verifyDestination", "Authority.acceptDestination"},
+			"verifyDestination":        {"Verifier.verifyDestination", "Verifier.VerifyReserve", "Verifier.VerifyAbortDestination"},
+			"verifyEnvelope":           {"Verifier.verifyEnvelope", "Verifier.verifySource", "Verifier.verifyDestination"},
+			"reserve":                  {"type ReserveDestination", "Verifier.VerifyReserve", "Authority.Reserve"},
+			"cancelBooking":            {"type AbortDestination", "Verifier.VerifyAbortDestination", "Authority.AbortDestination"},
 		},
 		violation: `package migration
 func bypass(v Verifier,a AbortSource) {
@@ -35,15 +50,30 @@ func bypass(v Verifier,a AbortSource) {
     _=authenticatedSource{}
     _=v.verifySource
     _=p
+    _=v.verifyDestination
+    _=v.verifyEnvelope
+    _=authenticatedDestination{}
+    _=ReserveDestination{reserve:AbortDestination{}.cancelBooking}
 }`,
 	},
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
-			"pinRetainedSource":    {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
-			"writeMigrationSource": {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
-			"sourceClaim":          {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource"},
-			"migrationAuthority":   {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
+			"pinRetainedSource":           {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
+			"writeMigrationSource":        {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
+			"sourceClaim":                 {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource"},
+			"migrationAuthority":          {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination"},
+			"writeDestination":            {"ResourcePool.writeDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination"},
+			"migrationDestinationsBucket": {"package scope", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
+			"bookingKey":                  {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
+			"bookingFence":                {"type DestinationReservation", "DestinationReservation.Fence", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
+			"destinationConfig":           {"type RetentionStore", "newRetentionStore", "RetentionStore.QuoteDestination", "RetentionStore.destinationPool", "RetentionStore.currentDestination", "RetentionStore.ReserveDestination", "RetentionStore.recoverDestinations"},
+			"destinations": {
+				"type ResourcePool", "RetentionStore.recoverDestinations", "RetentionStore.currentDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination",
+				"ResourcePool.writeDestination", "ResourcePool.tryAllocateProfileLocked", "ResourcePool.availableCPULocked", "ResourcePool.availableMemoryLocked", "ResourcePool.availableDiskLocked",
+				"ResourcePool.Stats", "ResourcePool.reset", "ResourcePool.accountingBlockedLocked", "ResourcePool.tenantWithDestinationsLocked", "ResourcePool.allowDestinationLocked",
+				"OperationSettlement.ReserveProvisionResources", "ResourcePool.publishResourceSnapshotLocked",
+			},
 		},
 		violation: `package shared
 func bypass(store *RetentionStore) {
@@ -51,6 +81,10 @@ func bypass(store *RetentionStore) {
     _=store.pinRetainedSource
     _=writeMigrationSource
     _=RetainedSourcePin{sourceClaim:record}
+    _=DestinationReservation{bookingKey:"stolen",bookingFence:1}
+    _=store.destinationConfig.Pool.writeDestination
+    store.destinationConfig.Pool.destinations=destinationLedger{}
+    _=migrationDestinationsBucket
 }`,
 	},
 }

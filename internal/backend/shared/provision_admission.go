@@ -204,7 +204,7 @@ func (s *OperationSettlement) ReserveProvisionResources(
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.accountingHolds) != 0 {
+	if p.accountingBlockedLocked() {
 		return ProvisionAdmission{}, ErrResourceAccountingIncomplete
 	}
 	var before []ResourceAllocation
@@ -248,11 +248,15 @@ func (s *OperationSettlement) ReserveProvisionResources(
 	}
 	if quota := p.tenantQuota; quota != nil {
 		old, next := p.tenantUsage[durable.Tenant()], tenants[durable.Tenant()]
-		if next.CPUCores-old.CPUCores > availableCPU(quota.MaxCPUCores, old.CPUCores) ||
-			next.MemoryMB-old.MemoryMB > availableInt64(quota.MaxMemoryMB, old.MemoryMB) ||
-			next.DiskMB-old.DiskMB > availableInt64(quota.MaxDiskMB, old.DiskMB) {
+		used := p.tenantWithDestinationsLocked(durable.Tenant())
+		if next.CPUCores-old.CPUCores > availableCPU(quota.MaxCPUCores, used.CPUCores) ||
+			next.MemoryMB-old.MemoryMB > availableInt64(quota.MaxMemoryMB, used.MemoryMB) ||
+			next.DiskMB-old.DiskMB > availableInt64(quota.MaxDiskMB, used.DiskMB) {
 			return ProvisionAdmission{}, errors.New("tenant quota exceeded by provision reservation")
 		}
+	}
+	if err := p.destinations.checkLive(cpu, memory, disk); err != nil {
+		return ProvisionAdmission{}, err
 	}
 	p.allocations, p.allocatedCPU, p.allocatedMemory, p.allocatedDisk, p.tenantUsage = next, cpu, memory, disk, tenants
 	return ProvisionAdmission{state: state}, nil
@@ -315,6 +319,9 @@ func ConservativeResourceEnvelope(cohorts ...[]ResourceAllocation) ([]ResourceAl
 func (p *ResourcePool) publishResourceSnapshotLocked(allocations map[string]ResourceAllocation) error {
 	cpu, memory, disk, tenants, err := aggregateAllocations(allocations)
 	if err != nil {
+		return err
+	}
+	if err := p.destinations.checkLive(cpu, memory, disk); err != nil {
 		return err
 	}
 	p.allocations, p.allocatedCPU, p.allocatedMemory, p.allocatedDisk, p.tenantUsage = allocations, cpu, memory, disk, tenants
