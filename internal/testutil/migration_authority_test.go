@@ -22,6 +22,53 @@ type migrationBoundary struct {
 
 var migrationBoundaries = []migrationBoundary{
 	{
+		dir: "internal/migration/stream",
+		allowed: map[string][]string{
+			"ExportSession{}":      {"Source.Accept"},
+			"ImportSession{}":      {"Destination.Pull"},
+			"Source{}":             {"NewSource"},
+			"Destination{}":        {"NewDestination"},
+			"endpoint{}":           {"newEndpoint"},
+			"session{}":            {"admission.attach"},
+			"admission{}":          {"endpoint.acquire"},
+			"outbound":             {"type ExportSession", "Source.Accept", "ExportSession.Close"},
+			"inbound":              {"type ImportSession", "Destination.Pull", "ImportSession.Close"},
+			"exporter":             {"type Source", "NewSource", "Source.Accept"},
+			"importer":             {"type Destination", "NewDestination", "Destination.Pull"},
+			"link":                 {"type session", "session.close", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull"},
+			"newEndpoint":          {"newEndpoint", "NewSource", "NewDestination"},
+			"config":               {"type endpoint", "newEndpoint", "Source.Accept", "Destination.Pull"},
+			"DialContext":          {"Destination.Pull"},
+			"NetConn":              {"session.close"},
+			"Server":               {"Source.Accept"},
+			"Client":               {"Destination.Pull"},
+			"attach":               {"admission.attach", "Source.Accept", "Destination.Pull"},
+			"authenticate":         {"session.authenticate", "Source.Accept", "Destination.Pull"},
+			"ExportKeyingMaterial": {"session.authenticate"},
+			"VerifyConnection":     {"newEndpoint"},
+		},
+		violation: `package stream
+func bypass() {
+    _=Source{exporter:e}
+    _=Destination{importer:e}
+    _=ExportSession{outbound:s}
+    _=ImportSession{inbound:s}
+    _=admission{}
+    _=endpoint{}
+    _=session{}
+    _=newEndpoint
+    _=e.config
+    _=s.link.NetConn
+    _=dialer.DialContext
+    _=tls.Server
+    _=tls.Client
+    _=a.attach
+    _=s.authenticate
+    _=state.ExportKeyingMaterial
+    _=cfg.VerifyConnection
+}`,
+	},
+	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
 			"ProveRetention":                   {"Backend.classifyClosePhysical"},
