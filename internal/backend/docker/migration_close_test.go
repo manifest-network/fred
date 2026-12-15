@@ -230,6 +230,20 @@ func TestProtectedMigrationRejectsDestructionAndRetargeting(t *testing.T) {
 		require.ErrorIs(t, m.destroyVolume(ctx, retainedName(data)), shared.ErrRunningSourceConflict)
 		require.ErrorIs(t, m.renameVolume(ctx, data, retainedName(scratch)), shared.ErrRunningSourceConflict)
 		require.ErrorIs(t, m.renameVolume(ctx, scratch, retainedName(scratch)), shared.ErrRunningSourceConflict)
+
+		// Scratch can acquire durable data between the initial check and
+		// the guarded step. Both that step and a later attempt must refuse.
+		prechecks := 0
+		manager.PrecheckDestroyFn = func(managedVolumeName) (destroyPrecheckVerdict, error) {
+			prechecks++
+			return destroyPrecheckNeedsLock, os.MkdirAll(filepath.Join(manager.HostPath(scratch), "db"), 0700)
+		}
+		require.ErrorIs(t, m.destroyVolume(ctx, scratch), shared.ErrRunningSourceConflict)
+		require.Equal(t, 1, prechecks)
+		require.False(t, b.isWritablePathOnly(scratch))
+		require.ErrorIs(t, m.requireProtectedDestroy(scratch), shared.ErrRunningSourceConflict)
+		require.ErrorIs(t, m.destroyVolume(ctx, scratch), shared.ErrRunningSourceConflict)
+		require.Equal(t, 1, prechecks)
 	})
 	require.Empty(t, volumes.names())
 	actual, err := volumes.list()
