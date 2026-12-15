@@ -402,7 +402,7 @@ func TestDestinationStaleQuoteOrAmbiguityClosesAdmission(t *testing.T) {
 }
 
 func TestDestinationCorruptBookingRefusesUseAndReopen(t *testing.T) {
-	for _, mode := range []string{"price", "missing", "fence", "phase"} {
+	for _, mode := range []string{"price", "missing", "fence", "phase", "backend"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newDestinationFixture(t, testDestinationConfig())
 			req := f.request(t)
@@ -418,6 +418,8 @@ func TestDestinationCorruptBookingRefusesUseAndReopen(t *testing.T) {
 					return err
 				}
 				switch mode {
+				case "backend":
+					row.Source.Intent.Destination.Backend = "docker-c"
 				case "price":
 					row.Booking.Quote.Sizing.Profiles[0].DiskMB--
 				case "missing":
@@ -463,11 +465,18 @@ func TestDestinationPricingRefusesOverflowAndMissingLimits(t *testing.T) {
 		_, err = q.charge(items)
 		require.Error(t, err)
 	}
+	scratch, err := testDestinationConfig().quote(items)
+	require.NoError(t, err)
+	scratch.Sizing.Profiles = scratch.Sizing.Profiles[1:]
+	scratch.Sizing.InodesPerSKU = scratch.Sizing.InodesPerSKU[1:]
+	charge, err := scratch.charge(items[1:])
+	require.ErrorContains(t, err, "no durable storage")
+	require.Zero(t, charge)
 	cfg := testDestinationConfig()
 	cfg.Resolve = func([]backend.LeaseItem) (DestinationSizing, error) {
 		return DestinationSizing{}, errors.New("unknown SKU")
 	}
-	_, err := cfg.quote(items)
+	_, err = cfg.quote(items)
 	require.ErrorContains(t, err, "unknown SKU")
 }
 

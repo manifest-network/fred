@@ -289,6 +289,10 @@ func TestMigrationSourcePinAndReapingSerialize(t *testing.T) {
 
 func TestMigrationSourceRejectsBrokenOwnershipOnOpen(t *testing.T) {
 	for name, damage := range map[string]func(*bolt.Tx, string, string) error{
+		"foreign backend": func(tx *bolt.Tx, key, lease string) error {
+			bucket := tx.Bucket(migrationSourcesBucket)
+			return bucket.Put([]byte(key), bytes.ReplaceAll(bucket.Get([]byte(key)), []byte("docker-a"), []byte("docker-c")))
+		},
 		"missing pin": func(tx *bolt.Tx, key, lease string) error {
 			return tx.Bucket(migrationSourcesBucket).Delete([]byte(key))
 		},

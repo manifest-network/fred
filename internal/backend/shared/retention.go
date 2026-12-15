@@ -65,7 +65,7 @@ func inspectRetentionStoreReadOnlyFile(
 		if err := validateRetentionRootBuckets(tx); err != nil {
 			return err
 		}
-		return inspectRetentionBucket(tx, func(entry RetentionEntry) {
+		return inspectRetentionBucket(tx, "", func(entry RetentionEntry) {
 			inspection.Entries = append(inspection.Entries, entry)
 		})
 	})
@@ -465,7 +465,9 @@ func newRetentionStore(
 		_ = base.Close()
 		return nil, fmt.Errorf("validate bound retention journal: %w", err)
 	}
-	if err := s.view(validateMigrationSources); err != nil {
+	if err := s.view(func(tx *bolt.Tx) error {
+		return validateMigrationSources(tx, s.binding.backendName)
+	}); err != nil {
 		_ = base.Close()
 		return nil, fmt.Errorf("validate migration sources: %w", err)
 	}
@@ -503,15 +505,17 @@ func (s *RetentionStore) Healthy() error {
 		if err := validateRetentionRootBuckets(tx); err != nil {
 			return err
 		}
-		return inspectRetentionBucket(tx, nil)
+		return inspectRetentionBucket(tx, s.binding.backendName, nil)
 	})
 }
 
-func inspectRetentionBucket(tx *bolt.Tx, collect func(RetentionEntry)) error {
-	if _, err := inspectDestinations(tx, ""); err != nil {
+// Offline inspection and pending storage have only the persistent storage ID.
+// Verified and open stores also bind both journals to the local backend name.
+func inspectRetentionBucket(tx *bolt.Tx, backendName string, collect func(RetentionEntry)) error {
+	if _, err := inspectDestinations(tx, backendName); err != nil {
 		return err
 	}
-	if err := validateMigrationSources(tx); err != nil {
+	if err := validateMigrationSources(tx, backendName); err != nil {
 		return err
 	}
 	bucket := tx.Bucket(retentionBucketName)
@@ -586,7 +590,7 @@ func PrepareBoundRetentionStoreStorage(
 			if err := validateRetentionRootBuckets(tx); err != nil {
 				return err
 			}
-			return inspectRetentionBucket(tx, nil)
+			return inspectRetentionBucket(tx, "", nil)
 		},
 	)
 }
@@ -604,7 +608,7 @@ func CheckBoundRetentionStoreStorage(
 			if err := validateRetentionRootBuckets(tx); err != nil {
 				return err
 			}
-			return inspectRetentionBucket(tx, nil)
+			return inspectRetentionBucket(tx, "", nil)
 		},
 	)
 }
@@ -622,7 +626,7 @@ func VerifyBoundRetentionStoreStorage(
 			if err := validateRetentionRootBuckets(tx); err != nil {
 				return err
 			}
-			return inspectRetentionBucket(tx, nil)
+			return inspectRetentionBucket(tx, storage.BackendName(), nil)
 		},
 	)
 }
@@ -634,7 +638,7 @@ func VerifyRetentionStoreStorage(dbPath string, storage backendidentity.Verified
 			if err := validateRetentionRootBuckets(tx); err != nil {
 				return err
 			}
-			return inspectRetentionBucket(tx, nil)
+			return inspectRetentionBucket(tx, storage.BackendName(), nil)
 		},
 	)
 }
