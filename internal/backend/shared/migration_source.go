@@ -24,6 +24,7 @@ var migrationSourcesBucket = []byte("migration_sources_v1")
 type sourcePhase string
 
 const (
+	sourceSealing     sourcePhase = "sealing"
 	sourceHeld        sourcePhase = "held"
 	sourceRecoverable sourcePhase = "recoverable"
 	sourceCanceled    sourcePhase = "canceled"
@@ -35,6 +36,8 @@ type migrationSourceRecord struct {
 	Phase           sourcePhase              `json:"phase"`
 	Fence           uint64                   `json:"fence"`
 	ProtectedSHA256 string                   `json:"protected_sha256,omitempty"`
+	RunningFence    uint64                   `json:"running_fence,omitempty"`
+	CloseIntentID   string                   `json:"close_intent_id,omitempty"`
 }
 
 // RetainedSourcePin is a store-local observation of a held source. The
@@ -383,6 +386,17 @@ func readMigrationSource(tx *bolt.Tx, key string) (*migrationSourceRecord, error
 	if record.Fence == 0 || record.Fence > journal.Sequence() {
 		return nil, errors.New("invalid migration source fence")
 	}
+	// A protected close creates its row and ownership edge together.
+	// A stopped pin instead advances an existing retention generation.
+	generation := record.Request.Generation
+	if record.RunningFence != 0 {
+		if record.Phase != sourceSealing || !backend.IsCanonicalLeaseUUID(record.CloseIntentID) ||
+			record.Request.RowSHA256 != record.ProtectedSHA256 {
+			return nil, errors.New("invalid running source close protection")
+		}
+	} else if record.CloseIntentID != "" || record.Phase == sourceSealing {
+		return nil, errors.New("missing running source fence")
+	}
 	if record.Phase == sourceCanceled {
 		if record.ProtectedSHA256 != "" {
 			return nil, errors.New("invalid unclaimed migration cancellation")
@@ -395,7 +409,12 @@ func readMigrationSource(tx *bolt.Tx, key string) (*migrationSourceRecord, error
 	switch record.Phase {
 	case sourceReplaced:
 		return &record, nil
+	case sourceSealing:
 	case sourceHeld, sourceRecoverable:
+		if generation == math.MaxInt {
+			return nil, errors.New("migration source generation overflow")
+		}
+		generation++
 	default:
 		return nil, errors.New("unsupported migration source phase")
 	}
@@ -414,7 +433,7 @@ func readMigrationSource(tx *bolt.Tx, key string) (*migrationSourceRecord, error
 	}
 	if entry.OriginalLeaseUUID != intent.SourceLease || entry.ProviderUUID != intent.ProviderUUID || entry.Tenant != intent.Tenant ||
 		entry.Status != RetentionStatusMigrating || entry.MigrationKey != key ||
-		record.Request.Generation == math.MaxInt || entry.Generation != record.Request.Generation+1 ||
+		entry.Generation != generation ||
 		entry.StackManifest == nil || len(entry.ResourceProfiles) == 0 || len(entry.RetainedVolumeNames) == 0 {
 		return nil, errors.New("migration source protection mismatch")
 	}
@@ -429,7 +448,7 @@ func verifyProtectedRetention(tx *bolt.Tx, entry RetentionEntry) error {
 	if err != nil {
 		return err
 	}
-	if record == nil || (record.Phase != sourceHeld && record.Phase != sourceRecoverable) ||
+	if record == nil || (record.Phase != sourceHeld && record.Phase != sourceRecoverable && record.Phase != sourceSealing) ||
 		record.Request.Intent.SourceLease != entry.OriginalLeaseUUID {
 		return errors.New("protected retention has no current migration source")
 	}

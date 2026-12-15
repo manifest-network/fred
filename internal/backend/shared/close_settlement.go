@@ -171,6 +171,8 @@ func (s *CloseSettlement) validateRequestInput(
 // store; settlement re-reads the canonical bytes while holding both the
 // per-lease transition gate and the retention store's read lock.
 type ActiveRetentionProof struct {
+	execution        CloseExecutionGeneration
+	protection       closeProtection
 	issuer           *RetentionStore
 	leaseUUID        string
 	backend          string
@@ -267,12 +269,13 @@ func (s *CloseSettlement) RecordRetention(
 	if err != nil {
 		return false, fmt.Errorf("parse close retention manifest: %w", err)
 	}
-	unlock := s.lockLease(claim.LeaseUUID())
+	unlock := s.lockMigrationSource(claim.LeaseUUID())
 	defer unlock()
-	if err := s.callbacks.requireCloseIntent(claim); err != nil {
+	protection, err := s.closeProtectionFor(claim)
+	if err != nil {
 		return false, err
 	}
-	ok, err := s.retentions.putActiveMerged(RetentionEntry{
+	entry := RetentionEntry{
 		OriginalLeaseUUID:   claim.LeaseUUID(),
 		Tenant:              claim.Tenant(),
 		Partition:           partition,
@@ -284,7 +287,14 @@ func (s *CloseSettlement) RecordRetention(
 		RetainedVolumeNames: retainedVolumeNames,
 		Status:              RetentionStatusActive,
 		CreatedAt:           time.Now(),
-	}, func(stored RetentionEntry) error {
+	}
+	if protection.required() {
+		if !claim.ExecutionGeneration().Valid() {
+			return false, ErrRunningSourceConflict
+		}
+		return s.recordProtectedClose(protection, claim, entry)
+	}
+	ok, err := s.retentions.putActiveMerged(entry, func(stored RetentionEntry) error {
 		return retentionEntryMatchesClose(stored, claim)
 	})
 	if err != nil || !ok {
@@ -326,12 +336,21 @@ func (s *CloseSettlement) ProveRetention(
 	}
 	unlock := s.lockLease(claim.LeaseUUID())
 	defer unlock()
-	if err := s.callbacks.requireCloseIntent(claim); err != nil {
-		return ActiveRetentionProof{}, err
-	}
-	proof, err := s.retentions.proveActive(claim.LeaseUUID())
+	protection, err := s.closeProtectionFor(claim)
 	if err != nil {
 		return ActiveRetentionProof{}, err
+	}
+	s.retentions.mu.RLock()
+	defer s.retentions.mu.RUnlock()
+	proof, err := s.retentions.proveCloseRetentionLocked(claim.LeaseUUID(), protection)
+	if err != nil {
+		return ActiveRetentionProof{}, err
+	}
+	if protection.required() {
+		if !claim.ExecutionGeneration().Valid() {
+			return ActiveRetentionProof{}, ErrRunningSourceConflict
+		}
+		proof.execution = claim.ExecutionGeneration()
 	}
 	if err := retentionMatchesClose(proof, claim); err != nil {
 		return ActiveRetentionProof{}, err
@@ -340,6 +359,9 @@ func (s *CloseSettlement) ProveRetention(
 }
 
 func retentionMatchesClose(proof ActiveRetentionProof, claim CloseIntentClaim) error {
+	if proof.protection.required() && (!proof.execution.Valid() || proof.execution != claim.ExecutionGeneration() || proof.protection.closeID != claim.IntentID()) {
+		return ErrRunningSourceConflict
+	}
 	stack, err := manifest.ParseStoredPayload(claim.Manifest())
 	if err != nil {
 		return fmt.Errorf("parse close manifest for retention proof: %w", err)
@@ -360,6 +382,10 @@ func retentionMatchesClose(proof ActiveRetentionProof, claim CloseIntentClaim) e
 }
 
 func (s *RetentionStore) proveActiveLocked(leaseUUID string) (ActiveRetentionProof, error) {
+	return s.proveCloseRetentionLocked(leaseUUID, closeProtection{})
+}
+
+func (s *RetentionStore) proveCloseRetentionLocked(leaseUUID string, p closeProtection) (ActiveRetentionProof, error) {
 	var proof ActiveRetentionProof
 	err := s.view(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(retentionBucketName)
@@ -383,11 +409,16 @@ func (s *RetentionStore) proveActiveLocked(leaseUUID string) (ActiveRetentionPro
 		if err := validateRetentionSourceAuthorityForBinding(&entry); err != nil {
 			return fmt.Errorf("invalid retention record %q: %w", leaseUUID, err)
 		}
-		if entry.Status != RetentionStatusActive {
+		if p.required() {
+			if err := p.verifyRetention(tx, entry); err != nil {
+				return err
+			}
+		} else if entry.Status != RetentionStatusActive {
 			return fmt.Errorf("%w: retention record %q is %q", ErrNotRestorable, leaseUUID, entry.Status)
 		}
 		proof = ActiveRetentionProof{
-			issuer: s, leaseUUID: leaseUUID,
+			protection: p,
+			issuer:     s, leaseUUID: leaseUUID,
 			backend: s.binding.backendName, storageID: s.binding.storageID,
 			generation: entry.Generation, tenant: entry.Tenant,
 			providerUUID: entry.ProviderUUID, items: slices.Clone(entry.Items),
@@ -410,7 +441,7 @@ func (s *RetentionStore) requireActiveProofLocked(proof ActiveRetentionProof) er
 		proof.backend != s.binding.backendName || proof.storageID != s.binding.storageID {
 		return errors.New("active retention proof belongs to another journal lineage")
 	}
-	current, err := s.proveActiveLocked(proof.leaseUUID)
+	current, err := s.proveCloseRetentionLocked(proof.leaseUUID, proof.protection)
 	if err != nil {
 		return err
 	}
@@ -513,6 +544,16 @@ func (s *CloseSettlement) begin(
 	unlock := s.lockLease(leaseUUID)
 	defer unlock()
 
+	protected, err := s.protectedLease(leaseUUID)
+	if err != nil {
+		return CloseIntentAdmission{}, err
+	}
+	if protected {
+		if cleanupOnly {
+			return CloseIntentAdmission{}, ErrRunningSourceConflict
+		}
+		retainOnClose = true
+	}
 	if existing, found, err := s.callbacks.getCloseIntentLocked(leaseUUID); err != nil {
 		return CloseIntentAdmission{}, err
 	} else if found {

@@ -13,16 +13,28 @@ type ClosePhysicalSubject struct {
 type closePhysicalSubjectState struct {
 	settlement *CloseSettlement
 	claim      CloseIntentClaim
+	protection closeProtection
 }
 
 func newClosePhysicalSubject(
 	settlement *CloseSettlement,
 	claim CloseIntentClaim,
-) ClosePhysicalSubject {
+) (ClosePhysicalSubject, error) {
+	protection, err := settlement.closeProtectionFor(claim)
+	if err != nil {
+		return ClosePhysicalSubject{}, err
+	}
 	return ClosePhysicalSubject{state: &closePhysicalSubjectState{
 		settlement: settlement,
 		claim:      cloneCloseMutationClaim(claim),
-	}}
+		protection: protection,
+	}}, nil
+}
+
+// ProtectedRetention means no destructive fallback is allowed. It grants
+// no right to move, read or erase a volume.
+func (subject ClosePhysicalSubject) ProtectedRetention() bool {
+	return subject.Valid() && subject.state.protection.required()
 }
 
 func (subject ClosePhysicalSubject) validFor(settlement *CloseSettlement) bool {
@@ -102,7 +114,7 @@ type closeDestroyedState struct{ subject ClosePhysicalSubject }
 type CloseDestroyed struct{ state *closeDestroyedState }
 
 func (e CloseDestroyed) validForClose(subject ClosePhysicalSubject) bool {
-	return e.state != nil && e.state.subject == subject && subject.Valid()
+	return e.state != nil && e.state.subject == subject && subject.Valid() && !subject.ProtectedRetention()
 }
 func (e CloseDestroyed) Valid() bool {
 	return e.state != nil && e.validForClose(e.state.subject)
@@ -111,6 +123,9 @@ func (e CloseDestroyed) Valid() bool {
 func NewCloseDestroyed(subject ClosePhysicalSubject) (ClosePhysicalEvidence, error) {
 	if !subject.Valid() {
 		return ClosePhysicalEvidence{}, errors.New("close physical subject is invalid")
+	}
+	if subject.ProtectedRetention() {
+		return ClosePhysicalEvidence{}, ErrRunningSourceConflict
 	}
 	destroyed := CloseDestroyed{state: &closeDestroyedState{subject: subject}}
 	return ClosePhysicalEvidence{
@@ -130,7 +145,7 @@ type CloseRetained struct{ state *closeRetainedState }
 
 func (e CloseRetained) validForClose(subject ClosePhysicalSubject) bool {
 	return e.state != nil && e.state.subject == subject && subject.Valid() &&
-		e.state.retention.Valid() &&
+		e.state.retention.protection == subject.state.protection && e.state.retention.Valid() &&
 		retentionMatchesClose(e.state.retention, subject.state.claim) == nil
 }
 func (e CloseRetained) Valid() bool {
@@ -147,7 +162,7 @@ func NewCloseRetained(
 			"retained close evidence requires a retaining projected close",
 		)
 	}
-	if !retention.Valid() {
+	if !retention.Valid() || retention.protection != subject.state.protection {
 		return ClosePhysicalEvidence{}, errors.New("retained close evidence requires active retention authority")
 	}
 	if err := retentionMatchesClose(retention, subject.state.claim); err != nil {

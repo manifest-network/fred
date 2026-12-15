@@ -431,8 +431,9 @@ type advanceCloseLeaseMutation struct {
 }
 
 type completeCloseLeaseMutation struct {
-	previous CloseIntentClaim
-	next     closedLeaseMutationHead
+	protection closeProtection
+	previous   CloseIntentClaim
+	next       closedLeaseMutationHead
 }
 
 func (publishOperationLeaseMutation) isLeaseMutationTransition()        {}
@@ -625,10 +626,12 @@ func newAdvanceCloseLeaseMutation(
 func newCompleteCloseLeaseMutation(
 	previous CloseIntentClaim,
 	next closedLeaseMutationHead,
+	protection closeProtection,
 ) (leaseMutationTransition, error) {
 	return sealLeaseMutationTransition(completeCloseLeaseMutation{
-		previous: cloneCloseMutationClaim(previous),
-		next:     next,
+		protection: protection,
+		previous:   cloneCloseMutationClaim(previous),
+		next:       next,
 	})
 }
 
@@ -910,12 +913,10 @@ func applyLeaseMutationTx(
 	if owner, err := runningOwner(tx, leaseUUID); err != nil {
 		return nil, err
 	} else if owner != nil {
-		return nil, ErrRunningSourceConflict
-	}
-	// Every transition revalidates the permanent UUID reservation. On first
-	// admission the marker and head commit atomically; later transitions reuse
-	// it, so terminal close never needs to allocate after destructive work.
-	if err := reserveLeaseMutationUUIDSlotTx(tx, leaseUUID); err != nil {
+		if err := advanceProtectedClose(tx, *owner, transition, next); err != nil {
+			return nil, err
+		}
+	} else if err := reserveLeaseMutationUUIDSlotTx(tx, leaseUUID); err != nil {
 		return nil, err
 	}
 	if err := applyLeaseMutationTransitionEffectsTx(tx, transition); err != nil {

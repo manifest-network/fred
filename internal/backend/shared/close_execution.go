@@ -170,8 +170,8 @@ func (s *CloseSettlement) startCloseGeneration(
 			return ClosePhysicalSubject{}, err
 		}
 		refreshed.settlement = s
-		subject = newClosePhysicalSubject(s, refreshed)
-		return subject, nil
+		subject, err = newClosePhysicalSubject(s, refreshed)
+		return subject, err
 	})
 	if err != nil {
 		return CloseExecutionClaim{}, err
@@ -311,8 +311,9 @@ func (s *CloseSettlement) inspectStartedClose(
 		if err := s.callbacks.requireCloseIntent(claim); err != nil {
 			return ClosePhysicalSubject{}, err
 		}
-		subject = newClosePhysicalSubject(s, claim)
-		return subject, nil
+		var err error
+		subject, err = newClosePhysicalSubject(s, claim)
+		return subject, err
 	})
 	if err != nil {
 		return nil, err
@@ -373,6 +374,13 @@ func (s *CloseSettlement) completeTerminal(
 		return CallbackEntry{}, err
 	}
 
+	protection, err := s.closeProtectionFor(claim)
+	if err != nil {
+		return CallbackEntry{}, err
+	}
+	if retention.protection != protection || (protection.required() && outcome != closeCompletionRetained) {
+		return CallbackEntry{}, ErrRunningSourceConflict
+	}
 	s.retentions.mu.RLock()
 	defer s.retentions.mu.RUnlock()
 	switch outcome {
@@ -397,5 +405,5 @@ func (s *CloseSettlement) completeTerminal(
 	if err := s.releases.deleteCloseHistory(claim); err != nil {
 		return CallbackEntry{}, err
 	}
-	return s.callbacks.resolveCloseIntentLocked(claim, outcome, "")
+	return s.callbacks.resolveCloseIntentLocked(claim, outcome, retention, "")
 }

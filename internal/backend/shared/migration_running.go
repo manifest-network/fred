@@ -371,7 +371,13 @@ func (s *CloseSettlement) AbortRunningSource(command migration.AbortRunning) err
 	}
 	unlock := s.lockMigrationSource(request.Intent.SourceLease)
 	defer unlock()
-	if err := s.rejectRetainedKey(request.Intent); err != nil {
+	// Only this exact protected close may span both journals.
+	var retained *migrationSourceRecord
+	if err := store.view(func(tx *bolt.Tx) error {
+		var err error
+		retained, err = readMigrationSource(tx, request.Intent.Key())
+		return err
+	}); err != nil {
 		return err
 	}
 	var outcome error
@@ -383,6 +389,9 @@ func (s *CloseSettlement) AbortRunningSource(command migration.AbortRunning) err
 		r, err := readRunningRequest(tx, source.Intent.Key())
 		if err != nil {
 			return err
+		}
+		if retained != nil && (r == nil || !r.protection().owns(retained)) {
+			return ErrRunningSourceConflict
 		}
 		if r == nil {
 			_, err = writeRunningRequest(tx, runningRecord{Source: source, Phase: runningReleased})
@@ -400,7 +409,11 @@ func (s *CloseSettlement) AbortRunningSource(command migration.AbortRunning) err
 		case runningPending:
 			outcome = ErrCloseSubmissionPending
 			return nil
-		case runningReleased, runningExcluded:
+		case runningClosing:
+			r.Phase = runningCancelClosing
+		case runningClosed:
+			r.Phase = runningCancelClosed
+		case runningCancelClosing, runningCancelClosed, runningReleased, runningExcluded:
 			return nil
 		default:
 			return ErrRunningSourceConflict
@@ -494,6 +507,9 @@ func (s *CloseSettlement) verifyRunningLease(lease string) error {
 	if r == nil {
 		return nil
 	} // cancellation won before this lease was locked
+	if r.closing() || r.closed() {
+		return s.verifyClosingSource(*r)
+	}
 	if err := s.rejectRetainedKey(r.Source.Intent); err != nil {
 		return err
 	}
