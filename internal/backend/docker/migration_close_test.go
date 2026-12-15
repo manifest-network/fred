@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/migration"
@@ -171,4 +172,96 @@ func TestProtectedMigrationRejectsUnprovedInventoryBeforeMutation(t *testing.T) 
 			require.NotEmpty(t, releases)
 		})
 	}
+}
+
+// withProtectedExecution runs the assertions inside an actual Started generation.
+// The fixture stops before settlement so that a refused operation cannot be
+// mistaken for a completed close.
+func withProtectedExecution(t *testing.T, b *Backend, check func(context.Context, *storageMutations, shared.ClosePhysicalSubject)) {
+	t.Helper()
+	s, err := shared.NewCloseSettlement(b.callbackStore, b.releaseStore, b.retentionStore)
+	require.NoError(t, err)
+	b.closeSettlement = s
+	ops, err := storageMutationOperationsForTest(b)
+	require.NoError(t, err)
+	checked := false
+	require.NoError(t, shared.BindCloseSubstrateExecutor(
+		s, b.authorizeStorageMutation, b.completeStorageMutation,
+		func(runner substratemutation.Runner, subject shared.ClosePhysicalSubject) *storageMutations {
+			return newCloseStorageMutations(runner, subject, ops)
+		},
+		func(ctx context.Context, m *storageMutations, subject shared.ClosePhysicalSubject) error {
+			require.True(t, subject.ProtectedRetention())
+			check(ctx, m, subject)
+			checked = true
+			return errors.New("stop after guard checks")
+		}, b.classifyClosePhysical,
+	))
+	req, err := s.NewCloseRequest(closeDeprovisionLeaseUUID, false)
+	require.NoError(t, err)
+	admitted, err := s.BeginClose(req)
+	require.NoError(t, err)
+	execution, err := s.StartCloseExecution(admitted.Claim())
+	require.NoError(t, err)
+	_ = s.ExecuteClose(t.Context(), execution)
+	require.True(t, checked)
+}
+
+func TestProtectedMigrationRejectsDestructionAndRetargeting(t *testing.T) {
+	lease := closeDeprovisionLeaseUUID
+	data, scratch := canonicalVolumeName(lease, "app", 0), canonicalVolumeName(lease, "app", 1)
+	volumes := newVolumeSet(data, scratch)
+	manager := volumes.manager()
+	manager.defaultDir = t.TempDir()
+	b := protectedCloseBackend(t, manager, 2)
+	withProtectedExecution(t, b, func(ctx context.Context, m *storageMutations, subject shared.ClosePhysicalSubject) {
+		accepted, err := b.closeSettlement.RecordRetention(subject.Intent(), "", []string{retainedName(data)})
+		require.NoError(t, err)
+		require.True(t, accepted)
+		// Even a subsequent writable-path-only observation cannot remove a
+		// member of the frozen cohort.
+		for _, name := range []string{data, scratch} {
+			require.NoError(t, os.MkdirAll(filepath.Join(manager.HostPath(name), writablePathSubdir), 0700))
+			require.True(t, b.isWritablePathOnly(name))
+		}
+		require.NoError(t, m.requireProtectedDestroy(scratch))
+		require.NoError(t, m.requireProtectedRename(data, retainedName(data)))
+		require.ErrorIs(t, m.destroyVolume(ctx, data), shared.ErrRunningSourceConflict)
+		require.ErrorIs(t, m.destroyVolume(ctx, retainedName(data)), shared.ErrRunningSourceConflict)
+		require.ErrorIs(t, m.renameVolume(ctx, data, retainedName(scratch)), shared.ErrRunningSourceConflict)
+		require.ErrorIs(t, m.renameVolume(ctx, scratch, retainedName(scratch)), shared.ErrRunningSourceConflict)
+	})
+	require.Empty(t, volumes.names())
+	actual, err := volumes.list()
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{data, scratch}, actual)
+}
+
+func TestProtectedMigrationRejectsAdoptedNameBeforeRetention(t *testing.T) {
+	lease := closeDeprovisionLeaseUUID
+	data, adopted := canonicalVolumeName(lease, "app", 0), canonicalVolumeName(lease, "web", 0)
+	volumes := newVolumeSet(data, adopted)
+	b := protectedCloseBackend(t, volumes.manager(), 1)
+	// Normal admission already forbids a competing restore. Supply an
+	// independently constructed restore journal at the physical inventory
+	// boundary to prove the worker also rejects a skewed ownership view.
+	_, claims := newBackendWithRetention(t)
+	restoringInto(t, claims, volumeClaimSourceLease, lease)
+	withProtectedExecution(t, b, func(ctx context.Context, m *storageMutations, subject shared.ClosePhysicalSubject) {
+		original := b.retentionStore
+		b.retentionStore = claims
+		defer func() { b.retentionStore = original }()
+		own, foreign, err := b.volumeOp(lease, b.logger).partition([]string{data, adopted})
+		require.NoError(t, err)
+		require.Equal(t, []string{data}, own)
+		require.Equal(t, []string{adopted}, foreign)
+		require.ErrorIs(t, b.doClosePhysical(m, ctx, subject), shared.ErrRunningSourceConflict)
+	})
+	row, err := b.retentionStore.Get(lease)
+	require.NoError(t, err)
+	require.Nil(t, row)
+	require.Empty(t, volumes.names())
+	actual, err := volumes.list()
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{data, adopted}, actual)
 }
