@@ -122,7 +122,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_pool](migration_pool.qnt) | One free and one paid request compete on a host changing roles. Stale quotes cannot mix classes. Held, live and retained work all block conversion and removal of a needed profile. | 324 |
 | [migration_import](migration_import.qnt) | Two instances, one worker and two transfer epochs. Revoke and drain before checking or discarding. Only synchronized, complete data survives a host crash and only a whole adoption can be published. | 230 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
-| [migration_target](migration_target.qnt) | One creation transaction, one competing upload and three possible observations of a created target. A late transaction still needs resolution after abort. Upload and target binding exclude each other. | 142 |
+| [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
@@ -154,8 +154,10 @@ make setup-models-lean
 make test-models-lean
 ```
 
-The default installation under `results/lean-cli/` uses Quint 0.35.0 and
-Lean 4.35.0. To reuse an existing installation, set `QUINT_LEAN` to the
+The [separate npm lockfile](lean-cli/package-lock.json) pins Quint 0.35.0
+and its dependencies. The CLI selects Veil revision
+`57447722e7f25f06c75cff8735d10d41697afc14` with Lean 4.35.0. Their
+caches live under `results/lean-cli/`. To reuse an existing installation, set `QUINT_LEAN` to the
 absolute CLI path and point `QUINT_HOME` and `ELAN_HOME` to its caches.
 The target omits `--trust-smt`. The proofs use induction on reachable states.
 
