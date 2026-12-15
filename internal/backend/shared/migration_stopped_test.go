@@ -105,6 +105,16 @@ func TestBindStoppedSourceRechecksExactCohort(t *testing.T) {
 	observed, err := f.settlement.ObserveStoppedSource(binding)
 	require.NoError(t, err)
 	before, prior := f.stoppedBytes(t), f.snapshot(t)
+	foreignSource := binding
+	foreignSource.Source.Intent.Source.StorageID = uuid.NewString()
+	require.NoError(t, foreignSource.Validate())
+	for _, bad := range []migration.CloseBinding{{}, foreignSource} {
+		none, err := f.settlement.ObserveStoppedSource(bad)
+		require.ErrorIs(t, err, ErrRunningSourceConflict)
+		require.Zero(t, none)
+		require.Equal(t, before, f.stoppedBytes(t))
+		require.Equal(t, prior, f.snapshot(t))
+	}
 	for _, change := range []func(*migration.StoppedSource){
 		func(s *migration.StoppedSource) { s.CloseIntentID = testLeaseUUID("other") },
 		func(s *migration.StoppedSource) { s.Close.SourceFence++ },
