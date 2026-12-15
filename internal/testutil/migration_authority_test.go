@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -22,7 +23,7 @@ type migrationBoundary struct {
 
 var migrationBoundaries = []migrationBoundary{
 	{
-		dir: "internal/migration/stream",
+		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
 			"outboundGrant":        {"type ExportSession", "Source.Accept", "ConfirmExport"},
 			"inboundGrant":         {"type ImportSession", "Destination.Pull", "ConfirmImport"},
@@ -375,6 +376,16 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 			}
 		}
 	}
+}
+
+// Exercise the toolchain's access check, independent of identifier names.
+// The normal package tests compile the same import inside backend/shared.
+func TestMigrationTransportRequiresOwner(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "./internal/testutil/testdata/foreignstream")
+	cmd.Dir = repoRoot(t)
+	body, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(body), "use of internal package github.com/manifest-network/fred/internal/backend/shared/internal/stream not allowed")
 }
 
 func TestMigrationAuthority(t *testing.T) {

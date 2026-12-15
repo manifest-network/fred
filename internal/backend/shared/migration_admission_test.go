@@ -18,8 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/migration"
-	"github.com/manifest-network/fred/internal/migration/stream"
 )
 
 // Issue dedicated, short-lived loopback identities with no deployment
