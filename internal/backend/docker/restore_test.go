@@ -2567,44 +2567,71 @@ func TestRestore_HonorsNewSKU_Promote(t *testing.T) {
 
 }
 
-// TestRestore_DemoteOverflow_RefusesNoMutation drives the real Restore entry point
-// with a request that DEMOTES (docker-large→docker-medium) while the retained
-// volume measures one byte over the new tier's cap. The synchronous demote gate
-// must refuse with ErrDemoteDataExceedsTier and perform NO side effect: the
-// retained record stays active (not claimed/restoring), no volume is renamed, no
-// new-lease provision is reserved, and pool allocation is unchanged. This is the
-// must-have refusal + no-mutation guarantee for Task 8. (ENG-438.)
+// Exercise the real restore entry point. Both an oversized volume and an
+// impossible reading must be refused before claiming the retained data.
 func TestRestore_DemoteOverflow_RefusesNoMutation(t *testing.T) {
+	requireDemoteRefusalWithoutMutation(t, 2048*bytesPerMiB+1)
+}
+
+func TestRestore_DemoteNegativeUsage_RefusesNoMutation(t *testing.T) {
+	assertDemoteRefused(t, "mock", "unmeasurable_read_error", func() {
+		requireDemoteRefusalWithoutMutation(t, -1)
+	})
+}
+
+// The firstOnly counterexample in migration_fit.qnt. The set fits in
+// aggregate, but the second instance is one byte over its own quota.
+func TestRestore_DemoteSecondInstanceTooLarge_RefusesNoMutation(t *testing.T) {
+	assertDemoteRefused(t, "mock", "measured_exceeds", func() {
+		requireDemoteRefusalWithoutMutation(t, 12*bytesPerMiB, 2048*bytesPerMiB+1)
+	})
+}
+
+// Supply passing readings first and the refused reading last. The fit
+// check stops at its first refusal and every supplied reading must be used.
+func requireDemoteRefusalWithoutMutation(t *testing.T, used ...int64) {
+	t.Helper()
 	mock := &mockDockerClient{}
 	b := newBackendForProvisionTest(t, mock, nil)
 	rs := attachRetentionStore(t, b)
 
+	const source = "11111111-1111-4111-8111-111111111111"
+	const target = "22222222-2222-4222-8222-222222222222"
+	names := make([]string, len(used))
+	for i := range used {
+		names[i] = retainedName(canonicalVolumeName(source, manifest.DefaultServiceName, i))
+	}
+
 	// Retained at docker-large (DiskMB 4096); request docker-medium (2048) = demote.
 	require.NoError(t, putRetentionForTest(t, rs, shared.RetentionEntry{
-		OriginalLeaseUUID:   "11111111-1111-4111-8111-111111111111",
+		OriginalLeaseUUID:   source,
 		Tenant:              "tenant-a",
 		ProviderUUID:        nominalDockerProviderUUID,
-		Items:               []backend.LeaseItem{{SKU: "docker-large", Quantity: 1, ServiceName: manifest.DefaultServiceName}},
+		Items:               []backend.LeaseItem{{SKU: "docker-large", Quantity: len(used), ServiceName: manifest.DefaultServiceName}},
 		StackManifest:       restoreStackManifest(),
 		CallbackURL:         "http://localhost/callbacks/provision",
-		RetainedVolumeNames: []string{retainedName(canonicalVolumeName("11111111-1111-4111-8111-111111111111", manifest.DefaultServiceName, 0))},
+		RetainedVolumeNames: names,
 		Status:              shared.RetentionStatusActive,
 		Generation:          1,
 		CreatedAt:           time.Now(),
 	}))
-	before, err := rs.Get("11111111-1111-4111-8111-111111111111")
+	before, err := rs.Get(source)
 	require.NoError(t, err)
 	require.NotNil(t, before)
 
 	var mu sync.Mutex
 	var renames []restoreRenameCall
-	usageCalled := false
-	b.volumes = &mockVolumeManager{
-		UsageFn: func(_ context.Context, _ string) (int64, error) {
+	var measured []string
+	useVolumeManager(b, &mockVolumeManager{
+		UsageFn: func(_ context.Context, name string) (int64, error) {
 			mu.Lock()
-			usageCalled = true
+			measured = append(measured, name)
 			mu.Unlock()
-			return 2048*bytesPerMiB + 1, nil // one byte over the docker-medium cap
+			i := slices.Index(names, name)
+			if i < 0 {
+				return 0, fmt.Errorf("unexpected volume %q", name)
+			}
+			return used[i], nil
 		},
 		RenameVolumeFn: func(old, new string) error {
 			mu.Lock()
@@ -2612,45 +2639,40 @@ func TestRestore_DemoteOverflow_RefusesNoMutation(t *testing.T) {
 			mu.Unlock()
 			return nil
 		},
-	}
+	})
 
-	beforeAlloc := b.pool.Stats().AllocatedDiskMB
+	beforeAlloc := b.pool.Stats()
 
-	req := restoreRequest("22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111", "http://localhost/callbacks/provision")
-	req.Items = []backend.LeaseItem{{SKU: "docker-medium", Quantity: 1, ServiceName: manifest.DefaultServiceName}}
+	req := restoreRequest(target, source, "http://localhost/callbacks/provision")
+	req.Items = []backend.LeaseItem{{SKU: "docker-medium", Quantity: len(used), ServiceName: manifest.DefaultServiceName}}
 
 	err = b.Restore(context.Background(), req)
 
 	// Refusal: the dedicated sentinel (maps to 422 across the boundary).
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, backend.ErrDemoteDataExceedsTier),
-		"a demote that does not fit must return ErrDemoteDataExceedsTier; got %v", err)
+	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
 
 	mu.Lock()
-	assert.True(t, usageCalled, "the demote gate must measure the retained volume")
+	assert.ElementsMatch(t, names, measured, "measure each expected instance exactly once")
 	gotRenames := append([]restoreRenameCall(nil), renames...)
 	mu.Unlock()
 
 	// NO MUTATION — the gate runs in the read-only prelude BEFORE reserve/pool/claim/adopt.
 	// (1) retained record untouched: still active, generation unchanged, not bound to a new lease.
-	got, gerr := rs.Get("11111111-1111-4111-8111-111111111111")
+	got, gerr := rs.Get(source)
 	require.NoError(t, gerr)
-	require.NotNil(t, got)
-	assert.Equal(t, shared.RetentionStatusActive, got.Status, "record must stay active (not claimed→restoring)")
-	assert.Equal(t, before.Generation, got.Generation, "record generation must be unchanged (no restore claim)")
-	assert.Empty(t, got.NewLeaseUUID, "record must not be bound to a new lease")
+	assert.Equal(t, before, got, "the entire retained record must be unchanged")
 
 	// (2) no adopt rename.
 	assert.Empty(t, gotRenames, "no volume may be renamed on a refused demote")
 
 	// (3) no new-lease provision reserved.
 	b.provisionsMu.RLock()
-	_, hasU2 := b.provisions["22222222-2222-4222-8222-222222222222"]
+	_, hasU2 := b.provisions[target]
 	b.provisionsMu.RUnlock()
 	assert.False(t, hasU2, "no provision may be reserved on a refused demote")
 
 	// (4) pool allocation unchanged.
-	assert.Equal(t, beforeAlloc, b.pool.Stats().AllocatedDiskMB,
+	assert.Equal(t, beforeAlloc, b.pool.Stats(),
 		"pool allocation must be unchanged on a refused demote")
 }
 

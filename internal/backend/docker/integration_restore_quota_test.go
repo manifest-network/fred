@@ -23,7 +23,7 @@ import (
 // parseXfsReportHardBlocks returns the HARD block-limit column for projID from
 // `xfs_quota report -p -b -n -N` output. Rows are `#<projid> <used> <soft> <hard>
 // <warn/grace>` in 1 KiB blocks, so the hard limit is fields[3]. This mirrors
-// the production parseXfsReportUsedBlocks (which reads fields[1]) but lives in
+// the production parseXfsReportRow (which also reads fields[1]) but lives in
 // the test file to honor the zero-prod-change goal.
 func parseXfsReportHardBlocks(out string, projID uint32) (int64, error) {
 	want := strconv.FormatUint(uint64(projID), 10)

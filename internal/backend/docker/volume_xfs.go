@@ -2534,48 +2534,30 @@ func (x *xfsVolumeManager) Usage(ctx context.Context, id string) (int64, error) 
 	if err != nil {
 		return 0, fmt.Errorf("read project ID marker for %s: %w", dirPath, err)
 	}
-	command := xfsProjectReportCmd("b", projID)
-	report, err := runXFSQuotaReport(ctx, command, x.mountPoint)
+	row, err := x.readProjectQuotaRow(ctx, projID, xfsQuotaBlocks)
 	if err != nil {
-		return 0, fmt.Errorf("xfs_quota report for %s (proj %d): %w", dirPath, projID, err)
-	}
-	blocks, err := parseXfsReportUsedBlocks(string(report.stdout), projID)
-	if err != nil {
-		if report.diagnostic != "" {
-			err = errors.Join(err, fmt.Errorf("xfs_quota diagnostic: %s", report.diagnostic))
-		}
 		return 0, fmt.Errorf("read used blocks for proj %d under %s: %w", projID, dirPath, err)
 	}
-	if report.diagnostic != "" {
-		x.logger.Warn("xfs_quota emitted a diagnostic alongside an exact usage row",
-			"project_id", projID, "diagnostic", report.diagnostic)
-	}
-	return blocks * xfsBlockBytes, nil
-}
-
-// parseXfsReportUsedBlocks finds the report row for projID and returns its
-// "Used" value in 1 KiB blocks. Rows look like:
-//
-//	#<projid>   <used>   <soft>   <hard>   <warn/grace>
-//
-// The first token may be the bare id or "#<id>".
-func parseXfsReportUsedBlocks(out string, projID uint32) (int64, error) {
-	used, found, err := parseXfsReportUsed(out, projID)
+	used, err := row.usageBytes()
 	if err != nil {
-		return 0, err
-	}
-	if !found {
-		return 0, fmt.Errorf("project id %d not found in xfs_quota report output", projID)
+		return 0, fmt.Errorf("measure volume usage under %s: %w", dirPath, err)
 	}
 	return used, nil
 }
 
-func parseXfsReportUsed(out string, projID uint32) (int64, bool, error) {
-	row, err := parseXfsReportRow(out, projID, xfsQuotaBlocks)
-	if err != nil {
-		return 0, false, err
+// usageBytes requires positive evidence of a block measurement. An absent
+// project can settle a deletion, but cannot establish that a volume fits.
+func (row xfsProjectQuotaRow) usageBytes() (int64, error) {
+	if !row.parsedFromReport || row.quotaResource != xfsQuotaBlocks {
+		return 0, errors.New("volume usage requires a parsed XFS block report")
 	}
-	return row.used, row.found, nil
+	if !row.found {
+		return 0, fmt.Errorf("project id %d not found in xfs_quota report output", row.projID)
+	}
+	if row.used < 0 || row.used > math.MaxInt64/xfsBlockBytes {
+		return 0, fmt.Errorf("project %d usage of %d blocks is outside the supported byte range", row.projID, row.used)
+	}
+	return row.used * xfsBlockBytes, nil
 }
 
 // parseXfsReportRow is the only constructor of xfsProjectQuotaRow. It parses
@@ -2678,11 +2660,14 @@ func (x *xfsVolumeManager) readProjectQuotaRow(
 	}
 	row, err := parseXfsReportRow(string(report.stdout), projID, resource)
 	if err != nil {
+		if report.diagnostic != "" {
+			err = errors.Join(err, fmt.Errorf("xfs_quota diagnostic: %s", report.diagnostic))
+		}
 		return xfsProjectQuotaRow{}, err
 	}
 	if !row.found {
 		if report.diagnostic != "" {
-			return xfsProjectQuotaRow{}, fmt.Errorf("xfs_quota cannot prove project %d absent: %s", projID, report.diagnostic)
+			return xfsProjectQuotaRow{}, fmt.Errorf("xfs_quota cannot prove quota state for project %d: %s", projID, report.diagnostic)
 		}
 		return row, nil
 	}
