@@ -141,7 +141,7 @@ func TestProtectedMigrationCloseRecoversEveryJournalGap(t *testing.T) {
 			current := f.owner(t, lease)
 			require.Equal(t, pin.Fence(), current.Fence)
 			require.Equal(t, claim.IntentID(), current.CloseIntentID)
-			if abort == "never" {
+			if abort == "never" || abort == "closed" {
 				require.Equal(t, runningClosed, current.Phase)
 			} else {
 				require.Equal(t, runningCancelClosed, current.Phase)
@@ -162,7 +162,11 @@ func TestProtectedMigrationCloseRecoversEveryJournalGap(t *testing.T) {
 				stopped = *r
 				return nil
 			}))
-			require.Equal(t, sourceSealing, stopped.Phase)
+			if abort == "never" {
+				require.Equal(t, sourceSealing, stopped.Phase)
+			} else {
+				require.Equal(t, sourceRecoverable, stopped.Phase)
+			}
 			cmd, err := f.verifier.VerifyPin(f.signed(t, stopped.Request, migration.PinPath))
 			require.NoError(t, err)
 			_, err = f.settlement.PinRetainedSource(cmd)

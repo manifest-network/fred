@@ -338,8 +338,6 @@ func (r runningRecord) permits(next runningRecord) bool {
 			return next.Phase == runningClosed || next.Phase == runningCancelClosing
 		case runningCancelClosing:
 			return next.Phase == runningCancelClosed
-		case runningClosed:
-			return next.Phase == runningCancelClosed
 		default:
 			return false
 		}

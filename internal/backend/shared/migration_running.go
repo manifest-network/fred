@@ -383,6 +383,13 @@ func (s *CloseSettlement) AbortRunningSource(command migration.AbortRunning) err
 	}
 	unlock := s.lockMigrationSource(request.Intent.SourceLease)
 	defer unlock()
+	closed, err := s.closedRunningOwner(request)
+	if err != nil {
+		return err
+	}
+	if closed != nil {
+		return store.abortClosedRunning(command, *closed)
+	}
 	// Only this exact protected close may span both journals.
 	var retained *migrationSourceRecord
 	if err := store.view(func(tx *bolt.Tx) error {
@@ -423,9 +430,7 @@ func (s *CloseSettlement) AbortRunningSource(command migration.AbortRunning) err
 			return nil
 		case runningClosing:
 			r.Phase = runningCancelClosing
-		case runningClosed:
-			r.Phase = runningCancelClosed
-		case runningCancelClosing, runningCancelClosed, runningReleased, runningExcluded:
+		case runningCancelClosing, runningReleased, runningExcluded:
 			return nil
 		default:
 			return ErrRunningSourceConflict

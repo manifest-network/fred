@@ -44,13 +44,17 @@ func repriceOnRestart() {
 	{
 		dir: "internal/migration",
 		allowed: map[string][]string{
+			"BindStopped{}":            {"Verifier.VerifyBindStopped"},
+			"bindStoppedIssuer":        {"type BindStopped", "Verifier.VerifyBindStopped", "Authority.BindStopped"},
+			"bindStoppedExpiry":        {"type BindStopped", "Verifier.VerifyBindStopped", "Authority.BindStopped"},
+			"stoppedSource":            {"type BindStopped", "Verifier.VerifyBindStopped", "Authority.BindStopped"},
 			"authenticatedSource":      {"Verifier.verifySource", "Authority.accept", "type PinRetained", "type AbortSource", "type authenticatedSource"},
 			"pin":                      {"type PinRetained", "Verifier.VerifyPin", "Authority.Pin"},
 			"abort":                    {"type AbortSource", "Verifier.VerifyAbortSource", "Authority.Abort"},
 			"verifySource":             {"Verifier.verifySource", "Verifier.VerifyPin", "Verifier.VerifyAbortSource"},
 			"authenticatedDestination": {"type authenticatedDestination", "type ReserveDestination", "type AbortDestination", "Verifier.verifyDestination", "Authority.acceptDestination"},
 			"verifyDestination":        {"Verifier.verifyDestination", "Verifier.VerifyReserve", "Verifier.VerifyAbortDestination"},
-			"verifyEnvelope":           {"Verifier.verifyEnvelope", "Verifier.verifySource", "Verifier.verifyDestination", "Verifier.verifyRunning", "Verifier.verifyClose"},
+			"verifyEnvelope":           {"Verifier.verifyEnvelope", "Verifier.verifySource", "Verifier.verifyDestination", "Verifier.verifyRunning", "Verifier.verifyClose", "Verifier.VerifyBindStopped"},
 			"reserve":                  {"type ReserveDestination", "Verifier.VerifyReserve", "Authority.Reserve"},
 			"authenticatedRunning":     {"type authenticatedRunning", "type PinRunning", "type AbortRunning", "Verifier.verifyRunning", "Authority.acceptRunning"},
 			"authenticatedClose":       {"type authenticatedClose", "type ArmClose", "type ExcludeClose", "Verifier.verifyClose", "Authority.acceptClose"},
@@ -66,6 +70,8 @@ func repriceOnRestart() {
 func bypass(v Verifier,a AbortSource) {
     p:=PinRetained{pin:a.abort}
     _=authenticatedSource{}
+    _=BindStopped{bindStoppedIssuer:fake,bindStoppedExpiry:later,stoppedSource:source}
+    _=BindStopped{fake,source,later}
     _=v.verifySource
     _=p
     _=v.verifyDestination
@@ -83,6 +89,13 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
+			"closedRunningReceipt{}":        {"CloseSettlement.closedRunningOwner"},
+			"armedCloseReceipt{}":           {"CloseSettlement.requireArmedReceipt"},
+			"closedRunningOwner":            {"CloseSettlement.closedRunningOwner", "CloseSettlement.requireArmedReceipt", "CloseSettlement.AbortRunningSource"},
+			"requireArmedReceipt":           {"CloseSettlement.requireArmedReceipt", "CloseSettlement.BindStoppedSource", "CloseSettlement.ObserveStoppedSource"},
+			"stoppedRecord":                 {"armedCloseReceipt.stoppedRecord", "CloseSettlement.BindStoppedSource", "CloseSettlement.ObserveStoppedSource"},
+			"abortClosedRunning":            {"RetentionStore.abortClosedRunning", "CloseSettlement.AbortRunningSource"},
+			"readSourceMetadata":            {"readSourceMetadata", "readMigrationSource", "migrationSourceRecord.verifyOrigin", "migrationSourceRecord.requireOriginalReceipt"},
 			"closeProtection{}":             {"runningRecord.protection", "RetentionStore.proveActiveLocked", "closeProtection.required"},
 			"advanceProtectedClose":         {"advanceProtectedClose", "applyLeaseMutationTx"},
 			"newClosePhysicalSubject":       {"newClosePhysicalSubject", "CloseSettlement.startCloseGeneration", "CloseSettlement.inspectStartedClose"},
@@ -92,9 +105,9 @@ func bypass(v Verifier,a AbortSource) {
 			"newCompleteCloseLeaseMutation": {"CallbackStore.resolveCloseIntentLocked", "newCompleteCloseLeaseMutation"},
 			"closeProtectionFor":            {"CloseSettlement.closeProtectionFor", "CloseSettlement.RecordRetention", "CloseSettlement.ProveRetention", "CloseSettlement.completeTerminal", "newClosePhysicalSubject", "CloseSettlement.ProtectedVolumeNames"},
 			"pinRetainedSource":             {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
-			"writeMigrationSource":          {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.recordProtectedClose"},
-			"sourceClaim":                   {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource"},
-			"migrationAuthority":            {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose"},
+			"writeMigrationSource":          {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.recordProtectedClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning"},
+			"sourceClaim":                   {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource", "CloseSettlement.BindStoppedSource"},
+			"migrationAuthority":            {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning"},
 			"runningSource":                 {"type RunningSourcePin", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
 			"runningFence":                  {"type RunningSourcePin", "RunningSourcePin.Fence", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
 			"runningConfig":                 {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRunningSource"},
@@ -106,7 +119,7 @@ func bypass(v Verifier,a AbortSource) {
 			"sourceSlot":                    {"type sourceSlot", "CloseSettlement.sourceSlotFor", "RetentionStore.pinRetainedSource", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
 			"sourceSlot{}":                  {"CloseSettlement.sourceSlotFor"},
 			"slotSequence":                  {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.allocateSourceFence"},
-			"migrationSourcesBucket":        {"package scope", "validateRetentionRootBuckets", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "readMigrationSource", "validateMigrationSources", "CloseSettlement.checkSourceCapacity", "sourceSlot.allocateSourceFence", "CloseSettlement.recordProtectedClose"},
+			"migrationSourcesBucket":        {"package scope", "validateRetentionRootBuckets", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "readSourceMetadata", "validateMigrationSources", "CloseSettlement.checkSourceCapacity", "sourceSlot.allocateSourceFence", "CloseSettlement.recordProtectedClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning"},
 			"sourceStore":                   {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches"},
 			"slotKey":                       {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
 			"sourceSlotFor":                 {"CloseSettlement.sourceSlotFor", "CloseSettlement.PinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.PinRunningSource", "CloseSettlement.recordProtectedClose"},
@@ -129,6 +142,13 @@ func bypass(v Verifier,a AbortSource) {
 func bypass(store *RetentionStore) {
     store.migrationAuthority = myAuthority
     _=closeProtection{}
+    _=closedRunningReceipt{store,rec}
+    _=armedCloseReceipt{receipt}
+    _=s.closedRunningOwner
+    _=s.requireArmedReceipt
+    _=r.stoppedRecord
+    _=store.abortClosedRunning
+    _=readSourceMetadata
     _=advanceProtectedClose
     _=newClosePhysicalSubject
     _=CloseSettlement{}.recordProtectedClose

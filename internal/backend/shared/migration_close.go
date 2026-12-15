@@ -136,7 +136,11 @@ func advanceProtectedClose(tx *bolt.Tx, r runningRecord, transition leaseMutatio
 }
 
 func (p closeProtection) owns(record *migrationSourceRecord) bool {
-	return p.required() && record != nil && record.Phase == sourceSealing &&
+	return p.ownsOriginal(record) && record.Phase == sourceSealing
+}
+
+func (p closeProtection) ownsOriginal(record *migrationSourceRecord) bool {
+	return p.required() && record != nil && record.OriginKey == "" &&
 		record.RunningFence == p.fence && record.CloseIntentID == p.closeID && record.Request.Intent == p.intent
 }
 
@@ -294,6 +298,9 @@ func (s *CloseSettlement) verifyClosingSource(r runningRecord) error {
 		disk, err := SumSKUResourceSnapshotDiskMB(entry.Items, entry.ResourceProfiles)
 		if err != nil || disk != r.DiskMB {
 			return ErrRunningSourceConflict
+		}
+		if r.closed() {
+			return r.verifyStoppedRetention(tx, entry)
 		}
 		return r.protection().verifyRetention(tx, entry)
 	})

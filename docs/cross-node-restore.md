@@ -504,8 +504,29 @@ Release retirement may precede the permanent callback receipt across a
 crash. The exact protected cohort must still exist. A missing release
 cannot by itself authorize export. Cancellation after close begins records
 the cancellation and keeps the allowance charged through the close.
-The closed receipt and the sealing row are inputs to the next custody
-transition. Neither exposes a transferable pin on its own.
+The [stopped reservation](../internal/backend/shared/migration_stopped.go)
+joins a permanent receipt to the same armed close and the exact protected
+generation. The coordinator signs the close and retention fences, intent
+ID and row digest through a separate authenticated command. A retry can
+recover the same reservation under a fresh command. A copied local pin
+expires when the store instance changes, or when the record changes
+hands. Inspecting it returns a detached snapshot. No pin authorizes a
+process, transfer or filesystem mutation.
+
+Before the receipt exists, an abort marks the running journal and blocks
+binding. After the receipt exists, one retention transaction arbitrates
+binding versus abort. Replay a pending cancellation after close to finish
+the transition to protected recovery. If expiry closed an unarmed lease,
+only recovery with a fresh request is possible. Neither route reopens the
+ordinary eviction window.
+
+A new request takes a recoverable row and advances its generation in one
+transaction. Every successor carries the original request key directly.
+The frozen callback reservation remains charged once across all retries.
+Startup checks both directions and rejects a missing or foreign allowance.
+An old abort cannot change the current holder. The
+[custody model](../models/quint/migration_custody.qnt) exercises two
+successive replacements, lost responses and stale pins.
 
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,
