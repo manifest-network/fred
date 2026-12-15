@@ -110,6 +110,7 @@ func TestContainerEventLoopCloseDeathIsNotDropped(t *testing.T) {
 	require.True(t, delivered)
 	close(subscriptions)
 	b.recordLiveContainerDeaths(subscriptions, dispatch, overflow)
+	require.Zero(t, overflow.takeUnreported(), "the reader and recorder must not drop the close event")
 	require.Len(t, dispatch, 1, "the close death must reach the dispatcher")
 	b.dispatchLiveContainerDeaths(dispatch)
 	assert.Equal(t, before, testutil.ToFloat64(dieEventDroppedTotal.WithLabelValues("event_loop")))
