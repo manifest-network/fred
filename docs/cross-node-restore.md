@@ -571,6 +571,23 @@ Consume each attempt once per role before launching. An uncertain launch
 counts as a possible surviving process. Regaining an empty in-memory
 worker table after restart cannot justify a refund or a new attempt.
 
+The [epoch model](../models/quint/migration_epoch.qnt) separates the two
+hosts' replies. Start at epoch one. Before advancing by one, send
+[role-specific retirement commands](../internal/migration/retire.go)
+naming the full transfer to both hosts. Each host must record retirement
+even if the grant never arrived. Otherwise a late grant can start a worker
+after the provider has retried. If launch was possible, require independent
+proof of worker absence before acknowledging retirement. A lost reply is
+safe to recover by redelivering the same signed request with fresh expiry.
+
+Persist both acknowledgments against the current role and transfer before
+issuing another grant. An acknowledgment for a previous volume or epoch
+cannot count. Retiring an import does not free its disk. Any possible
+receiver writes require verified staging cleanup before a refund. The
+model assumes authenticated scopes and independent worker evidence. It
+checks retry and refund safety, including restart and message reordering.
+These command types alone perform no journal or process operations.
+
 The [private peer channel](../internal/migration/stream/session.go) has
 separate source and destination endpoints. The destination opens the
 connection to a configured private IP and port. Neither a command nor an
