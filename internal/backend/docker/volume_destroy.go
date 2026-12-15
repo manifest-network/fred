@@ -166,7 +166,7 @@ func (b *Backend) snapshotVolumeClaims() (*volumeClaims, error) {
 	}
 	for _, e := range recs {
 		switch e.Status {
-		case shared.RetentionStatusActive:
+		case shared.RetentionStatusActive, shared.RetentionStatusMigrating:
 			for _, retained := range e.RetainedVolumeNames {
 				claims.byName[canonicalFromRetained(retained)] = volumeClaim{
 					kind: claimRetained, owner: e.OriginalLeaseUUID,

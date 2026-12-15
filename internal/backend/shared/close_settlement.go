@@ -530,6 +530,8 @@ func (s *CloseSettlement) begin(
 		return CloseIntentAdmission{}, err
 	} else if source != nil && source.Status == RetentionStatusRestoring {
 		return CloseIntentAdmission{}, fmt.Errorf("%w: lease %q is a restoring source", ErrCloseIntentConflict, leaseUUID)
+	} else if source != nil && source.Status == RetentionStatusMigrating {
+		return CloseIntentAdmission{}, fmt.Errorf("%w: lease %q is a protected migration source", ErrCloseIntentConflict, leaseUUID)
 	}
 
 	derivation, err := s.deriveCloseSpecLocked(

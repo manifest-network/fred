@@ -1,0 +1,113 @@
+package testutil
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// The type checker separates phases across packages. Inside a package pin
+// the private fields, journal writers and their uses (including references
+// passed as function values). Fixture violations below keep the scan live.
+type migrationBoundary struct {
+	dir       string
+	allowed   map[string][]string
+	violation string
+}
+
+var migrationBoundaries = []migrationBoundary{
+	{
+		dir: "internal/migration",
+		allowed: map[string][]string{
+			"authenticatedSource": {"Verifier.verifySource", "Authority.accept", "type PinRetained", "type AbortSource", "type authenticatedSource"},
+			"pin":                 {"type PinRetained", "Verifier.VerifyPin", "Authority.Pin"},
+			"abort":               {"type AbortSource", "Verifier.VerifyAbortSource", "Authority.Abort"},
+			"verifySource":        {"Verifier.verifySource", "Verifier.VerifyPin", "Verifier.VerifyAbortSource"},
+		},
+		violation: `package migration
+func bypass(v Verifier,a AbortSource) {
+    p:=PinRetained{pin:a.abort}
+    _=authenticatedSource{}
+    _=v.verifySource
+    _=p
+}`,
+	},
+	{
+		dir: "internal/backend/shared",
+		allowed: map[string][]string{
+			"pinRetainedSource":    {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
+			"writeMigrationSource": {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
+			"sourceClaim":          {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource"},
+			"migrationAuthority":   {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
+		},
+		violation: `package shared
+func bypass(store *RetentionStore) {
+    store.migrationAuthority = myAuthority
+    _=store.pinRetainedSource
+    _=writeMigrationSource
+    _=RetainedSourcePin{sourceClaim:record}
+}`,
+	},
+}
+
+func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)) {
+	for _, decl := range file.Decls {
+		inspect := func(site string, node ast.Node) {
+			ast.Inspect(node, func(n ast.Node) bool {
+				if ident, ok := n.(*ast.Ident); ok {
+					if allowed, guarded := b.allowed[ident.Name]; guarded {
+						visit(site, ident.Name, slices.Contains(allowed, site))
+					}
+				}
+				return true
+			})
+		}
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			inspect(functionKey(d), d)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				site := "package scope"
+				if typ, ok := spec.(*ast.TypeSpec); ok {
+					site = "type " + typ.Name.Name
+				}
+				inspect(site, spec)
+			}
+		}
+	}
+}
+
+func TestMigrationAuthority(t *testing.T) {
+	root := repoRoot(t)
+	for _, boundary := range migrationBoundaries {
+		used := map[string]bool{}
+		walkGoFiles(t, filepath.Join(root, boundary.dir), root, func(rel string, file *ast.File, _ *token.FileSet) {
+			if filepath.ToSlash(filepath.Dir(rel)) != boundary.dir {
+				return
+			}
+			boundary.scan(file, func(site, name string, allowed bool) {
+				if !allowed {
+					t.Errorf("%s %s reaches migration authority %s", rel, site, name)
+				}
+				used[name] = true
+			})
+		})
+		file, err := parser.ParseFile(token.NewFileSet(), "misuse.go", boundary.violation, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		caught := map[string]bool{}
+		boundary.scan(file, func(_ string, name string, allowed bool) {
+			if !allowed {
+				caught[name] = true
+			}
+		})
+		for name := range boundary.allowed {
+			require.True(t, used[name], "guard for %s matches no production site", name)
+			require.True(t, caught[name], "guard missed a deliberate bypass of %s", name)
+		}
+	}
+}

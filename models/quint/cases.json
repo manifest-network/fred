@@ -1263,5 +1263,80 @@
     "step": "step",
     "sample": false,
     "exhaustive": true
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 70
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "settledExact",
+    "expect_violation": true,
+    "step": "activeEnough",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "settledExact",
+    "expect_violation": true,
+    "step": "onlyGeneration",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "irrevocable",
+    "expect_violation": true,
+    "step": "lostAbort",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "fenced",
+    "expect_violation": true,
+    "step": "staleSelection",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "fenced",
+    "expect_violation": true,
+    "step": "unprotectedAbort",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "successor",
+    "expect_violation": true,
+    "step": "lateAbort",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "neverReclaimed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_source.qnt",
+    "variant": "migrationSource",
+    "invariant": "neverRecovered",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   }
 ]
