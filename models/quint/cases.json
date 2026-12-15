@@ -1510,5 +1510,91 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 48
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "funded",
+    "expect_violation": true,
+    "step": "stealSlot",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "ordinaryRetry",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "intact",
+    "expect_violation": true,
+    "step": "retirePartial",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "trustOldExecution",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "skipRetirement",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "settled",
+    "expect_violation": true,
+    "step": "missingMeansClosed",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "trustOtherClose",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "neverResumed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_close.qnt",
+    "variant": "migrationClose",
+    "invariant": "neverReplayed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   }
 ]

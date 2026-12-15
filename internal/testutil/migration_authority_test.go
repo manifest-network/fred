@@ -84,8 +84,12 @@ func bypass(v Verifier,a AbortSource) {
 			"writeRunningRequest":         {"writeRunningRequest", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose"},
 			"runningRequestsBucket":       {"package scope", "runningBuckets", "runningRecord.validate", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding"},
 			"runningOwnersBucket":         {"package scope", "runningBuckets", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding", "inspectCallbackStoreReadOnlyFile"},
+			"sourceStore":                 {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches"},
+			"slotKey":                     {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
+			"sourceSlotFor":               {"CloseSettlement.sourceSlotFor", "CloseSettlement.PinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.PinRunningSource"},
+			"allocateSourceFence":         {"sourceSlot.allocateSourceFence", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
 			"runningSlotMarker":           {"package scope", "validateLeaseMutationUUIDSlotsContextTx", "readRunningRequest", "writeRunningRequest"},
-			"runningOwner":                {"runningOwner", "validateLeaseMutationUUIDSlotsContextTx", "applyLeaseMutationTx", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningLease"},
+			"runningOwner":                {"runningOwner", "validateLeaseMutationUUIDSlotsContextTx", "applyLeaseMutationTx", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningLease", "CloseSettlement.sourceSlotFor"},
 			"writeDestination":            {"ResourcePool.writeDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination"},
 			"migrationDestinationsBucket": {"package scope", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
 			"bookingKey":                  {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
@@ -116,6 +120,8 @@ func bypass(store *RetentionStore) {
     _=runningRequestsBucket
     _=runningOwnersBucket
     _=runningSlotMarker
+    _=sourceSlot{sourceStore:store,slotKey:"fake"}.allocateSourceFence
+    _=CloseSettlement{}.sourceSlotFor
 }`,
 	},
 }

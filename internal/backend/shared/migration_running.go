@@ -257,6 +257,10 @@ func (s *CloseSettlement) PinRunningSource(command migration.PinRunning) (Runnin
 	if err := s.rejectRetainedKey(request.Intent); err != nil {
 		return none, err
 	}
+	slot, err := s.sourceSlotFor(request.Intent)
+	if err != nil {
+		return none, err
+	}
 	release, source, err := s.runningRelease(request.Intent)
 	if err != nil {
 		return none, err
@@ -284,6 +288,9 @@ func (s *CloseSettlement) PinRunningSource(command migration.PinRunning) (Runnin
 			}
 			result = *existing
 			return nil
+		}
+		if !slot.matches(store, verified.Intent) {
+			return ErrRunningSourceConflict
 		}
 		next, err := store.runningConfig.price(release, verified)
 		if err != nil {
