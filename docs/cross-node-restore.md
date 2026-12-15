@@ -578,7 +578,9 @@ naming the full transfer to both hosts. Each host must record retirement
 even if the grant never arrived. Otherwise a late grant can start a worker
 after the provider has retried. If launch was possible, require independent
 proof of worker absence before acknowledging retirement. A lost reply is
-safe to recover by redelivering the same signed request with fresh expiry.
+safe to recover by signing the same retirement request with a fresh
+timestamp. A delayed retirement for an older epoch must never clear a
+newer worker or count as a reply for a later attempt.
 
 Persist both acknowledgments against the current role and transfer before
 issuing another grant. An acknowledgment for a previous volume or epoch
@@ -594,7 +596,11 @@ and command locks or B's allocation lock. The [checkpoint](../internal/backend/s
 belongs to the same bbolt transaction as its owner. Each role uses at
 most one bounded row per owner, including after many retries. The owner
 tag requires the row, and its checksum covers the role and exact owner.
-Startup and offline inspection also compare the sum of the live epochs
+On A the owner's digest covers both the protected retention and current
+checkpoint. On B the live capacity ledger checks the current checksum.
+These checks catch a superseded row during ordinary reads without a
+scan of unrelated migrations. Startup and offline inspection also
+compare the sum of the live epochs
 with a separate counter. This detects a missing or individually reverted
 checkpoint. A consistent rollback of the entire database is outside this
 check. Never restore a stale backend snapshot into a live transfer.
