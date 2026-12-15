@@ -130,3 +130,51 @@ func TestIntegration_RestoreRollback_ReappliesSourceQuota(t *testing.T) {
 	require.Error(t, writeErr,
 		"XFS must enforce the restored source cap; dd output: %s", out)
 }
+
+// TestIntegration_MigrationFit_XFS reads both project quota kinds on a
+// separate receiving filesystem. It deliberately changes the second local
+// quota without changing the source, usage or migration plan.
+func TestIntegration_MigrationFit_XFS(t *testing.T) {
+	ctx := t.Context()
+	source, err := newVolumeManager(testutil.SetupXFSLoopback(t), "xfs", 1024, slog.Default())
+	require.NoError(t, err)
+	destination, err := newVolumeManager(testutil.SetupXFSLoopback(t), "xfs", 1024, slog.Default())
+	require.NoError(t, err)
+	require.NoError(t, source.Validate())
+	require.NoError(t, destination.Validate())
+	fixture := migrationFitCase(t)
+	fixture.source.ResourceProfiles[0].DiskMB = 120
+	fixture.profiles[0].DiskMB = 30
+	layout := fixture.plan(t)
+	projects := make(map[managedVolumeName]uint32)
+	target := newIntegrationLeaseUUID()
+	var last string
+	for _, v := range layout.volumes {
+		src, _, err := source.Create(ctx, v.source.value(), 120)
+		require.NoError(t, err)
+		writeNonSparse(t, filepath.Join(src, "data"), 12)
+		last = canonicalVolumeName(target, v.service, v.index)
+		dst, _, err := destination.Create(ctx, last, 30)
+		require.NoError(t, err)
+		writeNonSparse(t, filepath.Join(dst, "data"), 12)
+		projects[v.source], err = readProjectIDFile(dst)
+		require.NoError(t, err)
+	}
+	stopped, err := layout.measureStopped(ctx, source.Usage)
+	require.NoError(t, err)
+	reader := destination.(migrationQuotaReader)
+	received, err := layout.measureReceived(ctx, stopped, projects, reader)
+	require.NoError(t, err)
+	require.NotZero(t, received)
+
+	_, err = destination.EnsureQuota(ctx, last, 31)
+	require.NoError(t, err)
+	received, err = layout.measureReceived(ctx, stopped, projects, reader)
+	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+	require.Zero(t, received)
+	for _, v := range layout.volumes {
+		used, err := source.Usage(ctx, v.source.value())
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, used, int64(12*bytesPerMiB))
+	}
+}

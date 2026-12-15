@@ -187,6 +187,17 @@ var deleteHoldPins = []deleteHoldPin{
 	{"quota row parsed bit assigned", assignedField("parsedFromReport"), nil},
 	{"quota row resource set", keyedField("quotaResource"), []string{"parseXfsReportRow"}},
 	{"quota row resource assigned", assignedField("quotaResource"), nil},
+	// A raw observation cannot establish whole-set fit. As for the quota
+	// rows, guard keyed/elided composites and subsequent assignments too.
+	{"migration layout", typedLiteral("migrationLayout"), []string{"planMigrationVolumes"}},
+	{"migration layout digest", keyedField("layoutDigest"), []string{"planMigrationVolumes"}},
+	{"migration layout digest assigned", assignedField("layoutDigest"), nil},
+	{"stopped fit", typedLiteral("stoppedVolumeFit"), []string{"migrationLayout.measureStopped"}},
+	{"stopped layout", keyedField("stoppedLayout"), []string{"migrationLayout.measureStopped"}},
+	{"stopped layout assigned", assignedField("stoppedLayout"), nil},
+	{"received fit", typedLiteral("receivedVolumeFit"), []string{"migrationLayout.measureReceived"}},
+	{"received layout", keyedField("receivedLayout"), []string{"migrationLayout.measureReceived"}},
+	{"received layout assigned", assignedField("receivedLayout"), nil},
 	{"live subtree removal", callOf("removeManagedVolumeSubtree"), []string{"launchVolume.removeWritablePaths"}},
 	{"hold footprint set", keyedField("footprint"), []string{"newXFSDeleteHold", "classifyXFSTombstoneCleanup"}},
 	{"hold footprint assigned", assignedField("footprint"), nil},
@@ -354,6 +365,12 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = xfsProjectQuotaRow{parsedFromReport: true, quotaResource: xfsQuotaBlocks}
 	row.parsedFromReport = true
 	row.quotaResource = xfsQuotaBlocks
+	layout := migrationLayout{layoutDigest: digest}
+	stopped := stoppedVolumeFit{stoppedLayout: digest}
+	received := receivedVolumeFit{receivedLayout: digest}
+	layout.layoutDigest = digest
+	stopped.stoppedLayout = digest
+	received.receivedLayout = digest
 	_ = removeManagedVolumeSubtree(nil, "", "", "")
 	_ = tombstoneCleanupOutcome{footprint: f}
 	view := volumeDeleteHoldView{}
