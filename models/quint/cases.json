@@ -1319,5 +1319,80 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 126
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "admitOnUnknown",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "liveOnlyReset",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "reprice",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "currentQuote",
+    "expect_violation": true,
+    "step": "useOldQuote",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "paid",
+    "expect_violation": true,
+    "step": "skipTenantGate",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "protected",
+    "expect_violation": true,
+    "step": "earlyRefund",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "neverRepriced",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_booking.qnt",
+    "variant": "migrationBooking",
+    "invariant": "neverShared",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   }
 ]
