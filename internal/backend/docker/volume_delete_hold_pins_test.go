@@ -73,6 +73,36 @@ func typedLiteral(typeName string) func(ast.Node) bool {
 	}
 }
 
+// A literal may omit its element type in a slice, array or map. Ban
+// aggregates, aliases and explicit conversions involving these witnesses
+// outside the owners. A keyed-field check alone misses []T{{digest}}.
+func indirectFitConstruction(name string) func(ast.Node) bool {
+	return func(node ast.Node) bool {
+		var typ ast.Expr
+		switch n := node.(type) {
+		case *ast.CompositeLit:
+			if _, direct := n.Type.(*ast.Ident); direct || n.Type == nil {
+				return false
+			}
+			typ = n.Type
+		case *ast.TypeSpec:
+			typ = n.Type
+		case *ast.CallExpr:
+			typ = n.Fun
+		default:
+			return false
+		}
+		found := false
+		ast.Inspect(typ, func(part ast.Node) bool {
+			if ident, ok := part.(*ast.Ident); ok && ident.Name == name {
+				found = true
+			}
+			return !found
+		})
+		return found
+	}
+}
+
 func keyedField(field string) func(ast.Node) bool {
 	return func(node ast.Node) bool {
 		kv, ok := node.(*ast.KeyValueExpr)
@@ -187,6 +217,22 @@ var deleteHoldPins = []deleteHoldPin{
 	{"quota row parsed bit assigned", assignedField("parsedFromReport"), nil},
 	{"quota row resource set", keyedField("quotaResource"), []string{"parseXfsReportRow"}},
 	{"quota row resource assigned", assignedField("quotaResource"), nil},
+	// A raw observation cannot establish whole-set fit. As for the quota
+	// rows, guard keyed/elided composites and subsequent assignments too.
+	{"migration layout", typedLiteral("migrationLayout"), []string{"planMigrationVolumes"}},
+	{"indirect migration layout", indirectFitConstruction("migrationLayout"), nil},
+	{"indirect stopped fit", indirectFitConstruction("stoppedVolumeFit"), nil},
+	{"indirect received fit", indirectFitConstruction("receivedVolumeFit"), nil},
+	{"migration layout snapshot", keyedField("copyMigrationVolumes"), []string{"planMigrationVolumes"}},
+	{"migration layout snapshot assigned", assignedField("copyMigrationVolumes"), nil},
+	{"migration layout digest", keyedField("layoutDigest"), []string{"planMigrationVolumes"}},
+	{"migration layout digest assigned", assignedField("layoutDigest"), nil},
+	{"stopped fit", typedLiteral("stoppedVolumeFit"), []string{"migrationLayout.measureStopped"}},
+	{"stopped layout", keyedField("stoppedLayout"), []string{"migrationLayout.measureStopped"}},
+	{"stopped layout assigned", assignedField("stoppedLayout"), nil},
+	{"received fit", typedLiteral("receivedVolumeFit"), []string{"migrationLayout.measureReceived"}},
+	{"received layout", keyedField("receivedLayout"), []string{"migrationLayout.measureReceived"}},
+	{"received layout assigned", assignedField("receivedLayout"), nil},
 	{"live subtree removal", callOf("removeManagedVolumeSubtree"), []string{"launchVolume.removeWritablePaths"}},
 	{"hold footprint set", keyedField("footprint"), []string{"newXFSDeleteHold", "classifyXFSTombstoneCleanup"}},
 	{"hold footprint assigned", assignedField("footprint"), nil},
@@ -354,6 +400,16 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = xfsProjectQuotaRow{parsedFromReport: true, quotaResource: xfsQuotaBlocks}
 	row.parsedFromReport = true
 	row.quotaResource = xfsQuotaBlocks
+	layout := migrationLayout{layoutDigest: digest, copyMigrationVolumes: changed}
+	layout.copyMigrationVolumes = changed
+	_ = []migrationLayout{{digest, changed}}
+	_ = []stoppedVolumeFit{{digest}}
+	_ = map[int]receivedVolumeFit{1: {digest}}
+	stopped := stoppedVolumeFit{stoppedLayout: digest}
+	received := receivedVolumeFit{receivedLayout: digest}
+	layout.layoutDigest = digest
+	stopped.stoppedLayout = digest
+	received.receivedLayout = digest
 	_ = removeManagedVolumeSubtree(nil, "", "", "")
 	_ = tombstoneCleanupOutcome{footprint: f}
 	view := volumeDeleteHoldView{}

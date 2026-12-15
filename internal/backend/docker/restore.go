@@ -1650,11 +1650,11 @@ func (b *Backend) checkDemoteFitWithResourceProfiles(
 				return fmt.Errorf("%w: service %q: unable to verify retained data fits the requested tier",
 					backend.ErrDemoteDataExceedsTier, it.ServiceName)
 			}
-			if newDiskMB > math.MaxInt64/bytesPerMiB {
+			capBytes, ok := volumeByteLimit(newDiskMB)
+			if !ok {
 				return fmt.Errorf("%w: service %q: disk_mb cap overflows byte accounting",
 					backend.ErrValidation, it.ServiceName)
 			}
-			capBytes := newDiskMB * bytesPerMiB
 			if usage > capBytes {
 				b.restoreDemoteRefusals.measuredExceeds.Inc()
 				logger.Warn("restore demote refused: retained data exceeds smaller tier",

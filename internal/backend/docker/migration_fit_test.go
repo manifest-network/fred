@@ -1,0 +1,441 @@
+package docker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/backend/shared/manifest"
+)
+
+const migrationGiB = 1024 * bytesPerMiB
+
+type fitCase struct {
+	source   shared.RetentionEntry
+	target   []backend.LeaseItem
+	profiles []shared.SKUResourceSnapshot
+	images   admittedLaunchImages
+}
+
+func migrationFitCase(t *testing.T) fitCase {
+	t.Helper()
+	const lease = "c69da74c-9230-4b79-9000-1249d599ce0d"
+	cli := &mockDockerClient{InspectImageFn: func(_ context.Context, ref string) (*ImageInfo, error) {
+		if ref == "db:1" {
+			return &ImageInfo{Volumes: map[string]struct{}{"/data": {}, "/config": {}}}, nil
+		}
+		return &ImageInfo{}, nil
+	}}
+	db, err := cli.AdmitImage(t.Context(), "db:1")
+	require.NoError(t, err)
+	web, err := cli.AdmitImage(t.Context(), "web:1")
+	require.NoError(t, err)
+	return fitCase{
+		source: shared.RetentionEntry{
+			OriginalLeaseUUID: lease, Tenant: "customer", ProviderUUID: "195f245b-6b2e-42c9-83a6-16b34cecefa1",
+			Status: shared.RetentionStatusActive, Generation: 4,
+			Items: []backend.LeaseItem{
+				{ServiceName: "db", SKU: "old", Quantity: 2},
+				{ServiceName: "web", SKU: "old", Quantity: 1},
+			},
+			ResourceProfiles: []shared.SKUResourceSnapshot{{SKU: "old", DiskMB: 120 * 1024, MemoryMB: 4096, CPUCores: 2}},
+			StackManifest: &manifest.StackManifest{Services: map[string]*manifest.Manifest{
+				"db": {Image: "db:1"}, "web": {Image: "web:1"},
+			}},
+			RetainedVolumeNames: []string{
+				retainedName(canonicalVolumeName(lease, "db", 1)),
+				retainedName(canonicalVolumeName(lease, "db", 0)),
+			},
+		},
+		target: []backend.LeaseItem{
+			{ServiceName: "web", SKU: "new", Quantity: 1},
+			{ServiceName: "db", SKU: "new", Quantity: 2},
+		},
+		profiles: []shared.SKUResourceSnapshot{{SKU: "new", DiskMB: 30 * 1024, MemoryMB: 1024, CPUCores: 1}},
+		images:   admittedLaunchImages{services: map[string]admittedImageSetup{"db": {image: db}, "web": {image: web}}},
+	}
+}
+
+func (f fitCase) plan(t *testing.T) migrationLayout {
+	t.Helper()
+	layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+	require.NoError(t, err)
+	return layout
+}
+
+type migrationProjectUsage struct {
+	projectID      uint32
+	blocks, inodes xfsProjectQuotaRow
+	err            error
+}
+
+type testProjectReports map[managedVolumeName]migrationProjectUsage
+
+func (r testProjectReports) readProjectQuotaRow(_ context.Context, id uint32, resource xfsQuotaResource) (xfsProjectQuotaRow, error) {
+	for _, observation := range r {
+		if observation.projectID != id {
+			continue
+		}
+		if resource == xfsQuotaBlocks {
+			return observation.blocks, observation.err
+		}
+		if resource == xfsQuotaInodes {
+			return observation.inodes, observation.err
+		}
+	}
+	return xfsProjectQuotaRow{}, errors.New("unexpected local quota query")
+}
+
+func (r testProjectReports) measure(t *testing.T, layout migrationLayout) (receivedVolumeFit, error) {
+	t.Helper()
+	projects := make(map[managedVolumeName]uint32, len(r))
+	for name, project := range r {
+		projects[name] = project.projectID
+	}
+	return layout.measureReceived(t.Context(), projects, r)
+}
+
+func fitReadings(t *testing.T, layout migrationLayout) testProjectReports {
+	t.Helper()
+	readings := make(map[managedVolumeName]migrationProjectUsage)
+	var id uint32 = 21
+	for _, v := range layout.volumes() {
+		id++
+		blocks, err := parseXfsReportRow(fmt.Sprintf("#%d %d 0 %d", id, v.bytes/xfsBlockBytes, v.bytes/xfsBlockBytes), id, xfsQuotaBlocks)
+		require.NoError(t, err)
+		inodes, err := parseXfsReportRow(fmt.Sprintf("#%d %d 0 %d", id, v.inodes, v.inodes), id, xfsQuotaInodes)
+		require.NoError(t, err)
+		readings[v.source] = migrationProjectUsage{projectID: id, blocks: blocks, inodes: inodes}
+	}
+	return readings
+}
+
+func TestMigrationFitEveryInstanceOnBothHosts(t *testing.T) {
+	for _, size := range []int64{30, 120, 240} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			f := migrationFitCase(t)
+			f.profiles[0].DiskMB = size * 1024
+			layout := f.plan(t)
+			require.Len(t, layout.volumes(), 2, "a disk SKU with no declared VOLUME carries no data")
+			expected := slices.Clone(f.source.RetainedVolumeNames)
+			slices.Reverse(expected)
+			var reads []string
+			stopped, err := layout.measureStopped(t.Context(), func(_ context.Context, name string) (int64, error) {
+				reads = append(reads, name)
+				if len(reads) == 1 {
+					return 12 * migrationGiB, nil
+				}
+				return size * migrationGiB, nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, expected, reads)
+			copied, err := fitReadings(t, layout).measure(t, layout)
+			require.NoError(t, err)
+			require.NotZero(t, copied)
+			require.Equal(t, stopped.stoppedLayout, copied.receivedLayout)
+		})
+	}
+}
+
+func TestMigrationFitRejectsAmbiguousLayout(t *testing.T) {
+	for name, change := range map[string]func(*fitCase){
+		"active only":      func(f *fitCase) { f.source.Status = shared.RetentionStatusReaping },
+		"no manifest":      func(f *fitCase) { f.source.StackManifest = nil },
+		"missing profile":  func(f *fitCase) { f.source.ResourceProfiles = nil },
+		"unrelated target": func(f *fitCase) { f.profiles[0].SKU = "other" },
+		"missing image":    func(f *fitCase) { delete(f.images.services, "web") },
+		"wrong image":      func(f *fitCase) { f.images.services["db"] = f.images.services["web"] },
+		"missing instance": func(f *fitCase) { f.source.RetainedVolumeNames = f.source.RetainedVolumeNames[:1] },
+		"foreign instance": func(f *fitCase) { f.source.RetainedVolumeNames[1] = "../escape" },
+		"duplicates":       func(f *fitCase) { f.source.RetainedVolumeNames[1] = f.source.RetainedVolumeNames[0] },
+		"unexpected scratch": func(f *fitCase) {
+			f.source.RetainedVolumeNames = append(f.source.RetainedVolumeNames, retainedName(canonicalVolumeName(f.source.OriginalLeaseUUID, "web", 0)))
+		},
+		"duplicate service":  func(f *fitCase) { f.target[1].ServiceName = "web" },
+		"quantity":           func(f *fitCase) { f.target[1].Quantity++ },
+		"excess quantity":    func(f *fitCase) { f.source.Items[0].Quantity = math.MaxInt },
+		"cap overflow":       func(f *fitCase) { f.profiles[0].DiskMB = math.MaxInt64/bytesPerMiB + 1 },
+		"durable to scratch": func(f *fitCase) { f.profiles[0].DiskMB = 0; f.profiles[0].ScratchDiskMB = 240 * 1024 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := migrationFitCase(t)
+			change(&f)
+			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+			require.Error(t, err)
+			if name == "durable to scratch" {
+				require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+			}
+			require.Zero(t, layout)
+			_, err = layout.measureStopped(t.Context(), func(context.Context, string) (int64, error) {
+				t.Fatal("invalid plan attempted a volume lookup")
+				return 0, nil
+			})
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestMigrationFitSecondInstanceRefusal(t *testing.T) {
+	layout := migrationFitCase(t).plan(t)
+	for _, test := range []struct {
+		name    string
+		usage   int64
+		failure error
+	}{
+		{"one byte over", 30*migrationGiB + 1, nil},
+		{"negative", -1, nil},
+		{"unmeasurable", 0, errors.New("/host/private/mount")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			fit, err := layout.measureStopped(t.Context(), func(context.Context, string) (int64, error) {
+				calls++
+				if calls == 1 {
+					return 12 * migrationGiB, nil
+				}
+				return test.usage, test.failure
+			})
+			require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+			require.NotContains(t, err.Error(), "/host")
+			require.Equal(t, 2, calls)
+			require.Zero(t, fit)
+		})
+	}
+}
+
+func TestMigrationFitRejectsDestinationMismatch(t *testing.T) {
+	layout := migrationFitCase(t).plan(t)
+	for name, tamper := range map[string]func(*migrationProjectUsage){
+		"measurement failure":  func(u *migrationProjectUsage) { u.err = errors.New("/host/private/mount") },
+		"expanded":             func(u *migrationProjectUsage) { u.blocks.used++ },
+		"inode exhaustion":     func(u *migrationProjectUsage) { u.inodes.used++ },
+		"wrong block units":    func(u *migrationProjectUsage) { u.blocks = u.inodes },
+		"wrong block project":  func(u *migrationProjectUsage) { u.blocks.projID++ },
+		"unbounded blocks":     func(u *migrationProjectUsage) { u.blocks.hard = 0 },
+		"low block limit":      func(u *migrationProjectUsage) { u.blocks.hard-- },
+		"high inode limit":     func(u *migrationProjectUsage) { u.inodes.hard++ },
+		"missing inode limits": func(u *migrationProjectUsage) { u.inodes.limitsKnown = false },
+		"missing limits":       func(u *migrationProjectUsage) { u.blocks.limitsKnown = false },
+		"unbounded":            func(u *migrationProjectUsage) { u.inodes.hard = 0 },
+		"quota too high":       func(u *migrationProjectUsage) { u.blocks.hard++ },
+		"wrong units":          func(u *migrationProjectUsage) { u.inodes = u.blocks },
+		"wrong project":        func(u *migrationProjectUsage) { u.inodes.projID++ },
+		"zero project":         func(u *migrationProjectUsage) { u.projectID = 0 },
+		"missing row":          func(u *migrationProjectUsage) { u.inodes = xfsProjectQuotaRow{} },
+		"overflow":             func(u *migrationProjectUsage) { u.blocks.used = 1 << 54 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			readings := fitReadings(t, layout)
+			key := layout.volumes()[1].source
+			last := readings[key]
+			tamper(&last)
+			readings[key] = last
+			fit, err := readings.measure(t, layout)
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "/host")
+			switch name {
+			case "expanded", "inode exhaustion":
+				require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+			case "zero project":
+				require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+			default:
+				require.ErrorIs(t, err, backend.ErrInvalidState)
+			}
+			require.Zero(t, fit)
+		})
+	}
+	readings := fitReadings(t, layout)
+	a, b := layout.volumes()[0].source, layout.volumes()[1].source
+	readings[b] = readings[a]
+	_, err := readings.measure(t, layout)
+	require.Error(t, err)
+	delete(readings, b)
+	_, err = readings.measure(t, layout)
+	require.Error(t, err)
+}
+
+func TestMigrationFitBoundToLayout(t *testing.T) {
+	f := migrationFitCase(t)
+	initial := f.plan(t)
+	stopped, err := initial.measureStopped(t.Context(), func(context.Context, string) (int64, error) { return 0, nil })
+	require.NoError(t, err)
+	slices.Reverse(f.source.RetainedVolumeNames)
+	require.Equal(t, initial.layoutDigest, f.plan(t).layoutDigest)
+	for _, change := range []func(*fitCase){
+		func(f *fitCase) { f.source.Generation++ },
+		func(f *fitCase) { f.source.Partition = "other" },
+		func(f *fitCase) { f.source.ProviderUUID = "77777777-7777-4777-8777-777777777777" },
+		func(f *fitCase) {
+			f.source.OriginalLeaseUUID = "88888888-8888-4888-8888-888888888888"
+			for i := range f.source.RetainedVolumeNames {
+				f.source.RetainedVolumeNames[i] = retainedName(canonicalVolumeName(f.source.OriginalLeaseUUID, "db", i))
+			}
+		},
+		func(f *fitCase) { f.source.Tenant = "another" },
+		func(f *fitCase) { f.profiles[0].DiskMB++ },
+		func(f *fitCase) { f.source.ResourceProfiles[0].CPUCores++ },
+		func(f *fitCase) { f.source.StackManifest.Services["db"].User = "123" },
+		func(f *fitCase) { slices.Reverse(f.target) },
+	} {
+		next := migrationFitCase(t)
+		change(&next)
+		changed := next.plan(t)
+		result, err := fitReadings(t, changed).measure(t, changed)
+		require.NoError(t, err)
+		require.NotEqual(t, stopped.stoppedLayout, result.receivedLayout)
+	}
+}
+
+func TestMigrationFitCancellationCannotCompleteLastRead(t *testing.T) {
+	layout := migrationFitCase(t).plan(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	count := 0
+	fit, err := layout.measureStopped(ctx, func(context.Context, string) (int64, error) {
+		count++
+		if count == len(layout.volumes()) {
+			cancel()
+		}
+		return 0, nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, fit)
+	require.Equal(t, len(layout.volumes()), count)
+}
+
+type countingQuotaReader struct{ calls int }
+
+func (r *countingQuotaReader) readProjectQuotaRow(context.Context, uint32, xfsQuotaResource) (xfsProjectQuotaRow, error) {
+	r.calls++
+	return xfsProjectQuotaRow{}, errors.New("unexpected quota query")
+}
+
+func TestMigrationFitRequiresUnambiguousProjectMapBeforeReads(t *testing.T) {
+	layout := migrationFitCase(t).plan(t)
+	projects := map[managedVolumeName]uint32{
+		layout.volumes()[0].source: 1, layout.volumes()[1].source: 1,
+	}
+	reader := &countingQuotaReader{}
+	result, err := layout.measureReceived(t.Context(), projects, reader)
+	require.Error(t, err)
+	require.Zero(t, result)
+	require.Zero(t, reader.calls)
+}
+
+func TestMigrationFitVolumesCannotChangeThePlan(t *testing.T) {
+	f := migrationFitCase(t)
+	layout := f.plan(t)
+	want := layout.volumes()
+	changed := layout.volumes()
+	changed[1] = changed[0]
+	changed[0].bytes = math.MaxInt64
+	changed[0].inodes = math.MaxInt64
+	clear(f.source.RetainedVolumeNames)
+	clear(f.profiles)
+	clear(f.target)
+	require.Equal(t, want, layout.volumes())
+	calls := 0
+	fit, err := layout.measureStopped(t.Context(), func(context.Context, string) (int64, error) {
+		clear(layout.volumes())
+		calls++
+		if calls == 2 {
+			return 30*migrationGiB + 1, nil
+		}
+		return 0, nil
+	})
+	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+	require.Zero(t, fit)
+	require.Equal(t, 2, calls)
+}
+
+func TestMigrationFitDigestIncludesImageAndEffectiveInodeLimit(t *testing.T) {
+	f := migrationFitCase(t)
+	initial := f.plan(t)
+	for _, size := range []int64{0, defaultMinAvgFileBytes, 512, 2048, -1, 511} {
+		layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, size)
+		switch size {
+		case -1, 511:
+			require.ErrorIs(t, err, backend.ErrValidation)
+			require.Zero(t, layout)
+		case 0, defaultMinAvgFileBytes:
+			require.NoError(t, err)
+			require.Equal(t, initial.layoutDigest, layout.layoutDigest)
+		default:
+			require.NoError(t, err)
+			require.NotEqual(t, initial.layoutDigest, layout.layoutDigest)
+			require.NotEqual(t, initial.volumes()[0].inodes, layout.volumes()[0].inodes)
+		}
+	}
+	for _, info := range []ImageInfo{
+		{ID: fixtureImageID("db:2"), Volumes: map[string]struct{}{"/data": {}, "/config": {}}},
+		{ID: fixtureImageID("db:1"), Volumes: map[string]struct{}{"/data": {}}},
+	} {
+		client := &mockDockerClient{InspectImageFn: func(context.Context, string) (*ImageInfo, error) { return &info, nil }}
+		image, err := client.AdmitImage(t.Context(), "db:1")
+		require.NoError(t, err)
+		f.images.services["db"] = admittedImageSetup{image: image}
+		require.NotEqual(t, initial.layoutDigest, f.plan(t).layoutDigest)
+	}
+}
+
+func TestMigrationFitSourceFailuresOutsideDemotion(t *testing.T) {
+	for _, size := range []int64{120, 240} {
+		f := migrationFitCase(t)
+		f.profiles[0].DiskMB = size * 1024
+		fit, err := f.plan(t).measureStopped(t.Context(), func(context.Context, string) (int64, error) {
+			return -1, errors.New("/host/path")
+		})
+		require.Zero(t, fit)
+		require.ErrorIs(t, err, backend.ErrInvalidState)
+		require.NotContains(t, err.Error(), "/host")
+	}
+}
+
+type observingQuotaReader struct {
+	reports testProjectReports
+	observe func(uint32, xfsQuotaResource)
+}
+
+func (r observingQuotaReader) readProjectQuotaRow(ctx context.Context, id uint32, resource xfsQuotaResource) (xfsProjectQuotaRow, error) {
+	r.observe(id, resource)
+	return r.reports.readProjectQuotaRow(ctx, id, resource)
+}
+
+func TestMigrationFitIndependentLocalChecks(t *testing.T) {
+	layout := migrationFitCase(t).plan(t)
+	readings := fitReadings(t, layout)
+	volumes := layout.volumes()
+	first, last := volumes[0].source, volumes[1].source
+	for _, interrupt := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		projects := map[managedVolumeName]uint32{first: readings[first].projectID, last: readings[last].projectID}
+		var ids []uint32
+		reader := observingQuotaReader{reports: readings, observe: func(id uint32, kind xfsQuotaResource) {
+			ids = append(ids, id)
+			// Mutate the caller's map after validation during the first
+			// read. Both reports for each instance must still name its
+			// own distinct project.
+			projects[last] = projects[first]
+			if interrupt && id == readings[last].projectID && kind == xfsQuotaInodes {
+				cancel()
+			}
+		}}
+		received, err := layout.measureReceived(ctx, projects, reader)
+		cancel()
+		require.Equal(t, []uint32{22, 22, 23, 23}, ids)
+		if interrupt {
+			require.ErrorIs(t, err, context.Canceled)
+			require.Zero(t, received)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, layout.layoutDigest, received.receivedLayout)
+		}
+	}
+}
