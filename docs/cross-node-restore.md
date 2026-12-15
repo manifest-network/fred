@@ -480,11 +480,38 @@ leaves a terminal fence. An abort after authorization enters
 can release it while the lease is still running. The two source journals
 also reject reuse of a request ID across stopped and running operations.
 
+The [protected close](../internal/backend/shared/migration_close.go)
+consumes only the frozen active release and callback head. A lease expiry
+or other ordinary projected close must also preserve this data. Admission
+strengthens the retention policy for this lease even if the caller observed
+retention disabled. The callback journal advances the reservation and the
+close head in the same write. Cleanup-only, replacement and maintenance
+mutations cannot spend this authority.
+
+[Docker](../internal/backend/docker/migration_close.go) checks the complete
+inventory and freezes the durable names before any rename. One retention
+transaction creates a migrating row and a `sealing` record bound to the
+running fence and close ID. The operation uses its own recovery budget,
+skips eviction and refuses destructive fallback. Only positively identified
+writable-path scaffolding outside the durable set may be discarded. Empty,
+foreign, duplicate or unproved inventory leaves the close pending.
+A retry accounts for both canonical and already retained names. A recovery
+scan alone cannot shrink the cohort. Close completion requires a new
+inventory with no surviving workload or canonical volumes and exactly the
+retained names, attested under the current execution generation.
+
+Release retirement may precede the permanent callback receipt across a
+crash. The exact protected cohort must still exist. A missing release
+cannot by itself authorize export. Cancellation after close begins records
+the cancellation and keeps the allowance charged through the close.
+The closed receipt and the sealing row are inputs to the next custody
+transition. Neither exposes a transferable pin on its own.
+
 The local inode and recovery limits here are dedicated migration budgets.
-The feature remains disabled pending host headroom checks, policy wiring,
-protected close, staging, handoff and recovery. Until the protected close
-path is connected, a running hold blocks every local close. A quote or
-reservation alone never authorizes a process or filesystem mutation.
+The external feature remains disabled pending host headroom checks,
+policy wiring, source verification, staging, handoff and recovery.
+A quote or reservation alone never authorizes a process or filesystem
+mutation.
 
 Each accepted request, including an abort that arrives first, occupies
 a permanent slot on each participating host. A running source uses its

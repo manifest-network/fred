@@ -93,18 +93,24 @@ func (b *Backend) classifyClosePhysical(
 	}
 
 	claim := subject.Intent()
+	if subject.ProtectedRetention() && b.retentionStore == nil {
+		return shared.NewCloseIncomplete(subject)
+	}
 	record, err := b.retentionStore.Get(subject.LeaseUUID())
 	if err != nil {
 		return shared.ClosePhysicalEvidence{}, fmt.Errorf("read close retention authority: %w", err)
 	}
 	if record == nil {
-		if len(retained) != 0 {
+		if len(retained) != 0 || subject.ProtectedRetention() {
 			return shared.NewCloseIncomplete(subject)
 		}
 		return shared.NewCloseDestroyed(subject)
 	}
-	if !claim.RetainOnClose() || claim.CleanupOnly() ||
-		record.Status != shared.RetentionStatusActive {
+	status := shared.RetentionStatusActive
+	if subject.ProtectedRetention() {
+		status = shared.RetentionStatusMigrating
+	}
+	if !claim.RetainOnClose() || claim.CleanupOnly() || record.Status != status {
 		return shared.NewCloseIncomplete(subject)
 	}
 	proof, err := b.closeSettlement.ProveRetention(claim)

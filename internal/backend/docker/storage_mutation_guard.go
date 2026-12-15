@@ -616,12 +616,20 @@ func (m *storageMutations) destroyVolume(ctx context.Context, id string) error {
 	if err != nil || !m.volumeNameInScope(name) {
 		return fmt.Errorf("destroy volume target %q differs from Started subject", id)
 	}
+	if m.closeSubject.ProtectedRetention() {
+		if err := m.requireProtectedDestroy(id); err != nil {
+			return err
+		}
+	}
 	if answered, err := m.ops.backend.precheckDestroy(id); answered {
 		return m.ops.backend.afterVolumeDestroy(err)
 	}
 	return m.ops.backend.afterVolumeDestroy(m.ops.backend.mutateManagedVolumeNamespace(ctx, []string{id},
 		func(ctx context.Context) error {
 			return m.runner.Step(ctx, "destroy volume", func(ctx context.Context) error {
+				if m.closeSubject.ProtectedRetention() && !m.ops.backend.isWritablePathOnly(id) {
+					return shared.ErrRunningSourceConflict
+				}
 				return m.ops.volumes.Destroy(ctx, id)
 			})
 		}))
@@ -634,6 +642,11 @@ func (m *storageMutations) renameVolume(ctx context.Context, oldName, newName st
 	newParsed, newErr := parseManagedVolumeName(newName)
 	if oldErr != nil || newErr != nil || !m.volumeNameInScope(oldParsed) || !m.volumeNameInScope(newParsed) {
 		return fmt.Errorf("volume rename %q -> %q differs from Started subject", oldName, newName)
+	}
+	if m.closeSubject.ProtectedRetention() {
+		if err := m.requireProtectedRename(oldName, newName); err != nil {
+			return err
+		}
 	}
 	return m.ops.backend.mutateManagedVolumeNamespace(ctx, []string{oldName, newName}, func(ctx context.Context) error {
 		return m.runner.Step(ctx, "rename volume", func(ctx context.Context) error {

@@ -269,7 +269,7 @@ func (s *CloseSettlement) RecordRetention(
 	if err != nil {
 		return false, fmt.Errorf("parse close retention manifest: %w", err)
 	}
-	unlock := s.lockMigrationSource(claim.LeaseUUID())
+	unlock := s.lockLease(claim.LeaseUUID())
 	defer unlock()
 	protection, err := s.closeProtectionFor(claim)
 	if err != nil {
@@ -340,9 +340,14 @@ func (s *CloseSettlement) ProveRetention(
 	if err != nil {
 		return ActiveRetentionProof{}, err
 	}
-	s.retentions.mu.RLock()
-	defer s.retentions.mu.RUnlock()
-	proof, err := s.retentions.proveCloseRetentionLocked(claim.LeaseUUID(), protection)
+	var proof ActiveRetentionProof
+	if protection.required() {
+		s.retentions.mu.RLock()
+		defer s.retentions.mu.RUnlock()
+		proof, err = s.retentions.proveCloseRetentionLocked(claim.LeaseUUID(), protection)
+	} else {
+		proof, err = s.retentions.proveActive(claim.LeaseUUID())
+	}
 	if err != nil {
 		return ActiveRetentionProof{}, err
 	}

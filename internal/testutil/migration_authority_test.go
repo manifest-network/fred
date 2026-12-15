@@ -24,11 +24,21 @@ var migrationBoundaries = []migrationBoundary{
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"ProveRetention":                   {"Backend.classifyClosePhysical"},
+			"ProtectedVolumeNames":             {"Backend.retainProtectedVolumes", "storageMutations.requireProtectedRename", "storageMutations.requireProtectedDestroy"},
+			"retainProtectedVolumes":           {"Backend.retainProtectedVolumes", "Backend.doClosePhysical"},
+			"requireProtectedDestroy":          {"storageMutations.requireProtectedDestroy", "storageMutations.destroyVolume"},
+			"requireProtectedRename":           {"storageMutations.requireProtectedRename", "storageMutations.renameVolume"},
 			"resolveResourceProfilesForConfig": {"resolveResourceProfilesForConfig", "Backend.resolveResourceProfiles", "Config.MigrationSizingResolver"},
 		},
 		violation: `package docker
 func repriceOnRestart() {
     _=resolveResourceProfilesForConfig
+    _=settlement.ProveRetention
+    _=settlement.ProtectedVolumeNames
+    _=b.retainProtectedVolumes
+    _=mutations.requireProtectedDestroy
+    _=mutations.requireProtectedRename
 }`,
 	},
 	{
@@ -73,33 +83,41 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
-			"pinRetainedSource":           {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
-			"writeMigrationSource":        {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
-			"sourceClaim":                 {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource"},
-			"migrationAuthority":          {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose"},
-			"runningSource":               {"type RunningSourcePin", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
-			"runningFence":                {"type RunningSourcePin", "RunningSourcePin.Fence", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
-			"runningConfig":               {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRunningSource"},
-			"sourceCommands":              {"type RetentionStore", "CloseSettlement.lockMigrationSource", "CloseSettlement.verifySourceCapacity"},
-			"writeRunningRequest":         {"writeRunningRequest", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose"},
-			"runningBuckets":              {"runningBuckets", "readRunningRequest", "runningOwner", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningSources", "CloseSettlement.checkSourceCapacity"},
-			"runningRequestsBucket":       {"package scope", "runningBuckets", "runningRecord.validate", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding"},
-			"runningOwnersBucket":         {"package scope", "runningBuckets", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding", "inspectCallbackStoreReadOnlyFile"},
-			"sourceSlot":                  {"type sourceSlot", "CloseSettlement.sourceSlotFor", "RetentionStore.pinRetainedSource", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
-			"sourceSlot{}":                {"CloseSettlement.sourceSlotFor"},
-			"slotSequence":                {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.allocateSourceFence"},
-			"migrationSourcesBucket":      {"package scope", "validateRetentionRootBuckets", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "readMigrationSource", "validateMigrationSources", "CloseSettlement.checkSourceCapacity", "sourceSlot.allocateSourceFence"},
-			"sourceStore":                 {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches"},
-			"slotKey":                     {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
-			"sourceSlotFor":               {"CloseSettlement.sourceSlotFor", "CloseSettlement.PinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.PinRunningSource"},
-			"allocateSourceFence":         {"sourceSlot.allocateSourceFence", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource"},
-			"runningSlotMarker":           {"package scope", "validateLeaseMutationUUIDSlotsContextTx", "readRunningRequest", "writeRunningRequest"},
-			"runningOwner":                {"runningOwner", "validateLeaseMutationUUIDSlotsContextTx", "applyLeaseMutationTx", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningLease", "CloseSettlement.PinRunningSource", "CloseSettlement.checkSourceCapacity"},
-			"writeDestination":            {"ResourcePool.writeDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination"},
-			"migrationDestinationsBucket": {"package scope", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
-			"bookingKey":                  {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
-			"bookingFence":                {"type DestinationReservation", "DestinationReservation.Fence", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
-			"destinationConfig":           {"type RetentionStore", "newRetentionStore", "RetentionStore.QuoteDestination", "RetentionStore.destinationPool", "RetentionStore.currentDestination", "RetentionStore.ReserveDestination", "RetentionStore.recoverDestinations"},
+			"closeProtection{}":             {"runningRecord.protection", "RetentionStore.proveActiveLocked", "closeProtection.required"},
+			"advanceProtectedClose":         {"advanceProtectedClose", "applyLeaseMutationTx"},
+			"newClosePhysicalSubject":       {"newClosePhysicalSubject", "CloseSettlement.startCloseGeneration", "CloseSettlement.inspectStartedClose"},
+			"recordProtectedClose":          {"CloseSettlement.recordProtectedClose", "CloseSettlement.RecordRetention"},
+			"proveCloseRetentionLocked":     {"RetentionStore.proveCloseRetentionLocked", "RetentionStore.requireActiveProofLocked", "RetentionStore.proveActiveLocked", "CloseSettlement.ProveRetention"},
+			"resolveCloseIntentLocked":      {"CallbackStore.resolveCloseIntentLocked", "CloseSettlement.completeTerminal"},
+			"newCompleteCloseLeaseMutation": {"CallbackStore.resolveCloseIntentLocked", "newCompleteCloseLeaseMutation"},
+			"closeProtectionFor":            {"CloseSettlement.closeProtectionFor", "CloseSettlement.RecordRetention", "CloseSettlement.ProveRetention", "CloseSettlement.completeTerminal", "newClosePhysicalSubject", "CloseSettlement.ProtectedVolumeNames"},
+			"pinRetainedSource":             {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
+			"writeMigrationSource":          {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.recordProtectedClose"},
+			"sourceClaim":                   {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource"},
+			"migrationAuthority":            {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose"},
+			"runningSource":                 {"type RunningSourcePin", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
+			"runningFence":                  {"type RunningSourcePin", "RunningSourcePin.Fence", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
+			"runningConfig":                 {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRunningSource"},
+			"sourceCommands":                {"type RetentionStore", "CloseSettlement.lockMigrationSource", "CloseSettlement.verifySourceCapacity", "CloseSettlement.recordProtectedClose"},
+			"writeRunningRequest":           {"writeRunningRequest", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose", "advanceProtectedClose"},
+			"runningBuckets":                {"runningBuckets", "readRunningRequest", "runningOwner", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningSources", "CloseSettlement.checkSourceCapacity"},
+			"runningRequestsBucket":         {"package scope", "runningBuckets", "runningRecord.validate", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding"},
+			"runningOwnersBucket":           {"package scope", "runningBuckets", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding", "inspectCallbackStoreReadOnlyFile"},
+			"sourceSlot":                    {"type sourceSlot", "CloseSettlement.sourceSlotFor", "RetentionStore.pinRetainedSource", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
+			"sourceSlot{}":                  {"CloseSettlement.sourceSlotFor"},
+			"slotSequence":                  {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.allocateSourceFence"},
+			"migrationSourcesBucket":        {"package scope", "validateRetentionRootBuckets", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "readMigrationSource", "validateMigrationSources", "CloseSettlement.checkSourceCapacity", "sourceSlot.allocateSourceFence", "CloseSettlement.recordProtectedClose"},
+			"sourceStore":                   {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches"},
+			"slotKey":                       {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
+			"sourceSlotFor":                 {"CloseSettlement.sourceSlotFor", "CloseSettlement.PinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.PinRunningSource", "CloseSettlement.recordProtectedClose"},
+			"allocateSourceFence":           {"sourceSlot.allocateSourceFence", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.recordProtectedClose"},
+			"runningSlotMarker":             {"package scope", "validateLeaseMutationUUIDSlotsContextTx", "readRunningRequest", "writeRunningRequest", "runningOwner"},
+			"runningOwner":                  {"runningOwner", "validateLeaseMutationUUIDSlotsContextTx", "applyLeaseMutationTx", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningLease", "CloseSettlement.PinRunningSource", "CloseSettlement.checkSourceCapacity", "CloseSettlement.protectedLease", "CloseSettlement.closeProtectionFor"},
+			"writeDestination":              {"ResourcePool.writeDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination"},
+			"migrationDestinationsBucket":   {"package scope", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
+			"bookingKey":                    {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
+			"bookingFence":                  {"type DestinationReservation", "DestinationReservation.Fence", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination"},
+			"destinationConfig":             {"type RetentionStore", "newRetentionStore", "RetentionStore.QuoteDestination", "RetentionStore.destinationPool", "RetentionStore.currentDestination", "RetentionStore.ReserveDestination", "RetentionStore.recoverDestinations"},
 			"destinations": {
 				"type ResourcePool", "RetentionStore.recoverDestinations", "RetentionStore.currentDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination",
 				"ResourcePool.writeDestination", "ResourcePool.tryAllocateProfileLocked", "ResourcePool.availableCPULocked", "ResourcePool.availableMemoryLocked", "ResourcePool.availableDiskLocked",
@@ -110,6 +128,14 @@ func bypass(v Verifier,a AbortSource) {
 		violation: `package shared
 func bypass(store *RetentionStore) {
     store.migrationAuthority = myAuthority
+    _=closeProtection{}
+    _=advanceProtectedClose
+    _=newClosePhysicalSubject
+    _=CloseSettlement{}.recordProtectedClose
+    _=CloseSettlement{}.closeProtectionFor
+    _=store.proveCloseRetentionLocked
+    _=CallbackStore{}.resolveCloseIntentLocked
+    _=newCompleteCloseLeaseMutation
     _=store.pinRetainedSource
     _=writeMigrationSource
     _=RetainedSourcePin{sourceClaim:record}

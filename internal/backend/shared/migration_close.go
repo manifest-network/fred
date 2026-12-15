@@ -160,6 +160,10 @@ func (p closeProtection) verifyRetention(tx *bolt.Tx, entry RetentionEntry) erro
 // retry may see only the unmoved suffix. Its names must be a subset of the
 // complete original inventory and it must not rewrite the original row.
 func (s *CloseSettlement) recordProtectedClose(p closeProtection, claim CloseIntentClaim, entry RetentionEntry) (bool, error) {
+	// RecordRetention already holds the lease lock. Ordinary retention
+	// does not contend on this lock with source reservation accounting.
+	s.retentions.sourceCommands.Lock()
+	defer s.retentions.sourceCommands.Unlock()
 	slot, err := s.sourceSlotFor(p.intent)
 	if err != nil {
 		return false, err
@@ -293,4 +297,42 @@ func (s *CloseSettlement) verifyClosingSource(r runningRecord) error {
 		}
 		return r.protection().verifyRetention(tx, entry)
 	})
+}
+
+// ProtectedVolumeNames exposes the immutable plan to a started physical
+// execution. Its detached names cannot stand in for post-rename evidence.
+func (s *CloseSettlement) ProtectedVolumeNames(subject ClosePhysicalSubject) ([]string, error) {
+	if !subject.validFor(s) || !subject.ProtectedRetention() {
+		return nil, ErrRunningSourceConflict
+	}
+	claim := subject.Intent()
+	unlock := s.lockLease(claim.LeaseUUID())
+	defer unlock()
+	p, err := s.closeProtectionFor(claim)
+	if err != nil {
+		return nil, err
+	}
+	if p != subject.state.protection {
+		return nil, ErrRunningSourceConflict
+	}
+	var names []string
+	err = s.retentions.view(func(tx *bolt.Tx) error {
+		rows := tx.Bucket(retentionBucketName)
+		if rows == nil || rows.Get([]byte(claim.LeaseUUID())) == nil {
+			return ErrNoRetention
+		}
+		entry, err := decodeRetentionEntry(rows.Get([]byte(claim.LeaseUUID())))
+		if err != nil {
+			return err
+		}
+		if err := p.verifyRetention(tx, entry); err != nil {
+			return err
+		}
+		if err := retentionEntryMatchesClose(entry, claim); err != nil {
+			return err
+		}
+		names = slices.Clone(entry.RetainedVolumeNames)
+		return nil
+	})
+	return names, err
 }
