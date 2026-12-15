@@ -1633,7 +1633,7 @@ func (b *Backend) checkDemoteFitWithResourceProfiles(
 			}
 			usage, uerr := b.volumes.Usage(ctx, name)
 			if uerr == nil && usage < 0 {
-				uerr = errors.New("volume manager reported negative usage")
+				uerr = fmt.Errorf("volume manager reported negative usage (%d bytes)", usage)
 			}
 			if uerr != nil {
 				reason, refused := "unmeasurable_read_error", b.restoreDemoteRefusals.unmeasurableReadError

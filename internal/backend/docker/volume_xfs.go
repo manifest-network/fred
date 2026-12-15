@@ -2538,7 +2538,11 @@ func (x *xfsVolumeManager) Usage(ctx context.Context, id string) (int64, error) 
 	if err != nil {
 		return 0, fmt.Errorf("read used blocks for proj %d under %s: %w", projID, dirPath, err)
 	}
-	return row.usageBytes()
+	used, err := row.usageBytes()
+	if err != nil {
+		return 0, fmt.Errorf("measure volume usage under %s: %w", dirPath, err)
+	}
+	return used, nil
 }
 
 // usageBytes requires positive evidence of a block measurement. An absent
