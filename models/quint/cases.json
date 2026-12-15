@@ -1026,7 +1026,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 142
+    "distinct_states": 710
   },
   {
     "model": "migration_target.qnt",
@@ -1042,7 +1042,26 @@
     "invariant": "oneCreation",
     "expect_violation": true,
     "step": "step",
-    "exhaustive": true
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_target.qnt",
+    "variant": "freshRetry",
+    "invariant": "oneBroadcast",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_target.qnt",
+    "variant": "target",
+    "invariant": "neverReplayed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_target.qnt",

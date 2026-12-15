@@ -2587,6 +2587,8 @@ func TestRestore_DemoteSecondInstanceTooLarge_RefusesNoMutation(t *testing.T) {
 	})
 }
 
+// Supply passing readings first and the refused reading last. The fit
+// check stops at its first refusal and every supplied reading must be used.
 func requireDemoteRefusalWithoutMutation(t *testing.T, used ...int64) {
 	t.Helper()
 	mock := &mockDockerClient{}
