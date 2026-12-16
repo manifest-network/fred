@@ -29,6 +29,7 @@ type isolatedThread struct {
 	receivedRoot   *acceptedRoot
 	volumeSpent    atomic.Bool
 	viewSpent      atomic.Bool
+	viewMounted    atomic.Bool
 	reductionSpent atomic.Bool
 }
 
@@ -332,6 +333,7 @@ func (s loaderSpace) mountVolume(image *os.File, v loaderVolume) (mountedView, e
 		unix.PivotRoot(".", ".") != nil || unix.Unmount(".", unix.MNT_DETACH) != nil || unix.Chdir("/") != nil {
 		return none, errIsolation
 	}
+	s.loaderThread.viewMounted.Store(true)
 	return mountedView{viewThread: s.loaderThread}, nil
 }
 

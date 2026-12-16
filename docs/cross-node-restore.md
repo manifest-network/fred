@@ -1169,7 +1169,8 @@ helper with the receiver's rights. It makes no claim that the helper
 subsequently drops those rights.
 
 The [credential check](../internal/backend/shared/internal/worker/credentials_linux.go)
-requires matching real, effective and saved IDs and no extra groups.
+requires matching real, effective, saved and filesystem IDs and no
+supplementary groups.
 The bootstrap must already hold the data rights and
 `CAP_SYS_ADMIN`. The sender retains only `CAP_DAC_OVERRIDE` on its
 read-only view. The receiver additionally retains `CAP_CHOWN`,
@@ -1180,7 +1181,9 @@ acceptance. A host lacking these rights cannot launch the receiver.
 
 Set no-new-privileges and lower the permitted, inheritable and
 effective sets on the locked thread. Read back both capability words,
-the ambient bits and the privilege lock. The resulting value
+the required ambient bits and the privilege lock. Linux keeps ambient
+rights within both the permitted and inheritable sets. Checking those
+sets exactly excludes any other ambient bits. The resulting value
 cannot authorize a process start. Abort the entire loader on failure.
 
 The handles in this model are those inherited from the loader. They

@@ -57,6 +57,16 @@ func bypass(){
 			"Setuid":                  {},
 			"Setgid":                  {},
 			"Setgroups":               {},
+			"Setreuid":                {},
+			"Setregid":                {},
+			"Seteuid":                 {},
+			"Setegid":                 {},
+			"AllThreadsSyscall":       {},
+			"AllThreadsSyscall6":      {},
+			"SetfsuidRetUid":          {"matchingFilesystemIDs"},
+			"SetfsgidRetGid":          {"matchingFilesystemIDs"},
+			"matchingFilesystemIDs":   {"matchingFilesystemIDs", "mountedView.reducePrivileges"},
+			"viewMounted":             {"type isolatedThread", "loaderSpace.mountVolume", "isolatedThread.stillMounted"},
 			"Setresuid":               {},
 			"Setresgid":               {},
 			"Setfsuid":                {},
@@ -274,6 +284,16 @@ func bypass(){
     _=sys.Setuid
     _=sys.Setgid
     _=sys.Setgroups
+    _=sys.Setreuid
+    _=sys.Setregid
+    _=sys.Seteuid
+    _=sys.Setegid
+    _=sys.AllThreadsSyscall
+    _=sys.AllThreadsSyscall6
+    _=sys.SetfsuidRetUid
+    _=sys.SetfsgidRetGid
+    _=x.matchingFilesystemIDs
+    _=x.viewMounted
     _=sys.Setresuid
     _=sys.Setresgid
     _=sys.Setfsuid

@@ -209,6 +209,15 @@ func TestWorkerMountChild(t *testing.T) {
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, bad)
 		require.True(t, space.loaderThread.volumeSpent.Load())
+		queue[0].Revents = 0
+		n, err = unix.Poll(queue, 0)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.NotZero(t, queue[0].Revents&unix.POLLIN)
+		// POLLIN can also mean EOF. Prove real data remains queued.
+		n, _, err = unix.Recvfrom(3, make([]byte, 1), unix.MSG_PEEK|unix.MSG_DONTWAIT)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
 		retry, err := space.acceptVolume(os.NewFile(3, "original"), expect, time.Now().Add(10*time.Second))
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, retry)
@@ -241,10 +250,12 @@ func TestWorkerMountChild(t *testing.T) {
 	if scenario != "read-only" && scenario != "writable" {
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, mounted)
+		require.False(t, space.loaderThread.stillMounted())
 		return
 	}
 	require.NoError(t, err)
 	require.Same(t, space.loaderThread, mounted.viewThread)
+	require.True(t, space.loaderThread.stillMounted())
 	require.Same(t, v.acceptedRoot, mounted.viewThread.receivedRoot)
 	require.Equal(t, expect.loanRole, mounted.viewThread.receivedRoot.loaderRole)
 	_, err = space.mountVolume(image, v)
