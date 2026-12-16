@@ -1416,9 +1416,10 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
-			"lastStoppedRead":    {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
-			"followsStoppedRead": {"retainedObservation.followsStoppedRead", "retainedReservation.inspectSourceFiles", "heldExport.recheckSourceFiles"},
-			"stillReserved":      {"managedVolumeReservation.stillReserved", "managedVolumeReservation.openRoot", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
+			"coversRetainedVolumes": {"managedVolumeReservation.coversRetainedVolumes", "retainedReservation.measureSource"},
+			"lastStoppedRead":       {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
+			"followsStoppedRead":    {"retainedObservation.followsStoppedRead", "retainedReservation.inspectSourceFiles", "heldExport.recheckSourceFiles"},
+			"stillReserved":         {"managedVolumeReservation.stillReserved", "managedVolumeReservation.openRoot", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "managedVolumeReservation.coversRetainedVolumes", "retainedReservation.openSourceFiles"},
 
 			"retainedReservation{}": {},
 			"retainedManager":       {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
@@ -1575,6 +1576,7 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+    _=x.coversRetainedVolumes
     _=x.lastStoppedRead
     _=x.followsStoppedRead
     _=x.stillReserved
