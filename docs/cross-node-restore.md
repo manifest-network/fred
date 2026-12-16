@@ -1019,9 +1019,11 @@ a process, submit a root or take over waiting for a child.
 
 The [loader context](../internal/backend/shared/internal/stream/lifetime.go)
 inherits the earlier of the caller and session deadlines. Local session
-closure also cancels preparation. Releasing this context cannot close
-the underlying connection or free a worker charge. Its lifetime is an
-upper bound. Each new effect still requires its own authorization check.
+closure also cancels the returned loader context. Recheck both parents
+after registration since propagating cancellation can take time. At
+session expiry either cancellation or the deadline timer can win.
+Releasing this context cannot close the underlying connection or free a
+worker charge. Each new effect still requires its own authorization check.
 
 The [relay model](../models/quint/migration_relay.qnt) starts after
 pairing. Carry the rsync protocol in both directions, including B's

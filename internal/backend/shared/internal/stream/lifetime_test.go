@@ -94,8 +94,12 @@ func TestLoaderContextRefusesForeignAndCanceled(t *testing.T) {
 	refused(q.ImportContext(ctx, d, g.b))
 	refused(p.ExportContext(ctx, a, g.a))
 	refused(q.ImportContext(ctx, b, g.b))
-	refused(p.ExportContext(canceled, a, f.a))
-	refused(q.ImportContext(canceled, b, f.b))
+	past, done := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer done()
+	for _, parent := range []context.Context{nil, (*stopDuringRegistration)(nil), canceled, past} {
+		refused(p.ExportContext(parent, a, f.a))
+		refused(q.ImportContext(parent, b, f.b))
+	}
 	require.Nil(t, a.outbound.pipesPrepared)
 	require.Nil(t, b.inbound.pipesPrepared)
 	require.False(t, a.outbound.runBound.Load())
@@ -123,4 +127,78 @@ func TestLoaderContextCannotRestartDeadline(t *testing.T) {
 		_, _, err = s.loaderContext(t.Context())
 		require.ErrorIs(t, err, ErrPeer)
 	})
+}
+
+// Model a custom caller whose cancellation becomes visible during
+// child registration. Delay propagation until after the admission check.
+type stopDuringRegistration struct {
+	context.Context
+	stop   context.CancelFunc
+	resume <-chan struct{}
+}
+
+// Keep the embedded cancellation state private, including its values.
+func (*stopDuringRegistration) Value(any) any { return nil }
+
+func (p *stopDuringRegistration) AfterFunc(fn func()) func() bool {
+	p.stop()
+	return context.AfterFunc(p.Context, func() {
+		<-p.resume
+		fn()
+	})
+}
+
+func TestLoaderContextRechecksCallerDuringRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		life, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		s := &session{lease: &admission{ctx: life}}
+		parent, stop := context.WithCancel(t.Context())
+		defer stop()
+		resume := make(chan struct{})
+		defer close(resume)
+		p := &stopDuringRegistration{Context: parent, stop: stop, resume: resume}
+		work, done, err := s.loaderContext(p)
+		if done != nil {
+			defer done()
+		}
+		require.ErrorIs(t, parent.Err(), context.Canceled)
+		require.ErrorIs(t, err, ErrPeer)
+		require.Nil(t, work)
+		require.Nil(t, done)
+		require.NoError(t, life.Err())
+	})
+}
+
+func TestLoaderContextGrantExpiresBeforeSession(t *testing.T) {
+	for _, role := range []string{"export", "import"} {
+		t.Run(role, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newPair(t)
+				a, b := f.pairPipe(t, role)
+				p, q := readyLinks(t, f, a, b)
+				open := func() (context.Context, context.CancelFunc, error) {
+					if role == "export" {
+						return p.ExportContext(t.Context(), a, f.a)
+					}
+					return q.ImportContext(t.Context(), b, f.b)
+				}
+				work, done, err := open()
+				require.NoError(t, err)
+				defer done()
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				// A running loader remains bounded by the session. The
+				// same expired grant cannot authorize new preparation.
+				require.NoError(t, work.Err())
+				next, release, err := open()
+				require.ErrorIs(t, err, ErrPeer)
+				require.Nil(t, next)
+				require.Nil(t, release)
+				time.Sleep(f.limits.Lifetime)
+				synctest.Wait()
+				require.Error(t, work.Err())
+			})
+		})
+	}
 }
