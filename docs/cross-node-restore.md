@@ -300,6 +300,21 @@ instance, stopped generation and transfer epoch, even for identical
 trees. These checks assume quiescent trees and trusted observations.
 They cannot establish durability, fit or authority to activate.
 
+The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
+compares logical bytes independently of sparse layout. Version 1 hashes
+a length and ascending nonzero 4 KiB blocks with their offsets. It reads
+partial boundaries and records all ranges reported as holes by
+[Linux](https://man7.org/linux/man-pages/man2/lseek.2.html). Require
+each such range to remain a hole on B. A filesystem can underreport
+holes. Measure actual quota usage on each host separately.
+
+The format refuses observations over 1 TiB of logical file data or
+65,536 reported holes across one volume. Count each distinct file once.
+These parser bounds leave room above the surveyed quota sizes. A sparse
+file can exceed its quota in apparent size. A refusal must keep custody
+and every reservation intact. Operational admission still needs measured
+limits on verification, memory, I/O and elapsed time.
+
 Reserve and rate-limit transfer work at **both** endpoints, including
 verification, sync, retries and cleanup. Bound concurrent streams,
 temporary space, disk I/O, CPU and network use. Deny new transfers when

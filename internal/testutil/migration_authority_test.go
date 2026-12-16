@@ -25,25 +25,40 @@ var migrationBoundaries = []migrationBoundary{
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
-			"Domain{}":     {"Open"},
-			"assignment{}": {"Open"},
-			"Idle{}":       {"Domain.WithIdle"},
-			"lease{}":      {"Domain.WithIdle"},
-			"assigned":     {"type Domain", "Open", "Domain.WithIdle"},
-			"idleLease":    {"type Idle", "Domain.WithIdle", "Idle.Check"},
-			"directory":    {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
-			"lockGroup":    {"lockGroup", "Domain.WithIdle"},
-			"openGroup":    {"openGroup", "Domain.WithIdle", "Open"},
-			"checkLocked":  {"lease.checkLocked", "Idle.Check"},
-			"verifyLimits": {"Open", "lease.checkLocked", "Policy.verifyLimits"},
-			"emptyDomain":  {"lease.checkLocked", "emptyDomain"},
-			"Flock":        {"lockGroup"},
-			"Openat2":      {"openGroup", "readControl"},
-			"Fd":           {"lockGroup", "identify", "readControl"},
-			"readControl":  {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
+			"fileContents{}":  {"contentReader.readRegular"},
+			"contentReader{}": {"newContentReader"},
+			"logicalSHA256":   {"type fileContents", "contentReader.readRegular"},
+			"readRegular":     {"contentReader.readRegular"},
+			"Seek":            {"contentReader.readHoles"},
+			"Pread":           {"contentReader.hashData"},
+			"readHoles":       {"contentReader.readRegular", "contentReader.readHoles"},
+			"hashData":        {"contentReader.hashData", "contentReader.readRegular"},
+			"Domain{}":        {"Open"},
+			"assignment{}":    {"Open"},
+			"Idle{}":          {"Domain.WithIdle"},
+			"lease{}":         {"Domain.WithIdle"},
+			"assigned":        {"type Domain", "Open", "Domain.WithIdle"},
+			"idleLease":       {"type Idle", "Domain.WithIdle", "Idle.Check"},
+			"directory":       {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
+			"lockGroup":       {"lockGroup", "Domain.WithIdle"},
+			"openGroup":       {"openGroup", "Domain.WithIdle", "Open"},
+			"checkLocked":     {"lease.checkLocked", "Idle.Check"},
+			"verifyLimits":    {"Open", "lease.checkLocked", "Policy.verifyLimits"},
+			"emptyDomain":     {"lease.checkLocked", "emptyDomain"},
+			"Flock":           {"lockGroup"},
+			"Openat2":         {"openGroup", "readControl"},
+			"Fd":              {"lockGroup", "identify", "readControl"},
+			"readControl":     {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
 func bypass(){
+    _=fileContents{logicalSHA256:d}
+    _=contentReader{}
+    _=r.readRegular
+    _=r.readHoles
+    _=r.hashData
+    _=unix.Pread
+    _=unix.Seek
     _=Domain{assigned:&assignment{}}
     _=Idle{idleLease:&lease{}}
     _=l.directory.Fd()
