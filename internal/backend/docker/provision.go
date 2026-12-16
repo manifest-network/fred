@@ -15,6 +15,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/docker/imageexec"
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/leasesm"
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
@@ -753,7 +754,7 @@ func ensureAndChownRealDir(ctx context.Context, root *os.Root, hostPath, sanitiz
 // image on every deploy including restore (ENG-367 contract), so it is ephemeral
 // by construction. See isWritablePathOnly (retention_writable_path.go) for the
 // close-time reclaim decision (ENG-406).
-const writablePathSubdir = "_wp"
+const writablePathSubdir = volumetree.WritablePaths
 
 // setupWritablePathBinds extracts image content for writable paths into
 // a managed volume subdirectory and returns a bind map for container creation.

@@ -22,6 +22,17 @@ type migrationBoundary struct {
 }
 
 var migrationBoundaries = []migrationBoundary{
+	{dir: "internal/backend/internal/volumetree",
+		allowed: map[string][]string{
+			"Bindings{}":    {"Parse"},
+			"declaredPaths": {"type Bindings", "Parse", "Bindings.Targets", "Bindings.Roots", "Bindings.Locate"},
+		},
+		violation: `package volumetree
+func bypass(){
+    _=Bindings{declaredPaths: []string{"_wp"}}
+    other.declaredPaths[0]=".fred-project-id"
+}`,
+	},
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{

@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 )
@@ -26,12 +27,13 @@ func volumeByteLimit(diskMB int64) (int64, bool) {
 // migrationVolume identifies one durable instance. A staging path or a
 // project ID is a local implementation detail and cannot select the instance.
 type migrationVolume struct {
-	source   managedVolumeName
-	service  string
-	index    int
-	bytes    int64
-	inodes   int64
-	demotion bool
+	source          managedVolumeName
+	durableBindings volumetree.Bindings
+	service         string
+	index           int
+	bytes           int64
+	inodes          int64
+	demotion        bool
 }
 
 // migrationLayout is a read-only sizing result. It proves neither that the
@@ -134,6 +136,10 @@ func planMigrationVolumes(
 		if old.DiskMB == 0 || len(paths) == 0 {
 			continue
 		}
+		bindingsForService, err := volumetree.Parse(paths)
+		if err != nil {
+			return none, fmt.Errorf("%w: ambiguous durable paths for service %q", backend.ErrInvalidState, svc)
+		}
 		diskMB := byService[svc].DiskMB
 		if diskMB == 0 {
 			return none, fmt.Errorf("%w: service %q: cannot restore stateful data into an ephemeral (disk_mb=0) tier",
@@ -158,7 +164,7 @@ func planMigrationVolumes(
 			}
 			delete(remaining, name)
 			volumes = append(volumes, migrationVolume{
-				source: parsed, service: svc, index: index, bytes: limit,
+				source: parsed, durableBindings: bindingsForService, service: svc, index: index, bytes: limit,
 				inodes: inodes, demotion: diskMB < old.DiskMB,
 			})
 		}

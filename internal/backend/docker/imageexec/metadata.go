@@ -8,15 +8,16 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 )
 
 // Image metadata is outside the tenant manifest's HTTP body budget. These
 // limits apply before an Image can authorize helpers or workload creation.
 const (
-	MaxImageVolumes         = 16
-	MaxImageVolumePathBytes = 4096
-	MaxImageVolumeBytes     = 16 << 10
+	MaxImageVolumes         = volumetree.MaxVolumes
+	MaxImageVolumePathBytes = volumetree.MaxPathBytes
+	MaxImageVolumeBytes     = volumetree.MaxVolumeBytes
 	MaxImageLabels          = 128
 	MaxImageLabelBytes      = 64 << 10
 	MaxInspectResponseBytes = 2 << 20

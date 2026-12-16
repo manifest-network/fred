@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/fsidentity"
 	"github.com/manifest-network/fred/internal/fstree"
@@ -34,7 +35,7 @@ import (
 // to be rebuilt after a restart and avoids re-deriving via CRC32 (which
 // could silently collide with another volume).
 const (
-	projectIDFile      = ".fred-project-id"
+	projectIDFile      = volumetree.ProjectMarker
 	xfsStagePrefix     = ".fred-xfs-stage-"
 	xfsTombstonePrefix = ".fred-xfs-delete-"
 )
