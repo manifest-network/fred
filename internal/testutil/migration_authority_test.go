@@ -1431,13 +1431,14 @@ func bypass() {
 			"CheckReservations":     {"Backend.withStoppedExport"},
 			"writerInventory{}":     {"retainedReservation.writerInventory"},
 			"retainedWriterRoot{}":  {"retainedReservation.writerInventory"},
-			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriterMount", "writerInventory.checkWriters"},
+			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriterMount", "writerInventory.checkWriters", "writerInventory.formerSource"},
 			"dataMount":             {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount"},
 			"dataDevice":            {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount"},
 			"physicalIDs":           {"type writerInventory", "retainedReservation.writerInventory", "Backend.withStoppedExport"},
 			"retainedPath":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerPath", "retainedWriterRoot.writerOverlaps"},
-			"canonicalPath":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerOverlaps"},
+			"canonicalPath":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerOverlaps", "writerInventory.formerSource"},
 			"physicalRoot":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerIdentity"},
+			"formerSource":          {"writerInventory.checkWriterMount", "writerInventory.formerSource"},
 			"checkWriterMount":      {"writerInventory.checkWriters", "writerInventory.checkWriterMount"},
 			"checkWriters":          {"Backend.withStoppedExport", "writerInventory.checkWriters"},
 			"inspectWriterMount":    {"inspectWriterMount", "retainedReservation.writerInventory", "writerInventory.checkWriterMount"},
@@ -1626,6 +1627,7 @@ func repriceOnRestart() {
     _=x.physicalRoot
     _=x.checkWriters
     _=x.checkWriterMount
+    _=x.formerSource
     _=x.inspectWriterMount
     _=x.coversRetainedVolumes
     _=x.lastStoppedRead

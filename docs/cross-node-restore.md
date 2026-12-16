@@ -1802,7 +1802,11 @@ on other mounts of the data filesystem and recursive binds containing
 such mounts. The read-only setting in Docker's list covers the root.
 [Docker can leave nested mounts writable](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts).
 Refuse any data filesystem mount strictly below a listed source even
-when its root is read-only. Reject missing or uncertain evidence.
+when its root is read-only. Refuse either the reported or resolved
+source at or below the old canonical name. A nested mount can follow
+its parent during retention while Docker keeps the previous name and
+a replacement directory hides the change. Reject missing or uncertain
+evidence.
 A disjoint writer or a read-only mount with no such children on an
 unrelated lease can coexist with a read.
 

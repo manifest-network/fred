@@ -145,16 +145,19 @@ func (w writerInventory) checkWriterMount(lease string, m ContainerMount, mounts
 	if m.ReadOnly {
 		// The root itself may overlap. The Docker list does not prove
 		// that descendants of a recursive bind are also read-only.
+		if w.formerSource(source) {
+			return errExportStorage
+		}
 		resolved, err = filepath.EvalSymlinks(source)
+		if err != nil || w.formerSource(resolved) {
+			return errExportStorage
+		}
 	} else {
 		var affected bool
 		resolved, affected, err = classifyWriterSource(w.rootsByName, source)
-		if affected {
+		if err != nil || affected || resolved == "" {
 			return errExportStorage
 		}
-	}
-	if err != nil || resolved == "" {
-		return errExportStorage
 	}
 	dev, mount, err := inspectWriterMount(resolved)
 	if err != nil || (!m.ReadOnly && dev == w.dataDevice && mount != w.dataMount) {
@@ -169,4 +172,15 @@ func (w writerInventory) checkWriterMount(lease string, m ContainerMount, mounts
 		}
 	}
 	return nil
+}
+
+// The mount table follows a renamed directory. Docker can still
+// report its previous name, even after a new directory replaces it.
+func (w writerInventory) formerSource(path string) bool {
+	for _, v := range w.rootsByName {
+		if pathContains(v.canonicalPath, path) {
+			return true
+		}
+	}
+	return false
 }

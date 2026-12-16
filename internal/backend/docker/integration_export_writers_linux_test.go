@@ -16,10 +16,38 @@ import (
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
+func isolatedWriterMount(t *testing.T) string {
+	t.Helper()
+	mount := testutil.SetupXFSLoopback(t)
+	// A recursive copy on a shared mount can propagate its unmount
+	// back to the original. Isolate only this disposable filesystem.
+	require.NoError(t, unix.Mount("", mount, "", unix.MS_PRIVATE|unix.MS_REC, ""))
+	return mount
+}
+
+// Reproduce a bind with a read-only root and one writable XFS child.
+// Docker's inventory only advertises the setting of the root.
+func readOnlyWriterMirror(t *testing.T, mount, parent, child string) string {
+	t.Helper()
+	mirror, err := os.MkdirTemp(mount, "mirror-")
+	require.NoError(t, err)
+	require.NoError(t, unix.Mount(parent, mirror, "", unix.MS_BIND|unix.MS_REC, ""))
+	t.Cleanup(func() { require.NoError(t, unix.Unmount(mirror, 0)) })
+	nested := filepath.Join(mirror, child)
+	t.Cleanup(func() { require.NoError(t, unix.Unmount(nested, 0)) })
+	require.NoError(t, unix.Mount("", mirror, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""))
+	var fs unix.Statfs_t
+	require.NoError(t, unix.Statfs(mirror, &fs))
+	require.NotZero(t, fs.Flags&unix.ST_RDONLY)
+	require.NoError(t, unix.Statfs(nested, &fs))
+	require.Zero(t, fs.Flags&unix.ST_RDONLY)
+	return mirror
+}
+
 // The selected volume is the first of two. Any writer of the second
 // invalidates the measurement and blocks both exports.
 func TestIntegration_XFS_ExportWriters(t *testing.T) {
-	mount := testutil.SetupXFSLoopback(t)
+	mount := isolatedWriterMount(t)
 	f := makeExportDisk(t, mount)
 	ctx := t.Context()
 	lease := f.scope.Source.Intent.SourceLease
@@ -38,20 +66,9 @@ func TestIntegration_XFS_ExportWriters(t *testing.T) {
 	alias := filepath.Join(parent, "alias")
 	require.NoError(t, os.Mkdir(alias, 0700))
 	require.NoError(t, unix.Mount(nested, alias, "", unix.MS_BIND, ""))
-	defer func() { require.NoError(t, unix.Unmount(alias, 0)) }()
-	// Reproduce a bind with a read-only root and a writable XFS child.
-	// Docker's inventory only advertises the setting of the root.
-	mirror, err := os.MkdirTemp(mount, "mirror-")
-	require.NoError(t, err)
-	require.NoError(t, unix.Mount(parent, mirror, "", unix.MS_BIND|unix.MS_REC, ""))
-	defer func() { require.NoError(t, unix.Unmount(mirror, unix.MNT_DETACH)) }()
-	require.NoError(t, unix.Mount("", mirror, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""))
-	var fs unix.Statfs_t
-	require.NoError(t, unix.Statfs(mirror, &fs))
-	require.NotZero(t, fs.Flags&unix.ST_RDONLY)
+	t.Cleanup(func() { require.NoError(t, unix.Unmount(alias, 0)) })
+	mirror := readOnlyWriterMirror(t, mount, parent, "alias")
 	mirrored := filepath.Join(mirror, "alias")
-	require.NoError(t, unix.Statfs(mirrored, &fs))
-	require.Zero(t, fs.Flags&unix.ST_RDONLY)
 	require.NoError(t, os.WriteFile(filepath.Join(mirrored, "probe"), []byte("write"), 0600))
 	require.NoError(t, os.Remove(filepath.Join(nested, "probe")))
 	parentLink := filepath.Join(unrelated, "parent")
@@ -148,4 +165,44 @@ func TestIntegration_XFS_ExportWriters(t *testing.T) {
 	claim, err := f.backend.volumeAccess.reserve(limited, identities)
 	require.NoError(t, err)
 	claim.release()
+}
+
+func TestIntegration_XFS_ExportMovedChild(t *testing.T) {
+	mount := isolatedWriterMount(t)
+	f := makeExportDisk(t, mount)
+	ctx := t.Context()
+	last := f.names[1].value()
+	canonical := canonicalFromRetained(last)
+	root, old := f.manager.HostPath(last), f.manager.HostPath(canonical)
+	require.NoError(t, f.manager.RenameVolume(ctx, last, canonical))
+	link := filepath.Join(mount, "prior")
+	require.NoError(t, os.Symlink(old, link))
+	child := filepath.Join(old, "sub", "alias")
+	require.NoError(t, os.MkdirAll(child, 0700))
+	first := f.manager.HostPath(f.names[0].value())
+	require.NoError(t, unix.Mount(first, child, "", unix.MS_BIND, ""))
+	t.Cleanup(func() { require.NoError(t, unix.Unmount(child, 0)) })
+	mirror := readOnlyWriterMirror(t, mount, old, filepath.Join("sub", "alias"))
+	// A previously bound container keeps the first volume writable
+	// under a read-only bind of the second. The mount follows rename.
+	require.NoError(t, f.manager.RenameVolume(ctx, canonical, last))
+	child = filepath.Join(root, "sub", "alias")
+	require.NoError(t, os.MkdirAll(filepath.Join(old, "sub"), 0700))
+	// Write through the very same recursive bind established before
+	// retention. Check the result through both current XFS paths.
+	probe := filepath.Join(mirror, "sub", "alias", "probe")
+	require.NoError(t, os.WriteFile(probe, []byte("write"), 0600))
+	data, err := os.ReadFile(filepath.Join(child, "probe"))
+	require.NoError(t, err)
+	require.Equal(t, "write", string(data))
+	require.NoError(t, os.Remove(filepath.Join(first, "probe")))
+	require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+		w, err := h.sourceReservation.writerInventory(f.scope.Source.Intent.SourceLease)
+		require.NoError(t, err)
+		for _, path := range []string{root, mirror, old, filepath.Join(old, "sub"), link} {
+			writer := ContainerInfo{ContainerID: "earlier", Mounts: []ContainerMount{{Type: "bind", Source: path, ReadOnly: true}}}
+			require.ErrorIs(t, w.checkWriters(ctx, []ContainerInfo{writer}), errExportStorage, "%s", path)
+		}
+		return nil
+	}))
 }

@@ -5,7 +5,7 @@
 module migrationWriters {
   type Phase = Free | Locked | Checked | Listed | Scanned | Reading | Done
   type Request = Clear | ByLease | ByInode | OtherLease
-  type Access = Absent | Canonical | Retained | NestedAlias | Parent | Unknown | ReadOnly | ReadOnlyParent | Unrelated
+  type Access = Absent | Canonical | Retained | NestedAlias | Parent | Unknown | ReadOnly | ReadOnlyParent | FormerParent | Unrelated
   type State = {
     phase: Phase, pending: Request, mount: Access,
     renamed: bool, lateWriter: bool, revoked: bool, staleList: bool,
@@ -17,7 +17,7 @@ module migrationWriters {
   }
   // These two observations can concern different containers.
   action bind = {
-    nondet a = Set(Canonical, Retained, NestedAlias, Parent, Unknown, ReadOnly, ReadOnlyParent, Unrelated).oneOf()
+    nondet a = Set(Canonical, Retained, NestedAlias, Parent, Unknown, ReadOnly, ReadOnlyParent, FormerParent, Unrelated).oneOf()
     all {
       s.phase == Free, s.mount == Absent, not(s.renamed),
       s' = { ...s, mount: a },
@@ -59,6 +59,9 @@ module migrationWriters {
     s.mount != Parent or fault == "ancestor",
     // A read-only parent may carry a writable child mount.
     s.mount != ReadOnlyParent or fault == "recursive",
+    // A nested mount followed the retained root across rename.
+    // A fresh directory at its old path can appear entirely disjoint.
+    s.mount != FormerParent or (s.renamed and fault == "replacement"),
     s.mount != Unknown or fault == "ignore",
     s' = { ...s, phase: Listed },
   }
@@ -89,10 +92,13 @@ module migrationWriters {
   val guarded = not(s.staleList)
   val safe = stable and excluded and current and guarded
   action staleListRequest = any { step, beforeList("revoked") }
+  action trustNewPath = any { step, scan("replacement") }
   action trustParentFlag = any { step, scan("recursive") }
   action skipFinal = any { step, afterList(true) }
-  action skipLease = any { step, beforeList("lease") }
-  action skipInode = any { step, beforeList("inode") }
+  // Exercise the pending launch finishing specifically after inventory.
+  action finishAfterList = all { s.phase == Listed or s.phase == Scanned, finishRequest }
+  action skipLease = any { step, beforeList("lease"), finishAfterList }
+  action skipInode = any { step, beforeList("inode"), finishAfterList }
   action currentOnly = any { step, scan("current") }
   action managedOnly = any { step, scan("managed") }
   action pathsOnly = any { step, scan("path") }
@@ -100,6 +106,7 @@ module migrationWriters {
   action assumeMissing = any { step, scan("ignore") }
 
   val noLostBefore = not(s.phase == Locked and s.revoked)
+  val noMovedChild = not(s.phase == Locked and s.renamed and s.mount == FormerParent)
   val noReadOnlyParent = not(s.phase == Locked and s.mount == ReadOnlyParent)
   val noDisjointLaunch = not(s.phase == Reading and s.pending == OtherLease)
   val noRevokedList = not(s.phase == Listed and s.revoked)

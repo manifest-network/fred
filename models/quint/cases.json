@@ -5817,7 +5817,24 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 348
+    "distinct_states": 384
+  },
+  {
+    "model": "migration_writers.qnt",
+    "variant": "migrationWriters",
+    "invariant": "excluded",
+    "expect_violation": true,
+    "step": "trustNewPath",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_writers.qnt",
+    "variant": "migrationWriters",
+    "invariant": "noMovedChild",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_writers.qnt",
