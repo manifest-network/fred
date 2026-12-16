@@ -1260,9 +1260,15 @@ immediate process exit. There is no alternate executable.
 
 Both roles use protocol 31 and exclude the two private root names.
 The non-root receiver uses `--super` to restore numeric ownership
-with its reduced rights. Permit directory-relative ACL reads in both
-roles and ACL writes only on the receiver. A successful exit still
-requires a separate content, metadata and sparse-range comparison.
+with its ambient capabilities. The syscall filter allows directory-relative
+extended attribute reads for both roles, plus writes and removals for the
+receiver. This includes ACLs. The filter cannot inspect attribute names.
+The kernel enforces access according to the reduced credentials. In particular,
+the worker lacks `CAP_SYS_ADMIN` for `trusted.*`, but readable attributes
+outside `user.*` can still be visible. The rsync filters select what to copy.
+`hidePrivate` masks the actual private entries independently of the peer.
+A successful exit still requires a separate content, metadata and
+sparse-range comparison.
 
 Qualify the kernel, binary and library combination together. The
 [confined transfer fixture](../internal/backend/shared/internal/worker/rsync_integration_linux_test.go)

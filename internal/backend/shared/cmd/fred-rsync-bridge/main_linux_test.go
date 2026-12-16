@@ -115,7 +115,7 @@ func TestBridgeClientWaitsForExit(t *testing.T) {
 }
 
 func TestBridgeRefusalBeforeForwarding(t *testing.T) {
-	for _, bad := range []string{"host", "direction", "alias", "file", "standard"} {
+	for _, bad := range []string{"host", "alias", "file", "standard", "read0", "write1", "read3", "write4", "missing3", "missing4"} {
 		t.Run(bad, func(t *testing.T) {
 			in, feed := pipe(t)
 			drain, out := pipe(t)
@@ -134,8 +134,6 @@ func TestBridgeRefusalBeforeForwarding(t *testing.T) {
 			switch bad {
 			case "host":
 				args[0] = "other"
-			case "direction":
-				in = out
 			case "alias":
 				in = drain
 			case "file":
@@ -146,6 +144,22 @@ func TestBridgeRefusalBeforeForwarding(t *testing.T) {
 			cmd := command(t, args)
 			cmd.ExtraFiles = []*os.File{in, out}
 			cmd.Stdin, cmd.Stdout = stdin, &capture
+			// Exercise access independently of endpoint alias checks.
+			wrongOut, wrongIn := pipe(t)
+			switch bad {
+			case "read0":
+				cmd.Stdin = wrongIn
+			case "write1":
+				cmd.Stdout = wrongOut
+			case "read3":
+				cmd.ExtraFiles[0] = wrongIn
+			case "write4":
+				cmd.ExtraFiles[1] = wrongOut
+			case "missing3":
+				cmd.ExtraFiles[0] = nil
+			case "missing4":
+				cmd.ExtraFiles = cmd.ExtraFiles[:1]
+			}
 			var exit *exec.ExitError
 			require.ErrorAs(t, cmd.Run(), &exit)
 			require.Equal(t, 81, exit.ExitCode())
