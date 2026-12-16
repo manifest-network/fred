@@ -23,21 +23,21 @@ var errIsolation = errors.New("cannot isolate migration worker")
 // process must either exec after dropping privilege or terminate.
 type loaderSpace struct{ loaderThread *isolatedThread }
 type isolatedThread struct {
-	loaderTID       int
-	loaderMount     uint64
-	loaderNSDevice  uint64
-	receivedRoot    *acceptedRoot
-	imageSpent      atomic.Bool
-	volumeSpent     atomic.Bool
-	inspectionSpent atomic.Bool
-	viewSpent       atomic.Bool
-	viewMounted     atomic.Bool
-	reductionSpent  atomic.Bool
-	rightsReduced   atomic.Bool
-	sealSpent       atomic.Bool
-	filterSpent     atomic.Bool
-	filterInstalled atomic.Bool
-	execSpent       atomic.Bool
+	loaderTID        int
+	loaderMount      uint64
+	loaderNSDevice   uint64
+	receivedRoot     *acceptedRoot
+	imageSpent       atomic.Bool
+	volumeSpent      atomic.Bool
+	inspectionResult atomic.Pointer[inspectedVolume]
+	viewSpent        atomic.Bool
+	viewMounted      atomic.Bool
+	reductionSpent   atomic.Bool
+	rightsReduced    atomic.Bool
+	sealSpent        atomic.Bool
+	filterSpent      atomic.Bool
+	filterInstalled  atomic.Bool
+	execSpent        atomic.Bool
 }
 
 // A loader process owns one irreversible entry. Even failure after the
@@ -274,7 +274,11 @@ func blankDirectory(pin int) bool {
 func (s loaderSpace) mountVolume(image privateRuntime, ready inspectedVolume) (mountedView, error) {
 	var none mountedView
 	v := ready.forMount
-	if !s.onLoaderThread() || !s.loaderThread.inspectionSpent.Load() || v.acceptedRoot == nil ||
+	if !s.onLoaderThread() {
+		return none, errIsolation
+	}
+	proof := s.loaderThread.inspectionResult.Load()
+	if proof == nil || proof.forMount != v || v.acceptedRoot == nil ||
 		!image.belongsTo(s, v.loaderCommitment.loanRole) || v.acceptedRoot != s.loaderThread.receivedRoot || v.loaderAnchor.volume == nil ||
 		v.loaderTransfer.Validate() != nil ||
 		!s.loaderThread.viewSpent.CompareAndSwap(false, true) {
