@@ -109,6 +109,22 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	require.Error(t, err)
 	_, err = a.DrainImport(DrainImport{})
 	require.Error(t, err)
+	// Even an unexpired payload cannot match a zero authority by
+	// comparing two absent issuer pointers. Exercise the shared check
+	// through every transfer command so other refusals cannot mask it.
+	unissued := authenticatedTransfer{scope: scope, expires: time.Now().Add(time.Minute)}
+	for _, check := range []func() (Transfer, error){
+		func() (Transfer, error) { return (Authority{}).DrainExport(DrainExport{drainExport: unissued}) },
+		func() (Transfer, error) { return (Authority{}).DrainImport(DrainImport{drainImport: unissued}) },
+		func() (Transfer, error) { return (Authority{}).RetireExport(RetireExport{retireExport: unissued}) },
+		func() (Transfer, error) { return (Authority{}).RetireImport(RetireImport{retireImport: unissued}) },
+		func() (Transfer, error) { return (Authority{}).Export(ExportGrant{authorizeExport: unissued}) },
+		func() (Transfer, error) { return (Authority{}).Import(ImportGrant{authorizeImport: unissued}) },
+	} {
+		got, err := check()
+		require.Error(t, err)
+		require.Zero(t, got)
+	}
 	out.retireExport.expires = time.Now().Add(-time.Second)
 	send.drainExport.expires = out.retireExport.expires
 	recv.drainImport.expires = send.drainExport.expires

@@ -102,8 +102,8 @@ from the tenant. Check authorization on status and retries too.
 | --- | --- |
 | `PUT` with target items | Journal intent and begin reservation. A running tenant waits for `reserved`. A retained source proceeds directly to copying once protected. |
 | `POST /close-intent` | From `reserved`, persist the client's intent to close. Bind the digest of the exact signed close transaction and both host fences before acknowledging it. The client broadcasts only that transaction after confirmation. Fred never closes a customer's lease merely because a move was requested. |
-| `GET` | Return phase, revision, bound lease IDs, last verified progress, decision if known, retry advice and bounded failure reason. Only `awaiting_target` invites a creation intent. |
-| `POST /target-intent` | After B's seal, register one exact creation transaction digest before broadcast. Acknowledge the same intent on replay. Cancellation must now account for a possible late creation. |
+| `GET` | Return phase, revision, bound lease IDs, the sealed manifest digest once verified, last verified progress, decision if known, retry advice and bounded failure reason. Only `awaiting_target` invites a creation intent. |
+| `POST /target-intent` | After B's seal, register the CometBFT hash of the signed creation transaction before broadcast. Acknowledge the same intent on replay. Cancellation must now account for a possible late creation. |
 | `PUT /target` with target lease UUID | Authenticate and bind one fresh deployable PENDING lease. The provider drives commit, adoption, activation and chain acknowledgment. |
 | `POST /cancel` | Compete with commit at the same durable decision. A committed operation answers `409 already_committed` including the destination recovery path. A pending cancellation keeps both holds until resolved. |
 
@@ -123,9 +123,11 @@ partition is cooperative accounting metadata. Fred cannot distinguish end
 customers who share a chain tenant. The integrator owns chain transactions,
 payment authorization, refunds and routing. On an unknown close/create result,
 reconcile the transaction and exact lease before submitting anything else.
-Never send `/data` for a target. Require a nonempty `meta_hash` at creation
-so ordinary reconciliation cannot provision an empty workload. The retained
-release supplies the manifest, which may have changed since lease creation.
+Never send `/data` for a target. Require the new lease's nonempty
+`meta_hash` to equal the SHA-256 of the exact manifest bytes covered by
+B's seal. Return that digest to the integrator before it signs. This keeps
+ordinary reconciliation from provisioning an empty workload. A's retained
+release supplies those bytes. Its original lease hash can predate an update.
 
 Switch the endpoint and finalize the plan only after exact chain ACTIVE and
 destination Ready for the same generation. Reconcile each external effect by
@@ -138,11 +140,17 @@ terms and tolerable outage still need confirmation in ENG-2306.
 
 The [existing chain client](../test/e2e/chain/tenant.go) learns the UUID from
 its transaction's `lease_created` event. Persist the signed transaction and
-digest at the integrator before requesting `/target-intent`. Send Fred only
-the digest. A lost reply to either operation requires lookup by the original
-identity. Never build a second transaction because a lease lookup returned
-nothing. Verify the event against that transaction, provider, tenant and
-items. Bind the observed UUID once, including on the cancellation path for
+its CometBFT transaction hash at the integrator before requesting
+`/target-intent`. Send Fred only the hash, encoded as 64 lowercase hex
+digits. It is the SHA-256 of the exact signed bytes submitted to the chain.
+A lost reply to either operation requires lookup by that hash. Never build
+a second transaction because a lease lookup returned nothing. The provider
+must obtain the successful transaction result from its trusted chain reader,
+check the returned bytes against the registered hash and require exactly
+one matching creation event. Verify the UUID against that event and read
+the lease to check provider, tenant, ordered items and sealed manifest hash.
+Ambiguous or unavailable evidence keeps the operation pending. Bind the
+observed UUID once, including on the cancellation path for
 reconciliation only. Creating a new target cannot reset an expired deadline.
 
 An abort can win while the transaction is in flight. Return the source to
@@ -188,7 +196,9 @@ does not close a lease by inference from matching items or a shared tenant.
    in private staging. A crash after sealing cannot reopen a write stream.
 4. **Bind late.** Only after verification, authorize target creation. This
    keeps transfer time out of PENDING. Under the existing UUID-ordered lifecycle
-   claims, re-read both leases, eligibility, provider, tenant, shape, sealed
+   claims, verify the registered transaction's creation event, re-read both
+   leases and compare the target's nonempty `meta_hash` to the sealed
+   manifest digest. Check eligibility, provider, tenant, shape, sealed
    profiles, exact source fence, target absence, payload exclusion and the
    inventory barrier. Journal target exclusion before releasing the claims.
    Allow enough remaining chain time for activation, readiness, callback,
@@ -469,7 +479,7 @@ constructs an effect argument or chooses an outcome.
 | `docker` on A / B | `(*exporter).send(ctx context.Context, grant exportGrant) error` and `(*importer).pull(ctx context.Context, grant importGrant) error` | Each local adapter binds verified peer, role, fence, volume set and worker epoch. It alone resolves roots and starts a process. |
 | `docker` on B | `(*importer).seal(drainedImport) (verifiedImport, error)` | The staging owner drains all writers, proves whole-set fit, identity and content, and syncs before publishing a receipt. |
 | `placement` | `(*Store).authorizeCreation(sealedMove) (creationIntent, error)` | Coordinator verifies the seal and tenant's transaction digest. Store checks the same protected intent, absence of a prior different digest and no cancellation. |
-| `placement` | `(*Store).bindMove(unclaimedTarget) (boundMove, error)` | Coordinator authenticates the creation event and takes ordered lifecycle claims. Store rechecks the creation intent, exclusion and exact target absence before installing the claim. |
+| `placement` | `(*Store).bindMove(unclaimedTarget) (boundMove, error)` | Under ordered lifecycle claims the coordinator verifies the event for the registered hash, exact UUID, provider, tenant, items and nonempty `meta_hash` matching the sealed manifest. Store rechecks that creation intent, exclusion and exact target absence before installing the claim. |
 | `shared` on A | `(*RetentionStore).fenceMove(boundSource) (fencedSource, error)` | Retention authority checks the pin, stopped manifest, target binding and current generation. Its transaction records the irrevocable promise to wait for a decision. |
 | `shared` on B | `(*RestoreSettlement).prepareMove(boundImport) (preparedImport, error)` | Receiving authority joins the exact seal, transfer epoch, booking and target binding. Persist the promise before returning preparation evidence. |
 | `placement` | `(*Store).commitMove(preparedMove) (committedMove, error)` and `(*Store).abortMove(abortableMove) (abortedMove, error)` | Coordinator checks authenticated preparation or cancellation evidence. Store rechecks exact undecided revision and claims in the decision transaction. No public `SetOwner`. |
@@ -803,6 +813,14 @@ Revoke old admissions and drain prior sessions separately. Production
 listener wiring, trust distribution and firewall changes remain disabled.
 
 ### Process launch and drain
+
+The fault case `unlockAfterInspect` retains an empty observation but
+drops the lock before drain. A new launch can then race the old drain.
+Separate witnesses exercise release after a rejected fork and restart
+during preparation, creation or inspection. The creation cases require
+both a rejected fork and a child that appears after supervisor loss.
+The inspection case requires a prior start. An abort before claim is
+insufficient evidence for any of those paths.
 
 The [launch model](../models/quint/migration_launch.qnt) follows one
 role in one epoch after pairing. The local host must durably spend the
