@@ -103,16 +103,18 @@ func (f *receivedFixture) denyRefund(t *testing.T) {
 
 func (f *receivedFixture) submit(t *testing.T) {
 	t.Helper()
-	require.NoError(t, f.edit(func(r *destinationRecord) {
-		if r.Received == nil {
-			r.Received = &receivedPrefix{Durable: 2}
-		}
-		n := uint64(f.scope.Volume)
-		r.Received.Members = append(r.Received.Members, receivedMember{
-			Epoch: f.scope.Epoch, ProjectID: uint32(n), RootInode: 2 * n, MarkerInode: 2*n + 1, TreeSHA256: strings.Repeat("7", 64),
-		})
-		r.importCheckpoint.Phase = workerReceived
-	}))
+	require.NoError(t, f.edit(f.appendReceived))
+}
+
+func (f *receivedFixture) appendReceived(r *destinationRecord) {
+	if r.Received == nil {
+		r.Received = &receivedPrefix{Durable: 2}
+	}
+	n := uint64(f.scope.Volume)
+	r.Received.Members = append(r.Received.Members, receivedMember{
+		Epoch: f.scope.Epoch, ProjectID: uint32(n), RootInode: 2 * n, MarkerInode: 2*n + 1, TreeSHA256: strings.Repeat("7", 64),
+	})
+	r.importCheckpoint.Phase = workerReceived
 }
 
 func TestTransferReceivedPrefixSurvivesRetryAndRetirement(t *testing.T) {
@@ -315,4 +317,89 @@ func TestTransferReceivedSettlementNeedsDirtyPredecessor(t *testing.T) {
 		})
 		require.False(t, exportEpochs.validWorker(epochCheckpoint{Phase: phase, DomainSHA256: strings.Repeat("b", 64)}))
 	}
+}
+
+func TestTransferReceivedRejectsSameEpochRewrites(t *testing.T) {
+	for _, finish := range []workerPhase{workerReceived, workerCleared} {
+		t.Run(string(finish), func(t *testing.T) {
+			f := newReceivedFixture(t)
+			require.NoError(t, f.admit(t, f.scope))
+			require.NoError(t, f.edit(func(r *destinationRecord) {
+				r.importCheckpoint.Phase = workerClaimed
+				r.importCheckpoint.DomainSHA256 = strings.Repeat("b", 64)
+			}))
+			deny := func(edit func(*destinationRecord)) {
+				t.Helper()
+				f.expectRefusal(t, func() error { return f.edit(edit) })
+			}
+			clearStage := func(r *destinationRecord) { r.importCheckpoint.Phase = workerCleared }
+			markDirty := func(r *destinationRecord) { r.importCheckpoint.Phase = workerDirty }
+			deny(f.appendReceived)
+			deny(clearStage)
+			require.NoError(t, f.edit(markDirty))
+			deny(func(r *destinationRecord) {
+				f.appendReceived(r)
+				clearStage(r)
+			})
+			if finish == workerReceived {
+				f.submit(t)
+				f.reopen(t)
+				deny(clearStage)
+				deny(markDirty)
+				f.denyRefund(t)
+			} else {
+				require.NoError(t, f.edit(clearStage))
+				f.reopen(t)
+				deny(f.appendReceived)
+			}
+			f.reopen(t)
+		})
+	}
+}
+
+func TestTransferReceivedRejectsDamagedPrefixOnReopen(t *testing.T) {
+	f := newReceivedFixture(t)
+	f.dirty(t)
+	f.submit(t)
+	f.reopen(t)
+	b := f.b
+	before := b.pool.Stats()
+	key := f.scope.Source.Intent.Key()
+	// Keep the owner and the outer checksum consistent so only the
+	// semantic validation of the serialized member can catch this.
+	require.NoError(t, b.store.db.Update(func(tx *bolt.Tx) error {
+		r, _, err := readDestination(tx, key)
+		if err != nil {
+			return err
+		}
+		e := r.importCheckpoint
+		r.Phase = e.importMarker()
+		r.Received.Members[0].MarkerInode = r.Received.Members[0].RootInode
+		body, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if err := tx.Bucket(migrationDestinationsBucket).Put([]byte(key), body); err != nil {
+			return err
+		}
+		e.Checksum, err = importEpochs.checksum(body, e)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		return tx.Bucket([]byte(importEpochs)).Put([]byte(key), raw)
+	}))
+	require.Error(t, b.store.Healthy())
+	require.Equal(t, before, b.pool.Stats())
+	authority := b.store.migrationAuthority
+	require.NoError(t, b.store.Close())
+	cfg := testDestinationConfig()
+	empty := cfg.Pool.Stats()
+	s, err := OpenIdentityBoundRetentionStore(RetentionStoreConfig{DBPath: b.stores.retentionPath, MigrationAuthority: authority, Destination: cfg}, b.stores.storage, b.stores.gate)
+	require.ErrorIs(t, err, errInvalidCheckpoint)
+	require.Nil(t, s)
+	require.Equal(t, empty, cfg.Pool.Stats())
 }
