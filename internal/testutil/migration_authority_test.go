@@ -226,29 +226,69 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
+			"Start":                {},
+			"StartProcess":         {},
+			"Command":              {},
+			"CommandContext":       {},
+			"Run":                  {},
+			"Output":               {},
+			"CombinedOutput":       {},
+			"ForkExec":             {},
+			"Exec":                 {},
+			"relayExit{}":          {},
+			"runBound":             {"type session", "SenderLink.bindSender", "ReceiverLink.bindReceiver", "session.runLive"},
+			"runLive":              {"session.runLive", "relayExit.completed", "session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"senderRun":            {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice"},
+			"receiverRun":          {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice"},
+			"senderRun{}":          {"SenderLink.bindSender"},
+			"receiverRun{}":        {"ReceiverLink.bindReceiver"},
+			"bindSender":           {"SenderLink.bindSender"},
+			"bindReceiver":         {"ReceiverLink.bindReceiver"},
+			"startedProcess":       {"startedProcess", "SenderLink.bindSender", "ReceiverLink.bindReceiver"},
+			"senderSession":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice"},
+			"senderCommand":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice"},
+			"receiverSession":      {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice"},
+			"receiverCommand":      {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice"},
+			"ProcessState":         {"type relayExit", "startedProcess", "relayExit.completed"},
+			"terminalSpent":        {"type session", "session.withNotice"},
+			"relayExit":            {"type relayExit", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"exitChannel":          {"type relayExit", "relayExit.completed"},
+			"exitSent":             {"type relayExit", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"exitDelivered":        {"type relayExit", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"exitStatus":           {"type relayExit", "relayExit.completed"},
+			"terminalNotice":       {"type terminalNotice", "receiverRun.receiveNotice"},
+			"terminalNotice{}":     {"receiverRun.receiveNotice"},
+			"noticeChannel":        {"type terminalNotice", "receiverRun.receiveNotice"},
+			"noticeBody":           {"type terminalNotice", "receiverRun.receiveNotice"},
+			"noticeMAC":            {"session.noticeMAC", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"withNotice":           {"session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"sendNotice":           {"senderRun.sendNotice"},
+			"receiveNotice":        {"receiverRun.receiveNotice"},
+			"noSuffix":             {"session.noSuffix", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"CloseWrite":           {"senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"sendFrames":           {"Limits.sendFrames"},
 			"receiveFrames":        {"Limits.receiveFrames"},
-			"chargeRelay":          {"TrafficBudget.chargeRelay", "TrafficBudget.sendRecord", "Limits.receiveFrames"},
+			"chargeRelay":          {"TrafficBudget.chargeRelay", "TrafficBudget.sendRecord", "Limits.receiveFrames", "senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"sendRecord":           {"TrafficBudget.sendRecord", "Limits.sendFrames"},
-			"readRelayBytes":       {"readRelayBytes", "Limits.receiveFrames"},
+			"readRelayBytes":       {"readRelayBytes", "Limits.receiveFrames", "receiverRun.receiveNotice"},
 			"NewLimiter":           {"NewTrafficBudget"},
 			"relayMeter":           {"type TrafficBudget", "NewTrafficBudget", "Limits.hasTrafficBudget", "TrafficBudget.chargeRelay"},
 			"WaitN":                {"TrafficBudget.chargeRelay"},
 			"TrafficBudget{}":      {"NewTrafficBudget"},
-			"PayloadBytes":         {"type Limits", "Limits.hasTrafficBudget", "Limits.sendFrames", "Limits.receiveFrames"},
-			"Traffic":              {"type Limits", "Limits.hasTrafficBudget", "Limits.sendFrames", "Limits.receiveFrames"},
-			"sentEnd":              {"type sentEnd", "Limits.sendFrames"},
+			"PayloadBytes":         {"type Limits", "Limits.hasTrafficBudget", "Limits.sendFrames", "Limits.receiveFrames", "relayExit.completed"},
+			"Traffic":              {"type Limits", "Limits.hasTrafficBudget", "Limits.sendFrames", "Limits.receiveFrames", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"sentEnd":              {"type sentEnd", "Limits.sendFrames", "type relayExit"},
 			"sentEnd{}":            {"Limits.sendFrames"},
-			"sentDirection":        {"type sentEnd", "Limits.sendFrames"},
-			"sentPayload":          {"type sentEnd", "Limits.sendFrames"},
-			"deliveredEnd":         {"type deliveredEnd", "Limits.receiveFrames"},
+			"sentDirection":        {"type sentEnd", "Limits.sendFrames", "relayExit.completed"},
+			"sentPayload":          {"type sentEnd", "Limits.sendFrames", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice"},
+			"deliveredEnd":         {"type deliveredEnd", "Limits.receiveFrames", "type relayExit"},
 			"deliveredEnd{}":       {"Limits.receiveFrames"},
-			"deliveredDirection":   {"type deliveredEnd", "Limits.receiveFrames"},
-			"deliveredPayload":     {"type deliveredEnd", "Limits.receiveFrames"},
+			"deliveredDirection":   {"type deliveredEnd", "Limits.receiveFrames", "relayExit.completed"},
+			"deliveredPayload":     {"type deliveredEnd", "Limits.receiveFrames", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"SenderLink{}":         {"PairExport"},
 			"ReceiverLink{}":       {"PairImport"},
-			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport"},
-			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport"},
+			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport", "SenderLink.bindSender"},
+			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport", "ReceiverLink.bindReceiver"},
 			"pairing":              {"type session", "session.startPair"},
 			"startPair":            {"session.startPair", "PairExport", "PairImport"},
 			"finishPair":           {"session.finishPair", "PairExport", "PairImport"},
@@ -269,7 +309,7 @@ func bypass(){
 			"inbound":              {"type ImportSession", "Destination.Pull", "ImportSession.Close", "ConfirmImport", "PairImport", "ReceiverLink.Matches"},
 			"exporter":             {"type Source", "NewSource", "Source.Accept"},
 			"importer":             {"type Destination", "NewDestination", "Destination.Pull"},
-			"link":                 {"type session", "session.shutdown", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull", "session.startPair", "session.finishPair", "PairExport", "PairImport"},
+			"link":                 {"type session", "session.shutdown", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull", "session.startPair", "session.finishPair", "PairExport", "PairImport", "senderRun.sendNotice", "receiverRun.receiveNotice", "session.noticeMAC", "session.noSuffix"},
 			"newEndpoint":          {"newEndpoint", "NewSource", "NewDestination"},
 			"config":               {"type endpoint", "newEndpoint", "Source.Accept", "Destination.Pull"},
 			"DialContext":          {"Destination.Pull"},
@@ -280,11 +320,37 @@ func bypass(){
 			"Client":               {"Destination.Pull"},
 			"attach":               {"admission.attach", "Source.Accept", "Destination.Pull"},
 			"authenticate":         {"session.authenticate", "Source.Accept", "Destination.Pull"},
-			"ExportKeyingMaterial": {"session.authenticate", "session.startPair"},
+			"ExportKeyingMaterial": {"session.authenticate", "session.startPair", "session.noticeMAC"},
 			"VerifyConnection":     {"newEndpoint"},
 		},
 		violation: `package stream
 func bypass() {
+    _=cmd.Start
+    _=cmd.StartProcess
+    _=cmd.Command
+    _=cmd.CommandContext
+    _=cmd.Run
+    _=cmd.Output
+    _=cmd.CombinedOutput
+    _=cmd.ForkExec
+    _=cmd.Exec
+    _=s.runBound
+    _=s.runLive
+    _=senderRun{senderSession:s,senderCommand:cmd}
+    _=receiverRun{receiverSession:s,receiverCommand:cmd}
+    _=p.bindSender
+    _=p.bindReceiver
+    _=startedProcess
+    _=cmd.ProcessState
+    _=s.terminalSpent
+    _=relayExit{exitChannel:s,exitSent:o,exitDelivered:i,exitStatus:status}
+    _=terminalNotice{noticeChannel:s,noticeBody:raw}
+    _=s.noticeMAC
+    _=s.withNotice
+    _=p.sendNotice
+    _=p.receiveNotice
+    _=s.noSuffix
+    _=conn.CloseWrite
     _=l.sendFrames
     _=l.receiveFrames
     _=b.chargeRelay
@@ -961,8 +1027,14 @@ func TestMigrationAuthority(t *testing.T) {
 				caught[name] = true
 			}
 		})
-		for name := range boundary.allowed {
-			require.True(t, used[name], "guard for %s matches no production site", name)
+		for name, owners := range boundary.allowed {
+			// Some operations have no legitimate owner in this package.
+			// Keep a negative fixture even before the first producer exists.
+			if len(owners) == 0 {
+				require.False(t, used[name], "forbidden production use of %s", name)
+			} else {
+				require.True(t, used[name], "guard for %s matches no production site", name)
+			}
 			require.True(t, caught[name], "guard missed a deliberate bypass of %s", name)
 		}
 	}

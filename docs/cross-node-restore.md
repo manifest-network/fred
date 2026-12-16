@@ -903,6 +903,28 @@ separate host headroom. No deployment rate has been selected.
 The adapter that lends the pipes must interrupt blocked reads and
 writes on cancellation.
 
+The private [running session](../internal/backend/shared/internal/stream/run.go)
+can bind only an already started process before the original grant
+expires. The launcher still owes a separate check before process creation.
+Each role binds once to the exact paired channel and command. Require
+the exit status of that process and matching, nonzero totals from both
+directions before the [terminal exchange](../internal/backend/shared/internal/stream/terminal.go).
+A future supervisor must join the two pumps and the successful wait.
+No process start or file access is available through this codec.
+
+B ends its application output after the reverse end. A rejects any
+suffix there and sends tag `0x13`, two unsigned 64-bit payload counts
+(A to B, then B to A), an unsigned 32-bit length and the tree description.
+All integers are big-endian. Use a separate envelope of one byte to
+2 MiB for the description. Authenticate the entire header and description
+with HMAC-SHA-256 under a 32-byte TLS exporter key with label
+`EXPORTER-Fred-Migration-Terminal-v1` and the transfer digest as context.
+Charge header, body and authenticator to the shared traffic budget on
+each host. Close the TLS write side after the authenticator. B must
+observe the exact counts, the entire authenticated record and no suffix.
+A channel ending before this record is a failed transfer. A complete
+record still needs parsing and independent local verification.
+
 The TLS implementation lives inside the custody owner's Go `internal`
 boundary. Code outside `backend/shared` cannot import the package to
 write a readiness message on its own. The owner must first check the
