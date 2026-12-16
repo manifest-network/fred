@@ -38,10 +38,22 @@ type fileContents struct {
 	holes         []hole
 }
 
+// One definition of a stable observation for local walks and the
+// private parent-to-loader exchange. Reads may advance atime.
+type inodeSnapshot struct {
+	Device, Inode, Links uint64
+	Mode, UID, GID       uint32
+	Size                 int64
+	Modified, Changed    unix.Timespec
+}
+
+func snapshotInode(st unix.Stat_t) inodeSnapshot {
+	return inodeSnapshot{Device: st.Dev, Inode: st.Ino, Links: uint64(st.Nlink), //nolint:unconvert // Stat_t.Nlink is uint32 on Linux arm64.
+		Mode: st.Mode, UID: st.Uid, GID: st.Gid, Size: st.Size, Modified: st.Mtim, Changed: st.Ctim}
+}
+
 func sameObservation(a, b unix.Stat_t) bool {
-	return a.Ino != 0 && a.Dev == b.Dev && a.Ino == b.Ino && a.Nlink == b.Nlink &&
-		a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid && a.Size == b.Size &&
-		a.Mtim == b.Mtim && a.Ctim == b.Ctim
+	return a.Ino != 0 && snapshotInode(a) == snapshotInode(b)
 }
 
 // readRegular consumes an already open, private descriptor. Seeking

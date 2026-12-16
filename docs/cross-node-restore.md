@@ -1086,6 +1086,29 @@ retirement. Refusal after receipt, including loss of an
 acknowledgment, leaves the descriptor outstanding until independent
 drain.
 
+The private [root channel](../internal/backend/shared/internal/worker/loan_linux.go)
+uses a connected Unix sequence-packet pair with no listener. Prepare
+the canonical message and fix its digest before spawn. Pass only the
+loader's endpoint. The sender must still check the original grant,
+custody, domain and project at the point of use. It rechecks the
+directory and marker observations before a single nonblocking
+submission. Only a matching expectation can spend this attempt.
+All copies share that spend even on failure. A foreign expectation
+cannot close the original owner's socket. The owner must always
+abandon an unused loan. Retry only an interrupted syscall with no
+transfer and bound each burst of retries.
+
+Require one descriptor with close-on-exec, the expected role, the
+exact committed message, valid transfer and sorted volume targets.
+Compare the directory and marker again on receipt. Refuse truncated or
+extra rights and close any descriptors installed by the kernel. The
+132 KiB bound covers the 32 KiB canonical transfer, up to 96 KiB of
+JSON-escaped targets and 4 KiB of framing and local metadata. Check
+the private send buffer against the [Linux size limit](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2022-L2025)
+before starting a child. Increase it locally if needed, without changing
+host limits. No host path crosses this channel. A digest alone authorizes nothing. The codec neither creates
+a process nor verifies the XFS project, mount policy or grant itself.
+
 [Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) the
 pinned trees without submounts in the original namespace. While the
 copies are detached, [restrict the data mount](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
