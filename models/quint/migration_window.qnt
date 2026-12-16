@@ -92,5 +92,6 @@ module migrationWindow {
   // A shorter session can also finish while both credentials are live.
   val noShortRun = not(sessionEnd < grantEnd and s.phase == Reported and s.now < sessionEnd)
   // A crash can strand a charged child even before its first data unit.
-  val noStranded = not(s.launched and s.phase == Running and s.crashed and s.now == sessionEnd and s.charged)
+  val noStranded = not(s.launched and s.phase == Running and s.crashed and s.units == 0
+    and s.now == sessionEnd and s.charged)
 }
