@@ -25,6 +25,16 @@ var migrationBoundaries = []migrationBoundary{
 	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
+			"SenderLink{}":         {"PairExport"},
+			"ReceiverLink{}":       {"PairImport"},
+			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport"},
+			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport"},
+			"pairing":              {"type session", "session.startPair"},
+			"startPair":            {"session.startPair", "PairExport", "PairImport"},
+			"finishPair":           {"session.finishPair", "PairExport", "PairImport"},
+			"confirmation":         {"confirmation", "session.authenticate", "session.startPair"},
+			"sendConfirmation":     {"sendConfirmation", "Source.Accept", "Destination.Pull", "PairExport", "PairImport"},
+			"receiveConfirmation":  {"receiveConfirmation", "Source.Accept", "Destination.Pull", "PairExport", "PairImport"},
 			"outboundGrant":        {"type ExportSession", "Source.Accept", "ConfirmExport"},
 			"inboundGrant":         {"type ImportSession", "Destination.Pull", "ConfirmImport"},
 			"validFor":             {"session.validFor", "ConfirmExport", "ConfirmImport"},
@@ -35,11 +45,11 @@ var migrationBoundaries = []migrationBoundary{
 			"endpoint{}":           {"newEndpoint"},
 			"session{}":            {"admission.attach"},
 			"admission{}":          {"endpoint.acquire"},
-			"outbound":             {"type ExportSession", "Source.Accept", "ExportSession.Close", "ConfirmExport"},
-			"inbound":              {"type ImportSession", "Destination.Pull", "ImportSession.Close", "ConfirmImport"},
+			"outbound":             {"type ExportSession", "Source.Accept", "ExportSession.Close", "ConfirmExport", "PairExport", "SenderLink.Matches"},
+			"inbound":              {"type ImportSession", "Destination.Pull", "ImportSession.Close", "ConfirmImport", "PairImport", "ReceiverLink.Matches"},
 			"exporter":             {"type Source", "NewSource", "Source.Accept"},
 			"importer":             {"type Destination", "NewDestination", "Destination.Pull"},
-			"link":                 {"type session", "session.shutdown", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull"},
+			"link":                 {"type session", "session.shutdown", "admission.attach", "session.authenticate", "session.ready", "Source.Accept", "Destination.Pull", "session.startPair", "session.finishPair", "PairExport", "PairImport"},
 			"newEndpoint":          {"newEndpoint", "NewSource", "NewDestination"},
 			"config":               {"type endpoint", "newEndpoint", "Source.Accept", "Destination.Pull"},
 			"DialContext":          {"Destination.Pull"},
@@ -50,11 +60,19 @@ var migrationBoundaries = []migrationBoundary{
 			"Client":               {"Destination.Pull"},
 			"attach":               {"admission.attach", "Source.Accept", "Destination.Pull"},
 			"authenticate":         {"session.authenticate", "Source.Accept", "Destination.Pull"},
-			"ExportKeyingMaterial": {"session.authenticate"},
+			"ExportKeyingMaterial": {"session.authenticate", "session.startPair"},
 			"VerifyConnection":     {"newEndpoint"},
 		},
 		violation: `package stream
 func bypass() {
+    _=SenderLink{readySender:s}
+    _=ReceiverLink{readyReceiver:s}
+    _=s.pairing
+    _=s.startPair
+    _=s.finishPair
+    _=confirmation
+    _=sendConfirmation
+    _=receiveConfirmation
     _=c.outboundGrant
     _=c.inboundGrant
     _=c.validFor
@@ -177,21 +195,28 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
-			"workerAdmitted":  {"package scope", "epochCheckpoint.admitWorker", "epochCheckpoint.requireWorker", "epochJournal.readEpoch"},
-			"workerUnused":    {"package scope", "epochCheckpoint.next", "epochCheckpoint.retireUnused", "epochJournal.readEpoch", "epochJournal.dropUnused"},
-			"workerPhase":     {"type workerPhase", "package scope", "type epochCheckpoint"},
-			"ExportAttempt{}": {"CloseSettlement.AdmitExport"},
-			"ImportAttempt{}": {"RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport"},
-			"exportAttempt":   {"type exportAttempt", "type ExportAttempt", "CloseSettlement.AdmitExport"},
-			"importAttempt":   {"type importAttempt", "type ImportAttempt", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport"},
-			"sending":         {"type ExportAttempt", "CloseSettlement.AdmitExport", "ExportAttempt.Current"},
-			"pulling":         {"type ImportAttempt", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "ImportAttempt.Current"},
-			"admitWorker":     {"CloseSettlement.AdmitExport", "RetentionStore.admitImport", "epochCheckpoint.admitWorker"},
-			"admitImport":     {"RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "RetentionStore.admitImport"},
-			"requireWorker":   {"ExportAttempt.Current", "ImportAttempt.Current", "epochCheckpoint.requireWorker"},
-			"ConfirmImport":   {"RetentionStore.admitImport", "ImportAttempt.Current"},
-			"ConfirmExport":   {"CloseSettlement.AdmitExport", "ExportAttempt.Current"},
-
+			"PairedExport{}":                  {"ExportAttempt.Pair"},
+			"PairedImport{}":                  {"ImportAttempt.Pair"},
+			"exportAttemptReceipt":            {"type PairedExport", "ExportAttempt.Pair", "PairedExport.Current"},
+			"importAttemptReceipt":            {"type PairedImport", "ImportAttempt.Pair", "PairedImport.Current"},
+			"senderLink":                      {"type PairedExport", "ExportAttempt.Pair", "PairedExport.Current"},
+			"receiverLink":                    {"type PairedImport", "ImportAttempt.Pair", "PairedImport.Current"},
+			"PairExport":                      {"ExportAttempt.Pair"},
+			"PairImport":                      {"ImportAttempt.Pair"},
+			"ExportAttempt{}":                 {"CloseSettlement.AdmitExport"},
+			"ImportAttempt{}":                 {"RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport"},
+			"exportAttempt":                   {"type exportAttempt", "type ExportAttempt", "CloseSettlement.AdmitExport"},
+			"importAttempt":                   {"type importAttempt", "type ImportAttempt", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport"},
+			"sending":                         {"type ExportAttempt", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "ExportAttempt.Pair", "PairedExport.Current"},
+			"pulling":                         {"type ImportAttempt", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "ImportAttempt.Current", "ImportAttempt.Pair", "PairedImport.Current"},
+			"admitWorker":                     {"CloseSettlement.AdmitExport", "RetentionStore.admitImport", "epochCheckpoint.admitWorker"},
+			"admitImport":                     {"RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "RetentionStore.admitImport"},
+			"requireWorker":                   {"ExportAttempt.Current", "ImportAttempt.Current", "epochCheckpoint.requireWorker"},
+			"ConfirmImport":                   {"RetentionStore.admitImport", "ImportAttempt.Current"},
+			"ConfirmExport":                   {"CloseSettlement.AdmitExport", "ExportAttempt.Current"},
+			"workerAdmitted":                  {"package scope", "epochCheckpoint.admitWorker", "epochCheckpoint.requireWorker", "epochJournal.readEpoch"},
+			"workerUnused":                    {"package scope", "epochCheckpoint.next", "epochCheckpoint.retireUnused", "epochJournal.readEpoch", "epochJournal.dropUnused"},
+			"workerPhase":                     {"type workerPhase", "package scope", "type epochCheckpoint"},
 			"ExportSHA256":                    {"type migrationSourceRecord", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
 			"exportCommitment":                {"epochCheckpoint.exportCommitment", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
 			"exportEpochs":                    {"package scope", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources", "epochCheckpoint.exportCommitment"},
@@ -232,7 +257,7 @@ func bypass(v Verifier,a AbortSource) {
 			"pinRetainedSource":               {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
 			"writeMigrationSource":            {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.recordProtectedClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport"},
 			"sourceClaim":                     {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource", "CloseSettlement.BindStoppedSource", "CloseSettlement.ObserveExportSource", "CloseSettlement.InspectExport", "CloseSettlement.currentExportLocked", "RetainedSourcePin.checkExportScope", "RetainedSourcePin.exportOwner", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current"},
-			"migrationAuthority":              {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning", "RetentionStore.ReserveRunningDestination", "RetentionStore.AbortRunningDestination", "RetentionStore.BindRunningDestination", "CloseSettlement.InspectExport", "RetentionStore.inspectImport", "CloseSettlement.RetireExport", "RetentionStore.retireImport", "CloseSettlement.AdmitExport", "RetentionStore.admitImport", "ExportAttempt.Current", "ImportAttempt.Current"},
+			"migrationAuthority":              {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning", "RetentionStore.ReserveRunningDestination", "RetentionStore.AbortRunningDestination", "RetentionStore.BindRunningDestination", "CloseSettlement.InspectExport", "RetentionStore.inspectImport", "CloseSettlement.RetireExport", "RetentionStore.retireImport", "CloseSettlement.AdmitExport", "RetentionStore.admitImport", "ExportAttempt.Current", "ImportAttempt.Current", "ExportAttempt.Pair", "ImportAttempt.Pair"},
 			"runningSource":                   {"type RunningSourcePin", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
 			"runningFence":                    {"type RunningSourcePin", "RunningSourcePin.Fence", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose"},
 			"runningConfig":                   {"type RetentionStore", "newRetentionStore", "CloseSettlement.PinRunningSource"},
@@ -278,6 +303,10 @@ func bypass(v Verifier,a AbortSource) {
 		},
 		violation: `package shared
 func bypass(store *RetentionStore) {
+    _=PairedExport{exportAttemptReceipt:a,senderLink:l}
+    _=PairedImport{importAttemptReceipt:b,receiverLink:m}
+    _=stream.PairExport
+    _=stream.PairImport
     _=workerPhase("arbitrary")
     _=workerAdmitted
     _=workerUnused

@@ -653,8 +653,9 @@ requires the matching session and the original grant behind it, plus
 current custody. A fresh signature cannot extend an old session. Each
 backend records possible worker activity before issuing a process-local
 attempt receipt. At most one channel per role can reserve an epoch.
-The receipt exposes only a rechecked transfer description. It cannot
-expose a socket or launch a process. An admission may outlive its receipt.
+The receipt can recheck the transfer and participate in pairing. It
+cannot expose a socket or launch a process. An admission may outlive
+its receipt.
 
 Closing the channel, canceling the context or reopening either database
 leaves an admitted epoch busy. An old retirement cannot clear a newer
@@ -681,6 +682,14 @@ The TLS implementation lives inside the custody owner's Go `internal`
 boundary. Code outside `backend/shared` cannot import the package to
 write a readiness message on its own. The owner must first check the
 appropriate admission receipt.
+
+[Pairing](../internal/backend/shared/migration_pair.go) first rechecks
+local custody, releases the local locks during the bounded exchange and
+checks custody again before returning a role-specific receipt. Copies
+of a session share one attempt to exchange proofs. A pre-canceled call
+or duplicate cannot disturb a live exchange. Failure after the exchange
+begins closes that channel and preserves the durable admission. Neither
+paired receipt can authorize process launch by itself.
 
 Replacing the endpoints with a bundle containing both CAs permits a
 staged certificate rotation. Retire the old CA after replacing both leaves.
