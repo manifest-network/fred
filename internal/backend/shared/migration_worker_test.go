@@ -195,3 +195,64 @@ func TestTransferWorkerSameEpochRollbackIsNotAnUnspentAdmission(t *testing.T) {
 	require.Error(t, p.a.settlement.DrainExport(p.pin, p.booking.Target, p.signer().drain(t, p.scope)))
 	require.Error(t, p.b.store.DrainRetainedImport(p.reservation, p.b.drain(t, p.scope)))
 }
+
+func TestTransferWorkerBoundImportRemainsChargedAfterReopen(t *testing.T) {
+	a := newRunningFixture(t, oneRunningSlot())
+	b := newDestinationFixture(t, testDestinationConfig())
+	r := b.liveRequest(t)
+	r.Origin.Source.Intent.Source.StorageID = a.stores.storage.ID().String()
+	hold, _ := b.liveCommands(t, r)
+	waiting, err := b.store.ReserveRunningDestination(hold)
+	require.NoError(t, err)
+	stop := destinationStopForTest(r, waiting.Fence())
+	bound, err := b.store.BindRunningDestination(waiting, b.bind(t, stop))
+	require.NoError(t, err)
+	src, err := stop.Protected()
+	require.NoError(t, err)
+	scope := transferExample(src, waiting.Fence())
+	peers := linkTestPeers(t, src.Intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)
+	_, in := peers.connect(t, t.Context(), a.export(t, scope), b.receive(t, scope))
+	_, err = b.store.AdmitBoundImport(bound, in)
+	require.NoError(t, err)
+	held := b.pool.destinations.total
+	stamp := strings.Repeat("4", 64)
+	edit := func(change func(epochCheckpoint) (epochCheckpoint, error)) error {
+		return b.store.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
+			r := bound.boundReservation
+			record, err := b.store.importOwner(tx, r.issuer, r.liveBookingKey, r.liveBookingFence)
+			if err != nil {
+				return nil, err
+			}
+			record.importCheckpoint, err = change(record.importCheckpoint)
+			return record, err
+		})
+	}
+	require.NoError(t, edit(func(e epochCheckpoint) (epochCheckpoint, error) { return e.spendLaunch(scope, stamp) }))
+	for _, phase := range []workerPhase{workerClaimed, workerDirty} {
+		stale := bound
+		b.reopen(t, testDestinationConfig())
+		hold, refund := b.liveCommands(t, r)
+		waiting, err = b.store.ReserveRunningDestination(hold)
+		require.NoError(t, err)
+		bound, err = b.store.BindRunningDestination(waiting, b.bind(t, stop))
+		require.NoError(t, err)
+		before := b.snapshot(t)
+		rows := epochRows(t, b.store, importEpochs)
+		require.Error(t, b.store.DrainBoundImport(stale, b.drain(t, scope)))
+		err = b.store.DrainBoundImport(bound, b.drain(t, scope))
+		if phase == workerClaimed {
+			require.ErrorIs(t, err, ErrTransferBusy)
+		} else {
+			require.NoError(t, err)
+		}
+		require.ErrorIs(t, b.store.RetireBoundImport(bound, b.retire(t, scope)), ErrTransferBusy)
+		require.ErrorIs(t, b.store.AbortRunningDestination(refund), ErrTransferBusy)
+		require.Equal(t, held, b.pool.destinations.total)
+		require.Equal(t, before, b.snapshot(t))
+		require.Equal(t, rows, epochRows(t, b.store, importEpochs))
+		require.NoError(t, b.store.Healthy())
+		if phase == workerClaimed {
+			require.NoError(t, edit(func(e epochCheckpoint) (epochCheckpoint, error) { return importEpochs.afterWorker(e, stamp) }))
+		}
+	}
+}
