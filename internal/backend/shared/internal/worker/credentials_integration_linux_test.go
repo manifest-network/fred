@@ -86,8 +86,11 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 			if streams {
 				cmd.Args = cmd.Args[:2]
 				cmd.ExtraFiles = append(cmd.ExtraFiles, exe)
-				if tc.name != "pipes diagnostic" {
-					cmd.Stderr = nil
+				cmd.Stderr = nil
+				if tc.name == "pipes diagnostic" {
+					// Use a distinct pipe. Instrumented test binaries may
+					// also write coverage diagnostics on exit.
+					cmd.Stderr = new(bytes.Buffer)
 				}
 				cmd.Stdin = strings.NewReader("x")
 				if tc.name == "pipes file" {
