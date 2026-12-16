@@ -701,15 +701,12 @@ dirty receiver charged through verified cleanup.
 The [drain commands](../internal/migration/drain.go) authenticate that
 request independently for each role. Ordinary retirement still refuses
 an admitted attempt. A [local drain](../internal/backend/shared/migration_drain.go)
-can currently revoke only the exact unspent admission. That phase has no
-process entry point. The host rechecks the grant scope, custody and
+without a kernel guard can revoke only the exact unspent admission or
+replay an earlier drain. The host checks the grant scope, custody and
 checkpoint in one transaction, changes the phase without advancing the
-epoch and invalidates even a copied paired receipt. Redelivery observes
-the same result after restart. Draining leaves the destination charged
-and the source protected. A separate cancellation or handoff controls
-their eventual release. Future launch code must commit a different phase
-under the same locks before any process can start. The current drain
-must never acknowledge such an uncertain launch.
+epoch and invalidates even a copied paired receipt. Recovery uses the
+same checks. Draining leaves the destination charged and the source
+protected. A separate cancellation or handoff controls their release.
 
 For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
 identity in the launch claim. Place the child into that group at creation
@@ -741,6 +738,17 @@ device. Check emptiness under the lock before admitting work. A changed
 boot or replacement group cannot prove absence for an old stamp.
 Quarantine unresolved claims. The group check alone does not attest
 which filesystem a volume uses, give write access or start a process.
+
+The [launch claim](../internal/backend/shared/migration_worker.go) spends
+a paired receipt before a process could start. Bind it to the exact
+locked domain and refuse retries even if the supervisor dies before
+fork. Reconciliation of a claim requires a fresh inspection under the
+same kernel lock, matching the original domain stamp. After an empty
+domain is confirmed the sender can retire. A possible receiver remains
+dirty until its staged data is independently sealed or discarded.
+Replaying an old checkpoint from the same epoch fails its owner check.
+The change of phase preserves the epoch total and checks the exact
+previous bytes. No launch claim itself exposes a process entry point.
 
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,

@@ -43,11 +43,12 @@ const (
 // The separate checksum binds this checkpoint to the exact encoded owner
 // and role. Neither digest is authority to start, drain or discard.
 type epochCheckpoint struct {
-	Phase     workerPhase `json:"phase,omitempty"`
-	SetSHA256 string      `json:"set_sha256"`
-	Epoch     uint64      `json:"epoch"`
-	Volume    int         `json:"volume"`
-	Checksum  string      `json:"checksum"`
+	Phase        workerPhase `json:"phase,omitempty"`
+	DomainSHA256 string      `json:"domain_sha256,omitempty"`
+	SetSHA256    string      `json:"set_sha256"`
+	Epoch        uint64      `json:"epoch"`
+	Volume       int         `json:"volume"`
+	Checksum     string      `json:"checksum"`
 }
 
 func transferSet(scope migration.Transfer) (string, error) {
@@ -126,7 +127,7 @@ func (j epochJournal) readEpoch(tx *bolt.Tx, key string, owner []byte, marked bo
 		return none, err
 	}
 	encoded, err := json.Marshal(e)
-	if err != nil || (!e.epochSettled() && e.Phase != workerAdmitted) || !bytes.Equal(raw, encoded) || len(key)+len(raw) > epochSlot ||
+	if err != nil || !j.validWorker(e) || !bytes.Equal(raw, encoded) || len(key)+len(raw) > epochSlot ||
 		e.Epoch == 0 || e.Volume < 1 || e.Volume > backend.MaxOperationQuantity {
 		return none, errInvalidCheckpoint
 	}
@@ -144,6 +145,9 @@ func (j epochJournal) readEpoch(tx *bolt.Tx, key string, owner []byte, marked bo
 const epochSlot = maxAuthoritativeInspectionBytes / maxAuthoritativeInspectionRows
 
 func (j epochJournal) writeEpoch(tx *bolt.Tx, key string, owner []byte, e epochCheckpoint) error {
+	if !j.validWorker(e) {
+		return errInvalidCheckpoint
+	}
 	previous := e
 	checksum, err := j.checksum(owner, e)
 	if err != nil {
@@ -158,8 +162,8 @@ func (j epochJournal) writeEpoch(tx *bolt.Tx, key string, owner []byte, e epochC
 	if err != nil {
 		return err
 	}
-	if e.Phase == workerDrained {
-		if err := previous.requireUnspent(bucket.Get([]byte(key))); err != nil {
+	if e.Phase != workerAdmitted && e.Phase != workerUnused {
+		if err := j.requirePreviousWorker(previous, bucket.Get([]byte(key))); err != nil {
 			return err
 		}
 		return bucket.Put([]byte(key), body)
@@ -275,13 +279,13 @@ func (r *migrationSourceRecord) decodeExportEpoch(tx *bolt.Tx, key string, raw [
 }
 
 func (r *destinationRecord) decodeImportEpoch(tx *bolt.Tx, key string, raw []byte) error {
-	marked := r.Phase == destinationPulling || r.Phase == destinationDrained
+	marked := r.Phase == destinationPulling || r.Phase == destinationDrained || r.Phase == destinationWorking || r.Phase == destinationDirty
 	e, err := importEpochs.readEpoch(tx, key, raw, marked)
 	if err != nil {
 		return err
 	}
 	if marked {
-		if (r.Phase == destinationDrained) != (e.Phase == workerDrained) {
+		if r.Phase != e.importMarker() {
 			return errInvalidCheckpoint
 		}
 		r.Phase = destinationHeld
@@ -328,10 +332,7 @@ func (r destinationRecord) encodeImportEpoch(tx *bolt.Tx, key string) ([]byte, e
 	}
 	switch r.Phase {
 	case destinationHeld, destinationBound:
-		r.Phase = destinationPulling
-		if e.Phase == workerDrained {
-			r.Phase = destinationDrained
-		}
+		r.Phase = e.importMarker()
 	case destinationCanceled:
 		if err := importEpochs.dropUnused(tx, key, e); err != nil {
 			return nil, err
