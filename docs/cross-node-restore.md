@@ -1044,9 +1044,18 @@ covers the interval between a claim and rsync. Start only a trusted
 loader, already in its exact bounded domain with isolated networking.
 Bind the exact child to the original paired session before lending it a
 single pinned XFS root over a private [descriptor channel](https://man7.org/linux/man-pages/man7/unix.7.html).
-Never ask the child to reopen a host path by name. Check freshness when
-authorizing the loan. Once submitted, kernel delivery can outlive that
-check. A failed acknowledgment still requires the full drain procedure.
+Never ask the child to reopen a host path by name. Start with no volume
+descriptor. Check the exact child, session and local endpoint before
+admitting a single loan. Require both the short grant and the original
+session to be live at creation, binding and submission.
+
+A queued descriptor can reach its recipient after either check expires.
+Even an expired grant can leave the loader holding a volume or running
+under the original session. This model covers possible execution after
+admission. The separate window model bounds success and the drain model
+covers retirement. Refusal after receipt, including loss of an
+acknowledgment, leaves the descriptor outstanding until independent
+drain.
 
 Before parsing the tenant stream, make mount propagation private.
 [Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) only
@@ -1062,6 +1071,10 @@ before exec. Drop administrative capabilities and require
 [no new privileges](https://man7.org/linux/man-pages/man2/PR_SET_NO_NEW_PRIVS.2const.html).
 
 The model treats the runtime, loader and host configuration as trusted.
+It tracks device and set-ID restrictions across all mounts and
+execution and symlink restrictions on the data and private masks.
+Each flag denotes coverage of every applicable mount. Runtime and
+mask writability and the no-new-privileges lock are checked separately.
 It abstracts the effects of successful kernel calls. It cannot prove
 the kernel policy, implementation or availability on a given host.
 [Systemd namespace restrictions](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#RestrictNamespaces=)
