@@ -750,6 +750,7 @@ func (s *CallbackStore) advanceCloseExecutionGenerationLocked(
 func (s *CallbackStore) resolveCloseIntentLocked(
 	claim CloseIntentClaim,
 	outcome closeCompletion,
+	retention ActiveRetentionProof,
 	errMsg string,
 ) (CallbackEntry, error) {
 	if err := validateCloseIntentClaim(claim); err != nil {
@@ -810,7 +811,10 @@ func (s *CallbackStore) resolveCloseIntentLocked(
 		if err != nil {
 			return err
 		}
-		transition, transitionErr = newCompleteCloseLeaseMutation(claim, closed)
+		if !retained && retention.protection.required() {
+			return ErrRunningSourceConflict
+		}
+		transition, transitionErr = newCompleteCloseLeaseMutation(claim, closed, retention.protection)
 		if transitionErr != nil {
 			return transitionErr
 		}

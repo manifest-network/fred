@@ -154,8 +154,6 @@ func TestRunningMigrationHoldsAgainstPrecheckedMutations(t *testing.T) {
 	source := f.seed(t, "running")
 	lease := source.Intent.SourceLease
 	callbacks := f.stores.callbacks
-	request, err := f.settlement.NewCloseRequest(lease, false)
-	require.NoError(t, err)
 	cleanup, err := f.settlement.NewCleanupCloseRequest(lease)
 	require.NoError(t, err)
 	active, claim, err := f.stores.releases.claimLatestActive(lease)
@@ -177,8 +175,6 @@ func TestRunningMigrationHoldsAgainstPrecheckedMutations(t *testing.T) {
 	again, err := f.settlement.PinRunningSource(cmd)
 	require.NoError(t, err)
 	require.Equal(t, pin.Fence(), again.Fence())
-	_, err = f.settlement.BeginClose(request)
-	require.ErrorIs(t, err, ErrRunningSourceConflict)
 	_, err = f.settlement.BeginCleanupClose(cleanup)
 	require.ErrorIs(t, err, ErrRunningSourceConflict)
 	_, err = callbacks.BeginOperationIntent(op)

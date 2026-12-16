@@ -30,11 +30,15 @@ var (
 type runningPhase string
 
 const (
-	runningHeld     runningPhase = "held"
-	runningArmed    runningPhase = "armed"
-	runningPending  runningPhase = "awaiting_exclusion"
-	runningReleased runningPhase = "released"
-	runningExcluded runningPhase = "excluded"
+	runningHeld          runningPhase = "held"
+	runningArmed         runningPhase = "armed"
+	runningPending       runningPhase = "awaiting_exclusion"
+	runningReleased      runningPhase = "released"
+	runningExcluded      runningPhase = "excluded"
+	runningClosing       runningPhase = "closing"
+	runningCancelClosing runningPhase = "closing_aborted"
+	runningClosed        runningPhase = "closed"
+	runningCancelClosed  runningPhase = "closed_aborted"
 )
 
 // A release and callback command remain opaque to the other host. The
@@ -45,16 +49,25 @@ type closeSubmission struct {
 }
 
 type runningRecord struct {
-	Source     migration.RunningSource `json:"source"`
-	Fence      uint64                  `json:"fence"`
-	Phase      runningPhase            `json:"phase"`
-	DiskMB     int64                   `json:"disk_mb"`
-	Partition  string                  `json:"partition,omitempty"`
-	Submission *closeSubmission        `json:"submission,omitempty"`
+	Source        migration.RunningSource `json:"source"`
+	Fence         uint64                  `json:"fence"`
+	Phase         runningPhase            `json:"phase"`
+	DiskMB        int64                   `json:"disk_mb"`
+	Partition     string                  `json:"partition,omitempty"`
+	CloseIntentID string                  `json:"close_intent_id,omitempty"`
+	Submission    *closeSubmission        `json:"submission,omitempty"`
 }
 
 func (r runningRecord) active() bool {
-	return r.Phase == runningHeld || r.Phase == runningArmed || r.Phase == runningPending
+	return r.Phase == runningHeld || r.Phase == runningArmed || r.Phase == runningPending || r.closing() || r.closed()
+}
+
+func (r runningRecord) closing() bool {
+	return r.Phase == runningClosing || r.Phase == runningCancelClosing
+}
+
+func (r runningRecord) closed() bool {
+	return r.Phase == runningClosed || r.Phase == runningCancelClosed
 }
 
 func (r runningRecord) binding() migration.CloseBinding {
@@ -89,6 +102,18 @@ func (r runningRecord) validate(tx *bolt.Tx, key string) error {
 		}
 	} else if r.DiskMB != 0 || r.Partition != "" {
 		return errors.New("unexpected released migration allowance")
+	}
+	if r.closing() || r.closed() {
+		if !backend.IsCanonicalLeaseUUID(r.CloseIntentID) {
+			return errors.New("invalid protected source close intent")
+		}
+		if r.Submission != nil {
+			return r.binding().Validate()
+		}
+		return nil
+	}
+	if r.CloseIntentID != "" {
+		return errors.New("unexpected protected source close intent")
 	}
 	switch r.Phase {
 	case runningHeld, runningReleased:
@@ -152,8 +177,16 @@ func readRunningRequest(tx *bolt.Tx, key string) (*runningRecord, error) {
 
 func runningOwner(tx *bolt.Tx, lease string) (*runningRecord, error) {
 	_, owners, err := runningBuckets(tx)
-	if err != nil || owners == nil {
+	if err != nil {
 		return nil, err
+	}
+	if owners == nil || owners.Get([]byte(lease)) == nil {
+		if slots := tx.Bucket(callbackLeaseMutationUUIDSlotBucketName); slots != nil && bytes.Equal(slots.Get([]byte(lease)), runningSlotMarker) {
+			return nil, errors.New("protected UUID slot has no running owner")
+		}
+		if owners == nil {
+			return nil, nil
+		}
 	}
 	key := owners.Get([]byte(lease))
 	if key == nil {
@@ -189,6 +222,7 @@ func encodeRunningRecord(r runningRecord) ([]byte, error) {
 	if r.active() {
 		largest := r
 		largest.Phase = runningPending
+		largest.CloseIntentID = r.Source.Intent.SourceLease // reserve room for the future close UUID
 		largest.Submission = &closeSubmission{
 			DestinationFence: math.MaxUint64, TransactionSHA256: strings.Repeat("f", 64),
 		}
@@ -291,6 +325,25 @@ func (r runningRecord) permits(next runningRecord) bool {
 		(next.active() && (r.Partition != next.Partition || r.DiskMB != next.DiskMB)) {
 		return false
 	}
+	if r.closing() || r.closed() || next.closing() {
+		if r.binding() != next.binding() || (r.CloseIntentID != "" && r.CloseIntentID != next.CloseIntentID) {
+			return false
+		}
+		switch r.Phase {
+		case runningHeld, runningArmed:
+			return next.Phase == runningClosing
+		case runningPending:
+			return next.Phase == runningCancelClosing
+		case runningClosing:
+			return next.Phase == runningClosed || next.Phase == runningCancelClosing
+		case runningCancelClosing:
+			return next.Phase == runningCancelClosed
+		case runningClosed:
+			return next.Phase == runningCancelClosed
+		default:
+			return false
+		}
+	}
 	switch r.Phase {
 	case runningHeld:
 		return next.Phase == runningArmed || next.Phase == runningReleased
@@ -344,6 +397,9 @@ func inspectRunningJournal(ctx context.Context, tx *bolt.Tx, backendName string)
 		}
 		if r == nil || r.Source.Intent.SourceLease != string(lease) {
 			return errors.New("missing running migration owner")
+		}
+		if r.closing() || r.closed() {
+			return r.verifyCloseHead(tx)
 		}
 		head, _, err := runningHead(tx, r.Source.Intent)
 		if err != nil || head != r.Source.HeadSHA256 {

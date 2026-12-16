@@ -70,5 +70,5 @@ func (s *CallbackStore) ResolveCloseIntent(
 	}
 	unlock := s.lockDeliveryLease(claim.LeaseUUID())
 	defer unlock()
-	return s.resolveCloseIntentLocked(claim, outcome, errMsg)
+	return s.resolveCloseIntentLocked(claim, outcome, ActiveRetentionProof{}, errMsg)
 }

@@ -163,12 +163,12 @@ func TestRunningMigrationStartupCountsPromisesOnce(t *testing.T) {
 	}))
 	_, err = NewCloseSettlement(f.stores.callbacks, f.stores.releases, store)
 	require.ErrorContains(t, err, "journal is full")
-	// A materialized record consumes the promise. This checks accounting
-	// independently of ownership validation, which must still reject junk.
+	// Startup also checks the reverse ownership edge. Invalid material
+	// cannot satisfy an outstanding promise at the admission boundary.
 	require.NoError(t, store.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(migrationSourcesBucket).Put([]byte(live.Intent.Key()), []byte("invalid"))
 	}))
-	require.NoError(t, f.settlement.verifySourceCapacity())
+	require.Error(t, f.settlement.verifySourceCapacity())
 	_, err = NewCloseSettlement(f.stores.callbacks, f.stores.releases, store)
 	require.Error(t, err)
 }

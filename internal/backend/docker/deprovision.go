@@ -523,6 +523,9 @@ func (b *Backend) doClosePhysical(
 	leaseUUID := subject.LeaseUUID()
 	logger := b.logger.With("lease_uuid", leaseUUID)
 	closeClaim := subject.Intent()
+	if subject.ProtectedRetention() && (b.retentionStore == nil || !closeClaim.RetainOnClose() || closeClaim.CleanupOnly()) {
+		return shared.ErrRunningSourceConflict
+	}
 
 	// Durable close authority, not the mutable projection, supplies every
 	// identity/topology input. The projection contributes only recorded IDs to
@@ -619,6 +622,9 @@ func (b *Backend) doClosePhysical(
 		all, listErr := b.volumes.ListForProof(ctx)
 		if listErr != nil {
 			volumeErrs = append(volumeErrs, fmt.Errorf("list volumes for retention: %w", listErr))
+			if subject.ProtectedRetention() {
+				break
+			}
 		}
 		prefixed := make([]string, 0, len(all))
 		prefix := leaseVolumePrefix(leaseUUID)
@@ -643,6 +649,16 @@ func (b *Backend) doClosePhysical(
 		// fred-retained-{original}-*; it is not an error here, but the bytes are still on
 		// disk, so this lease keeps holding their reservation.
 		claimedLeftBehind = len(foreign) > 0
+		if subject.ProtectedRetention() {
+			// The source already funded the whole cohort. It may neither
+			// displace ordinary history nor take the destroy-on-refusal path.
+			if claimedLeftBehind {
+				volumeErrs = append(volumeErrs, shared.ErrRunningSourceConflict)
+			} else if err := b.retainProtectedVolumes(ctx, mutations, op, canonical, all); err != nil {
+				volumeErrs = append(volumeErrs, err)
+			}
+			break
+		}
 		// RETRY-SAFE MERGE: on a retry after a partial rename, b.volumes.List no
 		// longer returns the volumes already renamed to fred-retained-{lease}-… on
 		// the prior attempt, so `canonical` only covers the STILL-canonical ones.

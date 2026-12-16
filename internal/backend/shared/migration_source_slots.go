@@ -43,6 +43,7 @@ func (s *CloseSettlement) verifySourceCapacity() error {
 // key once, whether new or already promised by a running reservation.
 func (s *CloseSettlement) checkSourceCapacity(key string) (uint64, bool, error) {
 	var pending []string
+	seals := make(map[string]closeProtection)
 	if err := s.callbacks.view(func(tx *bolt.Tx) error {
 		_, owners, err := runningBuckets(tx)
 		if err != nil || owners == nil {
@@ -57,6 +58,9 @@ func (s *CloseSettlement) checkSourceCapacity(key string) (uint64, bool, error) 
 				return ErrRunningSourceConflict
 			}
 			pending = append(pending, r.Source.Intent.Key())
+			if key == "" && (r.closing() || r.closed()) {
+				seals[r.Source.Intent.Key()] = r.protection()
+			}
 			return nil
 		})
 		if err != nil {
@@ -75,6 +79,22 @@ func (s *CloseSettlement) checkSourceCapacity(key string) (uint64, bool, error) 
 		journal := tx.Bucket(migrationSourcesBucket)
 		if journal != nil {
 			sequence = journal.Sequence()
+			// Check the reverse edge as well. A restored callback database
+			// may predate the whole close, including the running marker.
+			if key == "" {
+				if err := journal.ForEach(func(k, _ []byte) error {
+					r, err := readMigrationSource(tx, string(k))
+					if err != nil {
+						return err
+					}
+					if r == nil || (r.Phase == sourceSealing && !seals[string(k)].owns(r)) {
+						return ErrRunningSourceConflict
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
 		}
 		allocate = key != "" && (journal == nil || journal.Get([]byte(key)) == nil)
 		reserved := sequence
