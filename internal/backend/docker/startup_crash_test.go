@@ -207,6 +207,14 @@ func (f *startupCrashFixture) settleAttempt(t *testing.T, attempt int) recovered
 		intents, err := f.b.operationSettlement.ListOperationIntents()
 		return err == nil && len(intents) == 0
 	}, 5*time.Second, 10*time.Millisecond, "the failed operation settles durably")
+	// The HTTP handler records the payload before the sender sees its
+	// response. A new attempt is correctly refused while that earlier
+	// completion is pending, even after the operation intent is gone.
+	require.Eventually(t, func() bool {
+		pending, err := f.b.callbackStore.ListPending()
+		return err == nil && len(pending) == 0
+	}, 5*time.Second, 10*time.Millisecond, "the sender retires the exact completion before retry")
+	require.Len(t, f.failureCallbacks(), attempt)
 	return f.projection(t)
 }
 
