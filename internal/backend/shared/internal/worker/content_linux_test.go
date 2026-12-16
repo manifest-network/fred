@@ -188,3 +188,31 @@ func TestRegularObservationRefusals(t *testing.T) {
 	require.ErrorIs(t, err, errContent)
 	require.Zero(t, got)
 }
+
+func TestRegularUnalignedHolesAndShortRead(t *testing.T) {
+	const size = 5*contentBlock + 17
+	f := openFixture(t, size)
+	holes := []hole{{17, 3*contentBlock + 19}, {4*contentBlock - 7, 4*contentBlock + 5}}
+	for _, gap := range holes {
+		for _, at := range []int64{gap.start - 1, gap.end} {
+			_, err := f.WriteAt([]byte{0x5f}, at)
+			require.NoError(t, err)
+		}
+	}
+	fd := int(f.Fd())
+	r := newContentReader()
+	h := sha256.New()
+	h.Write([]byte("fred/content/v1\x00"))
+	writeNumber(h, size)
+	require.NoError(t, r.hashData(t.Context(), fd, size, holes, h))
+	require.Equal(t, simpleDigest(t, f), [32]byte(h.Sum(nil)))
+
+	// Pread fills a partial batch and hits EOF on the retry. Even the
+	// prefix must stay out of this hash.
+	h.Reset()
+	require.ErrorIs(t, r.hashData(t.Context(), fd, size+1, nil, h), errContent)
+	require.Equal(t, sha256.Sum256(nil), [32]byte(h.Sum(nil)))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, readContentAt(ctx, fd, r.buf, 0), context.Canceled)
+}
