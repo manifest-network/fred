@@ -128,22 +128,27 @@ func (i Idle) Check(local migration.Peer, device Device) (string, error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.borrower != nil {
-		return "", ErrOccupied
-	}
-	if err := l.checkLocked(local, device); err != nil {
+	if err := l.checkLocked(local, device, nil); err != nil {
 		return "", err
 	}
 	return l.owner.stamp, nil
 }
 
-func (l *lease) checkLocked(local migration.Peer, device Device) error {
+// Check the binding before exposing contention to the caller. A nil
+// borrower requires an idle slot, a live borrower requires its own slot.
+func (l *lease) checkLocked(local migration.Peer, device Device, holder *borrow) error {
 	f, a := l.directory, l.owner
-	if l.closing || f == nil || a == nil || a.local != local || a.policy.Device != device {
+	if l.closing || f == nil || a == nil || l.ctx == nil || a.local != local || a.policy.Device != device {
+		return ErrDomain
+	}
+	if holder != nil && holder != l.borrower {
 		return ErrDomain
 	}
 	if err := l.ctx.Err(); err != nil {
 		return err
+	}
+	if holder == nil && l.borrower != nil {
+		return ErrOccupied
 	}
 	stamp, err := identify(f, local)
 	if err != nil || stamp != a.stamp || !a.policy.verifyLimits(f) {

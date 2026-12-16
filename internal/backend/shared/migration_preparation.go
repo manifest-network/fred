@@ -56,17 +56,28 @@ func (p StagePermit) WithStage(ctx context.Context, s *RetentionStore, t migrati
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !l.preparationSpent.CompareAndSwap(false, true) {
+	if l.preparationSpent.Load() {
 		return ErrTransferBusy
 	}
 	g := l.launchGuard
-	return g.idleGroup.WithExclusive(t.Source.Intent.Destination, g.volumeDevice, func(x worker.Exclusive) error {
+	// A different borrower can temporarily occupy this worker. Only
+	// spend the attempt once we have entered the exclusive section.
+	entered := false
+	err := g.idleGroup.WithExclusive(t.Source.Intent.Destination, g.volumeDevice, func(x worker.Exclusive) error {
+		entered = true
+		if !l.preparationSpent.CompareAndSwap(false, true) {
+			return ErrTransferBusy
+		}
 		guard := StageGuard{activePreparation: &preparationScope{ctx: ctx, launch: l, borrow: x}}
 		if err := guard.Check(s, t, device); err != nil {
 			return err
 		}
 		return action(guard)
 	})
+	if !entered {
+		return ErrTransferBusy
+	}
+	return err
 }
 
 // Check joins the original session to the exact claimed epoch and

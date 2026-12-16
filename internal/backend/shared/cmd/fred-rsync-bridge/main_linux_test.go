@@ -7,10 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestMain(m *testing.M) {
@@ -152,6 +154,171 @@ func TestBridgeRefusalBeforeForwarding(t *testing.T) {
 			data, err := io.ReadAll(drain)
 			require.NoError(t, err)
 			require.Empty(t, data)
+		})
+	}
+}
+
+func bridgeSocket(t *testing.T, kind int) (*os.File, *os.File) {
+	t.Helper()
+	p, err := unix.Socketpair(unix.AF_UNIX, kind|unix.SOCK_CLOEXEC, 0)
+	require.NoError(t, err)
+	a, b := os.NewFile(uintptr(p[0]), "bridge"), os.NewFile(uintptr(p[1]), "client")
+	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+	return a, b
+}
+
+func TestBridgeRejectsEndpointSubstitution(t *testing.T) {
+	for _, tc := range []string{"relay socket", "datagram", "other domain", "listener", "same client pipe", "shared reader", "shared writer", "named fifo", "nonblocking", "packet", "path"} {
+		t.Run(tc, func(t *testing.T) {
+			in, feed := pipe(t)
+			drain, out := pipe(t)
+			client, send := pipe(t)
+			_, stdout := pipe(t)
+			switch tc {
+			case "relay socket":
+				in, _ = bridgeSocket(t, unix.SOCK_STREAM)
+			case "datagram":
+				client, _ = bridgeSocket(t, unix.SOCK_DGRAM)
+			case "other domain", "listener":
+				domain := unix.AF_INET
+				if tc == "listener" {
+					domain = unix.AF_UNIX
+				}
+				fd, err := unix.Socket(domain, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+				require.NoError(t, err)
+				client = os.NewFile(uintptr(fd), "wrong socket")
+				defer client.Close()
+				if tc == "listener" {
+					// Bind a private abstract UNIX address selected by the kernel.
+					require.NoError(t, unix.Bind(fd, &unix.SockaddrUnix{}))
+					require.NoError(t, unix.Listen(fd, 1))
+				}
+			case "same client pipe":
+				stdout = send
+			case "shared reader":
+				client = in
+			case "shared writer":
+				stdout = out
+			case "named fifo":
+				name := filepath.Join(t.TempDir(), "named")
+				require.NoError(t, unix.Mkfifo(name, 0o600))
+				fd, err := unix.Open(name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+				require.NoError(t, err)
+				client = os.NewFile(uintptr(fd), name)
+				defer client.Close()
+				require.NoError(t, unix.SetNonblock(fd, false))
+			case "nonblocking":
+				// os.Pipe switches its own pollable FDs back to blocking
+				// on Fd. Pass an independent wrapper for the raw handle.
+				fd, err := unix.FcntlInt(in.Fd(), unix.F_DUPFD_CLOEXEC, 10)
+				require.NoError(t, err)
+				in = os.NewFile(uintptr(fd), "nonblocking input")
+				defer in.Close()
+				require.NoError(t, unix.SetNonblock(fd, true))
+			case "packet":
+				_, err := unix.FcntlInt(out.Fd(), unix.F_SETFL, unix.O_DIRECT)
+				require.NoError(t, err)
+			case "path":
+				fd, err := unix.Open(os.DevNull, unix.O_PATH|unix.O_CLOEXEC, 0)
+				require.NoError(t, err)
+				client = os.NewFile(uintptr(fd), "path")
+				defer client.Close()
+			}
+			require.NoError(t, feed.Close())
+			cmd := command(t, goodArgs())
+			cmd.Stdin, cmd.Stdout = client, stdout
+			cmd.ExtraFiles = []*os.File{in, out}
+			var exit *exec.ExitError
+			require.ErrorAs(t, cmd.Run(), &exit)
+			require.Equal(t, 81, exit.ExitCode(), "%s", exit)
+			require.NoError(t, out.Close())
+			data, err := io.ReadAll(drain)
+			require.NoError(t, err)
+			require.Empty(t, data)
+		})
+	}
+}
+
+func TestBridgeReverseEOF(t *testing.T) {
+	for _, socket := range []bool{false, true} {
+		t.Run(map[bool]string{false: "pipe", true: "socket"}[socket], func(t *testing.T) {
+			in, feed := pipe(t)
+			drain, out := pipe(t)
+			input, send := pipe(t)
+			read, output := pipe(t)
+			if socket {
+				input, send = bridgeSocket(t, unix.SOCK_STREAM)
+				output, read = input, send
+			}
+			cmd := command(t, goodArgs())
+			cmd.Stdin, cmd.Stdout = input, output
+			cmd.ExtraFiles = []*os.File{in, out}
+			require.NoError(t, cmd.Start())
+			t.Cleanup(func() {
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				}
+			})
+			require.NoError(t, out.Close())
+			_, err := send.WriteString("done")
+			require.NoError(t, err)
+			if socket {
+				require.NoError(t, unix.Shutdown(int(send.Fd()), unix.SHUT_WR))
+			} else {
+				require.NoError(t, send.Close())
+			}
+			// Keep the sender open until reverse EOF. A helper that
+			// only closes at process exit would wait until the timeout.
+			got, err := io.ReadAll(drain)
+			require.NoError(t, err)
+			require.Equal(t, "done", string(got))
+			_, err = feed.WriteString("last")
+			require.NoError(t, err)
+			require.NoError(t, feed.Close())
+			require.NoError(t, cmd.Wait())
+			var b [4]byte
+			_, err = io.ReadFull(read, b[:])
+			require.NoError(t, err)
+			require.Equal(t, "last", string(b[:]))
+		})
+	}
+}
+
+func TestBridgeFailsOnBrokenStream(t *testing.T) {
+	for _, failure := range []string{"client input", "client output", "sender input"} {
+		t.Run(failure, func(t *testing.T) {
+			in, feed := pipe(t)
+			drain, out := pipe(t)
+			input, send := pipe(t)
+			read, output := pipe(t)
+			switch failure {
+			case "client input":
+				fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+				require.NoError(t, err)
+				input = os.NewFile(uintptr(fd), "unconnected")
+				defer input.Close()
+			case "client output":
+				require.NoError(t, read.Close())
+				_, err := feed.WriteString("last")
+				require.NoError(t, err)
+			case "sender input":
+				require.NoError(t, drain.Close())
+				_, err := send.WriteString("last")
+				require.NoError(t, err)
+			}
+			cmd := command(t, goodArgs())
+			cmd.Stdin, cmd.Stdout = input, output
+			cmd.ExtraFiles = []*os.File{in, out}
+			var exit *exec.ExitError
+			require.ErrorAs(t, cmd.Run(), &exit)
+			if failure == "client output" {
+				status, ok := exit.Sys().(syscall.WaitStatus)
+				require.True(t, ok)
+				require.True(t, exit.ExitCode() == 84 || status.Signal() == unix.SIGPIPE, "%s", exit)
+			} else {
+				require.Equal(t, 83, exit.ExitCode(), "%s", exit)
+			}
 		})
 	}
 }
