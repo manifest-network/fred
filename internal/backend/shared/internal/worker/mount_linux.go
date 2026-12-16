@@ -23,15 +23,18 @@ var errIsolation = errors.New("cannot isolate migration worker")
 // process must either exec after dropping privilege or terminate.
 type loaderSpace struct{ loaderThread *isolatedThread }
 type isolatedThread struct {
-	loaderTID      int
-	loaderMount    uint64
-	loaderNSDevice uint64
-	receivedRoot   *acceptedRoot
-	volumeSpent    atomic.Bool
-	viewSpent      atomic.Bool
-	viewMounted    atomic.Bool
-	reductionSpent atomic.Bool
-	sealSpent      atomic.Bool
+	loaderTID       int
+	loaderMount     uint64
+	loaderNSDevice  uint64
+	receivedRoot    *acceptedRoot
+	volumeSpent     atomic.Bool
+	viewSpent       atomic.Bool
+	viewMounted     atomic.Bool
+	reductionSpent  atomic.Bool
+	rightsReduced   atomic.Bool
+	sealSpent       atomic.Bool
+	filterSpent     atomic.Bool
+	filterInstalled atomic.Bool
 }
 
 // A loader process owns one irreversible entry. Even failure after the

@@ -1168,7 +1168,10 @@ privilege out of the loader. The filter requires [no new privileges
 or administrative authority](https://man7.org/linux/man-pages/man2/seccomp.2.html).
 The model checks both exec boundaries, including entry to the trusted
 helper with the receiver's rights. It makes no claim that the helper
-subsequently drops those rights.
+subsequently drops those rights. Each fault changes one assumption.
+The root-ID cases retain the no-new-privileges lock, so they test
+identity rejection independently of the bounding set. The model does
+not combine a root ID with removal of that lock.
 
 The [credential check](../internal/backend/shared/internal/worker/credentials_linux.go)
 requires matching real, effective, saved and filesystem IDs and no
@@ -1193,14 +1196,15 @@ exclude new pipes between rsync and its local helper. A close-on-exec
 sweep on a shared descriptor table can miss a concurrent open.
 [Unshare the table](https://man7.org/linux/man-pages/man2/close_range.2.html)
 on the locked thread before sweeping it, even within a single syscall.
+Inspect and redirect the protocol streams only on the private table.
 The [descriptor check](../internal/backend/shared/internal/worker/descriptors_linux.go)
 checks for distinct anonymous blocking pipes, the expected access
 modes, and a write-only `/dev/null` for diagnostics. The trusted
 [relay](../internal/backend/shared/internal/stream/pump.go) creates both
 pipes locally with `os.Pipe` and controls their other ends. The read end
 cannot reveal packet mode on the write end. A short read in packet
-mode can discard data. Never substitute an externally supplied pipe. Require the original loan and runtime
-slots to be vacant. Mark all slots above standard error close-on-exec
+mode can discard data. Never substitute an externally supplied pipe.
+Require the original loan and runtime slots to be vacant. Mark all slots above standard error close-on-exec
 in the same operation that makes the table private.
 
 The sender keeps protocol input and output as standard streams. On
@@ -1211,6 +1215,26 @@ require standard input. Qualify each release using this layout. Recheck the
 original pipe identities and direction before use. Sealing only
 prepares the table for exec. The loader must remain trusted until
 then. The stream is still off limits to the loader.
+
+The [syscall filter](../internal/backend/shared/internal/worker/filter_linux.go)
+is installed only on that thread after sealing. The
+[Linux x86-64 policy](../internal/backend/shared/internal/worker/filter_linux_amd64.go)
+checks the [audit architecture and syscall ABI](https://man7.org/linux/man-pages/man2/seccomp.2.html)
+and denies unlisted calls. Other architectures refuse setup. Deny
+new namespaces, access to other processes’ memory, device controls,
+credential changes and network sockets. Resource limit queries require
+a null proposed limit. Check both words of the pointer and the full
+ambient capability selector. The receiver can create a
+local stream pair for its helper. Only the receiver needs the metadata
+mutation calls. The private mounts remain responsible for the path
+boundary, including write access through ordinary open calls.
+
+Verify the filter installation and read the resulting mode on the
+same thread. The mode alone cannot identify which filter was installed.
+The [kernel inherits the filter](https://docs.kernel.org/userspace-api/seccomp_filter.html)
+across process creation and exec. This step still requires a fixed
+executable, a trusted minimal runtime, bounded process resources and
+independent confirmation of the resulting tree.
 
 The model treats the runtime, loader and host configuration as trusted.
 It tracks device and set-ID restrictions across all mounts and
