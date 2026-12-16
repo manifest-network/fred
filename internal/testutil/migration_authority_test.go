@@ -1444,7 +1444,7 @@ func bypass() {
 			"retainedCheck{}":      {"heldExport.withSourcePin"},
 			"PinSource":            {"heldExport.withSourcePin"},
 			"inspectionLock":       {"type retainedCheck", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
-			"exportBinding":        {"type retainedCheck", "heldExport.withSourcePin", "pinnedExport.CheckRetainedExport"},
+			"exportBinding":        {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
 			"sourceObservation":    {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
 			"sourceLocal":          {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
 			"refreshSource":        {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},

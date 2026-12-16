@@ -24,7 +24,7 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 	ctx := t.Context()
 	require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
 		refused := func(context.Context) error { t.Fatal("unbound owner reached backend"); return nil }
-		fail := func(pinnedExport) error { t.Fatal("unbound owner reached caller"); return nil }
+		fail := func(shared.SourcePin, pinnedExport) error { t.Fatal("unbound owner reached caller"); return nil }
 		q := sourceSurvey{surveyBackend: context.Context.Err, surveyTransfer: f.scope}
 		require.ErrorIs(t, h.withSourcePin(ctx, q, refused, fail), shared.ErrTransferConflict)
 		q.surveyTransfer.Volume++
@@ -42,7 +42,7 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 				return nil
 			}
 			r := &retainedCheck{sourceObservation: &h, sourceLocal: live, refreshSource: live}
-			err := r.inspectRetainedFiles(ctx)
+			err := r.inspectRetainedFiles(ctx, shared.SourcePin{})
 			if at <= 3 {
 				require.ErrorIs(t, err, lost)
 			} else {
@@ -50,7 +50,7 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 			}
 			require.Equal(t, min(at, 3), calls)
 			r.finishInspection()
-			require.ErrorIs(t, r.inspectRetainedFiles(ctx), errExportStorage)
+			require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
 			require.Equal(t, min(at, 3), calls)
 		}
 
@@ -69,7 +69,7 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 				return ctx.Err()
 			}
 		}}
-		go func() { pending <- r.inspectRetainedFiles(limited) }()
+		go func() { pending <- r.inspectRetainedFiles(limited, shared.SourcePin{}) }()
 		select {
 		case <-entered:
 		case <-limited.Done():
@@ -84,7 +84,7 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 		case <-limited.Done():
 			t.Fatal("check failed to drain")
 		}
-		require.ErrorIs(t, r.inspectRetainedFiles(ctx), errExportStorage)
+		require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
 
 		// Keeping the same directory and original marker descriptors open is
 		// insufficient after a replacement at the project marker's name.
@@ -95,7 +95,7 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.Rename(marker, marker+".previous"))
 		require.NoError(t, os.WriteFile(marker, contents, 0600))
-		require.Error(t, r2.inspectRetainedFiles(ctx))
+		require.Error(t, r2.inspectRetainedFiles(ctx, shared.SourcePin{}))
 		return nil
 	}))
 }

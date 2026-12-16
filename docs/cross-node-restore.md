@@ -1816,8 +1816,10 @@ The [XFS reader](../internal/backend/docker/volume_xfs_export_pins_linux.go)
 pins the selected directory and marker after admitting the whole set
 and excluding writers. Only the matching pin can recheck the local
 backend, storage identity and open files. Repeat that check before
-use and on a successful return. Revoke all copies and wait for an
-in-flight recheck before closing either handle or releasing storage.
+passing the pin and recheck together to the caller and again on a
+successful return. Wait for any in-flight recheck and clear the pin
+and all backend references under the same lock before closing either
+handle or releasing storage.
 
 The reader does not invoke the worker yet. Keep both reservations
 until the child has drained. The pre-launch check for an unused
