@@ -187,7 +187,7 @@ func bypass(){
 			"beforeSubmission":    {"type boundLoader", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "startedLoader.lendRoot"},
 			"confirmScope":        {"loaderCommand.confirmScope", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission"},
 			"spendCreation":       {"birthSlot.spendCreation", "birthSlot.startLoader"},
-			"liveDeadline":        {"liveDeadline", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.afterChild", "deliveredStage.inReaderWindow", "birthSlot.runExport"},
+			"liveDeadline":        {"liveDeadline", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.afterChild", "deliveredStage.inReaderWindow"},
 			"startedLoader{}":     {"birthSlot.startLoader"},
 			"startedPlan":         {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
 			"exactChild":          {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
@@ -210,7 +210,7 @@ func bypass(){
 			"serviceGID":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader", "domainRelease.installFor"},
 			"issuedCommand":       {"type birthLease", "birthSlot.reserveCommand", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt", "launchBinding.completedLocked", "birthLease.checkCreationLocked"},
 			"commandBirth":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.spendCreation", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.afterChild", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt", "launchBinding.completedLocked", "birthLease.checkCreationLocked"},
-			"commandStamp":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.afterChild", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.inspectDelivery", "LaunchClaim.CheckAttempt", "launchBinding.completedLocked", "birthLease.checkCreationLocked"},
+			"commandStamp":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.afterChild", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.inspectDelivery", "LaunchClaim.CheckAttempt", "launchBinding.completedLocked", "birthLease.checkCreationLocked"},
 			"privateCommand":      {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.runImport", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.reserveReader", "birthSlot.runExport", "LaunchClaim.returnDomain", "LaunchClaim.importDomain", "birthLease.checkCreationLocked"},
 			"parentPIDFD":         {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.startLoader", "birthLease.checkCreationLocked"},
 			"commandLoan":         {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.discardCommand", "birthSlot.runImport", "birthSlot.startLoader", "loaderCommand.confirmScope", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "StageRoot.PhaseAt", "SourceRoot.CheckSource", "LaunchClaim.CheckExportReturn"},
@@ -541,7 +541,7 @@ func bypass(){
 			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "freezeDescription", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "loaderInstall.inheritBundle", "birthSlot.startLoader", "RunStageReader", "newResultPipe", "birthSlot.inspectDelivery", "onlyLoaderSlots"},
 			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader", "resultPipe.collectResult", "readReference"},
 			"debug/elf.NewFile":       {"loaderRelease.matchesLoader"},
-			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree", "type verificationExpectation"},
+			"comparisonDescription":   {"type comparisonDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree", "type verificationExpectation"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
 			"describedTransfer":       {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"describedTree":           {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
@@ -1664,8 +1664,8 @@ func bypass() {
 			"StageGuard":                       {"xfsVolumeManager.prepareImport"},
 			"WithStage":                        {"xfsVolumeManager.prepareImport"},
 			"prepareImport":                    {"newImportPreparer", "xfsVolumeManager.prepareImport"},
-			"freshImport":                      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.prepareImport", "xfsImportWork.makeStage", "type heldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.inspectPinnedImport"},
-			"freshImport{}":                    {"importPreparer.prepareStage", "allocatedImport.configureImport"},
+			"freshImport":                      {"type importPreparer", "newImportPreparer", "allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.prepareImport", "xfsImportWork.makeStage", "type heldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.inspectPinnedImport"},
+			"freshImport{}":                    {"allocatedImport.configureImport"},
 			"freshRoot":                        {"newImportPreparer", "allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.inspectPinnedImport"},
 			"freshName":                        {"allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.inspectPinnedImport"},
 			"freshMarker":                      {"newImportPreparer", "allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.inspectPinnedImport"},
@@ -2227,7 +2227,7 @@ func bypass(v Verifier,a AbortSource) {
 			"exportEpochs":                    {"declaration exportEpochs", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources", "epochCheckpoint.exportCommitment", "epochJournal.validWorker", "epochJournal.afterWorker", "workerGuard.drainExport"},
 			"importEpochs":                    {"declaration importEpochs", "validateRetentionRootBuckets", "destinationRecord.encodeImportEpoch", "destinationRecord.decodeImportEpoch", "inspectDestinations", "epochJournal.validWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "RetentionStore.drainImport"},
 			"epochJournal":                    {"type epochJournal", "declaration exportEpochs", "declaration importEpochs", "epochJournal.readEpoch", "epochJournal.writeEpoch", "epochJournal.dropUnused", "epochJournal.requireEpochOwners", "epochJournal.checksum", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker"},
-			"epochCheckpoint{}":               {"epochCheckpoint.admitWorker", "epochJournal.readEpoch", "epochCheckpoint.retireUnused", "migrationSourceRecord.pinIdentity", "epochJournal.reconcileWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker"},
+			"epochCheckpoint{}":               {"epochCheckpoint.admitWorker", "epochCheckpoint.retireUnused", "migrationSourceRecord.pinIdentity", "epochJournal.reconcileWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker"},
 			"writeEpoch":                      {"epochJournal.writeEpoch", "migrationSourceRecord.encodeExportEpoch", "destinationRecord.encodeImportEpoch"},
 			"dropUnused":                      {"epochJournal.dropUnused", "migrationSourceRecord.encodeExportEpoch", "destinationRecord.encodeImportEpoch"},
 			"encodeExportEpoch":               {"migrationSourceRecord.encodeExportEpoch", "writeMigrationSource"},
@@ -2891,7 +2891,7 @@ func TestMigrationPlatformBoundaries(t *testing.T) {
 func TestMigrationAuthority(t *testing.T) {
 	root := repoRoot(t)
 	for _, boundary := range migrationBoundaries {
-		used := map[string]bool{}
+		used := map[string]map[string]bool{}
 		walkGoFiles(t, filepath.Join(root, boundary.dir), root, func(rel string, file *ast.File, _ *token.FileSet) {
 			if filepath.ToSlash(filepath.Dir(rel)) != boundary.dir {
 				return
@@ -2900,7 +2900,10 @@ func TestMigrationAuthority(t *testing.T) {
 				if !allowed {
 					t.Errorf("%s %s reaches migration authority %s", rel, site, name)
 				}
-				used[name] = true
+				if used[name] == nil {
+					used[name] = map[string]bool{}
+				}
+				used[name][site] = true
 			})
 		})
 		file, err := parser.ParseFile(token.NewFileSet(), "misuse.go", boundary.violation, parser.SkipObjectResolution)
@@ -2915,9 +2918,14 @@ func TestMigrationAuthority(t *testing.T) {
 			// Some operations have no legitimate owner in this package.
 			// Keep a negative fixture even before the first producer exists.
 			if len(owners) == 0 {
-				require.False(t, used[name], "forbidden production use of %s", name)
+				require.Empty(t, used[name], "forbidden production use of %s", name)
 			} else {
-				require.True(t, used[name], "guard for %s matches no production site", name)
+				// An obsolete owner still permits future access at that site.
+				for _, owner := range owners {
+					if !used[name][owner] {
+						t.Errorf("%s: unused authority %s for %s", boundary.dir, name, owner)
+					}
+				}
 			}
 			require.True(t, caught[name], "guard missed a deliberate bypass of %s", name)
 		}

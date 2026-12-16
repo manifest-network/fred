@@ -48,11 +48,11 @@ module migrationAttempt {
       s.lock == Original or (fault == "closing" and s.lock == Closing)
         or (fault == "stamp" and s.lock == Reopened),
       exact or fault == "similar",
-      s.bound == Set() or s.bound.contains(s.current) or fault == "copy",
+      s.bound == Set() or s.bound.contains(presented) or fault == "copy",
       s.claimed or (fault == "stale" and s.phase == Spent)
         or (fault == "loan" and s.phase == Admitted)
         or (fault == "reader" and s.phase == Lent),
-      s' = { ...s, phase: afterCheck, bound: s.bound.union(Set(s.current)),
+      s' = { ...s, phase: afterCheck, bound: s.bound.union(Set(presented)),
              stale: s.stale or s.lock != Original or not(active),
              forged: s.forged or not(exact), lost: s.lost or not(s.claimed) },
     }
@@ -77,5 +77,8 @@ module migrationAttempt {
 
   val noInspection = s.phase != Inspected
   val noFailedAttempt = not(s.failed)
+  // The similar-command fault can also replay First after a failed
+  // creation. A lookup keyed on current would mask this second check.
+  val noPriorReplay = not(s.failed and s.phase == Admitted and s.current == Second and s.bound == Set(First))
   val noSecondBorrow = not(s.phase == Spent and s.current == Second and s.failed and s.lock == Original and s.claimed)
 }

@@ -49,12 +49,15 @@ func (c *testClaim) CheckImportClaim(ctx context.Context, link stream.ReceiverLi
 }
 
 func (c *testClaim) current(scope migration.Transfer, a LaunchAttempt) error {
-	local := scope.Source.Intent.Source
+	if scope != c.scope {
+		return ErrDomain
+	}
+	local := c.scope.Source.Intent.Source
 	if c.role == stagedTree {
-		local = scope.Source.Intent.Destination
+		local = c.scope.Source.Intent.Destination
 	}
 	stamp, err := c.claim.CheckAttempt(a, local, c.dev)
-	if err != nil || scope != c.scope || stamp == "" || stamp != c.stamp {
+	if err != nil || stamp == "" || stamp != c.stamp {
 		return ErrDomain
 	}
 	c.checks++
@@ -357,6 +360,36 @@ func TestIntegration_WorkerPairedRefusals(t *testing.T) {
 				require.Equal(t, want, string(data))
 			})
 		}
+	}
+}
+
+func TestIntegration_WorkerClaimScope(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	other := scope
+	other.Epoch++
+	for name, role := range map[string]treeSide{"export": stoppedTree, "import": stagedTree} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			dir := filepath.Join(fs, name)
+			require.NoError(t, os.Mkdir(dir, 0700))
+			f := newLaunchFixture(t, scope, pairWorkers(t, scope), role, freshTestStage(t, dir), commandRelease(t, role))
+			require.NoError(t, f.withLaunchSlot(ctx, func(s birthSlot) error {
+				c, _, err := s.reserveCommand(f.local, unix.Mkdev(f.dev.Major, f.dev.Minor))
+				require.NoError(t, err)
+				require.True(t, s.spendCreation(c))
+				a := LaunchAttempt{checkingCommand: c}
+				// A different epoch on the same device must leave the
+				// original journal owner's attempt unbound.
+				require.ErrorIs(t, f.custody.current(other, a), ErrDomain)
+				require.Zero(t, f.custody.checks)
+				require.Nil(t, f.custody.claim.claimBinding.boundCommand)
+				require.NoError(t, f.custody.current(scope, a))
+				require.Same(t, c, f.custody.claim.claimBinding.boundCommand)
+				return nil
+			}))
+		})
 	}
 }
 
