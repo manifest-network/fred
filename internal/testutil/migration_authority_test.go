@@ -282,12 +282,20 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"SYS_QUOTACTL_FD":                  {"readImportQuota"},
+			"readImportQuota":                  {"readImportQuota"},
+			"checkImportQuota":                 {"plannedInstance.checkImportQuota"},
+			"linuxProjectQuota":                {"type linuxProjectQuota", "readImportQuota", "linuxProjectQuota.forProject", "plannedInstance.checkImportQuota"},
+			"linuxQuotaState":                  {"type linuxQuotaState", "readImportQuota", "linuxQuotaState.enforced"},
+			"errAbsentProject":                 {"package scope", "readImportQuota"},
+			"xfsGetProject":                    {"package scope", "readImportQuota"},
+			"xfsGetQuotaState":                 {"package scope", "readImportQuota"},
 			"transferPlan{}":                   {"planTransfer"},
 			"plannedInstance{}":                {"transferPlan.selectInstance"},
 			"plannedSource":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
 			"plannedLayout":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
-			"instanceScope":                    {"type plannedInstance", "transferPlan.selectInstance"},
-			"instanceVolume":                   {"type plannedInstance", "transferPlan.selectInstance"},
+			"instanceScope":                    {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.checkImportQuota"},
+			"instanceVolume":                   {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.checkImportQuota"},
 			"ValidateTransfer":                 {"planTransfer"},
 			"selectInstance":                   {"transferPlan.selectInstance"},
 			"planTransfer":                     {"planTransfer"},
@@ -312,6 +320,14 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+    _=unix.SYS_QUOTACTL_FD
+    _=readImportQuota
+    _=v.checkImportQuota
+    _=linuxProjectQuota{}
+    _=linuxQuotaState{}
+    _=errAbsentProject
+    _=xfsGetProject
+    _=xfsGetQuotaState
     _=transferPlan{}
     _=plannedInstance{}
     _=p.plannedSource

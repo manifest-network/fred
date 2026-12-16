@@ -968,6 +968,16 @@ Use [descriptor-based quota operations](https://man7.org/linux/man-pages/man2/qu
 on the pinned XFS filesystem for import setup. Treat missing support
 or a failed readback as a blocked import.
 
+The [XFS quota reader](../internal/backend/docker/volume_xfs_import_quota_linux.go)
+checks both project accounting and enforcement on the same directory
+descriptor as the project lookup. Only a missing record from the exact
+project query establishes absence. The [Linux quota interface](https://codebrowser.dev/linux/linux/include/uapi/linux/dqblk_xfs.h.html)
+uses 512-byte basic blocks. Compare in that unit, even when the ordinary
+volume report uses KiB. Require the booked block and inode hard limits,
+no soft limits or realtime allocations, and enough charged inodes for
+the stage and marker. Check the actual identities separately. This
+observation alone grants no mutation or publication rights.
+
 B [tracks verified instances](../internal/backend/shared/migration_received.go)
 in the booking, independently of the most recent transfer. Admit only
 the next unverified ordinal. Keep the exact project, root and marker
