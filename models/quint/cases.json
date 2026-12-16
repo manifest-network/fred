@@ -3040,7 +3040,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 35
+    "distinct_states": 116
   },
   {
     "model": "migration_bridge.qnt",
@@ -3087,7 +3087,7 @@
     "variant": "migrationBridge",
     "invariant": "noSuccess",
     "expect_violation": true,
-    "step": "step",
+    "step": "healthy",
     "exhaustive": true
   },
   {
@@ -3095,13 +3095,53 @@
     "variant": "migrationBridge",
     "invariant": "noBufferedEnd",
     "expect_violation": true,
-    "step": "step",
+    "step": "healthy",
     "exhaustive": true
   },
   {
     "model": "migration_bridge.qnt",
     "variant": "migrationBridge",
     "invariant": "noLateAbort",
+    "expect_violation": true,
+    "step": "lateLoss",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "bothProcesses",
+    "expect_violation": true,
+    "step": "skipClient",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "bothProcesses",
+    "expect_violation": true,
+    "step": "skipSender",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "noEarlyClose",
+    "expect_violation": true,
+    "step": "healthy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "noEarlyReverse",
+    "expect_violation": true,
+    "step": "healthy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "noCrashCleanup",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true
