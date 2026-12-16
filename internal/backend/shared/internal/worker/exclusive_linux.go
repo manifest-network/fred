@@ -10,6 +10,8 @@ type Exclusive struct{ activeBorrow *borrow }
 type borrow struct {
 	slot     *lease
 	finished chan struct{}
+	birth    *birthLease
+	retiring bool
 }
 
 func (i Idle) WithExclusive(local migration.Peer, device Device, fn func(Exclusive) error) error {
@@ -40,6 +42,14 @@ func (b *borrow) finish() {
 	l := b.slot
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	b.retiring = true
+	// A copy may have already entered the launch callback. Revoke
+	// further decisions before waiting for its kernel work to finish.
+	if t := b.birth; t != nil {
+		l.mu.Unlock()
+		<-t.returned
+		l.mu.Lock()
+	}
 	l.borrower = nil
 	close(b.finished)
 }

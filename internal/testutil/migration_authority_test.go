@@ -38,6 +38,30 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"birthSlot{}":        {"Exclusive.withBirth"},
+			"birthLease{}":       {"Exclusive.withBirth"},
+			"loaderProcess{}":    {},
+			"bornUnder":          {"type loaderProcess", "birthSlot.occupiedBirth"},
+			"birth":              {"type borrow", "lease.checkLocked", "borrow.finish", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
+			"retiring":           {"type borrow", "borrow.finish", "lease.boundLocked"},
+			"birthOwner":         {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
+			"retainedBirth":      {"type birthSlot", "Exclusive.withBirth", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
+			"birthPeer":          {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
+			"birthDevice":        {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
+			"returned":           {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "borrow.finish"},
+			"withBirth":          {"Exclusive.withBirth"},
+			"finishBirth":        {"Exclusive.withBirth", "birthLease.finishBirth"},
+			"boundLocked":        {"lease.boundLocked", "lease.checkLocked", "birthLease.currentBirthLocked"},
+			"currentBirthLocked": {"birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
+			"leafDomain":         {"leafDomain", "birthLease.currentBirthLocked", "lease.checkLocked"},
+			"vacantBirth":        {"birthSlot.vacantBirth"},
+			"occupiedBirth":      {"birthSlot.occupiedBirth"},
+			"loaderPID":          {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
+			"loaderPIDFD":        {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
+			"liveLoader":         {"birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
+			"processNumber":      {"processNumber", "loaderProcess.liveLoader"},
+			"Waitid":             {"loaderProcess.liveLoader"},
+
 			"loaderRelease{}": {},
 			"pinnedLoader{}":  {"loaderRelease.copyLoader"},
 			"loaderSHA256":    {"type loaderRelease", "loaderRelease.pinLoader", "loaderRelease.matchesLoader"},
@@ -76,7 +100,7 @@ func bypass(){
 			"prepareReport":    {"rootDelivery.prepareReport"},
 			"abandonReport":    {"reportInbox.abandonReport"},
 			"collectReport":    {"reportInbox.collectReport"},
-			"Poll":             {"reportEnded"},
+			"Poll":             {"reportEnded", "loaderProcess.liveLoader"},
 			"reportEnded":      {"reportState.receiveReport", "reportEnded"},
 			"receiveReport":    {"reportState.receiveReport", "reportInbox.collectReport"},
 			"sealReport":       {"stoppedObservation.sealReport", "stoppedObservation.sendReport"},
@@ -276,10 +300,10 @@ func bypass(){
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
-			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "stoppedObservation.sealReport", "readSealedReport", "loaderSocket", "onlyLoaderSlots", "loaderRelease.copyLoader"},
-			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport", "treeAnchor.onlyMarker", "RunRsyncLoader", "onlyLoaderSlots", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader"},
+			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "stoppedObservation.sealReport", "readSealedReport", "loaderSocket", "loaderRelease.copyLoader", "onlyLoaderSlots"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "onlyLoaderSlots"},
+			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader"},
 			"debug/elf.NewFile":       {"loaderRelease.matchesLoader"},
-			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
 			"describedTransfer":       {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
@@ -296,10 +320,10 @@ func bypass(){
 			"gaps":                    {"type sparseFile", "comparisonDescription.descriptionCount", "stoppedObservation.encodeDescription", "comparisonDescription.matches", "treeAnchor.observeTree", "treeSummary.stageDigest", "parseDescription"},
 
 			"Exclusive{}":           {"Idle.WithExclusive"},
-			"activeBorrow":          {"type Exclusive", "Idle.WithExclusive", "Exclusive.Check"},
+			"activeBorrow":          {"type Exclusive", "Idle.WithExclusive", "Exclusive.Check", "Exclusive.withBirth"},
 			"borrow{}":              {"Idle.WithExclusive"},
-			"borrower":              {"type lease", "lease.release", "lease.checkLocked", "borrow.begin", "borrow.finish"},
-			"closing":               {"type lease", "lease.release", "lease.checkLocked"},
+			"borrower":              {"type lease", "lease.release", "lease.boundLocked", "borrow.begin", "borrow.finish"},
+			"closing":               {"type lease", "lease.release", "lease.boundLocked"},
 			"begin":                 {"Idle.WithExclusive", "borrow.begin"},
 			"finish":                {"Idle.WithExclusive", "borrow.finish"},
 			"finished":              {"type borrow", "Idle.WithExclusive", "lease.release", "borrow.finish"},
@@ -331,7 +355,7 @@ func bypass(){
 			"Openat":                {"treeReader.openPinned"},
 			"Readlinkat":            {"treeReader.readSymbolic"},
 			"Llistxattr":            {"treeReader.readSymbolic"},
-			"Open":                  {"Open", "openGroup", "identify", "openProcDescriptors"},
+			"Open":                  {"Open", "openGroup", "identify", "openProcDescriptors", "loaderProcess.liveLoader"},
 			"treeInventory{}":       {"treeAnchor.inventory"},
 			"inventoryWalk{}":       {"treeAnchor.inventory"},
 			"inventory":             {"treeAnchor.inventory", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
@@ -340,7 +364,7 @@ func bypass(){
 			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "loaderRelease.pinLoader"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
 			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "onlyLoaderSlots"},
-			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport"},
+			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"newAttributeReader":    {"newAttributeReader", "treeAnchor.observeTree"},
@@ -374,20 +398,44 @@ func bypass(){
 			"lease{}":               {"Domain.WithIdle"},
 			"assigned":              {"type Domain", "Open", "Domain.WithIdle"},
 			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check", "Idle.WithExclusive"},
-			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
+			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked", "lease.boundLocked", "birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
 			"lockGroup":             {"lockGroup", "Domain.WithIdle"},
-			"openGroup":             {"openGroup", "Domain.WithIdle", "Open", "lease.checkLocked"},
-			"checkLocked":           {"lease.checkLocked", "Idle.Check", "borrow.begin", "Exclusive.Check"},
-			"verifyLimits":          {"Open", "lease.checkLocked", "Policy.verifyLimits"},
-			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
+			"openGroup":             {"openGroup", "Domain.WithIdle", "Open", "lease.boundLocked"},
+			"checkLocked":           {"lease.checkLocked", "Idle.Check", "borrow.begin", "Exclusive.Check", "Exclusive.withBirth"},
+			"verifyLimits":          {"Open", "lease.boundLocked", "Policy.verifyLimits"},
+			"emptyDomain":           {"lease.checkLocked", "emptyDomain", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
 			"Flock":                 {"lockGroup"},
 			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "treeAnchor.onlyMarker"},
-			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport", "reportEnded", "loaderRelease.copyLoader"},
-			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "reportEnded"},
+			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked", "birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
 		},
 		violation: `package worker
 import "debug/elf"
 func bypass(){
+    _=birthSlot{}
+    _=birthLease{}
+    _=loaderProcess{}
+    _=x.bornUnder
+    _=x.birth
+    _=x.retiring
+    _=x.birthOwner
+    _=x.retainedBirth
+    _=x.birthPeer
+    _=x.birthDevice
+    _=x.returned
+    _=x.withBirth
+    _=x.finishBirth
+    _=x.boundLocked
+    _=x.currentBirthLocked
+    _=x.leafDomain
+    _=x.vacantBirth
+    _=x.occupiedBirth
+    _=x.loaderPID
+    _=x.loaderPIDFD
+    _=x.liveLoader
+    _=x.processNumber
+    _=sys.Waitid
+    _=sys.Poll
     _=loaderRelease{}
     _=pinnedLoader{}
     _=x.loaderSHA256
