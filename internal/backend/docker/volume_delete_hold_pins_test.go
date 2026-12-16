@@ -141,16 +141,21 @@ func keyedField(field string) func(ast.Node) bool {
 }
 
 // assignedField includes aliases of the field obtained by taking its
-// address or slicing an array. Walk through parentheses and subscripts so
-// that a write to one byte of a witness is still a write to the witness.
+// address or slicing an array. Walk through nested fields, parentheses
+// and subscripts so partial writes still count against the witness.
 func assignedField(field string) func(ast.Node) bool {
 	writes := func(expr ast.Expr) bool {
 		for expr != nil {
 			switch x := ast.Unparen(expr).(type) {
 			case *ast.IndexExpr:
 				expr = x.X
+			case *ast.StarExpr:
+				expr = x.X
 			case *ast.SelectorExpr:
-				return x.Sel.Name == field
+				if x.Sel.Name == field {
+					return true
+				}
+				expr = x.X
 			default:
 				return false
 			}
@@ -632,6 +637,8 @@ func bypass(layout migrationLayout, v migrationVolume) struct{ receivedLayout [s
     (layout.layoutDigest)[1]++
     alias := layout.layoutDigest[:]
     alias[0] = 1
+    hold.footprint.mb = 0
+    _ = &(holds[i].footprint).mb
 }
 `
 	fset := token.NewFileSet()
@@ -642,4 +649,5 @@ func bypass(layout migrationLayout, v migrationVolume) struct{ receivedLayout [s
 		require.Len(t, violations[pin], 1, pin)
 	}
 	require.Len(t, violations["migration layout digest assigned"], 2)
+	require.Len(t, violations["hold footprint assigned"], 2)
 }
