@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend"
@@ -212,5 +213,65 @@ func TestTransferChecksActualProfilesAndServiceMapping(t *testing.T) {
 		intent.IntentSHA256, err = target.Digest()
 		require.NoError(t, err)
 		require.ErrorIs(t, checkTransferTarget(intent, *row, target), ErrTransferConflict)
+	}
+}
+
+func TestTransferRejectsDigestConsistentInvalidDescriptions(t *testing.T) {
+	a, pin, target, scope := newEpochSource(t)
+	pinned, err := a.stores.retentions.PinnedSource(pin)
+	require.NoError(t, err)
+	quote := DestinationQuote{
+		Sizing: DestinationSizing{
+			Profiles:     []SKUResourceSnapshot{{SKU: "larger", CPUCores: 2, MemoryMB: 1024, DiskMB: 2048}},
+			InodesPerSKU: []int64{100},
+		},
+		PolicyRevision: target.PolicyRevision, TransferDiskMB: 64, TransferInodes: 100,
+	}
+	// Make even the invalid descriptions agree at every digest boundary.
+	// An old hash must never mask the semantic check under test.
+	validate := func(t *testing.T, q DestinationQuote, row RetentionEntry) error {
+		t.Helper()
+		source, dst := scope.Source, target
+		digest, err := q.Digest()
+		require.NoError(t, err)
+		dst.DestinationQuoteSHA256 = digest
+		source.Intent.IntentSHA256, err = dst.Digest()
+		require.NoError(t, err)
+		encoded, err := marshalRetentionEntry(row)
+		require.NoError(t, err)
+		source.RowSHA256 = sourceDigest(encoded)
+		require.NoError(t, source.Validate())
+		require.NoError(t, checkTransferTarget(source.Intent, row, dst))
+		return q.ValidateTransfer(source, row, dst)
+	}
+	require.NoError(t, validate(t, quote, pinned))
+	for name, change := range map[string]func(*DestinationQuote, *RetentionEntry){
+		"active": func(_ *DestinationQuote, r *RetentionEntry) {
+			r.Status = RetentionStatusActive
+			r.MigrationKey = ""
+		},
+		"active with key":  func(_ *DestinationQuote, r *RetentionEntry) { r.Status = RetentionStatusActive },
+		"foreign key":      func(_ *DestinationQuote, r *RetentionEntry) { r.MigrationKey = sourceDigest([]byte("other migration")) },
+		"missing key":      func(_ *DestinationQuote, r *RetentionEntry) { r.MigrationKey = "" },
+		"other provider":   func(_ *DestinationQuote, r *RetentionEntry) { r.ProviderUUID = uuid.NewString() },
+		"other lease":      func(_ *DestinationQuote, r *RetentionEntry) { r.OriginalLeaseUUID = uuid.NewString() },
+		"other tenant":     func(_ *DestinationQuote, r *RetentionEntry) { r.Tenant += "-other" },
+		"other generation": func(_ *DestinationQuote, r *RetentionEntry) { r.Generation++ },
+		"no creation time": func(_ *DestinationQuote, r *RetentionEntry) { r.CreatedAt = time.Time{} },
+		"missing volumes":  func(_ *DestinationQuote, r *RetentionEntry) { r.RetainedVolumeNames = nil },
+		"too many volumes": func(_ *DestinationQuote, r *RetentionEntry) {
+			r.RetainedVolumeNames = make([]string, backend.MaxOperationQuantity+1)
+		},
+		"policy mismatch": func(q *DestinationQuote, _ *RetentionEntry) { q.PolicyRevision++ },
+		"invalid charge":  func(q *DestinationQuote, _ *RetentionEntry) { q.TransferInodes = 0 },
+		"new lease":       func(_ *DestinationQuote, r *RetentionEntry) { r.NewLeaseUUID = r.OriginalLeaseUUID },
+		"restoring":       func(_ *DestinationQuote, r *RetentionEntry) { r.RestoringSince = time.Now() },
+		"reaping":         func(_ *DestinationQuote, r *RetentionEntry) { r.ReapingSince = time.Now() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			q, row := quote, pinned
+			change(&q, &row)
+			require.ErrorIs(t, validate(t, q, row), ErrTransferConflict)
+		})
 	}
 }

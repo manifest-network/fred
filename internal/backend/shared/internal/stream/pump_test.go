@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 
@@ -191,9 +192,7 @@ func TestPumpsFailClosedAndReapBothLeaders(t *testing.T) {
 			require.Zero(t, notice)
 			sendErr := <-done
 			require.NoError(t, ctx.Err(), "pumps relied on timeout for disconnect")
-			if tc.right != "fail-receiver" {
-				require.ErrorIs(t, sendErr, errRelay)
-			}
+			require.ErrorIs(t, sendErr, errRelay)
 			checkReaped(t, pair.left)
 			checkReaped(t, pair.right)
 			if tc.left == "fail-sender" {
@@ -350,5 +349,32 @@ func TestPumpsDiscardAfterStartFailureOrAbandonment(t *testing.T) {
 			require.False(t, b.inbound.runBound.Load())
 			require.Empty(t, f.pull.importer.slots)
 		})
+	}
+}
+
+// A failure after the watcher stops must still wake a blocked peer.
+// Only the successful transition to the terminal exchange restores FIN.
+func TestPumpsJoinPreservesAbortiveClose(t *testing.T) {
+	for _, success := range []bool{false, true} {
+		f := newPair(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		a, b := f.connect(t, ctx)
+		join, restore, err := b.inbound.monitorPipes(ctx, cancel)
+		require.NoError(t, err)
+		join()
+		require.NoError(t, ctx.Err())
+		if success {
+			require.NoError(t, restore())
+		}
+		require.NoError(t, b.Close())
+		require.NoError(t, a.outbound.link.SetReadDeadline(time.Now().Add(2*time.Second)))
+		var buf [1]byte
+		_, err = a.outbound.link.Read(buf[:])
+		if success {
+			require.ErrorIs(t, err, io.EOF)
+		} else {
+			require.ErrorIs(t, err, syscall.ECONNRESET)
+		}
+		cancel()
 	}
 }

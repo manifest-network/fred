@@ -31,8 +31,10 @@ func (v sealedView) restrictSyscalls() (filteredView, error) {
 	if errno != 0 || result != 0 {
 		return none, errIsolation
 	}
+	l.filterInstalled.Store(true)
 	ready := filteredView{filteredStreams: v}
 	if !ready.filteredOnThread() {
+		l.filterInstalled.Store(false)
 		return none, errIsolation
 	}
 	return ready, nil
@@ -43,7 +45,7 @@ func (v sealedView) restrictSyscalls() (filteredView, error) {
 // required. A later filter cannot relax an earlier restriction.
 func (v filteredView) filteredOnThread() bool {
 	s := v.filteredStreams
-	if !s.sealedStreams() || !s.sealedThread.filterSpent.Load() {
+	if !s.sealedStreams() || !s.sealedThread.filterInstalled.Load() {
 		return false
 	}
 	mode, err := unix.PrctlRetInt(unix.PR_GET_SECCOMP, 0, 0, 0, 0)
