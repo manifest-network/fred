@@ -118,20 +118,6 @@ func startPumps(t *testing.T, send, recv string) pumpPair {
 	return pumpPair{f, a, b, p, q, from, to, sp, rp}
 }
 
-func checkReaped(t *testing.T, pipes *processPipes) {
-	t.Helper()
-	require.NotNil(t, pipes.pipeCommand.ProcessState)
-	checkClosedPipes(t, pipes)
-}
-
-func checkClosedPipes(t *testing.T, pipes *processPipes) {
-	t.Helper()
-	for _, fd := range []*os.File{pipes.childInput, pipes.childOutput, pipes.feedChild, pipes.drainChild} {
-		_, err := fd.Stat()
-		require.ErrorIs(t, err, os.ErrClosed)
-	}
-}
-
 func (pair pumpPair) complete(t *testing.T) {
 	t.Helper()
 	done := make(chan error, 1)
