@@ -38,6 +38,20 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"BindRelease":         {"Domain.BindRelease"},
+			"ReleasePins{}":       {},
+			"domainRelease{}":     {"Domain.BindRelease"},
+			"boundRelease":        {"type assignment", "Domain.BindRelease", "LaunchClaim.releaseFor"},
+			"releaseRoot":         {"type domainRelease", "Domain.BindRelease", "domainRelease.installFor"},
+			"releasePins":         {"type domainRelease", "Domain.BindRelease", "domainRelease.installFor"},
+			"installFor":          {"Domain.BindRelease", "LaunchClaim.releaseFor", "domainRelease.installFor"},
+			"releaseFor":          {"LaunchClaim.releaseFor", "LaunchClaim.sendExport"},
+			"trustedReleaseRoot":  {"trustedReleaseRoot", "Domain.BindRelease", "loaderRelease.pinLoader"},
+			"SenderSHA256":        {"type ReleasePins", "Domain.BindRelease", "domainRelease.installFor"},
+			"ReceiverSHA256":      {"type ReleasePins", "Domain.BindRelease", "domainRelease.installFor"},
+			"LoaderSHA256":        {"type ReleasePins", "Domain.BindRelease", "domainRelease.installFor"},
+			"ServiceUID":          {"type ReleasePins", "domainRelease.installFor"},
+			"ServiceGID":          {"type ReleasePins", "domainRelease.installFor"},
 			"packetFor":           {"treeAnchor.packetFor", "treeAnchor.prepareLoan", "treeAnchor.matchesAttachment", "CaptureSource"},
 			"matchesAttachment":   {"treeAnchor.matchesAttachment", "pinnedSource.checkSourceLoan", "StageRoot.PhaseAt"},
 			"CaptureSource":       {"CaptureSource"},
@@ -78,8 +92,8 @@ func bypass(){
 			"launchBinding{}":     {"Idle.ReserveLaunch"},
 			"ReserveLaunch":       {"Idle.ReserveLaunch"},
 			"LaunchAttempt{}":     {"senderWiring.holdsClaim", "receiverWiring.holdsClaim"},
-			"claimBinding":        {"type LaunchClaim", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow", "LaunchClaim.returnDomain"},
-			"claimLease":          {"type launchBinding", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow", "LaunchClaim.returnDomain"},
+			"claimBinding":        {"type LaunchClaim", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow", "LaunchClaim.returnDomain", "LaunchClaim.releaseFor"},
+			"claimLease":          {"type launchBinding", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow", "LaunchClaim.returnDomain", "LaunchClaim.releaseFor"},
 			"boundCommand":        {"type launchBinding", "LaunchClaim.CheckAttempt", "LaunchClaim.returnDomain"},
 			"checkingCommand":     {"type LaunchAttempt", "LaunchClaim.CheckAttempt", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "StageRoot.PhaseAt", "LaunchClaim.CheckSendingAttempt", "SourceRoot.CheckSource"},
 			"CheckAttempt":        {"LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt"},
@@ -164,13 +178,13 @@ func bypass(){
 			"vacantBirthLocked":   {"birthLease.vacantBirthLocked", "birthSlot.vacantBirth", "birthSlot.reserveCommand", "birthSlot.reserveReader"},
 			"pinOriginal":         {"loanState.pinOriginal", "rootDelivery.pinnedXFS", "rootDelivery.submitLoan", "birthSlot.inspectDelivery", "pinnedSource.checkSourceLoan"},
 			"pinnedXFS":           {"rootDelivery.pinnedXFS", "birthSlot.prepareCommand", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.inspectDelivery"},
-			"loaderInstall{}":     {},
+			"loaderInstall{}":     {"domainRelease.installFor", "LaunchClaim.releaseFor"},
 			"loaderCommand{}":     {"birthSlot.reserveCommand"},
-			"releaseDir":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "loaderInstall.inheritBundle", "birthSlot.prepareReader"},
-			"staticRelease":       {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
-			"qualifiedImage":      {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand"},
-			"serviceUID":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
-			"serviceGID":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
+			"releaseDir":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "loaderInstall.inheritBundle", "birthSlot.prepareReader", "domainRelease.installFor"},
+			"staticRelease":       {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader", "domainRelease.installFor"},
+			"qualifiedImage":      {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "domainRelease.installFor"},
+			"serviceUID":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader", "domainRelease.installFor"},
+			"serviceGID":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader", "domainRelease.installFor"},
 			"issuedCommand":       {"type birthLease", "birthSlot.reserveCommand", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt", "LaunchClaim.returnDomain"},
 			"commandBirth":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.spendCreation", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.afterChild", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt", "LaunchClaim.returnDomain"},
 			"commandStamp":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.afterChild", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.inspectDelivery", "LaunchClaim.CheckAttempt", "LaunchClaim.returnDomain"},
@@ -178,7 +192,7 @@ func bypass(){
 			"parentPIDFD":         {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.startLoader"},
 			"commandLoan":         {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.discardCommand", "birthSlot.runImport", "birthSlot.startLoader", "loaderCommand.confirmScope", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "StageRoot.PhaseAt", "SourceRoot.CheckSource", "LaunchClaim.CheckExportReturn"},
 			"commandInbox":        {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.discardCommand", "birthSlot.runExport", "senderWiring.holdsClaim"},
-			"installedFor":        {"loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
+			"installedFor":        {"loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader", "domainRelease.installFor"},
 			"inheritBundle":       {"loaderInstall.inheritBundle", "birthSlot.prepareCommand"},
 			"reserveCommand":      {"birthSlot.reserveCommand", "birthSlot.prepareCommand"},
 			"prepareCommand":      {"birthSlot.prepareCommand", "birthSlot.runExport", "birthSlot.runImport"},
@@ -262,9 +276,9 @@ func bypass(){
 			"processNumber":       {"processNumber", "loaderProcess.liveLoader"},
 			"Waitid":              {"loaderProcess.liveLoader"},
 			"Poll":                {"loaderProcess.liveLoader"},
-			"loaderRelease{}":     {},
+			"loaderRelease{}":     {"domainRelease.installFor"},
 			"pinnedLoader{}":      {"loaderRelease.copyLoader"},
-			"loaderSHA256":        {"type loaderRelease", "loaderRelease.pinLoader", "loaderRelease.matchesLoader", "loaderInstall.installedFor"},
+			"loaderSHA256":        {"type loaderRelease", "loaderRelease.pinLoader", "loaderRelease.matchesLoader", "loaderInstall.installedFor", "domainRelease.installFor"},
 			"executableFile":      {"type pinnedLoader", "loaderRelease.copyLoader", "pinnedLoader.closeLoader", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
 			"pinLoader":           {"loaderRelease.pinLoader", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
 			"copyLoader":          {"loaderRelease.pinLoader", "loaderRelease.copyLoader"},
@@ -311,12 +325,12 @@ func bypass(){
 			"Process":          {"rootDelivery.prepareReport", "reportInbox.collectReport", "birthSlot.startLoader", "birthSlot.inspectDelivery"},
 
 			"privateRuntime{}":        {"loaderSpace.buildRuntime"},
-			"runtimeTarget{}":         {"RunRsyncLoader"},
+			"runtimeTarget{}":         {"RunRsyncLoader", "domainRelease.installFor"},
 			"runtimeDraft{}":          {"loaderSpace.runtimeMount"},
 			"imageOwner":              {"type privateRuntime", "loaderSpace.buildRuntime", "privateRuntime.belongsTo"},
-			"imageRole":               {"type privateRuntime", "type runtimeTarget", "runtimeTarget.runtimeHash", "loaderSpace.buildRuntime", "privateRuntime.belongsTo", "RunRsyncLoader", "loaderInstall.installedFor"},
+			"imageRole":               {"type privateRuntime", "type runtimeTarget", "runtimeTarget.runtimeHash", "loaderSpace.buildRuntime", "privateRuntime.belongsTo", "RunRsyncLoader", "loaderInstall.installedFor", "domainRelease.installFor"},
 			"imageRoot":               {"type privateRuntime", "loaderSpace.buildRuntime", "privateRuntime.belongsTo", "loaderSpace.mountVolume", "RunRsyncLoader"},
-			"imageDigest":             {"type runtimeTarget", "runtimeTarget.runtimeHash", "loaderSpace.buildRuntime", "RunRsyncLoader", "loaderInstall.installedFor", "birthSlot.prepareCommand"},
+			"imageDigest":             {"type runtimeTarget", "runtimeTarget.runtimeHash", "loaderSpace.buildRuntime", "RunRsyncLoader", "loaderInstall.installedFor", "birthSlot.prepareCommand", "domainRelease.installFor"},
 			"imageSpent":              {"type isolatedThread", "loaderSpace.buildRuntime", "loaderSpace.runtimeMount", "privateRuntime.belongsTo"},
 			"draftMount":              {"type runtimeDraft", "loaderSpace.runtimeMount", "loaderSpace.buildRuntime", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile"},
 			"belongsTo":               {"privateRuntime.belongsTo", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.inspectVolume"},
@@ -428,7 +442,7 @@ func bypass(){
 			"hidePrivate":             {"privateMounts.hidePrivate", "loaderSpace.mountVolume"},
 			"cloneRestricted":         {"cloneRestricted", "privateMounts.attachMask", "loaderSpace.mountVolume"},
 			"blankDirectory":          {"blankDirectory", "privateMounts.hidePrivate"},
-			"duplicateMount":          {"duplicateMount", "loaderSpace.mountVolume", "runtimeDraft.populateRuntime", "loaderSpace.inspectVolume", "loaderRelease.pinLoader", "loaderInstall.inheritBundle", "rootDelivery.pinnedXFS", "loanState.populatedAnchor", "CaptureStage"},
+			"duplicateMount":          {"duplicateMount", "loaderSpace.mountVolume", "runtimeDraft.populateRuntime", "loaderSpace.inspectVolume", "loaderRelease.pinLoader", "loaderInstall.inheritBundle", "rootDelivery.pinnedXFS", "loanState.populatedAnchor", "CaptureStage", "Domain.BindRelease"},
 			"mountEntry":              {"mountEntry", "privateMounts.hidePrivate", "loaderSpace.mountVolume"},
 			"LockOSThread":            {"enterLoaderSpace", "birthSlot.runExport", "birthSlot.runImport"},
 			"UnlockOSThread":          {"birthSlot.runExport", "birthSlot.runImport"},
@@ -565,11 +579,11 @@ func bypass(){
 			"nameBytesLeft":         {"type inventoryWalk", "treeAnchor.inventory", "inventoryWalk.add"},
 			"readHoles":             {"contentReader.readRegular", "contentReader.readHoles"},
 			"hashData":              {"contentReader.hashData", "contentReader.readRegular"},
-			"Domain{}":              {"Open"},
+			"Domain{}":              {"Open", "Domain.BindRelease"},
 			"assignment{}":          {"Open"},
 			"Idle{}":                {"Domain.WithIdle"},
 			"lease{}":               {"Domain.WithIdle"},
-			"assigned":              {"type Domain", "Open", "Domain.WithIdle"},
+			"assigned":              {"type Domain", "Open", "Domain.WithIdle", "Domain.BindRelease"},
 			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check", "Idle.WithExclusive", "Idle.ReserveLaunch"},
 			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked", "lease.boundLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.reserveCommand", "birthSlot.reserveReader", "LaunchClaim.returnDomain"},
 			"lockGroup":             {"lockGroup", "Domain.WithIdle"},
@@ -584,6 +598,20 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=x.BindRelease
+    _=ReleasePins{}
+    _=domainRelease{}
+    _=x.boundRelease
+    _=x.releaseRoot
+    _=x.releasePins
+    _=x.installFor
+    _=x.releaseFor
+    _=x.trustedReleaseRoot
+    _=x.SenderSHA256
+    _=x.ReceiverSHA256
+    _=x.LoaderSHA256
+    _=x.ServiceUID
+    _=x.ServiceGID
     _=x.packetFor
     _=x.matchesAttachment
     _=sys.CaptureSource
@@ -1883,6 +1911,8 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
+			"BindRelease":                     {},
+			"ReleasePins":                     {},
 			"sourcePinSpent":                  {"type sourceOpening", "ExportGuard.PinSource", "sourceBinding.checkReturnedOwner"},
 			"SourcePin{}":                     {"ExportGuard.PinSource"},
 			"sourceBinding{}":                 {"ExportGuard.PinSource"},
@@ -2114,6 +2144,8 @@ func bypass(v Verifier,a AbortSource) {
 		},
 		violation: `package shared
 func bypass(store *RetentionStore) {
+    _=x.BindRelease
+    _=worker.ReleasePins{}
     _=x.sourcePinSpent
     _=SourcePin{}
     _=sourceBinding{}

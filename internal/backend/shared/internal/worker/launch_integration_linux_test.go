@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,6 +75,26 @@ type launchFixture struct {
 	reader  *readerCommand
 }
 
+// Use the test release directory for both roles. The qualification
+// helper runs in the trusted test parent, outside the worker API.
+func releaseFixturePins(t *testing.T, installed loaderInstall) ReleasePins {
+	t.Helper()
+	digest := func(role treeSide) [32]byte {
+		if role == installed.qualifiedImage.imageRole {
+			return installed.qualifiedImage.imageDigest
+		}
+		image := filepath.Join(installed.releaseDir.Name(), "runtime")
+		raw, err := hex.DecodeString(testRuntimeDigest(t, image, role, ""))
+		require.NoError(t, err)
+		return [32]byte(raw)
+	}
+	return ReleasePins{
+		LoaderSHA256: installed.staticRelease.loaderSHA256,
+		SenderSHA256: digest(stoppedTree), ReceiverSHA256: digest(stagedTree),
+		ServiceUID: installed.serviceUID, ServiceGID: installed.serviceGID,
+	}
+}
+
 func newLaunchFixture(t *testing.T, scope migration.Transfer, pair relayPair, role treeSide, root string, installed loaderInstall) *launchFixture {
 	t.Helper()
 	a := observeAnchor(t, root)
@@ -90,6 +111,8 @@ func newLaunchFixture(t *testing.T, scope migration.Transfer, pair relayPair, ro
 		require.NoError(t, err)
 	}
 	d, dev := commandDomain(t, local, a)
+	d, err := d.BindRelease(installed.releaseDir, releaseFixturePins(t, installed))
+	require.NoError(t, err)
 	return &launchFixture{
 		custody: &testClaim{scope: scope, pair: pair, role: role, stamp: d.assigned.stamp, dev: dev},
 		local:   local, domain: d, dev: dev, install: installed, tree: a, source: source,
@@ -103,6 +126,10 @@ func (f *launchFixture) withLaunchBorrow(ctx context.Context, run func(Exclusive
 			return ErrDomain
 		}
 		f.custody.claim = claim
+		installed, err := claim.releaseFor(f.custody.role)
+		if err != nil || installed != f.install {
+			return errIsolation
+		}
 		return i.WithExclusive(f.local, f.dev, run)
 	})
 }
@@ -118,7 +145,7 @@ func (f *launchFixture) run(ctx context.Context) error {
 	if f.custody.role == stoppedTree {
 		return f.withLaunchBorrow(ctx, func(x Exclusive) error {
 			var err error
-			f.sent, err = f.custody.claim.sendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.install, f.source)
+			f.sent, err = f.custody.claim.sendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.source)
 			if birth := x.activeBorrow.birth; birth != nil {
 				f.plan = birth.issuedCommand
 				f.reader = birth.issuedReader

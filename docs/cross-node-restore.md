@@ -1216,6 +1216,20 @@ The loader allows 15 seconds to receive the loan after building the image.
 Every return terminates the process without a protocol response. Only a
 successful exec reaches rsync.
 
+The [release model](../models/quint/migration_release.qnt) tracks
+configuration changes while an attempt holds the worker lock. Bind a
+trusted local directory, service identity, loader digest and both runtime
+digests to a new [domain assignment](../internal/backend/shared/internal/worker/release_linux.go).
+Keep the directory open for the lifetime of that assignment. Rotation
+creates another assignment even when the cgroup and its journal stamp
+stay the same. An existing claim keeps its original configuration.
+An unconfigured domain remains usable for cleanup.
+
+The sender takes its installation from the original claim. The receiver
+and its comparison reader must use the same rule. A role-specific runtime
+still has to match the qualified bytes on this kernel. No peer, request
+or on-disk observation can set the expected digest.
+
 The [parent command](../internal/backend/shared/internal/worker/command_linux.go)
 reserves a single preparation attempt on the live borrow. Require a finite
 deadline and the exact local peer, XFS device, root and marker. Use the
