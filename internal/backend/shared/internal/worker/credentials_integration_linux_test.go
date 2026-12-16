@@ -41,7 +41,7 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 		side treeSide
 	}{
 		{"sender", stoppedTree}, {"receiver", stagedTree}, {"root", stagedTree},
-		{"extra group", stoppedTree}, {"extra capability", stoppedTree}, {"incomplete", stagedTree},
+		{"extra group", stoppedTree}, {"duplicate group", stoppedTree}, {"extra capability", stoppedTree}, {"incomplete", stagedTree},
 		{"lost ambient right", stoppedTree},
 		{"pipes sender", stoppedTree}, {"pipes receiver", stagedTree},
 		{"pipes occupied", stagedTree}, {"pipes diagnostic", stoppedTree},
@@ -72,6 +72,8 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 				cmd.SysProcAttr.AmbientCaps = nil
 			case "extra group":
 				cmd.SysProcAttr.Credential.Groups = []uint32{0}
+			case "duplicate group":
+				cmd.SysProcAttr.Credential.Groups = []uint32{cmd.SysProcAttr.Credential.Gid}
 			case "extra capability":
 				cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_KILL)
 			case "incomplete":
@@ -154,6 +156,17 @@ func TestWorkerCredentialChild(t *testing.T) {
 	if scenario == "lost ambient right" {
 		require.NoError(t, unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_LOWER, unix.CAP_DAC_OVERRIDE, 0, 0))
 	}
+	// The original goroutine remains pinned to the loader thread. An
+	// attempt from another thread must not spend the single reduction.
+	rejected := make(chan error, 1)
+	go func() {
+		_, refusal := view.reducePrivileges()
+		rejected <- refusal
+	}()
+	require.ErrorIs(t, <-rejected, errIsolation)
+	require.False(t, view.viewThread.reductionSpent.Load())
+	lockBefore, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
+	require.NoError(t, err)
 	before, err := callingRights()
 	require.NoError(t, err)
 	reduced, err := view.reducePrivileges()
@@ -170,6 +183,9 @@ func TestWorkerCredentialChild(t *testing.T) {
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, reduced)
 		require.Equal(t, before, after)
+		lockAfter, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
+		require.NoError(t, err)
+		require.Equal(t, lockBefore, lockAfter)
 		return
 	}
 	require.NoError(t, err)
