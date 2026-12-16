@@ -1738,8 +1738,10 @@ revokes that borrower permanently, even on a panic. No Go mutex spans
 the operation.
 
 The [source permit](../internal/backend/shared/migration_export_guard_linux.go)
-spends one inspection attempt when it acquires the exclusive borrow.
-A contended worker leaves the attempt available. Every copy checks the
+can retry if the worker is busy or either journal lock is unavailable
+before the initial custody check. A failed custody check, including a
+stale worker claim, spends the opening. So does entering storage, even
+if a later recheck encounters contention. Every copy checks the
 exact source store, transfer, device, settled close, active pin, journal
 epoch and authenticated session. A conflicting lease or source command
 returns busy immediately so a holder of physical reservations never
@@ -1769,12 +1771,20 @@ to bytes with overflow protection. Exact fit passes. The smaller-tier
 refusal covers unverifiable usage as well as a volume over its limit.
 The destination must still measure its own allocation after copying.
 
+Before inspecting a grant or opening a retained root for measurement,
+match every planned name to a distinct live directory reservation.
+An absent directory or incomplete set is a storage failure on every tier.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
+Track both counts under the lock shared by all copies of the reader.
 Accept a decrease only with the same project and unchanged limits.
-Refuse a larger count. Serialize rechecks against close, including
-failure and panic.
+[Reject growth](../models/quint/migration_export_usage.qnt) above the
+last accepted count, even below the original fit. A failed inspection
+invalidates all copies of that reader. Restoring the old counts cannot
+revive it. Require a fresh reservation and inspection. Losing the physical
+reservation is a custody failure regardless of the target tier.
+Serialize rechecks against close, including failure and panic.
 
 The [writer model](../models/quint/migration_writers.qnt) separates
 a Docker request still in flight from a container already running.
@@ -1783,11 +1793,14 @@ the namespace and every physical root under the original worker borrow.
 Match the entire set to the pinned row on the worker's filesystem.
 Before and after listing Docker writers, inspect the durable launch
 journal for the same lease or any reserved identity. Treat either
-overlap as busy. Do not settle a request or stop a container here.
+overlap as busy. Recheck custody if the grant or store could have
+changed during the list. Do not settle a request or stop a container here.
 
 Check the unfiltered writer list against all instances. A bind can
 survive the rename from its canonical name to the retained name.
-Check both paths, links and physical ancestors. A bind of a nested
+Check both paths, links and physical ancestors. Use the same resolved
+path for classification and mount inspection. Reject a replacement
+symlink at any depth during that inspection. A bind of a nested
 directory can also hide its original parent. Refuse writable sources
 on other mounts of the data filesystem and recursive binds containing
 such mounts. Reject missing or uncertain evidence. A disjoint writer
@@ -1820,8 +1833,10 @@ The [XFS reader](../internal/backend/docker/volume_xfs_export_pins_linux.go)
 pins the selected directory and marker after admitting the whole set
 and excluding writers. Only the matching pin can recheck the local
 backend, storage identity and open files. Repeat that check before
-use and on a successful return. Revoke all copies and wait for an
-in-flight recheck before closing either handle or releasing storage.
+passing the pin and recheck together to the caller and again on a
+successful return. Wait for any in-flight recheck and clear the pin
+and all backend references under the same lock before closing either
+handle or releasing storage.
 
 The [sender return model](../models/quint/migration_export_return.qnt)
 separates the unused borrow from a completed command. Starting the
