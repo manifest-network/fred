@@ -101,7 +101,7 @@ from the tenant. Check authorization on status and retries too.
 | Request | Durable result or next action |
 | --- | --- |
 | `PUT` with target items | Journal intent and begin reservation. A running tenant waits for `reserved`. A retained source proceeds directly to copying once protected. |
-| `POST /close-intent` | From `reserved`, persist the client's intent to close. Confirm it before the client submits the chain transaction. Fred never closes a customer's lease merely because a move was requested. |
+| `POST /close-intent` | From `reserved`, persist the client's intent to close. Bind the digest of the exact signed close transaction and both host fences before acknowledging it. The client broadcasts only that transaction after confirmation. Fred never closes a customer's lease merely because a move was requested. |
 | `GET` | Return phase, revision, bound lease IDs, the sealed manifest digest once verified, last verified progress, decision if known, retry advice and bounded failure reason. Only `awaiting_target` invites a creation intent. |
 | `POST /target-intent` | After B's seal, register the CometBFT hash of the signed creation transaction before broadcast. Acknowledge the same intent on replay. Cancellation must now account for a possible late creation. |
 | `PUT /target` with target lease UUID | Authenticate and bind one fresh deployable PENDING lease. The provider drives commit, adoption, activation and chain acknowledgment. |
@@ -458,6 +458,18 @@ issuer yet. A normal installation creates no migration records.
   An ambiguous commit blocks ordinary admission and routing as well.
   A fresh signed abort can refund only an untouched reservation. Neither
   a timeout nor a copied receipt can refund it.
+
+For running sources, `internal/migration/running.go` separates four
+authenticated source commands. Pin and abort refer to the same exact
+active release and callback head. Arm and exclusion also bind the source
+and destination fences and the SHA-256 of the signed close transaction.
+The integrator stores the signed bytes and sends only their digest.
+The provider may assert exclusion only after proving that transaction
+cannot land and that further submission is ruled out. A cancellation
+alone cannot make that assertion. These are internal command formats.
+They do not expose routes, sign customer transactions or stop a service.
+The [running-source model](../models/quint/migration_live.qnt) separates
+the journal commits, physical renames and external close permission.
 
 The local inode and recovery limits here are dedicated migration budgets.
 The feature remains disabled pending host headroom checks, policy wiring,

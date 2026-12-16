@@ -40,8 +40,16 @@ func repriceOnRestart() {
 			"verifySource":             {"Verifier.verifySource", "Verifier.VerifyPin", "Verifier.VerifyAbortSource"},
 			"authenticatedDestination": {"type authenticatedDestination", "type ReserveDestination", "type AbortDestination", "Verifier.verifyDestination", "Authority.acceptDestination"},
 			"verifyDestination":        {"Verifier.verifyDestination", "Verifier.VerifyReserve", "Verifier.VerifyAbortDestination"},
-			"verifyEnvelope":           {"Verifier.verifyEnvelope", "Verifier.verifySource", "Verifier.verifyDestination"},
+			"verifyEnvelope":           {"Verifier.verifyEnvelope", "Verifier.verifySource", "Verifier.verifyDestination", "Verifier.verifyRunning", "Verifier.verifyClose"},
 			"reserve":                  {"type ReserveDestination", "Verifier.VerifyReserve", "Authority.Reserve"},
+			"authenticatedRunning":     {"type authenticatedRunning", "type PinRunning", "type AbortRunning", "Verifier.verifyRunning", "Authority.acceptRunning"},
+			"authenticatedClose":       {"type authenticatedClose", "type ArmClose", "type ExcludeClose", "Verifier.verifyClose", "Authority.acceptClose"},
+			"verifyRunning":            {"Verifier.verifyRunning", "Verifier.VerifyPinRunning", "Verifier.VerifyAbortRunning"},
+			"verifyClose":              {"Verifier.verifyClose", "Verifier.VerifyArmClose", "Verifier.VerifyExcludeClose"},
+			"protectRunning":           {"type PinRunning", "Verifier.VerifyPinRunning", "Authority.PinRunning"},
+			"cancelRunning":            {"type AbortRunning", "Verifier.VerifyAbortRunning", "Authority.AbortRunning"},
+			"armClose":                 {"type ArmClose", "Verifier.VerifyArmClose", "Authority.ArmClose"},
+			"excludeClose":             {"type ExcludeClose", "Verifier.VerifyExcludeClose", "Authority.ExcludeClose"},
 			"cancelBooking":            {"type AbortDestination", "Verifier.VerifyAbortDestination", "Authority.AbortDestination"},
 		},
 		violation: `package migration
@@ -52,6 +60,12 @@ func bypass(v Verifier,a AbortSource) {
     _=p
     _=v.verifyDestination
     _=v.verifyEnvelope
+    _=authenticatedRunning{}
+    _=authenticatedClose{}
+    _=v.verifyRunning
+    _=v.verifyClose
+    _=PinRunning{protectRunning:AbortRunning{}.cancelRunning}
+    _=ExcludeClose{excludeClose:ArmClose{}.armClose}
     _=authenticatedDestination{}
     _=ReserveDestination{reserve:AbortDestination{}.cancelBooking}
 }`,
