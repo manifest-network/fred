@@ -141,6 +141,12 @@ func (l *lease) checkLocked(local migration.Peer, device Device, holder *borrow)
 	if err := l.boundLocked(local, device, holder); err != nil {
 		return err
 	}
+	// A live borrower may only work in a leaf group. Check this before
+	// admitting the callback, even if the subtree is currently empty.
+	// Idle observations still cover the full subtree for drain.
+	if holder != nil && !leafDomain(readControl(l.directory, "cgroup.stat")) {
+		return ErrDomain
+	}
 	if holder != nil && holder.birth != nil {
 		return ErrOccupied
 	}

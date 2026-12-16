@@ -6,6 +6,7 @@ import (
 	"debug/elf"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"runtime"
 
@@ -137,11 +138,12 @@ func (r loaderRelease) matchesLoader(file *os.File, size int64) bool {
 	}
 	limit := uint64(size)
 	h := sha256.New()
-	n, err := io.Copy(h, io.NewSectionReader(file, 0, size))
+	bounded := io.NewSectionReader(file, 0, size)
+	n, err := io.Copy(h, bounded)
 	if err != nil || n != size || [sha256.Size]byte(h.Sum(nil)) != r.loaderSHA256 {
 		return false
 	}
-	image, err := elf.NewFile(file)
+	image, err := elf.NewFile(bounded)
 	if err != nil {
 		return false
 	}
@@ -156,9 +158,9 @@ func (r loaderRelease) matchesLoader(file *os.File, size int64) bool {
 		case elf.PT_INTERP, elf.PT_DYNAMIC:
 			return false
 		case elf.PT_LOAD:
-			// Bound the entire file-backed range before testing the
-			// entry. Subtraction avoids overflow in off + filesz.
-			if p.Filesz > p.Memsz || p.Off > limit || p.Filesz > limit-p.Off {
+			// Bound both intervals before testing the entry. Subtract
+			// first so the end of either interval cannot wrap.
+			if p.Filesz > p.Memsz || p.Off > limit || p.Filesz > limit-p.Off || p.Memsz > math.MaxUint64-p.Vaddr {
 				return false
 			}
 			if p.Flags&elf.PF_X != 0 && image.Entry >= p.Vaddr && image.Entry-p.Vaddr < p.Filesz {
