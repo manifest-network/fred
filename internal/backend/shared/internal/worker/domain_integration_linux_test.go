@@ -15,14 +15,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/migration"
 )
 
-// Use only fresh private test directories and an inert child. Do not
-// write to any controller, alter the runner's group, or move an existing
-// process. This fixture exercises the privileged kernel boundary.
-func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
+func privateWorkerGroup(t *testing.T) string {
+	t.Helper()
 	parentPath := groupRoot
 	if uid := os.Geteuid(); uid != 0 {
 		// Non-root developer runs may use their own systemd delegation.
@@ -36,7 +35,14 @@ func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
 	}
 	root, err := os.MkdirTemp(parentPath, "fred-test-")
 	require.NoError(t, err)
-	defer func() { require.NoError(t, os.Remove(root)) }()
+	t.Cleanup(func() { require.NoError(t, os.Remove(root)) })
+	return root
+}
+
+// Use an inert child in a fresh group. This fixture does not write
+// controller settings or move existing processes.
+func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
+	root := privateWorkerGroup(t)
 	child := filepath.Join(root, "child")
 	require.NoError(t, os.Mkdir(child, 0755))
 	defer func() { require.NoError(t, os.Remove(child)) }()
@@ -95,4 +101,110 @@ func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
 	require.NoError(t, in.Close())
 	require.NoError(t, cmd.Wait())
 	require.Eventually(t, func() bool { return emptyDomain(readControl(other, "cgroup.events")) == nil }, time.Second, time.Millisecond)
+}
+
+// Exercise a fully configured domain. Only write cgroup controls in
+// this test's fresh private directory. Never change an ancestor, move
+// a task or touch the backing device. The privileged CI runner must
+// support every required controller.
+func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
+	root := privateWorkerGroup(t)
+	if os.Geteuid() != 0 {
+		if _, err := os.Stat(filepath.Join(root, "io.max")); os.IsNotExist(err) {
+			t.Skip("local user needs a delegation with the io controller")
+		}
+	}
+	name, err := filepath.Rel(groupRoot, root)
+	require.NoError(t, err)
+	local := migration.Peer{Backend: "test", StorageID: uuid.NewString()}
+	p := testPolicy()
+	p.Group = name
+	// io.max requires a whole block device. Resolve the filesystem
+	// carrying the temporary test files, including a partitioned runner.
+	var st unix.Stat_t
+	require.NoError(t, unix.Stat(t.TempDir(), &st))
+	dev := Device{Major: unix.Major(st.Dev), Minor: unix.Minor(st.Dev)}
+	sysPath, err := filepath.EvalSymlinks(filepath.Join("/sys/dev/block", dev.name()))
+	require.NoError(t, err)
+	if _, err := os.Stat(filepath.Join(sysPath, "partition")); err == nil {
+		sysPath = filepath.Dir(sysPath)
+	} else {
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
+	data, err := os.ReadFile(filepath.Join(sysPath, "dev"))
+	require.NoError(t, err)
+	_, err = fmt.Sscanf(string(data), "%d:%d", &p.Device.Major, &p.Device.Minor)
+	require.NoError(t, err)
+	set := func(control, setting string) {
+		t.Helper()
+		f, err := os.OpenFile(filepath.Join(root, control), os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, writeErr := f.WriteString(setting + "\n")
+		require.NoError(t, f.Close())
+		require.NoError(t, writeErr)
+	}
+	configure := func() {
+		set("cpu.max", "25000 100000")
+		set("memory.max", "134217728")
+		set("memory.swap.max", "0")
+		set("pids.max", "12")
+		set("io.max", p.Device.name()+" rbps=500 wbps=400 riops=300 wiops=200")
+	}
+	configure()
+	d, err := Open(local, p)
+	require.NoError(t, err)
+	another, err := Open(local, p)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var escaped Idle
+	var identity string
+	refuse := func(Idle) error { t.Fatal("entered occupied or replaced group"); return nil }
+	require.NoError(t, d.WithIdle(ctx, local, p.Device, func(idle Idle) error {
+		before, err := idle.Check(local, p.Device)
+		require.NoError(t, err)
+		require.NotEmpty(t, before)
+		identity = before
+		require.ErrorIs(t, another.WithIdle(ctx, local, p.Device, refuse), ErrOccupied)
+		set("pids.max", "13")
+		_, err = idle.Check(local, p.Device)
+		require.ErrorIs(t, err, ErrDomain)
+		set("pids.max", "12")
+		_, err = idle.Check(local, p.Device)
+		require.NoError(t, err)
+		cancel()
+		_, err = idle.Check(local, p.Device)
+		require.ErrorIs(t, err, context.Canceled)
+		return nil
+	}))
+	// Revoke a previously working, uncanceled lease as well.
+	require.NoError(t, another.WithIdle(t.Context(), local, p.Device, func(idle Idle) error {
+		escaped = idle
+		got, err := escaped.Check(local, p.Device)
+		require.NoError(t, err)
+		require.Equal(t, identity, got)
+		return nil
+	}))
+	_, err = escaped.Check(local, p.Device)
+	require.ErrorIs(t, err, ErrDomain)
+
+	require.NoError(t, d.WithIdle(t.Context(), local, p.Device, func(idle Idle) error {
+		// cgroup v2 permits removing this empty group while an observer
+		// still holds its directory FD. Recreate the same path and policy.
+		require.NoError(t, os.Remove(root))
+		require.NoError(t, os.Mkdir(root, 0755))
+		configure()
+		_, err := idle.Check(local, p.Device)
+		require.ErrorIs(t, err, ErrDomain, "a live FD is insufficient after replacement")
+		return nil
+	}))
+	require.ErrorIs(t, d.WithIdle(t.Context(), local, p.Device, refuse), ErrDomain)
+	reopened, err := Open(local, p)
+	require.NoError(t, err)
+	require.NoError(t, reopened.WithIdle(t.Context(), local, p.Device, func(idle Idle) error {
+		got, err := idle.Check(local, p.Device)
+		require.NoError(t, err)
+		require.NotEqual(t, identity, got)
+		return nil
+	}))
 }
