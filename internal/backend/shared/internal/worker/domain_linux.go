@@ -76,6 +76,11 @@ func (d Domain) WithIdle(ctx context.Context, local migration.Peer, device Devic
 	}
 	l := &lease{directory: f, owner: a, ctx: ctx}
 	defer l.release()
+	// A stale assignment must not contend for the replacement's lock.
+	// Recheck both the FD and the path under the lock as well.
+	if stamp, err := identify(f, local); err != nil || stamp != a.stamp {
+		return ErrDomain
+	}
 	if err := lockGroup(f); err != nil {
 		return err
 	}
@@ -133,6 +138,18 @@ func (l *lease) checkLocked(local migration.Peer, device Device) error {
 	}
 	if err := emptyDomain(readControl(f, "cgroup.events")); err != nil {
 		return err
+	}
+	// A retained descriptor keeps addressing the old group even if
+	// the configured path was renamed and replaced with a new group.
+	// A prior stamp alone cannot prove we still serialize that path.
+	current, err := openGroup(a.policy.Group)
+	if err != nil {
+		return ErrDomain
+	}
+	defer func() { _ = current.Close() }()
+	pathStamp, err := identify(current, local)
+	if err != nil || pathStamp != stamp {
+		return ErrDomain
 	}
 	return l.ctx.Err()
 }

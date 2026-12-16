@@ -507,3 +507,32 @@ func TestTransferExportAcrossVolumesRejectsRollback(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidCheckpoint)
 	require.Nil(t, reopened)
 }
+
+func TestTransferExportSlotReservesEntireAbortEncoding(t *testing.T) {
+	f, pin, target, scope := newEpochSource(t)
+	a := runningFixture{stores: f.stores, verifier: f.verifier}
+	require.NoError(t, f.settlement.RetireExport(pin, target, a.retire(t, scope)))
+	key := scope.Source.Intent.Key()
+	size := func(phase sourcePhase) int {
+		t.Helper()
+		var row migrationSourceRecord
+		var n int
+		require.NoError(t, f.stores.retentions.view(func(tx *bolt.Tx) error {
+			raw := tx.Bucket(migrationSourcesBucket).Get([]byte(key))
+			n = len(raw)
+			return json.Unmarshal(raw, &row)
+		}))
+		require.Equal(t, phase, row.Phase)
+		return n
+	}
+	sending := size(sourceSending)
+	require.NoError(t, f.settlement.AbortRetainedSource(f.abort(t, f.snapshot)))
+	released := size(sourceRecoverable)
+	extra := released - sending
+	require.Greater(t, extra, len(sourceRecoverable)-len(sourceSending))
+	last := epochSlot - len(key) - extra
+	require.True(t, fitsSourceSlot(len(key), last, sourceSending))
+	for offset := 1; offset <= extra; offset++ {
+		require.False(t, fitsSourceSlot(len(key), last+offset, sourceSending))
+	}
+}
