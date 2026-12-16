@@ -334,6 +334,17 @@ instance, stopped generation and transfer epoch, even for identical
 trees. These checks assume quiescent trees and trusted observations.
 They cannot establish durability, fit or authority to activate.
 
+The private [tree comparison](../internal/backend/shared/internal/worker/compare_linux.go)
+takes separate observations of a stopped source and a received stage.
+It hashes the transfer identity, binding list and ordered raw paths.
+Each path names the first member of its link group in byte order. Hash
+the metadata and data of that member once. Read symlink targets without
+following them and reject symlink attributes. Keep hole ranges separate
+so the receiver can check coverage per file without sending inode numbers.
+A synthetic local rsync test exercises these rules, including corruption
+after a successful copy. It does not exercise remote transport or grant
+permission to launch a worker.
+
 The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
 compares logical bytes independently of sparse layout. Version 1 hashes
 a length and ascending nonzero 4 KiB blocks with their offsets. It reads

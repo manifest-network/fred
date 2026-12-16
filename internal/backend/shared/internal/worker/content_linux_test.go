@@ -190,9 +190,9 @@ func TestRegularObservationRefusals(t *testing.T) {
 }
 
 func TestRegularUnalignedHolesAndShortRead(t *testing.T) {
-	const size = 5*contentBlock + 17
+	const size = 27*contentBlock + 17
 	f := openFixture(t, size)
-	holes := []hole{{17, 3*contentBlock + 19}, {4*contentBlock - 7, 4*contentBlock + 5}}
+	holes := []hole{{17, 3*contentBlock + 19}, {4*contentBlock - 7, 25*contentBlock + 5}}
 	for _, gap := range holes {
 		for _, at := range []int64{gap.start - 1, gap.end} {
 			_, err := f.WriteAt([]byte{0x5f}, at)
@@ -206,6 +206,15 @@ func TestRegularUnalignedHolesAndShortRead(t *testing.T) {
 	writeNumber(h, size)
 	require.NoError(t, r.hashData(t.Context(), fd, size, holes, h))
 	require.Equal(t, simpleDigest(t, f), [32]byte(h.Sum(nil)))
+
+	// The first hole ends just inside a data block. The next one
+	// starts before that block ends and runs to an aligned EOF.
+	// Give the primitive only the four blocks that need reading.
+	// A batch accidentally extending into the second gap hits EOF.
+	require.NoError(t, f.Truncate(4*contentBlock))
+	const logicalEnd = 24 * contentBlock
+	holes[1].end = logicalEnd
+	require.NoError(t, r.hashData(t.Context(), fd, logicalEnd, holes, sha256.New()))
 
 	// Pread fills a partial batch and hits EOF on the retry. Even the
 	// prefix must stay out of this hash.

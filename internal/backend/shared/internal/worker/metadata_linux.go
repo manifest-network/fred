@@ -23,13 +23,13 @@ const (
 )
 
 type attributeReader struct {
-	names, value []byte
-	left         int
+	names, value  []byte
+	attrBytesLeft int
 }
 
 func newAttributeReader() *attributeReader {
 	return &attributeReader{
-		names: make([]byte, maxAttrBytes), value: make([]byte, maxAttrBytes), left: maxTreeAttrBytes,
+		names: make([]byte, maxAttrBytes), value: make([]byte, maxAttrBytes), attrBytesLeft: maxTreeAttrBytes,
 	}
 }
 
@@ -115,7 +115,7 @@ type inodeMetadata struct{ metadataSHA256 [sha256.Size]byte }
 func (r *attributeReader) readMetadata(ctx context.Context, fd int, want unix.Stat_t) (inodeMetadata, error) {
 	var none inodeMetadata
 	if ctx == nil || r == nil || len(r.names) != maxAttrBytes || len(r.value) != maxAttrBytes ||
-		r.left < 0 || r.left > maxTreeAttrBytes || want.Mode&unix.S_IFMT == unix.S_IFLNK {
+		r.attrBytesLeft < 0 || r.attrBytesLeft > maxTreeAttrBytes || want.Mode&unix.S_IFMT == unix.S_IFLNK {
 		return none, errMetadata
 	}
 	if err := ctx.Err(); err != nil {
@@ -130,10 +130,10 @@ func (r *attributeReader) readMetadata(ctx context.Context, fd int, want unix.St
 		return none, errMetadata
 	}
 	n, err := unix.Flistxattr(fd, r.names)
-	if err != nil || n < 0 || n > len(r.names) || n > r.left {
+	if err != nil || n < 0 || n > len(r.names) || n > r.attrBytesLeft {
 		return none, errMetadata
 	}
-	r.left -= n
+	r.attrBytesLeft -= n
 	names, err := attributeNames(r.names[:n], st.Mode&unix.S_IFMT == unix.S_IFDIR)
 	if err != nil {
 		return none, err
@@ -156,10 +156,10 @@ func (r *attributeReader) readMetadata(ctx context.Context, fd int, want unix.St
 			return none, err
 		}
 		n, err := unix.Fgetxattr(fd, name, r.value)
-		if err != nil || n < 0 || n > len(r.value) || n > r.left {
+		if err != nil || n < 0 || n > len(r.value) || n > r.attrBytesLeft {
 			return none, errMetadata
 		}
-		r.left -= n
+		r.attrBytesLeft -= n
 		writeField(h, []byte(name))
 		writeField(h, r.value[:n])
 	}

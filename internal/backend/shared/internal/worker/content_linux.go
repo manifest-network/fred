@@ -130,7 +130,10 @@ func (r *contentReader) hashData(ctx context.Context, fd int, size int64, holes 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for len(holes) != 0 && holes[0].end <= pos {
+		// A trailing partial block must be read. Drop the old hole
+		// before sizing that batch so a nearby second hole can still
+		// stop the read at its first fully sparse block.
+		for len(holes) != 0 && holes[0].end < pos+contentBlock {
 			holes = holes[1:]
 		}
 		end := min(size, pos+int64(len(r.buf)))

@@ -36,56 +36,91 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
-			"treeInventory{}":    {"treeAnchor.inventory"},
-			"inventoryWalk{}":    {"treeAnchor.inventory"},
-			"inventory":          {"treeAnchor.inventory"},
-			"checkRoot":          {"treeAnchor.inventory", "treeAnchor.checkRoot"},
-			"rootNamesMatch":     {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
-			"listedIdentity":     {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry"},
-			"WalkBeneath":        {"treeAnchor.inventory"},
-			"Readdirnames":       {"treeAnchor.rootNamesMatch"},
-			"SyscallConn":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
-			"entries":            {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete"},
-			"groups":             {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete"},
-			"attributeReader{}":  {"newAttributeReader"},
-			"inodeMetadata{}":    {"attributeReader.readMetadata"},
-			"metadataSHA256":     {"type inodeMetadata", "attributeReader.readMetadata"},
-			"readMetadata":       {"attributeReader.readMetadata"},
-			"Flistxattr":         {"attributeReader.readMetadata"},
-			"Fgetxattr":          {"attributeReader.readMetadata"},
-			"metadataHash":       {"attributeReader.readMetadata", "metadataHash"},
-			"supportedAttribute": {"attributeNames", "supportedAttribute"},
-			"attributeNames":     {"attributeReader.readMetadata", "attributeNames"},
-			"fileContents{}":     {"contentReader.readRegular"},
-			"contentReader{}":    {"newContentReader"},
-			"logicalSHA256":      {"type fileContents", "contentReader.readRegular"},
-			"readRegular":        {"contentReader.readRegular"},
-			"Seek":               {"contentReader.readHoles"},
-			"Pread":              {"readContentAt"},
-			"readContentAt":      {"readContentAt", "contentReader.hashData"},
-			"logicalLeft":        {"type contentReader", "newContentReader", "contentReader.readRegular"},
-			"holesLeft":          {"type contentReader", "newContentReader", "contentReader.readRegular", "contentReader.readHoles"},
-			"readHoles":          {"contentReader.readRegular", "contentReader.readHoles"},
-			"hashData":           {"contentReader.hashData", "contentReader.readRegular"},
-			"Domain{}":           {"Open"},
-			"assignment{}":       {"Open"},
-			"Idle{}":             {"Domain.WithIdle"},
-			"lease{}":            {"Domain.WithIdle"},
-			"assigned":           {"type Domain", "Open", "Domain.WithIdle"},
-			"idleLease":          {"type Idle", "Domain.WithIdle", "Idle.Check"},
-			"directory":          {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
-			"lockGroup":          {"lockGroup", "Domain.WithIdle"},
-			"openGroup":          {"openGroup", "Domain.WithIdle", "Open", "lease.checkLocked"},
-			"checkLocked":        {"lease.checkLocked", "Idle.Check"},
-			"verifyLimits":       {"Open", "lease.checkLocked", "Policy.verifyLimits"},
-			"emptyDomain":        {"lease.checkLocked", "emptyDomain"},
-			"Flock":              {"lockGroup"},
-			"Openat2":            {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity"},
-			"Fd":                 {"lockGroup", "identify", "readControl"},
-			"readControl":        {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
+			"treeSummary{}":         {"treeAnchor.observeTree"},
+			"stoppedObservation{}":  {"treeAnchor.observeStopped"},
+			"receivedObservation{}": {"treeAnchor.observeReceived"},
+			"treeReader{}":          {"treeAnchor.observeTree"},
+			"sourceSummary":         {"type stoppedObservation", "treeAnchor.observeStopped", "stoppedObservation.matches"},
+			"stageSummary":          {"type receivedObservation", "treeAnchor.observeReceived", "stoppedObservation.matches"},
+			"observeTree":           {"treeAnchor.observeTree", "treeAnchor.observeReceived", "treeAnchor.observeStopped"},
+			"observeStopped":        {"treeAnchor.observeStopped"},
+			"observeReceived":       {"treeAnchor.observeReceived"},
+			"inspectMember":         {"treeAnchor.observeTree", "treeReader.inspectMember"},
+			"readSymbolic":          {"treeReader.inspectMember", "treeReader.readSymbolic"},
+			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree"},
+			"Openat":                {"treeReader.inspectMember"},
+			"Readlinkat":            {"treeReader.readSymbolic"},
+			"Llistxattr":            {"treeReader.readSymbolic"},
+			"Open":                  {"Open", "openGroup", "identify", "openProcDescriptors"},
+			"treeInventory{}":       {"treeAnchor.inventory"},
+			"inventoryWalk{}":       {"treeAnchor.inventory"},
+			"inventory":             {"treeAnchor.inventory", "treeAnchor.observeTree"},
+			"checkRoot":             {"treeAnchor.inventory", "treeAnchor.checkRoot", "treeAnchor.observeTree"},
+			"rootNamesMatch":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
+			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic"},
+			"WalkBeneath":           {"treeAnchor.inventory"},
+			"Readdirnames":          {"treeAnchor.rootNamesMatch"},
+			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
+			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree"},
+			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree"},
+			"newAttributeReader":    {"newAttributeReader", "treeAnchor.observeTree"},
+			"newContentReader":      {"newContentReader", "treeAnchor.observeTree"},
+			"holes":                 {"type fileContents", "contentReader.readRegular", "treeReader.inspectMember", "contentReader.readHoles", "contentReader.hashData"},
+			"attributeReader{}":     {"newAttributeReader"},
+			"inodeMetadata{}":       {"attributeReader.readMetadata"},
+			"metadataSHA256":        {"type inodeMetadata", "attributeReader.readMetadata", "treeReader.inspectMember"},
+			"readMetadata":          {"attributeReader.readMetadata", "treeReader.inspectMember"},
+			"Flistxattr":            {"attributeReader.readMetadata"},
+			"Fgetxattr":             {"attributeReader.readMetadata"},
+			"metadataHash":          {"attributeReader.readMetadata", "metadataHash", "treeReader.readSymbolic"},
+			"supportedAttribute":    {"attributeNames", "supportedAttribute"},
+			"fileContents{}":        {"contentReader.readRegular"},
+			"contentReader{}":       {"newContentReader"},
+			"logicalSHA256":         {"type fileContents", "contentReader.readRegular", "treeReader.inspectMember"},
+			"readRegular":           {"contentReader.readRegular", "treeReader.inspectMember"},
+			"Seek":                  {"contentReader.readHoles"},
+			"attributeNames":        {"attributeReader.readMetadata", "attributeNames"},
+			"Pread":                 {"readContentAt"},
+			"readContentAt":         {"readContentAt", "contentReader.hashData"},
+			"logicalLeft":           {"type contentReader", "newContentReader", "contentReader.readRegular"},
+			"holesLeft":             {"type contentReader", "newContentReader", "contentReader.readRegular", "contentReader.readHoles"},
+			"attrBytesLeft":         {"type attributeReader", "newAttributeReader", "attributeReader.readMetadata"},
+			"nameBytesLeft":         {"type inventoryWalk", "treeAnchor.inventory", "inventoryWalk.add"},
+			"readHoles":             {"contentReader.readRegular", "contentReader.readHoles"},
+			"hashData":              {"contentReader.hashData", "contentReader.readRegular"},
+			"Domain{}":              {"Open"},
+			"assignment{}":          {"Open"},
+			"Idle{}":                {"Domain.WithIdle"},
+			"lease{}":               {"Domain.WithIdle"},
+			"assigned":              {"type Domain", "Open", "Domain.WithIdle"},
+			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check"},
+			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
+			"lockGroup":             {"lockGroup", "Domain.WithIdle"},
+			"openGroup":             {"openGroup", "Domain.WithIdle", "Open", "lease.checkLocked"},
+			"checkLocked":           {"lease.checkLocked", "Idle.Check"},
+			"verifyLimits":          {"Open", "lease.checkLocked", "Policy.verifyLimits"},
+			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
+			"Flock":                 {"lockGroup"},
+			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.inspectMember", "treeReader.readSymbolic"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree"},
+			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
 func bypass(){
+    _=treeSummary{}
+    _=stoppedObservation{sourceSummary:x}
+    _=receivedObservation{stageSummary:y}
+    _=treeReader{}
+    _=a.observeTree
+    _=a.observeStopped
+    _=a.observeReceived
+    _=r.inspectMember
+    _=r.readSymbolic
+    _=openProcDescriptors
+    _=unix.Open
+    _=unix.Openat
+    _=unix.Readlinkat
+    _=unix.Llistxattr
     _=treeInventory{entries:paths,groups:links}
     _=inventoryWalk{}
     _=a.inventory
@@ -95,6 +130,9 @@ func bypass(){
     _=fstree.WalkBeneath
     _=dir.Readdirnames
     _=dir.SyscallConn
+    _=newAttributeReader
+    _=newContentReader
+    _=file.holes
     _=attributeReader{}
     _=inodeMetadata{metadataSHA256:d}
     _=r.readMetadata
@@ -110,6 +148,8 @@ func bypass(){
     _=r.hashData
     _=r.logicalLeft
     _=r.holesLeft
+    _=r.attrBytesLeft
+    _=w.nameBytesLeft
     _=readContentAt
     _=unix.Pread
     _=unix.Seek
