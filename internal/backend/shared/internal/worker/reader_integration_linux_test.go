@@ -37,7 +37,7 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 	require.NoError(t, err)
 	defer pin.closeLoader()
 	domain, dev := commandDomain(t, local, observeAnchor(t, from))
-	for _, mode := range []string{"valid", "wrong-input", "wrong-stage", "corrupt-tree", "full", "unsealed", "missing-cap", "extra-cap", "wrong-pipe"} {
+	for _, mode := range []string{"valid", "wrong-input", "wrong-stage", "corrupt-tree", "full", "unsealed", "missing-cap", "extra-cap", "wrong-pipe", "extra-fd"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := comparableFixtureIn(t, filepath.Join(fs, mode), "127")
 			if mode == "corrupt-tree" {
@@ -103,6 +103,8 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 					cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_CHOWN)
 				case "wrong-pipe":
 					cmd.ExtraFiles[3] = out.resultRead
+				case "extra-fd":
+					cmd.ExtraFiles = append(cmd.ExtraFiles, file)
 				default:
 					early = false
 				}
