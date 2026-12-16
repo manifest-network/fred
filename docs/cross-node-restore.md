@@ -1072,13 +1072,17 @@ single pinned XFS root over a private [descriptor channel](https://man7.org/linu
 Never ask the child to reopen a host path by name. Start with no volume
 descriptor. Check the exact child, session and local endpoint before
 admitting a single loan. Require both the short grant and the original
-session to be live at creation, binding and submission.
+session to be live at creation, binding and submission. After making
+detached clones, enter a new mount namespace with `CLONE_NEWNS` before
+changing propagation or attaching mounts. Require
+`MOUNT_ATTR_NOSYMFOLLOW` on the data and mask mounts.
 
 A queued descriptor can reach its recipient after either check expires.
 Even an expired grant can leave the loader holding a volume or running
-under the original session. This model covers possible execution after
-admission. The separate window model bounds success and the drain model
-covers retirement. Refusal after receipt, including loss of an
+under the original session. If the session expires first, the child
+can still receive the queued root and execute before interruption.
+The separate window model bounds success and the drain model covers
+retirement. Refusal after receipt, including loss of an
 acknowledgment, leaves the descriptor outstanding until independent
 drain.
 

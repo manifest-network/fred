@@ -35,9 +35,9 @@ module migrationConfinement {
   // run here. A missing namespace or cgroup is a refusal, never a
   // reason to start an ordinary process on the host.
   action spawn(fault: str): bool = all {
-    s.phase == Claimed, live,
+    s.phase == Claimed, s.grant or fault == "late", s.session or fault == "closed",
     s' = { ...s, phase: Waiting, independentNet: fault != "network",
-           bounded: fault != "moveLater",
+           bounded: fault != "moveLater", invalid: s.invalid or not(live),
            openFds: if (fault == "earlyRoot") Set(volume(s.role)) else Set() },
   }
   // Compare the child, the paired transport and the local endpoint
@@ -48,8 +48,9 @@ module migrationConfinement {
       or (who == OtherSession and fault == "session")
       or (who == OtherSocket and fault == "socket")
     all {
-      s.phase == Waiting, live,
-      s' = { ...s, phase: if (allow) Bound else Refused, binding: who },
+      s.phase == Waiting, s.grant or fault == "late", s.session or fault == "closed",
+      s' = { ...s, phase: if (allow) Bound else Refused, binding: who,
+             invalid: s.invalid or (allow and not(live)) },
     }
   }
   // Check the short grant and the original session deadline at
@@ -58,7 +59,7 @@ module migrationConfinement {
     s.phase == Bound or (s.phase == Waiting and fault == "skip")
       or (s.phase == Queued and fault == "again"),
     s.grant or fault == "late", s.session or fault == "closed",
-    s' = { ...s, phase: Queued, invalid: not(live), loans: s.loans + 1 },
+    s' = { ...s, phase: Queued, invalid: s.invalid or not(live), loans: s.loans + 1 },
   }
   action receive(fault: str): bool = all {
     s.phase == Queued,
@@ -143,6 +144,10 @@ module migrationConfinement {
   action otherChild = any { step, bind("child") }
   action otherSession = any { step, bind("session") }
   action otherSocket = any { step, bind("socket") }
+  action lateSpawn = any { step, spawn("late") }
+  action closedSpawn = any { step, spawn("closed") }
+  action lateBind = any { step, bind("late") }
+  action closedBind = any { step, bind("closed") }
   action unbound = any { step, lendRoot("skip") }
   action repeatLoan = any { step, lendRoot("again") }
   action closedLoan = any { step, lendRoot("closed") }
@@ -170,5 +175,6 @@ module migrationConfinement {
   val noStranded = not(s.phase == Assigned and s.lateReceipt and s.openFds == Set(Stage))
   val noStrandedSource = not(s.phase == Assigned and s.lateReceipt and s.openFds == Set(Origin))
   val noExpiredRun = not(s.phase == Running and not(s.grant) and s.session and s.lateReceipt)
+  val noClosedRun = not(s.phase == Running and s.grant and not(s.session) and s.lateReceipt)
   val noLostAck = not(s.phase == Refused and s.loans == 1 and s.openFds == Set(volume(s.role)))
 }
