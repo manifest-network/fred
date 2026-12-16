@@ -2140,11 +2140,6 @@ func (x *xfsVolumeManager) firstDeleteAttempt(
 	return x.cleanupXFSTombstoneWith(budget, tombstone, removeContent, removeFromXFSRoot).destroyAnswer()
 }
 
-// List is the raw on-disk listing. Only the startup scan uses it.
-func (x *xfsVolumeManager) List() ([]string, error) {
-	return x.rootWatch.list(x.dataPath)
-}
-
 // ListForProof is the on-disk listing united with every name whose deletion
 // has not settled its caller (a volume renamed to a tombstone that is not yet
 // acknowledged as counted), sorted and de-duplicated. The latch used to keep
@@ -2748,10 +2743,6 @@ func (x *xfsVolumeManager) waitForZeroProjectQuotaUsage(
 }
 
 func (x *xfsVolumeManager) loadProjectIDs() error {
-	ids, err := x.List()
-	if err != nil {
-		return fmt.Errorf("list volumes for active ID scan: %w", err)
-	}
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
 	if err != nil {
 		return fmt.Errorf("open xfs volume root for active ID scan: %w", err)
@@ -2777,7 +2768,27 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 		candidateReverse[volumeID] = projID
 		return nil
 	}
-	entries, err := readXFSRootEntries(root)
+	// Use one descriptor-rooted listing for ordinary volumes and every
+	// reserved name. Checking the configured path and reopening it later
+	// would allow a replacement to supply only part of the inventory.
+	entries, ids, err := func() ([]os.DirEntry, []string, error) {
+		w := &x.rootWatch
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		id := parent.Identity()
+		if !id.Valid() || w.pinned && (!w.seen || w.dev != id.Device || w.ino != id.Inode) {
+			return nil, nil, fmt.Errorf("%w: xfs scan requires the pinned root", errVolumeRootIdentityDrift)
+		}
+		entries, err := readXFSRootEntries(root)
+		if err != nil {
+			return nil, nil, err
+		}
+		ids, err := w.acceptListingLocked(x.dataPath, managedVolumeDirectories(entries), volumeRootIdentity{dev: id.Device, ino: id.Inode})
+		if err != nil {
+			return nil, nil, err
+		}
+		return entries, ids, nil
+	}()
 	if err != nil {
 		return fmt.Errorf("list xfs root for interrupted mutation scan: %w", err)
 	}
