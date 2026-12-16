@@ -3,6 +3,7 @@
 package chain
 
 import (
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -117,7 +118,11 @@ func TestReplayedCommand_AcrossABackendRestartChangesNothing(t *testing.T) {
 // restarted: what the backend keeps about a lease across its own restart
 // must be enough to tell its tenant where to reach it, and to restart it.
 func TestRestart_AfterABackendRestart(t *testing.T) {
-	p := StartProvider(t, 1)
+	// Exercise the backend's own durable evidence without a provider
+	// sweep observing the intentional outage or repairing the lease.
+	p := StartProviderWith(t, 1, Options{ProviderSettings: map[string]any{"reconciliation_interval": "1h"}})
+	awaitStartupPass(t, p)
+	passes := p.Metric(t, reconcilerPasses)
 	backend, tenant := p.Backends[0], p.NewTenant(t)
 	lease := deployActive(t, p, tenant, p.SKUs.Stateless, sleeper("3600"))
 	first := running(t, backend, lease)
@@ -127,7 +132,32 @@ func TestRestart_AfterABackendRestart(t *testing.T) {
 	requireStatus(t, backend, lease, "ready")
 	requireUntouched(t, backend, lease, first)
 	requireReachable(t, tenant, backend, lease)
+	require.Equal(t, passes, p.Metric(t, reconcilerPasses))
 
+	tenant.Restart(t, lease)
+	restarted := replaced(t, backend, lease, first)
+	require.Equal(t, command(first), command(restarted))
+	require.Equal(t, LeaseActive, p.Chain.Lease(t, lease).State)
+}
+
+// If providerd observes an outage, it quarantines the placement. The
+// backend being ready again is insufficient until the provider can
+// establish ownership. Exercise that ordering explicitly without retrying
+// any tenant request or weakening the connection check.
+func TestRestart_AfterObservedBackendOutage(t *testing.T) {
+	p := StartProvider(t, 1)
+	backend, tenant := p.Backends[0], p.NewTenant(t)
+	lease := deployActive(t, p, tenant, p.SKUs.Stateless, sleeper("3600"))
+	first := running(t, backend, lease)
+	backend.Stop()
+	p.AwaitSweeps(t, 2, SweepDegraded)
+	require.Equal(t, http.StatusServiceUnavailable, tenant.Read(t, lease, "connection", nil))
+	backend.Start()
+	requireStatus(t, backend, lease, "ready")
+	requireUntouched(t, backend, lease, first)
+	p.AwaitSweeps(t, 2, SweepComplete)
+	requireUntouched(t, backend, lease, first)
+	requireReachable(t, tenant, backend, lease)
 	tenant.Restart(t, lease)
 	restarted := replaced(t, backend, lease, first)
 	require.Equal(t, command(first), command(restarted))
