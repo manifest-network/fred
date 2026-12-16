@@ -1096,6 +1096,21 @@ a substituted report and a blocked producer. It checks this particular
 circular wait and the safety of emitting the terminal notice. It
 makes no general progress guarantee for the network or filesystem.
 
+The [local report channel](../internal/backend/shared/internal/worker/report_linux.go)
+belongs to one pending source loan and one command. The loader creates
+a private memory file, writes the complete description, removes execute
+and write permissions and seals writes, growth, shrinkage and further
+sealing. It sends just one descriptor and the loan commitment over an
+unnamed Unix sequence-packet pair. Only a successful submission of
+that exact volume can yield a receipt for collection.
+
+The wait owner checks the command and successful exit, consumes the
+inbox once and refuses an extra packet or a writer that remains open.
+Check the seals before trusting the size. Read at offset zero regardless
+of the sender's seek position. Parse the entire bounded description
+against the exact transfer. The supervisor still owes both successful
+pumps before publishing it. The channel alone cannot certify a relay.
+
 The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
 requires PID 1 in a fresh PID namespace with the parent’s procfs still
 visible. Compare the child PID with the [PID visible in that procfs](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)

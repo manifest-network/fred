@@ -130,7 +130,8 @@ func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, ancho
 	})
 	require.NoError(t, input.Close())
 	require.NoError(t, output.Close())
-	require.NoError(t, loan.submitLoan(want))
+	_, err = loan.submitLoan(want)
+	require.NoError(t, err)
 	return cmd
 }
 

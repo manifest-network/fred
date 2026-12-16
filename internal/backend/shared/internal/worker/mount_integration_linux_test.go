@@ -120,7 +120,7 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 			cmd.Stdout, cmd.Stderr = &output, &output
 			require.NoError(t, cmd.Start())
 			require.NoError(t, endpoint.Close())
-			if submitErr := sender.submitLoan(want); submitErr != nil {
+			if _, submitErr := sender.submitLoan(want); submitErr != nil {
 				cancel()
 				_ = cmd.Wait()
 				t.Fatalf("loan failed: %v, %s", submitErr, output.String())

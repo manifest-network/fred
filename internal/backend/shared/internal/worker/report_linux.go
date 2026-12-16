@@ -1,0 +1,206 @@
+package worker
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"os"
+	"os/exec"
+	"sync/atomic"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// Keep supervision independent of report size. A stopped observation
+// can be much larger than a pipe. Queue only one fixed-size message
+// and a sealed file. No paths, report bytes or descriptors go to rsync.
+const (
+	reportVersion = "fred/source-report/v1\x00"
+	reportSeals   = unix.F_SEAL_SEAL | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_WRITE
+)
+
+type reportInbox struct{ pendingReport *reportState }
+type reportState struct {
+	reportCommand *exec.Cmd
+	reportLoan    *loanState
+	reportSocket  *os.File
+	reportSpent   atomic.Bool
+}
+
+// Only the parent can create this pair for its still pending source
+// loan. Keep the reader private. Close the parent's copy of the writer
+// immediately after Start and defer abandoning the inbox on all paths.
+func (d rootDelivery) prepareReport(cmd *exec.Cmd) (reportInbox, *os.File, error) {
+	var none reportInbox
+	l := d.pendingLoan
+	if l == nil || cmd == nil || cmd.Process != nil || cmd.ProcessState != nil ||
+		l.loanExpected.loanRole != stoppedTree || l.loanSpent.Load() ||
+		!l.reportReserved.CompareAndSwap(false, true) {
+		return none, nil, errRootLoan
+	}
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+	if err != nil {
+		return none, nil, errRootLoan
+	}
+	reader := os.NewFile(uintptr(pair[0]), "inspection reader")
+	writer := os.NewFile(uintptr(pair[1]), "inspection writer")
+	state := &reportState{reportCommand: cmd, reportLoan: l, reportSocket: reader}
+	return reportInbox{pendingReport: state}, writer, nil
+}
+
+func (i reportInbox) abandonReport() {
+	r := i.pendingReport
+	if r != nil && r.reportSpent.CompareAndSwap(false, true) {
+		_ = r.reportSocket.Close()
+	}
+}
+
+// Only a locally completed inspection can create a report. Never accept
+// a writable output file from the caller. No peer supplies a pathname.
+func (o stoppedObservation) sealReport(scope migration.Transfer) (*os.File, error) {
+	body, err := o.encodeDescription(scope)
+	if err != nil {
+		return nil, errRootLoan
+	}
+	defer clear(body)
+	fd, err := unix.MemfdCreate("fred-source-tree", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	if err != nil {
+		return nil, errRootLoan
+	}
+	file := os.NewFile(uintptr(fd), "source inspection")
+	n, err := file.Write(body)
+	if err != nil || n != len(body) || unix.Fchmod(fd, 0400) != nil {
+		_ = file.Close()
+		return nil, errRootLoan
+	}
+	if _, err = unix.FcntlInt(uintptr(fd), unix.F_ADD_SEALS, reportSeals); err != nil {
+		_ = file.Close()
+		return nil, errRootLoan
+	}
+	return file, nil
+}
+
+// The endpoint is consumed even on failure. A full queue cannot block
+// pivot while the supervisor waits for the child's protocol output.
+func (o stoppedObservation) sendReport(port *os.File, scope migration.Transfer, want rootExpectation) error {
+	if port == nil {
+		return errRootLoan
+	}
+	defer func() { _ = port.Close() }()
+	if want.loanRole != stoppedTree || want.loanDigest == [sha256.Size]byte{} {
+		return errRootLoan
+	}
+	file, err := o.sealReport(scope)
+	if err != nil {
+		return errRootLoan
+	}
+	defer func() { _ = file.Close() }()
+	packet := append([]byte(reportVersion), want.loanDigest[:]...)
+	raw, err := port.SyscallConn()
+	if err != nil {
+		return errRootLoan
+	}
+	ok := false
+	err = raw.Control(func(fd uintptr) {
+		// The launcher supplies the private pair. Check the socket
+		// family and type before submitting even the commitment.
+		kind, kindErr := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_TYPE)
+		family, familyErr := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_DOMAIN)
+		if kindErr != nil || kind != unix.SOCK_SEQPACKET || familyErr != nil || family != unix.AF_UNIX {
+			return
+		}
+		n, sendErr := unix.SendmsgN(int(fd), packet, unix.UnixRights(int(file.Fd())), nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
+		ok = sendErr == nil && n == len(packet)
+	})
+	if err != nil || !ok {
+		return errRootLoan
+	}
+	return nil
+}
+
+// A successful queue operation alone says nothing about exec or relay
+// completion. Only the Wait owner may collect, after both pumps finish.
+// Foreign runs and failed submissions cannot consume another inbox.
+func (i reportInbox) collectReport(cmd *exec.Cmd, grant submittedRoot, scope migration.Transfer) ([]byte, error) {
+	r := i.pendingReport
+	l := grant.submittedLoan
+	if r == nil || cmd == nil || cmd != r.reportCommand || l == nil || l != r.reportLoan ||
+		l.loanPacket.Scope != scope || cmd.Process == nil || cmd.ProcessState == nil ||
+		!cmd.ProcessState.Success() || cmd.Process.Pid <= 0 || cmd.ProcessState.Pid() != cmd.Process.Pid ||
+		!r.reportSpent.CompareAndSwap(false, true) {
+		return nil, errRootLoan
+	}
+	defer func() { _ = r.reportSocket.Close() }()
+	file, err := r.receiveReport()
+	if err != nil {
+		return nil, errRootLoan
+	}
+	defer func() { _ = file.Close() }()
+	return readSealedReport(file, scope)
+}
+
+func (r *reportState) receiveReport() (*os.File, error) {
+	raw, err := r.reportSocket.SyscallConn()
+	if err != nil {
+		return nil, errRootLoan
+	}
+	var packet [len(reportVersion) + sha256.Size]byte
+	control := make([]byte, unix.CmsgSpace(4))
+	var n, length, flags int
+	var readErr error
+	var eof bool
+	err = raw.Control(func(fd uintptr) {
+		const how = unix.MSG_CMSG_CLOEXEC | unix.MSG_DONTWAIT
+		n, length, flags, _, readErr = unix.Recvmsg(int(fd), packet[:], control, how)
+		if readErr == nil {
+			// The loader closed its endpoint before exec. Refuse
+			// another message or a writer still present after Wait.
+			var extra [1]byte
+			m, _, bits, _, err := unix.Recvmsg(int(fd), extra[:], nil, how)
+			eof = err == nil && m == 0 && bits&(unix.MSG_CTRUNC|unix.MSG_TRUNC) == 0
+		}
+	})
+	if readErr != nil {
+		return nil, errRootLoan
+	}
+	file, rightErr := takeLoanDescriptor(control[:length])
+	if rightErr != nil {
+		return nil, errRootLoan
+	}
+	if err != nil || !eof || n != len(packet) || flags&(unix.MSG_CTRUNC|unix.MSG_TRUNC) != 0 ||
+		string(packet[:len(reportVersion)]) != reportVersion ||
+		!bytes.Equal(packet[len(reportVersion):], r.reportLoan.loanExpected.loanDigest[:]) {
+		_ = file.Close()
+		return nil, errRootLoan
+	}
+	return file, nil
+}
+
+func readSealedReport(file *os.File, scope migration.Transfer) ([]byte, error) {
+	// Observe seals before size. The sender could have passed an
+	// alias with a shared seek offset, so always read at zero.
+	if file == nil {
+		return nil, errRootLoan
+	}
+	seals, err := unix.FcntlInt(file.Fd(), unix.F_GET_SEALS, 0)
+	if err != nil || seals&reportSeals != reportSeals {
+		return nil, errRootLoan
+	}
+	var st unix.Stat_t
+	var fs unix.Statfs_t
+	if unix.Fstatfs(int(file.Fd()), &fs) != nil || fs.Type != unix.TMPFS_MAGIC ||
+		unix.Fstat(int(file.Fd()), &st) != nil || st.Mode != unix.S_IFREG|0400 || st.Nlink != 0 ||
+		st.Size < int64(descriptionHeader) || st.Size > int64(maxDescription) {
+		return nil, errRootLoan
+	}
+	body := make([]byte, st.Size)
+	n, err := file.ReadAt(body, 0)
+	if err != nil || n != len(body) {
+		return nil, errRootLoan
+	}
+	if _, err = parseDescription(scope, body); err != nil {
+		return nil, errRootLoan
+	}
+	return body, nil
+}
