@@ -19,10 +19,10 @@ module migrationPressure {
   }
 
   val active = s.phase == Pumping or s.phase == Joined or s.phase == Terminal
-  // The input pump stalls with a full pipe while the output pump sees
-  // no child data. The TCP receive window can then fill completely.
+  // The child can stop reading before or after its output ends.
+  // The TCP window can fill whenever the input pump is still pending.
   action stall = all {
-    s.phase == Pumping, s.pending == jobs, s.wire == Open,
+    s.phase == Pumping, s.pending.contains(InputPump), s.wire == Open,
     s' = { ...s, blocked: true },
   }
   action resume = all {
@@ -130,5 +130,7 @@ module migrationPressure {
 
   val noSuccess = s.phase != Accepted
   val noBlockedStop = not(s.phase == Returned and s.blocked and s.probedLoss and not(s.expired))
+  val noBlockedInput = not(s.phase == Pumping and s.pending == Set(InputPump, Leader)
+    and s.blocked and s.wire == Hangup)
   val noSilentStop = not(s.phase == Returned and s.blocked and s.wire == Silent and s.expired)
 }
