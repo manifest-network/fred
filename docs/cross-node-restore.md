@@ -1646,10 +1646,16 @@ check can block. Check the journal again after it, before the stream
 owner checks the grant and session. Creation and root submission each
 require these checks. Only the loader can read tenant data.
 
-The reader and the attachment are still separate. An implementation
-that invokes the loader must keep the reader's reservations until the
-child has drained. The pre-launch check for an unused borrow cannot
-attest a completed command.
+The [XFS reader](../internal/backend/docker/volume_xfs_export_pins_linux.go)
+pins the selected directory and marker after admitting the whole set
+and excluding writers. Only the matching pin can recheck the local
+backend, storage identity and open files. Repeat that check before
+use and on a successful return. Revoke all copies and wait for an
+in-flight recheck before closing either handle or releasing storage.
+
+The reader does not invoke the worker yet. Keep both reservations
+until the child has drained. The pre-launch check for an unused
+borrow cannot attest a completed command.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
