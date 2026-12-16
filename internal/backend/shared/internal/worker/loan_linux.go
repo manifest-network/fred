@@ -25,6 +25,9 @@ const (
 	// Allow the frozen transfer plus JSON escaping of the bounded
 	// volume targets. Refuse an oversized packet before creating a socket.
 	maxRootPacket = 128 << 10
+	// Linux routes connected Unix seqpacket sends through the datagram
+	// size check. The observed send buffer must cover this overhead.
+	rootPacketOverhead = 32
 )
 
 type rootPacket struct {
@@ -117,8 +120,22 @@ func (a treeAnchor) prepareLoan(t migration.Transfer, role treeSide) (rootDelive
 	if err != nil {
 		return none, nil, errRootLoan
 	}
-	caller := os.NewFile(uintptr(pair[0]), "root sender")
-	loader := os.NewFile(uintptr(pair[1]), "root loader")
+	sender, receiver := pair[0], pair[1]
+	// Reserve capacity on this private socket only. Verify the effective
+	// value since the kernel may clamp the request to a host limit.
+	room, err := unix.GetsockoptInt(sender, unix.SOL_SOCKET, unix.SO_SNDBUF)
+	if err == nil && room < len(wire)+rootPacketOverhead {
+		if unix.SetsockoptInt(sender, unix.SOL_SOCKET, unix.SO_SNDBUF, maxRootPacket) == nil {
+			room, err = unix.GetsockoptInt(sender, unix.SOL_SOCKET, unix.SO_SNDBUF)
+		}
+	}
+	if err != nil || room < len(wire)+rootPacketOverhead {
+		_ = unix.Close(sender)
+		_ = unix.Close(receiver)
+		return none, nil, errRootLoan
+	}
+	caller := os.NewFile(uintptr(sender), "root sender")
+	loader := os.NewFile(uintptr(receiver), "root loader")
 	state := &loanState{loanSocket: caller, loanAnchor: a, loanPacket: p,
 		loanExpected: rootExpectation{loanRole: role, loanDigest: sha256.Sum256(wire)}}
 	return rootDelivery{pendingLoan: state}, loader, nil
@@ -132,8 +149,9 @@ func (d rootDelivery) abandonLoan() {
 }
 
 // One nonblocking submission after the launch owner has checked the
-// exact local authority. An error still spends this attempt. The old
-// directory and marker observations must remain unchanged at submission.
+// exact local authority. A foreign expectation cannot consume or close
+// the real owner's loan. The first matching attempt spends it even on
+// error. Recheck the original directory and marker observations.
 func (d rootDelivery) submitLoan(want rootExpectation) error {
 	l := d.pendingLoan
 	if l == nil || l.loanExpected != want || !l.loanSpent.CompareAndSwap(false, true) {
@@ -160,8 +178,17 @@ func (d rootDelivery) submitLoan(want rootExpectation) error {
 	sent := false
 	err = root.Control(func(rootFD uintptr) {
 		socketErr := socket.Control(func(fd uintptr) {
-			n, sendErr := unix.SendmsgN(int(fd), wire, unix.UnixRights(int(rootFD)), nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
-			sent = sendErr == nil && n == len(wire)
+			rights := unix.UnixRights(int(rootFD))
+			// EINTR means no bytes were submitted. Bound retries even
+			// under a signal storm. Never repeat a short or ambiguous send.
+			for range 4 {
+				n, sendErr := unix.SendmsgN(int(fd), wire, rights, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
+				if sendErr == unix.EINTR && n <= 0 {
+					continue
+				}
+				sent = sendErr == nil && n == len(wire)
+				break
+			}
 		})
 		sent = sent && socketErr == nil
 	})
@@ -228,7 +255,12 @@ func receiveLoan(socket *os.File, want rootExpectation, by time.Time) (treeAncho
 	var n, length, flags int
 	var readErr error
 	err = raw.Read(func(fd uintptr) bool {
-		n, length, flags, _, readErr = unix.Recvmsg(int(fd), wire, control, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
+		for range 4 {
+			n, length, flags, _, readErr = unix.Recvmsg(int(fd), wire, control, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
+			if readErr != unix.EINTR || !time.Now().Before(by) {
+				break
+			}
+		}
 		return readErr != unix.EAGAIN
 	})
 	if err != nil || readErr != nil {

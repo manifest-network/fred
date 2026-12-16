@@ -22,38 +22,43 @@ var errIsolation = errors.New("cannot isolate migration worker")
 // process must either exec after dropping privilege or terminate.
 type loaderSpace struct{ loaderThread *isolatedThread }
 type isolatedThread struct {
-	loaderTID    int
-	loaderMount  uint64
-	receivedRoot *acceptedRoot
-	volumeSpent  atomic.Bool
-	viewSpent    atomic.Bool
+	loaderTID      int
+	loaderMount    uint64
+	loaderNSDevice uint64
+	receivedRoot   *acceptedRoot
+	volumeSpent    atomic.Bool
+	viewSpent      atomic.Bool
 }
+
+// A loader process owns one irreversible entry. Even failure after the
+// first check must not leave a fresh thread eligible for a second loan.
+var loaderEntered atomic.Bool
 
 // No namespace fallback. In particular, never change propagation before
 // successful unshare and independent readback of this thread's namespace.
 func enterLoaderSpace() (loaderSpace, error) {
 	var none loaderSpace
-	if unix.Getpid() != 1 {
+	if unix.Getpid() != 1 || !loaderEntered.CompareAndSwap(false, true) {
 		return none, errIsolation
 	}
 	runtime.LockOSThread()
 	var self, initPID, before, after, mounts unix.Stat_t
 	if unix.Stat("/proc/self/ns/pid", &self) != nil || unix.Stat("/proc/1/ns/pid", &initPID) != nil ||
 		self.Ino == 0 || self.Dev != initPID.Dev || self.Ino == initPID.Ino ||
-		unix.Stat("/proc/thread-self/ns/mnt", &mounts) != nil || mounts.Ino == 0 ||
-		unix.Stat("/proc/thread-self/ns/net", &before) != nil || before.Ino == 0 ||
+		unix.Stat("/proc/thread-self/ns/mnt", &mounts) != nil || mounts.Ino == 0 || mounts.Dev != self.Dev ||
+		unix.Stat("/proc/thread-self/ns/net", &before) != nil || before.Ino == 0 || before.Dev != mounts.Dev ||
 		unix.Unshare(unix.CLONE_NEWNET|unix.CLONE_NEWIPC|unix.CLONE_NEWUTS) != nil ||
 		unix.Stat("/proc/thread-self/ns/net", &after) != nil || after.Dev != before.Dev || after.Ino == 0 || after.Ino == before.Ino {
 		return none, errIsolation
 	}
-	return loaderSpace{loaderThread: &isolatedThread{loaderTID: unix.Gettid(), loaderMount: mounts.Ino}}, nil
+	return loaderSpace{loaderThread: &isolatedThread{loaderTID: unix.Gettid(), loaderMount: mounts.Ino, loaderNSDevice: mounts.Dev}}, nil
 }
 
 func (s loaderSpace) onLoaderThread() bool {
 	l := s.loaderThread
 	var here unix.Stat_t
 	return l != nil && unix.Getpid() == 1 && l.loaderTID == unix.Gettid() && l.loaderMount != 0 &&
-		unix.Stat("/proc/thread-self/ns/mnt", &here) == nil && here.Ino == l.loaderMount
+		unix.Stat("/proc/thread-self/ns/mnt", &here) == nil && here.Dev == l.loaderNSDevice && here.Ino == l.loaderMount
 }
 
 // Receiving and mounting are deliberately separate. The trusted source
@@ -87,6 +92,9 @@ type mountedView struct {
 }
 
 const (
+	// ST_NOSYMFOLLOW in Linux include/linux/statfs.h.
+	// x/sys/unix exposes the mount attribute but not the statfs flag.
+	statNoSymFollow = 0x2000
 	mountClone      = unix.AT_EMPTY_PATH | unix.OPEN_TREE_CLONE | unix.OPEN_TREE_CLOEXEC
 	mountEmptyPaths = unix.MOVE_MOUNT_F_EMPTY_PATH | unix.MOVE_MOUNT_T_EMPTY_PATH
 	mountBasic      = unix.MOUNT_ATTR_NODEV | unix.MOUNT_ATTR_NOSUID
@@ -107,7 +115,7 @@ func (s loaderSpace) unshareMounts() (privateMounts, error) {
 	var after unix.Stat_t
 	if !s.onLoaderThread() || !s.loaderThread.viewSpent.Load() ||
 		unix.Unshare(unix.CLONE_NEWNS) != nil ||
-		unix.Stat("/proc/thread-self/ns/mnt", &after) != nil || after.Ino == 0 || after.Ino == s.loaderThread.loaderMount ||
+		unix.Stat("/proc/thread-self/ns/mnt", &after) != nil || after.Ino == 0 || after.Dev != s.loaderThread.loaderNSDevice || after.Ino == s.loaderThread.loaderMount ||
 		unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "") != nil {
 		return privateMounts{}, errIsolation
 	}
@@ -119,7 +127,7 @@ func (s privateMounts) attachClone(fd, target int) error {
 	var here unix.Stat_t
 	if l == nil || !l.viewSpent.Load() || unix.Getpid() != 1 || unix.Gettid() != l.loaderTID ||
 		s.privateMount == 0 || s.privateMount == l.loaderMount ||
-		unix.Stat("/proc/thread-self/ns/mnt", &here) != nil || s.privateMount != here.Ino ||
+		unix.Stat("/proc/thread-self/ns/mnt", &here) != nil || here.Dev != l.loaderNSDevice || s.privateMount != here.Ino ||
 		unix.MoveMount(fd, "", target, "", mountEmptyPaths) != nil {
 		return errIsolation
 	}
@@ -151,7 +159,8 @@ func cloneRestricted(source int, attrs uint64) (int, error) {
 	if unix.MountSetattr(fd, "", unix.AT_EMPTY_PATH, flags) != nil ||
 		unix.Fstatfs(fd, &fs) != nil || fs.Flags&(unix.ST_NOSUID|unix.ST_NODEV) != unix.ST_NOSUID|unix.ST_NODEV ||
 		(fs.Flags&unix.ST_RDONLY != 0) != (attrs&unix.MOUNT_ATTR_RDONLY != 0) ||
-		(attrs&unix.MOUNT_ATTR_NOEXEC != 0 && fs.Flags&unix.ST_NOEXEC == 0) {
+		(attrs&unix.MOUNT_ATTR_NOEXEC != 0 && fs.Flags&unix.ST_NOEXEC == 0) ||
+		(attrs&unix.MOUNT_ATTR_NOSYMFOLLOW != 0 && fs.Flags&statNoSymFollow == 0) {
 		_ = unix.Close(fd)
 		return -1, errIsolation
 	}
