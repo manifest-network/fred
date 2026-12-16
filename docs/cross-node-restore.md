@@ -696,6 +696,38 @@ staged certificate rotation. Retire the old CA after replacing both leaves.
 Revoke old admissions and drain prior sessions separately. Production
 listener wiring, trust distribution and firewall changes remain disabled.
 
+### Process launch and drain
+
+The fault case `unlockAfterInspect` retains an empty observation but
+drops the lock before drain. A new launch can then race the old drain.
+Separate witnesses exercise release after a rejected fork and restart
+during preparation, creation or inspection. The creation cases require
+both a rejected fork and a child that appears after supervisor loss.
+The inspection case requires a prior start. An abort before claim is
+insufficient evidence for any of those paths.
+
+The [launch model](../models/quint/migration_launch.qnt) follows one
+role in one epoch after pairing. The local host must durably spend the
+right to launch exactly once, under a guard shared with reconciliation.
+Recheck the receipt at that point. An admission whose launch right is
+still unspent may retire atomically with its invalidation. After a launch
+claim, require independent evidence that the exact worker domain has no
+surviving tasks. A timeout, lost parent, empty replacement domain or exit
+status from the leader cannot provide that evidence. Keep a possibly
+dirty receiver charged through verified cleanup.
+
+For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
+identity in the launch claim. Place the child into that group at creation
+with [CLONE_INTO_CGROUP](https://man7.org/linux/man-pages/man2/clone.2.html).
+Check the entire subtree via [cgroup.events](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#un-populated-notification).
+The worker must be unable to migrate out of the domain. Exclude launches
+while inspecting it and committing the drain. There is a second gap if a
+supervisor dies during the fork. Hold the same guard until the kernel has
+either rejected the fork or made the child visible in that domain. A
+process-local mutex alone cannot bridge that gap. Any uncertainty keeps
+the obligation in place. The model assumes this ordering. The kernel
+adapter must establish it before launch can be enabled.
+
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,
 policy wiring, source verification, staging, handoff and recovery.

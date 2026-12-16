@@ -1846,6 +1846,162 @@
     "sample": false
   },
   {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 82
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "race",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "unlockOnCrash",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "leaderOnly",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "wrongGroup",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "expired",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "staleReceipt",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "replay",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "charged",
+    "expect_violation": true,
+    "step": "refundDirty",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noComplete",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noAbort",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noHelper",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "unlockAfterInspect",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noFailedFork",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noPreparingCrash",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noCreatingCrash",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noSurvivingFork",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noInspectingCrash",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
     "model": "migration_pair.qnt",
     "variant": "migrationPair",
     "invariant": "safe",
