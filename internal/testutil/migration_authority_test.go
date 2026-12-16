@@ -59,6 +59,8 @@ func bypass(){
 			"prepareReport":    {"rootDelivery.prepareReport"},
 			"abandonReport":    {"reportInbox.abandonReport"},
 			"collectReport":    {"reportInbox.collectReport"},
+			"Poll":             {"reportEnded"},
+			"reportEnded":      {"reportState.receiveReport", "reportEnded"},
 			"receiveReport":    {"reportState.receiveReport", "reportInbox.collectReport"},
 			"sealReport":       {"stoppedObservation.sealReport", "stoppedObservation.sendReport"},
 			"sendReport":       {"stoppedObservation.sendReport", "loaderSpace.inspectVolume"},
@@ -250,9 +252,9 @@ func bypass(){
 			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan", "reportState.receiveReport"},
 			"receiveLoan":             {"receiveLoan", "loaderSpace.acceptVolume"},
 			"SO_SNDBUF":               {"treeAnchor.prepareLoan"},
-			"SetsockoptInt":           {"treeAnchor.prepareLoan"},
+			"SetsockoptInt":           {"treeAnchor.prepareLoan", "reportEnded"},
 			"Socketpair":              {"treeAnchor.prepareLoan", "rootDelivery.prepareReport"},
-			"Recvmsg":                 {"receiveLoan", "reportState.receiveReport"},
+			"Recvmsg":                 {"receiveLoan", "reportState.receiveReport", "reportEnded"},
 			"SendmsgN":                {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
@@ -362,7 +364,7 @@ func bypass(){
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
 			"Flock":                 {"lockGroup"},
 			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "treeAnchor.onlyMarker"},
-			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport", "reportEnded"},
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
@@ -390,6 +392,8 @@ func bypass(){
     _=x.abandonReport
     _=x.collectReport
     _=x.receiveReport
+    _=unix.Poll
+    _=x.reportEnded
     _=x.sealReport
     _=x.sendReport
     _=x.readSealedReport
@@ -1517,17 +1521,30 @@ func TestMigrationTransportRequiresOwner(t *testing.T) {
 // This checks build constraints, without requiring a macOS toolchain.
 func TestMigrationPlatformBoundaries(t *testing.T) {
 	for _, target := range []string{"linux", "darwin"} {
-		cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-f", "{{join .GoFiles \" \"}}",
-			"./internal/backend/docker", "./internal/backend/shared", "./internal/backend/shared/internal/stream")
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-f", `{{.Name}} {{join .GoFiles " "}} {{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}`,
+			"./internal/backend/docker", "./internal/backend/shared", "./internal/backend/shared/internal/stream", "./internal/backend/shared/internal/worker")
 		cmd.Dir = repoRoot(t)
 		cmd.Env = append(cmd.Environ(), "GOOS="+target, "GOARCH=arm64", "CGO_ENABLED=0")
 		body, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", body)
 		picked := strings.Fields(string(body))
-		for _, name := range []string{"storage_mutation_guard_import_linux.go", "migration_worker_linux.go", "migration_preparation_linux.go", "monitor_linux.go"} {
+		if target == "darwin" {
+			var worker []string
+			for line := range strings.SplitSeq(string(body), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) > 0 && fields[0] == "worker" {
+					worker = append(worker, fields[1:]...)
+				}
+			}
+			require.Equal(t, []string{"doc.go"}, worker)
+		}
+
+		for _, name := range []string{"storage_mutation_guard_import_linux.go", "migration_worker_linux.go", "migration_preparation_linux.go", "monitor_linux.go",
+			"migration_worker_linux_test.go", "migration_preparation_linux_test.go", "pump_linux_test.go"} {
 			require.Equal(t, target == "linux", slices.Contains(picked, name), "%s %s", target, name)
 		}
-		for _, name := range []string{"migration_worker_nonlinux.go", "monitor_nonlinux.go"} {
+		for _, name := range []string{"migration_worker_nonlinux.go", "monitor_nonlinux.go",
+			"migration_worker_nonlinux_test.go", "monitor_nonlinux_test.go"} {
 			require.Equal(t, target != "linux", slices.Contains(picked, name), "%s %s", target, name)
 		}
 	}
