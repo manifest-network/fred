@@ -26,7 +26,7 @@ import (
 // during the call; see BorrowedDir for what the descriptor may be used for.
 type Visitor interface {
 	// Directory is called once for every directory, including the top one
-	// at depth 0.
+	// at depth 0. dir.ListedName reports its component on descent.
 	Directory(dir BorrowedDir, depth int) error
 	// Entry is called for every non-directory entry with its parent
 	// directory, its name and its depth. dtype is the d_type the listing
@@ -185,9 +185,9 @@ func (w *walker) canceled(err error) error {
 }
 
 // visitDirectory lends the directory being listed to Visitor.Directory.
-func (w *walker) visitDirectory(depth int) error {
+func (w *walker) visitDirectory(name string, depth int) error {
 	return w.lender.Lend(w.cur, func(dir at.Borrowed) error {
-		return w.visit.Directory(BorrowedDir{lent: dir}, depth)
+		return w.visit.Directory(BorrowedDir{lent: dir, listedName: name}, depth)
 	})
 }
 
@@ -227,7 +227,7 @@ func (w *walker) begin() (opened bool, err error) {
 	}
 	w.anchorID, w.curIno = topID, topID.Ino()
 	w.report.Dirs++
-	return true, w.visitDirectory(0)
+	return true, w.visitDirectory(name, 0)
 }
 
 // visitTop visits a top entry that is not a directory.
@@ -346,7 +346,7 @@ func (w *walker) descend(e at.ListedView) (descended bool, err error) {
 	w.report.MaxDepth = max(w.report.MaxDepth, depth)
 	w.report.Dirs++
 	w.dir.Full()
-	return true, w.visitDirectory(depth)
+	return true, w.visitDirectory(e.String(), depth)
 }
 
 // ascend returns from a fully listed directory to its parent, and only when

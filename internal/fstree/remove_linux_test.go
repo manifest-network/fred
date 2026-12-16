@@ -871,6 +871,7 @@ func TestRemoveBeneathHookBorrowEndsWithTheCall(t *testing.T) {
 		BeforeFirstCut: func(anchor BorrowedDir) error { kept = anchor; return nil },
 	}, 2)
 	require.NoError(t, err)
+	require.Empty(t, kept.ListedName())
 	ran := false
 	require.Error(t, kept.Control(func(int) error { ran = true; return nil }))
 	require.False(t, ran)
