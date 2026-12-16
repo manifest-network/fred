@@ -27,16 +27,27 @@ const (
 	destinationPulling destinationPhase = "pull"
 )
 
-var errInvalidCheckpoint = errors.New("inconsistent migration transfer checkpoint")
+var (
+	errInvalidCheckpoint = errors.New("inconsistent migration transfer checkpoint")
+	ErrTransferBusy      = errors.New("migration transfer requires proof of worker drain")
+)
+
+type workerPhase string
+
+const (
+	workerUnused   workerPhase = "" // the original retirement-only encoding
+	workerAdmitted workerPhase = "admitted"
+)
 
 // The set digest covers the entire transfer except ordinal and epoch.
 // The separate checksum binds this checkpoint to the exact encoded owner
 // and role. Neither digest is authority to start, drain or discard.
 type epochCheckpoint struct {
-	SetSHA256 string `json:"set_sha256"`
-	Epoch     uint64 `json:"epoch"`
-	Volume    int    `json:"volume"`
-	Checksum  string `json:"checksum"`
+	Phase     workerPhase `json:"phase,omitempty"`
+	SetSHA256 string      `json:"set_sha256"`
+	Epoch     uint64      `json:"epoch"`
+	Volume    int         `json:"volume"`
+	Checksum  string      `json:"checksum"`
 }
 
 func transferSet(scope migration.Transfer) (string, error) {
@@ -54,6 +65,9 @@ func transferSet(scope migration.Transfer) (string, error) {
 // Never accept an epoch hole. A new volume also needs the next number.
 // Duplicate retirement is idempotent only for the same exact volume.
 func (e epochCheckpoint) next(scope migration.Transfer) error {
+	if e.Phase != workerUnused {
+		return ErrTransferBusy
+	}
 	set, err := transferSet(scope)
 	if err != nil || (e.Epoch > 0 && e.SetSHA256 != set) ||
 		e.Epoch == math.MaxUint64 || scope.Epoch != e.Epoch+1 {
@@ -63,6 +77,9 @@ func (e epochCheckpoint) next(scope migration.Transfer) error {
 }
 
 func (e epochCheckpoint) retireUnused(scope migration.Transfer) (epochCheckpoint, error) {
+	if e.Phase != workerUnused {
+		return epochCheckpoint{}, ErrTransferBusy
+	}
 	set, err := transferSet(scope)
 	if err != nil {
 		return epochCheckpoint{}, err
@@ -109,7 +126,7 @@ func (j epochJournal) readEpoch(tx *bolt.Tx, key string, owner []byte, marked bo
 		return none, err
 	}
 	encoded, err := json.Marshal(e)
-	if err != nil || !bytes.Equal(raw, encoded) || len(key)+len(raw) > epochSlot ||
+	if err != nil || (e.Phase != workerUnused && e.Phase != workerAdmitted) || !bytes.Equal(raw, encoded) || len(key)+len(raw) > epochSlot ||
 		e.Epoch == 0 || e.Volume < 1 || e.Volume > backend.MaxOperationQuantity {
 		return none, errInvalidCheckpoint
 	}
@@ -140,7 +157,7 @@ func (j epochJournal) writeEpoch(tx *bolt.Tx, key string, owner []byte, e epochC
 	if err != nil {
 		return err
 	}
-	// Each new retirement raises one live owner's high-water mark by
+	// Each new retirement or admission raises one live owner's high-water mark by
 	// exactly one. Keep their sum separately so substituting an older
 	// but individually valid row is detected during recovery.
 	if bucket.Sequence() == math.MaxUint64 {
@@ -188,9 +205,12 @@ func (j epochJournal) requireEpochOwners(tx *bolt.Tx, parent []byte) error {
 }
 
 // An abort may delete an unused checkpoint only in the transaction that
-// makes its owner permanently ineligible for transfer. No worker is
-// admitted in this phase of the protocol.
+// makes its owner permanently ineligible for transfer. Even an expired
+// session can have left a live worker or private staging behind.
 func (j epochJournal) dropUnused(tx *bolt.Tx, key string, e epochCheckpoint) error {
+	if e.Phase != workerUnused {
+		return ErrTransferBusy
+	}
 	b := tx.Bucket([]byte(j))
 	if b == nil || e.Epoch == 0 || b.Sequence() < e.Epoch || b.Get([]byte(key)) == nil {
 		return errInvalidCheckpoint

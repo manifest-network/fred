@@ -23,8 +23,14 @@ var (
 // Sessions deliberately expose no Read, Write, raw connection or start
 // method. The data adapter must independently establish local custody and
 // consume a one-use worker grant before it can use this channel.
-type ExportSession struct{ outbound *session }
-type ImportSession struct{ inbound *session }
+type ExportSession struct {
+	outbound      *session
+	outboundGrant migration.ExportGrant
+}
+type ImportSession struct {
+	inbound      *session
+	inboundGrant migration.ImportGrant
+}
 
 func (c ExportSession) Close() error { return c.outbound.close() }
 func (c ImportSession) Close() error { return c.inbound.close() }
@@ -140,7 +146,7 @@ func (s Source) Accept(ctx context.Context, raw *net.TCPConn, grant migration.Ex
 		_ = c.close()
 		return none, ErrPeer
 	}
-	return ExportSession{outbound: c}, nil
+	return ExportSession{outbound: c, outboundGrant: grant}, nil
 }
 
 // Pull connects only to the literal source address configured at startup.
@@ -183,7 +189,7 @@ func (d Destination) Pull(ctx context.Context, grant migration.ImportGrant) (Imp
 		_ = c.close()
 		return none, ErrPeer
 	}
-	return ImportSession{inbound: c}, nil
+	return ImportSession{inbound: c, inboundGrant: grant}, nil
 }
 
 type confirmations struct{ pull, offer []byte }
