@@ -372,8 +372,36 @@ so the receiver can check coverage per file without sending inode numbers.
 A synthetic rsync test between two loopback XFS filesystems uses
 `--acls` for POSIX ACLs and filters `--xattrs` to `user.*` so the
 private XFS names stay local. It exercises these rules, including corruption
-after a successful copy. It does not exercise remote transport or grant
-permission to launch a worker.
+after a successful copy.
+
+A separate [protocol fixture](../internal/backend/shared/internal/stream/rsync_integration_linux_test.go)
+runs two real rsync processes over one authenticated, metered loopback
+connection. Following the [Incus split between rsync and transport](https://github.com/lxc/incus/blob/main/internal/rsync/rsync.go),
+use a direct sender on A and a client on B. Pin protocol 31. Instead
+of contacting a host, B's client starts the test executable with two
+inherited pipes. The helper checks the expected placeholder arguments
+and never executes or forwards the requested command. A selects the source
+and excludes the root marker and transient workspace. The tests omit the
+exclusions and xattr filters on B separately to check A’s local rules.
+A missing source must fail both endpoints and reap both processes.
+The fixture uses a quiet client with shared descriptors. Before enabling
+a transfer, hide private entries in the sender's mount view and isolate
+the client's standard streams from the protocol pipes.
+
+The [rsync client waits for its helper](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L1280-L1297).
+The [sender waits for the final protocol message](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L902-L909).
+Once the sender stream ends, the helper must finish forwarding that
+stream and exit without waiting for the client's pipe to close. The
+fixture verifies the transport and selected file properties on two
+loopback XFS filesystems. Its terminal body is synthetic. It grants no
+production launch, isolation or storage authority.
+
+Before enabling a transfer, enforce the xattr policy independently of
+rsync filters that a peer can change. Inspect the exact stopped tree,
+reject unsupported namespaces, preserve supported POSIX ACLs separately
+and drop `CAP_SYS_ADMIN` before starting the sender. Qualify the actual
+client and server versions together and verify the entire worker group
+has drained, including helpers and receiver descendants.
 
 The [comparison description](../internal/backend/shared/internal/worker/description_linux.go)
 encodes a version tag, the transfer and tree digests, and at most 65,536
