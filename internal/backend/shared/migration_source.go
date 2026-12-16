@@ -153,10 +153,14 @@ func (s *CloseSettlement) PinRetainedSource(command migration.PinRetained) (Reta
 	if len(receipts) != 1 {
 		return RetainedSourcePin{}, fmt.Errorf("%w: source has no settled close", ErrNotRestorable)
 	}
-	return s.retentions.pinRetainedSource(command, receipts[0])
+	slot, err := s.sourceSlotFor(request.Intent)
+	if err != nil {
+		return RetainedSourcePin{}, err
+	}
+	return s.retentions.pinRetainedSource(command, receipts[0], slot)
 }
 
-func (s *RetentionStore) pinRetainedSource(command migration.PinRetained, closed ClosedLeaseReceipt) (RetainedSourcePin, error) {
+func (s *RetentionStore) pinRetainedSource(command migration.PinRetained, closed ClosedLeaseReceipt, slot sourceSlot) (RetainedSourcePin, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var record migrationSourceRecord
@@ -209,7 +213,7 @@ func (s *RetentionStore) pinRetainedSource(command migration.PinRetained, closed
 				return err
 			}
 		}
-		fence, err := nextSourceFence(journal)
+		fence, err := slot.allocateSourceFence(s, journal, intent)
 		if err != nil {
 			return err
 		}
@@ -288,6 +292,10 @@ func (s *CloseSettlement) AbortRetainedSource(command migration.AbortSource) err
 	if err := s.rejectRunningKey(request.Intent); err != nil {
 		return err
 	}
+	slot, err := s.sourceSlotFor(request.Intent)
+	if err != nil {
+		return err
+	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	return store.update(func(tx *bolt.Tx) error {
@@ -304,7 +312,7 @@ func (s *CloseSettlement) AbortRetainedSource(command migration.AbortSource) err
 			return err
 		}
 		if existing == nil {
-			fence, err := nextSourceFence(journal)
+			fence, err := slot.allocateSourceFence(store, journal, request.Intent)
 			if err != nil {
 				return err
 			}
@@ -323,16 +331,6 @@ func (s *CloseSettlement) AbortRetainedSource(command migration.AbortSource) err
 			return ErrNotRestorable
 		}
 	})
-}
-
-// No row is ever removed. Allocate exactly one serial per request, including
-// an abort delivered first. Charge a full slot so even the longest future
-// phase fits the journal's inspection budget without extending its limits.
-func nextSourceFence(journal *bolt.Bucket) (uint64, error) {
-	if journal.Sequence() >= maxAuthoritativeInspectionRows {
-		return 0, errors.New("migration source journal is full")
-	}
-	return journal.NextSequence()
 }
 
 func writeMigrationSource(journal *bolt.Bucket, record migrationSourceRecord) error {

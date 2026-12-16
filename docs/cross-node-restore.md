@@ -500,6 +500,15 @@ Each accepted request, including an abort that arrives first, occupies
 a permanent slot on each participating host. A running source uses its
 callback journal. A retained source or destination uses
 `migration_sources_v1` or `migration_destinations_v1` in its retention journal.
+A live hold also [reserves space](../internal/backend/shared/migration_source_slots.go)
+for its eventual stopped-source record. New stopped claims and early
+abort tombstones share this admission gate. Count each request once
+even while it appears in both journals. Startup verifies the combined
+capacity before admitting any work, including after restoring journals
+from different snapshots. The [close model](../models/quint/migration_close.qnt)
+checks the last-slot race and the intended ordering of the independent
+retention, release and callback commits.
+
 The first such write makes the journal incompatible with older binaries.
 The store checks the existing 100,000-row and 256 MiB inspection limits,
 with room for cancellation in each source slot. A canceled destination

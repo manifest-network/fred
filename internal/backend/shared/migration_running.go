@@ -257,6 +257,8 @@ func (s *CloseSettlement) PinRunningSource(command migration.PinRunning) (Runnin
 	if err := s.rejectRetainedKey(request.Intent); err != nil {
 		return none, err
 	}
+	// Defer a full journal error until the exact ownership check below.
+	slot, slotErr := s.sourceSlotFor(request.Intent)
 	release, source, err := s.runningRelease(request.Intent)
 	if err != nil {
 		return none, err
@@ -282,6 +284,9 @@ func (s *CloseSettlement) PinRunningSource(command migration.PinRunning) (Runnin
 			if existing.Source != verified || (existing.Phase != runningHeld && existing.Phase != runningArmed) {
 				return ErrRunningSourceConflict
 			}
+			if slotErr != nil {
+				return slotErr
+			}
 			result = *existing
 			return nil
 		}
@@ -291,6 +296,12 @@ func (s *CloseSettlement) PinRunningSource(command migration.PinRunning) (Runnin
 			return err
 		}
 		if owner != nil {
+			return ErrRunningSourceConflict
+		}
+		if slotErr != nil {
+			return slotErr
+		}
+		if !slot.matches(store, verified.Intent) {
 			return ErrRunningSourceConflict
 		}
 		next, err := store.runningConfig.price(release, verified)
@@ -460,6 +471,9 @@ func (s *CloseSettlement) ExcludeRunningClose(command migration.ExcludeClose) er
 // hold under its gate before inspecting the matching release and retention.
 // A changed configuration cannot turn a missing release into a refund.
 func (s *CloseSettlement) verifyRunningSources() error {
+	if err := s.verifySourceCapacity(); err != nil {
+		return err
+	}
 	var leases []string
 	if err := s.callbacks.view(func(tx *bolt.Tx) error {
 		_, owners, err := runningBuckets(tx)
