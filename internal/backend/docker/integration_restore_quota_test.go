@@ -131,50 +131,83 @@ func TestIntegration_RestoreRollback_ReappliesSourceQuota(t *testing.T) {
 		"XFS must enforce the restored source cap; dd output: %s", out)
 }
 
-// TestIntegration_MigrationFit_XFS reads both project quota kinds on a
-// separate receiving filesystem. It deliberately changes the second local
-// quota without changing the source, usage or migration plan.
+// Both machines compute the plan independently. Each has a separate
+// filesystem and XFS quota namespace. Only their observations are compared.
 func TestIntegration_MigrationFit_XFS(t *testing.T) {
-	ctx := t.Context()
 	source, err := newVolumeManager(testutil.SetupXFSLoopback(t), "xfs", 1024, slog.Default())
 	require.NoError(t, err)
 	destination, err := newVolumeManager(testutil.SetupXFSLoopback(t), "xfs", 1024, slog.Default())
 	require.NoError(t, err)
 	require.NoError(t, source.Validate())
 	require.NoError(t, destination.Validate())
-	fixture := migrationFitCase(t)
-	fixture.source.ResourceProfiles[0].DiskMB = 120
-	fixture.profiles[0].DiskMB = 30
-	layout := fixture.plan(t)
-	projects := make(map[managedVolumeName]uint32)
-	target := newIntegrationLeaseUUID()
-	var last string
-	for _, v := range layout.volumes {
-		src, _, err := source.Create(ctx, v.source.value(), 120)
-		require.NoError(t, err)
-		writeNonSparse(t, filepath.Join(src, "data"), 12)
-		last = canonicalVolumeName(target, v.service, v.index)
-		dst, _, err := destination.Create(ctx, last, 30)
-		require.NoError(t, err)
-		writeNonSparse(t, filepath.Join(dst, "data"), 12)
-		projects[v.source], err = readProjectIDFile(dst)
-		require.NoError(t, err)
-	}
-	stopped, err := layout.measureStopped(ctx, source.Usage)
-	require.NoError(t, err)
-	reader := destination.(migrationQuotaReader)
-	received, err := layout.measureReceived(ctx, stopped, projects, reader)
-	require.NoError(t, err)
-	require.NotZero(t, received)
+	for _, tc := range []struct {
+		name                 string
+		oldMB, newMB, dataMB int64
+	}{
+		{"downgrade", 120, 30, 12},
+		{"upgrade", 30, 120, 12},
+		{"same", 30, 30, 12},
+		{"empty", 120, 30, 0},
+		{"too large", 120, 30, 31},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			lease := newIntegrationLeaseUUID()
+			plan := func() migrationLayout {
+				f := migrationFitCase(t)
+				f.source.OriginalLeaseUUID = lease
+				for i := range f.source.RetainedVolumeNames {
+					f.source.RetainedVolumeNames[i] = retainedName(canonicalVolumeName(lease, "db", i))
+				}
+				f.source.ResourceProfiles[0].DiskMB = tc.oldMB
+				f.profiles[0].DiskMB = tc.newMB
+				return f.plan(t)
+			}
+			srcLayout := plan()
+			for _, v := range srcLayout.volumes() {
+				src, _, err := source.Create(ctx, v.source.value(), tc.oldMB)
+				require.NoError(t, err)
+				if tc.dataMB > 0 {
+					writeNonSparse(t, filepath.Join(src, "data"), tc.dataMB)
+				}
+			}
+			stopped, err := srcLayout.measureStopped(ctx, source.Usage)
+			if tc.dataMB > tc.newMB {
+				require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+				require.Zero(t, stopped)
+				return
+			}
+			require.NoError(t, err)
+			dstLayout := plan()
+			projects := make(map[managedVolumeName]uint32)
+			target := newIntegrationLeaseUUID()
+			var last string
+			for _, v := range dstLayout.volumes() {
+				last = canonicalVolumeName(target, v.service, v.index)
+				dst, _, err := destination.Create(ctx, last, tc.newMB)
+				require.NoError(t, err)
+				if tc.dataMB > 0 {
+					writeNonSparse(t, filepath.Join(dst, "data"), tc.dataMB)
+				}
+				projects[v.source], err = readProjectIDFile(dst)
+				require.NoError(t, err)
+			}
+			reader := destination.(migrationQuotaReader)
+			received, err := dstLayout.measureReceived(ctx, projects, reader)
+			require.NoError(t, err)
+			require.NotZero(t, received)
+			require.Equal(t, stopped.stoppedLayout, received.receivedLayout)
 
-	_, err = destination.EnsureQuota(ctx, last, 31)
-	require.NoError(t, err)
-	received, err = layout.measureReceived(ctx, stopped, projects, reader)
-	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
-	require.Zero(t, received)
-	for _, v := range layout.volumes {
-		used, err := source.Usage(ctx, v.source.value())
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, used, int64(12*bytesPerMiB))
+			_, err = destination.EnsureQuota(ctx, last, tc.newMB+1)
+			require.NoError(t, err)
+			received, err = dstLayout.measureReceived(ctx, projects, reader)
+			require.ErrorIs(t, err, backend.ErrInvalidState)
+			require.Zero(t, received)
+			for _, v := range srcLayout.volumes() {
+				used, err := source.Usage(ctx, v.source.value())
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, used, tc.dataMB*bytesPerMiB)
+			}
+		})
 	}
 }

@@ -141,7 +141,7 @@ INTEGRATION_COVERPROFILE ?=
 comma := ,
 test-integration:
 	@echo "Running Docker integration tests..."
-	$(GOTEST) -tags integration -v ./internal/backend/docker/ ./internal/fstree/ ./internal/backend/shared/internal/worker/ -run Integration -timeout $(INTEGRATION_TIMEOUT) $(if $(INTEGRATION_COVERPROFILE),-coverpkg=./internal/...$(comma)./cmd/... -coverprofile=$(INTEGRATION_COVERPROFILE))
+	$(GOTEST) -tags integration -v ./internal/backend/docker/ ./internal/fstree/ ./internal/backend/shared/internal/worker/ ./internal/backend/shared/ -run Integration -timeout $(INTEGRATION_TIMEOUT) $(if $(INTEGRATION_COVERPROFILE),-coverpkg=./internal/...$(comma)./cmd/... -coverprofile=$(INTEGRATION_COVERPROFILE))
 
 # Black-box suite (test/e2e): the real binaries run as separate processes.
 E2E_DIR=$(BUILD_DIR)/e2e
