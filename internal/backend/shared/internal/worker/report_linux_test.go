@@ -57,7 +57,9 @@ func TestReportOrderedOnce(t *testing.T) {
 		require.Nil(t, got)
 	}
 	deny(a.cmd, a.submission, a.scope)
-	require.NoError(t, a.cmd.Run())
+	require.NoError(t, a.cmd.Start())
+	deny(a.cmd, a.submission, a.scope)
+	require.NoError(t, a.cmd.Wait())
 	require.NoError(t, b.cmd.Run())
 	deny(nil, a.submission, a.scope)
 	deny(b.cmd, a.submission, a.scope)
@@ -151,6 +153,17 @@ func TestReportImmutable(t *testing.T) {
 	_, err = source.sealReport(other)
 	require.ErrorIs(t, err, errRootLoan)
 
+	regular, err := os.CreateTemp(t.TempDir(), "report")
+	require.NoError(t, err)
+	defer regular.Close()
+	_, err = regular.Write(want)
+	require.NoError(t, err)
+	require.NoError(t, regular.Chmod(0400))
+	require.NoError(t, os.Remove(regular.Name()))
+	got, err = readSealedReport(regular, scope)
+	require.ErrorIs(t, err, errRootLoan)
+	require.Nil(t, got)
+
 	for _, scenario := range []string{"unsealed", "mutable", "grow", "shrink", "reseal", "short", "large", "wrong mode", "invalid"} {
 		t.Run(scenario, func(t *testing.T) {
 			fd, err := unix.MemfdCreate("report-test", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
@@ -192,7 +205,7 @@ func TestReportImmutable(t *testing.T) {
 }
 
 func TestReportRefusesSubstitution(t *testing.T) {
-	for _, scenario := range []string{"failed command", "wrong loan", "wrong epoch", "extra bytes", "extra rights", "missing rights", "duplicate", "open writer", "empty", "role"} {
+	for _, scenario := range []string{"failed command", "wrong loan", "wrong version", "wrong epoch", "empty open", "empty closed", "empty then data", "half close", "extra bytes", "extra rights", "missing rights", "duplicate", "open writer", "empty", "role"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newInspectionFixture(t, scenario != "failed command")
 			o := reportFixture(t, f.scope)
@@ -213,6 +226,8 @@ func TestReportRefusesSubstitution(t *testing.T) {
 				packet := append([]byte(reportVersion), f.expect.loanDigest[:]...)
 				control := unix.UnixRights(int(fd.Fd()))
 				switch scenario {
+				case "wrong version":
+					packet[0] ^= 1
 				case "wrong loan":
 					packet[len(packet)-1] ^= 1
 				case "extra bytes":
@@ -227,7 +242,16 @@ func TestReportRefusesSubstitution(t *testing.T) {
 				if scenario == "duplicate" {
 					send()
 				}
-				if scenario != "open writer" {
+				switch scenario {
+				case "empty open", "empty closed", "empty then data":
+					require.NoError(t, unix.Sendmsg(int(f.send.Fd()), nil, nil, nil, unix.MSG_DONTWAIT))
+					if scenario == "empty then data" {
+						send()
+					}
+				case "half close":
+					require.NoError(t, unix.Shutdown(int(f.send.Fd()), unix.SHUT_WR))
+				}
+				if scenario != "open writer" && scenario != "empty open" && scenario != "half close" {
 					require.NoError(t, f.send.Close())
 				}
 			}
