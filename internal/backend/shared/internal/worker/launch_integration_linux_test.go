@@ -22,28 +22,35 @@ import (
 type testClaim struct {
 	scope   migration.Transfer
 	stamp   string
+	claim   LaunchClaim
+	dev     Device
 	pair    relayPair
 	role    treeSide
 	checks  int
 	atCheck func(int) error
 }
 
-func (c *testClaim) CheckExportClaim(link stream.SenderLink, scope migration.Transfer, stamp string) error {
+func (c *testClaim) CheckExportClaim(link stream.SenderLink, scope migration.Transfer, a LaunchAttempt) error {
 	if c.role != stoppedTree || !link.Matches(c.pair.source) {
 		return ErrDomain
 	}
-	return c.current(scope, stamp)
+	return c.current(scope, a)
 }
 
-func (c *testClaim) CheckImportClaim(link stream.ReceiverLink, scope migration.Transfer, stamp string) error {
+func (c *testClaim) CheckImportClaim(link stream.ReceiverLink, scope migration.Transfer, a LaunchAttempt) error {
 	if c.role != stagedTree || !link.Matches(c.pair.target) {
 		return ErrDomain
 	}
-	return c.current(scope, stamp)
+	return c.current(scope, a)
 }
 
-func (c *testClaim) current(scope migration.Transfer, stamp string) error {
-	if scope != c.scope || stamp == "" || stamp != c.stamp {
+func (c *testClaim) current(scope migration.Transfer, a LaunchAttempt) error {
+	local := scope.Source.Intent.Source
+	if c.role == stagedTree {
+		local = scope.Source.Intent.Destination
+	}
+	stamp, err := c.claim.CheckAttempt(a, local, c.dev)
+	if err != nil || scope != c.scope || stamp == "" || stamp != c.stamp {
 		return ErrDomain
 	}
 	c.checks++
@@ -74,25 +81,34 @@ func newLaunchFixture(t *testing.T, scope migration.Transfer, pair relayPair, ro
 	}
 	d, dev := commandDomain(t, local, a)
 	return &launchFixture{
-		custody: &testClaim{scope: scope, pair: pair, role: role, stamp: d.assigned.stamp},
+		custody: &testClaim{scope: scope, pair: pair, role: role, stamp: d.assigned.stamp, dev: dev},
 		local:   local, domain: d, dev: dev, install: installed, tree: a,
 	}
 }
 
-func (f *launchFixture) run(ctx context.Context) error {
+func (f *launchFixture) withLaunchSlot(ctx context.Context, run func(birthSlot) error) error {
 	return f.domain.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
+		claim, stamp, err := i.ReserveLaunch(f.local, f.dev)
+		if err != nil || stamp != f.custody.stamp {
+			return ErrDomain
+		}
+		f.custody.claim = claim
 		return i.WithExclusive(f.local, f.dev, func(x Exclusive) error {
-			return x.withBirth(f.local, f.dev, func(s birthSlot) error {
-				defer func() { f.plan = s.retainedBirth.issuedCommand; f.reader = s.retainedBirth.issuedReader }()
-				p := f.custody.pair
-				if f.custody.role == stoppedTree {
-					return s.runExport(ctx, p.sender, p.source, p.a, f.custody, f.install, f.tree)
-				}
-				var err error
-				f.stage, err = s.runImport(ctx, p.receiver, p.target, p.b, f.custody, f.install, f.tree)
-				return err
-			})
+			return x.withBirth(f.local, f.dev, run)
 		})
+	})
+}
+
+func (f *launchFixture) run(ctx context.Context) error {
+	return f.withLaunchSlot(ctx, func(s birthSlot) error {
+		defer func() { f.plan = s.retainedBirth.issuedCommand; f.reader = s.retainedBirth.issuedReader }()
+		p := f.custody.pair
+		if f.custody.role == stoppedTree {
+			return s.runExport(ctx, p.sender, p.source, p.a, f.custody, f.install, f.tree)
+		}
+		var err error
+		f.stage, err = s.runImport(ctx, p.receiver, p.target, p.b, f.custody, f.install, f.tree)
+		return err
 	})
 }
 
@@ -265,27 +281,23 @@ func TestIntegration_WorkerPairedExecFailure(t *testing.T) {
 	p := pairWorkers(t, scope)
 	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
 	f := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
-	require.NoError(t, f.domain.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
-		return i.WithExclusive(f.local, f.dev, func(x Exclusive) error {
-			return x.withBirth(f.local, f.dev, func(s birthSlot) error {
-				f.custody.atCheck = func(turn int) error {
-					// Simulate an exec failure after the command was
-					// prepared. Never redirect execution to another file.
-					c := s.retainedBirth.issuedCommand
-					require.Equal(t, 1, turn)
-					require.False(t, s.spendCreation(c), "a second start lost")
-					return c.privateCommand.ExtraFiles[2].Close()
-				}
-				got, err := s.runImport(ctx, p.receiver, p.target, p.b, f.custody, f.install, f.tree)
-				require.ErrorIs(t, err, errIsolation)
-				require.Zero(t, got)
-				c := s.retainedBirth.issuedCommand
-				requireDiscarded(t, c)
-				require.False(t, s.spendCreation(c))
-				_, err = s.vacantBirth()
-				return err
-			})
-		})
+	require.NoError(t, f.withLaunchSlot(ctx, func(s birthSlot) error {
+		f.custody.atCheck = func(turn int) error {
+			// Simulate an exec failure after the command was
+			// prepared. Never redirect execution to another file.
+			c := s.retainedBirth.issuedCommand
+			require.Equal(t, 1, turn)
+			require.False(t, s.spendCreation(c), "a second start lost")
+			return c.privateCommand.ExtraFiles[2].Close()
+		}
+		got, err := s.runImport(ctx, p.receiver, p.target, p.b, f.custody, f.install, f.tree)
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, got)
+		c := s.retainedBirth.issuedCommand
+		requireDiscarded(t, c)
+		require.False(t, s.spendCreation(c))
+		_, err = s.vacantBirth()
+		return err
 	}))
 	require.Equal(t, 1, f.custody.checks)
 	require.NoError(t, ctx.Err())

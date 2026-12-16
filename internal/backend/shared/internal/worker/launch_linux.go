@@ -15,10 +15,10 @@ import (
 // check has to see the same paired connection, volume, epoch and domain.
 // Neither interface can supply a command, root, launch or loan result.
 type exportCustody interface {
-	CheckExportClaim(stream.SenderLink, migration.Transfer, string) error
+	CheckExportClaim(stream.SenderLink, migration.Transfer, LaunchAttempt) error
 }
 type importCustody interface {
-	CheckImportClaim(stream.ReceiverLink, migration.Transfer, string) error
+	CheckImportClaim(stream.ReceiverLink, migration.Transfer, LaunchAttempt) error
 }
 
 // Only the unbound pipe owners can request creation. The bound workers
@@ -37,13 +37,13 @@ func (w senderWiring) holdsClaim(c *loaderCommand) bool {
 	r := w.localInbox.pendingReport
 	return r != nil && l != nil && r == c.commandInbox.pendingReport && r.reportLoan == l &&
 		r.reportCommand == c.privateCommand && !r.reportSpent.Load() && l.loanPacket.Role == stoppedTree &&
-		!util.IsNilInterface(w.sourceOwner) && w.sourceOwner.CheckExportClaim(w.sendingLink, l.loanPacket.Scope, c.commandStamp) == nil
+		!util.IsNilInterface(w.sourceOwner) && w.sourceOwner.CheckExportClaim(w.sendingLink, l.loanPacket.Scope, LaunchAttempt{checkingCommand: c}) == nil
 }
 
 func (w receiverWiring) holdsClaim(c *loaderCommand) bool {
 	l := c.commandLoan.pendingLoan
 	return l != nil && w.receivingLoan == l && w.receivingLoader == c.privateCommand && l.loanPacket.Role == stagedTree &&
-		!util.IsNilInterface(w.stageOwner) && w.stageOwner.CheckImportClaim(w.receivingLink, l.loanPacket.Scope, c.commandStamp) == nil
+		!util.IsNilInterface(w.stageOwner) && w.stageOwner.CheckImportClaim(w.receivingLink, l.loanPacket.Scope, LaunchAttempt{checkingCommand: c}) == nil
 }
 
 func (w sendingWorker) holdsClaim(c *loaderCommand) bool { return w.senderSetup.holdsClaim(c) }
