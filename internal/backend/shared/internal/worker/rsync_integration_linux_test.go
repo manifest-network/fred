@@ -162,13 +162,16 @@ func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, i
 	root, err := os.Open(image)
 	require.NoError(t, err)
 	defer root.Close()
-	binaryPath := f.binary
-	if binaryPath == "" {
-		binaryPath = "/proc/self/exe"
+	var exe *os.File
+	if f.binary == "" {
+		exe, err = os.Open("/proc/self/exe")
+		require.NoError(t, err)
+		defer exe.Close()
+	} else {
+		pinned := pinTestExecutable(t, f.binary)
+		defer pinned.closeLoader()
+		exe = pinned.executableFile
 	}
-	exe, err := os.Open(binaryPath)
-	require.NoError(t, err)
-	defer exe.Close()
 	digest := hex.EncodeToString(want.loanDigest[:])
 	target := testRuntimeDigest(t, image, role, "")
 	cmd := exec.CommandContext(ctx, "/proc/self/fd/5", "-test.run=^TestRsyncLoaderChild$")

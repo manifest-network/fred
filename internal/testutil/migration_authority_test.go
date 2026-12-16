@@ -38,6 +38,19 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"loaderRelease{}": {},
+			"pinnedLoader{}":  {"loaderRelease.copyLoader"},
+			"loaderSHA256":    {"type loaderRelease", "loaderRelease.pinLoader", "loaderRelease.matchesLoader"},
+			"executableFile":  {"type pinnedLoader", "loaderRelease.copyLoader", "pinnedLoader.closeLoader"},
+			"pinLoader":       {"loaderRelease.pinLoader"},
+			"copyLoader":      {"loaderRelease.pinLoader", "loaderRelease.copyLoader"},
+			"closeLoader":     {"pinnedLoader.closeLoader"},
+			"loaderMemory":    {"loaderMemory", "loaderRelease.copyLoader"},
+			"loaderEntry":     {"loaderEntry", "loaderRelease.pinLoader"},
+			"matchesLoader":   {"loaderRelease.matchesLoader", "loaderRelease.copyLoader"},
+			"MFD_EXEC":        {"loaderMemory"},
+			"F_SEAL_EXEC":     {"loaderMemory"},
+			"loaderByteSeals": {"declaration loaderByteSeals", "loaderRelease.copyLoader"},
 			"RunRsyncLoader":  {"RunRsyncLoader"},
 			"inheritedLoader": {"RunRsyncLoader", "inheritedLoader"},
 			"loaderSocket":    {"inheritedLoader", "loaderSocket"},
@@ -69,10 +82,10 @@ func bypass(){
 			"sealReport":       {"stoppedObservation.sealReport", "stoppedObservation.sendReport"},
 			"sendReport":       {"stoppedObservation.sendReport", "loaderSpace.inspectVolume"},
 			"readSealedReport": {"readSealedReport", "reportInbox.collectReport"},
-			"MemfdCreate":      {"stoppedObservation.sealReport"},
-			"F_ADD_SEALS":      {"stoppedObservation.sealReport"},
-			"F_GET_SEALS":      {"readSealedReport"},
-			"Fchmod":           {"stoppedObservation.sealReport", "runtimeDraft.runtimeFile"},
+			"MemfdCreate":      {"stoppedObservation.sealReport", "loaderMemory"},
+			"F_ADD_SEALS":      {"stoppedObservation.sealReport", "loaderRelease.copyLoader"},
+			"F_GET_SEALS":      {"readSealedReport", "loaderRelease.copyLoader"},
+			"Fchmod":           {"stoppedObservation.sealReport", "runtimeDraft.runtimeFile", "loaderMemory", "loaderRelease.copyLoader"},
 			"ProcessState":     {"rootDelivery.prepareReport", "reportInbox.collectReport"},
 			"Process":          {"rootDelivery.prepareReport", "reportInbox.collectReport"},
 
@@ -214,7 +227,7 @@ func bypass(){
 			"hidePrivate":             {"privateMounts.hidePrivate", "loaderSpace.mountVolume"},
 			"cloneRestricted":         {"cloneRestricted", "privateMounts.attachMask", "loaderSpace.mountVolume"},
 			"blankDirectory":          {"blankDirectory", "privateMounts.hidePrivate"},
-			"duplicateMount":          {"duplicateMount", "loaderSpace.mountVolume", "runtimeDraft.populateRuntime", "loaderSpace.inspectVolume"},
+			"duplicateMount":          {"duplicateMount", "loaderSpace.mountVolume", "runtimeDraft.populateRuntime", "loaderSpace.inspectVolume", "loaderRelease.pinLoader"},
 			"mountEntry":              {"mountEntry", "privateMounts.hidePrivate", "loaderSpace.mountVolume"},
 			"LockOSThread":            {"enterLoaderSpace"},
 			"UnlockOSThread":          {},
@@ -263,8 +276,9 @@ func bypass(){
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
-			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "stoppedObservation.sealReport", "readSealedReport", "loaderSocket", "onlyLoaderSlots"},
-			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport", "treeAnchor.onlyMarker", "RunRsyncLoader", "onlyLoaderSlots"},
+			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "stoppedObservation.sealReport", "readSealedReport", "loaderSocket", "onlyLoaderSlots", "loaderRelease.copyLoader"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport", "treeAnchor.onlyMarker", "RunRsyncLoader", "onlyLoaderSlots", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader"},
+			"debug/elf.NewFile":       {"loaderRelease.matchesLoader"},
 			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
@@ -300,12 +314,12 @@ func bypass(){
 			"Fsync":                 {"treeReader.syncMember"},
 			"Sync":                  {"treeAnchor.flushReceived"},
 			"syncMember":            {"treeReader.syncMember", "treeAnchor.flushReceived"},
-			"pinMember":             {"treeReader.pinMember", "treeReader.inspectMember", "treeReader.syncMember", "runtimeDraft.copyAsset"},
-			"openPinned":            {"treeReader.openPinned", "treeReader.inspectMember", "treeReader.syncMember", "runtimeDraft.copyAsset"},
+			"pinMember":             {"treeReader.pinMember", "treeReader.inspectMember", "treeReader.syncMember", "runtimeDraft.copyAsset", "loaderRelease.pinLoader"},
+			"openPinned":            {"treeReader.openPinned", "treeReader.inspectMember", "treeReader.syncMember", "runtimeDraft.copyAsset", "loaderRelease.pinLoader", "loaderRelease.copyLoader"},
 			"treeSummary{}":         {"treeAnchor.observeTree"},
 			"stoppedObservation{}":  {"treeAnchor.observeStopped"},
 			"receivedObservation{}": {"treeAnchor.observeReceived"},
-			"treeReader{}":          {"treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime"},
+			"treeReader{}":          {"treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "loaderRelease.pinLoader"},
 			"sourceSummary":         {"type stoppedObservation", "treeAnchor.observeStopped", "treeAnchor.compareReceived", "stoppedObservation.describeTree"},
 			"stageSummary":          {"type receivedObservation", "treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived", "comparisonDescription.matches"},
 			"observeTree":           {"treeAnchor.observeTree", "treeAnchor.observeReceived", "treeAnchor.observeStopped"},
@@ -313,7 +327,7 @@ func bypass(){
 			"observeReceived":       {"treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
 			"inspectMember":         {"treeAnchor.observeTree", "treeReader.inspectMember"},
 			"readSymbolic":          {"treeReader.inspectMember", "treeReader.readSymbolic"},
-			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "onlyLoaderSlots"},
+			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "onlyLoaderSlots", "loaderRelease.pinLoader"},
 			"Openat":                {"treeReader.openPinned"},
 			"Readlinkat":            {"treeReader.readSymbolic"},
 			"Llistxattr":            {"treeReader.readSymbolic"},
@@ -323,7 +337,7 @@ func bypass(){
 			"inventory":             {"treeAnchor.inventory", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"checkRoot":             {"treeAnchor.inventory", "treeAnchor.checkRoot", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"rootNamesMatch":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
-			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker"},
+			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "loaderRelease.pinLoader"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
 			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "onlyLoaderSlots"},
 			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport"},
@@ -368,11 +382,25 @@ func bypass(){
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
 			"Flock":                 {"lockGroup"},
 			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "treeAnchor.onlyMarker"},
-			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport", "reportEnded"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport", "reportEnded", "loaderRelease.copyLoader"},
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
+import "debug/elf"
 func bypass(){
+    _=loaderRelease{}
+    _=pinnedLoader{}
+    _=x.loaderSHA256
+    _=x.executableFile
+    _=x.pinLoader
+    _=x.copyLoader
+    _=x.closeLoader
+    _=x.loaderMemory
+    _=x.loaderEntry
+    _=x.matchesLoader
+    _=sys.MFD_EXEC
+    _=sys.F_SEAL_EXEC
+    _=x.loaderByteSeals
     _=sys.RunRsyncLoader
     _=x.inheritedLoader
     _=x.loaderSocket
@@ -593,6 +621,7 @@ func bypass(){
     _=unix.ParseUnixRights
     _=unix.FcntlInt
     _=os.NewFile
+    _=elf.NewFile
     _=s.Control
     _=comparisonDescription{describedTransfer:id,describedTree:hash,requiredHoles:files}
     _=o.describeTree
@@ -1460,7 +1489,108 @@ func bypass(store *RetentionStore) {
 
 const importNamespaceLiteral = ".fred-xfs-import-"
 
+// debug/elf.NewFile parses a reader. os.NewFile takes ownership of an
+// FD. Only grant the parser exception for an explicit import selector.
+// Reject dot imports or a second binding of a parser name in this file.
+// No local variable may impersonate the package through shadowing.
+func loaderParserReferences(file *ast.File) (map[*ast.Ident]bool, bool) {
+	names := map[string]bool{}
+	for _, spec := range file.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || path != "debug/elf" {
+			continue
+		}
+		name := "elf"
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		switch name {
+		case "_":
+			continue
+		case ".":
+			return nil, false
+		}
+		names[name] = true
+	}
+	if len(names) == 0 {
+		return nil, true
+	}
+	refs := map[*ast.Ident]bool{}
+	clearName := true
+	ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok || !names[id.Name] {
+			return true
+		}
+		switch parent := stack[len(stack)-1].(type) {
+		case *ast.ImportSpec:
+		case *ast.SelectorExpr:
+			if parent.X == id && parent.Sel.Name == "NewFile" {
+				refs[parent.Sel] = true
+			}
+		default:
+			clearName = false
+		}
+		return true
+	})
+	return refs, clearName
+}
+
+func TestMigrationLoaderFileAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want bool
+	}{
+		{`import "debug/elf"
+func (r loaderRelease) matchesLoader(){ _ = elf.NewFile }`, true},
+		{`import parser "debug/elf"
+func (r loaderRelease) matchesLoader(){ _ = parser.NewFile }`, true},
+		{`import "os"
+func (r loaderRelease) matchesLoader(){ _ = os.NewFile }`, false},
+		{`import elf "os"
+func (r loaderRelease) matchesLoader(){ _ = elf.NewFile }`, false},
+		{`import . "os"
+func (r loaderRelease) matchesLoader(){ _ = NewFile }`, false},
+		{`import "debug/elf"
+func (r loaderRelease) copyLoader(){ _ = elf.NewFile }`, false},
+		{`import . "debug/elf"
+func (r loaderRelease) copyLoader(){ _ = NewFile }`, false},
+		{`import _ "debug/elf"
+import "os"
+func (r loaderRelease) copyLoader(){ _ = os.NewFile }`, true},
+		{`import "debug/elf"
+func (elf loaderRelease) matchesLoader(){ _ = elf.NewFile }`, false},
+		{`import "debug/elf"
+func (r loaderRelease) matchesLoader(elf other){ _ = elf.NewFile }`, false},
+		{`import parser "debug/elf"
+func (r loaderRelease) matchesLoader(){ parser := other{}; _ = parser.NewFile }`, false},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "file.go", "package worker\n"+tc.code, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		var got []bool
+		for _, b := range migrationBoundaries {
+			if b.dir == "internal/backend/shared/internal/worker" {
+				b.scan(file, func(_ string, name string, allowed bool) {
+					if name == "NewFile" || name == "debug/elf.NewFile" {
+						got = append(got, allowed)
+					}
+				})
+			}
+		}
+		require.NotEmpty(t, got, tc.code)
+		require.Equal(t, tc.want, !slices.Contains(got, false), tc.code)
+	}
+}
+
 func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)) {
+	var parsers map[*ast.Ident]bool
+	if _, guard := b.allowed["debug/elf.NewFile"]; guard {
+		var unambiguous bool
+		parsers, unambiguous = loaderParserReferences(file)
+		if !unambiguous {
+			visit("ambiguous debug/elf import", "debug/elf.NewFile", false)
+		}
+	}
 	for _, decl := range file.Decls {
 		inspect := func(site string, node ast.Node) {
 			ast.Inspect(node, func(n ast.Node) bool {
@@ -1483,8 +1613,12 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 					}
 				}
 				if ident, ok := n.(*ast.Ident); ok {
-					if allowed, guarded := b.allowed[ident.Name]; guarded {
-						visit(site, ident.Name, slices.Contains(allowed, site))
+					name := ident.Name
+					if parsers[ident] {
+						name = "debug/elf.NewFile"
+					}
+					if allowed, guarded := b.allowed[name]; guarded {
+						visit(site, name, slices.Contains(allowed, site))
 					}
 				}
 				return true
