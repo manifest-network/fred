@@ -117,7 +117,7 @@ func (g StageGuard) Check(s *RetentionStore, t migration.Transfer, device uint64
 		if err != nil {
 			return err
 		}
-		if err := domain.requireDomain(a.borrow.Check(t.Source.Intent.Destination, a.launch.launchGuard.volumeDevice)); err != nil {
+		if err := domain.requireDomain(a.launch.executionClaim.CheckBorrow(a.borrow, t.Source.Intent.Destination, a.launch.launchGuard.volumeDevice)); err != nil {
 			return err
 		}
 		v := a.launch.pullingPair.importAttemptReceipt.pulling

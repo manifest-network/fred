@@ -37,10 +37,11 @@ func (g workerGuard) checkWorker(peer migration.Peer) (string, error) {
 // A copied paired receipt no longer passes Current after a successful
 // claim. A launch must still check the grant and lock at point of use.
 type exportLaunch struct {
-	sendingPair    PairedExport
-	launchGuard    workerGuard
-	executionClaim worker.LaunchClaim
-	transfer       migration.Transfer
+	sourceOpenSpent *atomic.Bool
+	sendingPair     PairedExport
+	launchGuard     workerGuard
+	executionClaim  worker.LaunchClaim
+	transfer        migration.Transfer
 }
 type importLaunch struct {
 	preparationSpent *atomic.Bool
@@ -91,7 +92,7 @@ func (g workerGuard) claimExport(p PairedExport) (exportLaunch, error) {
 	if err != nil {
 		return none, err
 	}
-	return exportLaunch{sendingPair: p, launchGuard: g, executionClaim: claim, transfer: scope}, nil
+	return exportLaunch{sourceOpenSpent: new(atomic.Bool), sendingPair: p, launchGuard: g, executionClaim: claim, transfer: scope}, nil
 }
 
 func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {

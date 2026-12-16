@@ -240,7 +240,19 @@ func TestIntegration_WorkerCustody(t *testing.T) {
 		check()
 		return nil
 	}))
+	// Reopen the same group so a matching domain stamp cannot hide
+	// an execution claim from the previous lock lifetime.
+	var stale worker.LaunchClaim
+	var stamp string
 	require.NoError(t, runTarget(func(g workerGuard) error {
+		var err error
+		stale, stamp, err = g.idleGroup.ReserveLaunch(p.scope.Source.Intent.Destination, g.volumeDevice)
+		return err
+	}))
+	require.NoError(t, runTarget(func(g workerGuard) error {
+		current, err := g.checkWorker(p.scope.Source.Intent.Destination)
+		require.NoError(t, err)
+		require.Equal(t, stamp, current)
 		l, err := g.claimImport(y)
 		require.NoError(t, err)
 		s := p.b.store
@@ -252,6 +264,11 @@ func TestIntegration_WorkerCustody(t *testing.T) {
 		_, err = l.afterSetup(StageReceipt{})
 		require.ErrorIs(t, err, ErrTransferConflict)
 		r, err := l.stagePermit().WithStage(t.Context(), s, p.scope, dev, func(guard StageGuard) error {
+			a := guard.activePreparation
+			old := *a.launch
+			old.executionClaim = stale
+			wrong := StageGuard{activePreparation: &preparationScope{ctx: a.ctx, launch: &old, borrow: a.borrow}}
+			require.ErrorIs(t, wrong.Check(s, p.scope, dev), ErrTransferBusy)
 			return guard.Check(s, p.scope, dev)
 		})
 		require.NoError(t, err)

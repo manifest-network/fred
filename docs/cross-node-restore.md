@@ -1735,6 +1735,29 @@ borrower before closing the lock descriptor. Ending the inner callback
 revokes that borrower permanently, even on a panic. No Go mutex spans
 the operation.
 
+The [source permit](../internal/backend/shared/migration_export_guard_linux.go)
+can retry if the worker is busy or either journal lock is unavailable
+before the initial custody check. A failed custody check, including a
+stale worker claim, spends the opening. So does entering storage, even
+if a later recheck encounters contention. Every copy checks the
+exact source store, transfer, device, settled close, active pin, journal
+epoch and authenticated session. A conflicting lease or source command
+returns busy immediately so a holder of physical reservations never
+waits for that owner. Both storage roles check that the borrow belongs
+to the original open worker lock, even if a later opening has the same
+stamp. Check again on successful return. A failed operation still needs
+reconciliation.
+
+The [retained set model](../models/quint/migration_export_root.qnt)
+specifies the storage steps inside this scope. Take the lease namespace
+and physical identities before inspecting existing writers. A live
+writer can outlast its launch reservations. Refuse interference, including
+access through another name. Check the fit of every retained instance,
+including the ones the current command will skip. Keep both the selected
+directory and its marker open through launch and submission. Check those
+files, the project, the store and the grant at each boundary. The permit
+alone cannot attest the filesystem or make it available to a process.
+
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
 once it enters the exclusive section. Contention before entry returns
