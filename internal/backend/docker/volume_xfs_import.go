@@ -23,6 +23,12 @@ type xfsImportName struct {
 	attemptHash [sha256.Size]byte
 }
 
+// Keep the namespace grammar in one place. A locally allocated ID
+// must pass the same checks and path rules as an entry found on restart.
+func newXFSImportName(id uint32, sum [sha256.Size]byte) (xfsImportName, error) {
+	return parseXFSImportName(xfsImportPrefix + strconv.FormatUint(uint64(id), 10) + "-" + hex.EncodeToString(sum[:]))
+}
+
 func parseXFSImportName(value string) (xfsImportName, error) {
 	var none xfsImportName
 	entry, err := parseStoragePathComponent(value)

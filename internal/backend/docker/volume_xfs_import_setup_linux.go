@@ -3,14 +3,12 @@ package docker
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"slices"
-	"strconv"
 
 	"golang.org/x/sys/unix"
 
@@ -134,7 +132,7 @@ func (w *xfsImportWork) reserveImportProject(ctx context.Context) (xfsImportName
 		x.releaseCreatedProjectID(reservation)
 		return none, err
 	}
-	n, err := parseXFSImportName(xfsImportPrefix + strconv.FormatUint(uint64(id), 10) + "-" + hex.EncodeToString(sum[:]))
+	n, err := newXFSImportName(id, sum)
 	if err != nil {
 		x.releaseCreatedProjectID(reservation)
 		return none, err
