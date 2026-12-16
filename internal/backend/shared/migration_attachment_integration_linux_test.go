@@ -1,0 +1,146 @@
+//go:build integration
+
+package shared
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/testutil"
+)
+
+func TestIntegration_WorkerStageAttachment(t *testing.T) {
+	mount := testutil.SetupXFSLoopback(t)
+	for _, scenario := range []string{"accepted", "failed capture", "failed setup", "refused storage", "canceled"} {
+		t.Run(scenario, func(t *testing.T) {
+			// Bind io.max and the storage guard to the very same whole
+			// loop device. The normal runner may use a partition for /tmp.
+			t.Setenv("TMPDIR", mount)
+			p := newAdmissionPair(t)
+			_, y := p.paired(t)
+			s, ctx := p.b.store, t.Context()
+			run := liveWorker(t, p.scope.Source.Intent.Destination)
+			dir := t.TempDir()
+			require.NoError(t, os.Chmod(dir, 0o700))
+			path := filepath.Join(dir, volumetree.ProjectMarker)
+			require.NoError(t, os.WriteFile(path, []byte("31"), 0o600))
+			d, err := os.Open(dir)
+			require.NoError(t, err)
+			defer d.Close()
+			m, err := os.Open(path)
+			require.NoError(t, err)
+			defer m.Close()
+			var st unix.Stat_t
+			require.NoError(t, unix.Fstat(int(d.Fd()), &st))
+			paths, err := volumetree.Parse([]string{"/data"})
+			require.NoError(t, err)
+			require.NoError(t, run(func(g workerGuard) error {
+				l, err := g.claimImport(y)
+				require.NoError(t, err)
+				check := p.unchanged(t)
+				dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
+				require.Equal(t, dev, st.Dev)
+				var pin StagePin
+				var escaped StageGuard
+				r, err := l.stagePermit().WithStage(ctx, s, p.scope, dev, func(guard StageGuard) error {
+					escaped = guard
+					bad, err := guard.PinStage(s, p.scope, dev+1, d, m, paths)
+					require.ErrorIs(t, err, ErrTransferConflict)
+					require.Zero(t, bad)
+					key := m
+					if scenario == "failed capture" {
+						key = d
+					}
+					pin, err = guard.PinStage(s, p.scope, dev, d, key, paths)
+					if scenario == "failed capture" {
+						require.Error(t, err)
+						require.Zero(t, pin)
+					} else {
+						require.NoError(t, err)
+						require.NotZero(t, pin)
+					}
+					copyOfGuard := guard
+					again, err := copyOfGuard.PinStage(s, p.scope, dev, d, m, paths)
+					require.ErrorIs(t, err, ErrTransferBusy)
+					require.Zero(t, again)
+					if scenario == "failed setup" {
+						return context.Canceled
+					}
+					return nil
+				})
+				if scenario == "failed setup" {
+					require.ErrorIs(t, err, context.Canceled)
+					require.Zero(t, r)
+				} else {
+					require.NoError(t, err)
+				}
+				bad, err := escaped.PinStage(s, p.scope, dev, d, m, paths)
+				require.Error(t, err)
+				require.Zero(t, bad)
+				f := &checkedStageFixture{want: pin}
+				none, err := l.attachStorage(ctx, r, StagePin{}, f)
+				require.ErrorIs(t, err, ErrTransferConflict)
+				require.Zero(t, none)
+				none, err = l.attachStorage(ctx, StageReceipt{}, pin, f)
+				require.ErrorIs(t, err, ErrTransferConflict)
+				require.Zero(t, none)
+				if scenario == "failed capture" || scenario == "failed setup" {
+					none, err = l.attachStorage(ctx, r, pin, f)
+					require.ErrorIs(t, err, ErrTransferConflict)
+					require.Zero(t, none)
+					require.Zero(t, f.emptyChecks)
+					check()
+					return nil
+				}
+				other := *r.completedSetup
+				none, err = l.attachStorage(ctx, StageReceipt{completedSetup: &other}, pin, f)
+				require.ErrorIs(t, err, ErrTransferConflict)
+				require.Zero(t, none)
+				none, err = l.attachStorage(ctx, r, pin, (*checkedStageFixture)(nil))
+				require.ErrorIs(t, err, ErrTransferConflict)
+				require.Zero(t, none)
+				require.Zero(t, f.emptyChecks)
+				use, cancel := context.WithCancel(ctx)
+				defer cancel()
+				switch scenario {
+				case "canceled":
+					cancel()
+				case "refused storage":
+					f.stop = ErrTransferConflict
+				}
+				stage, err := l.attachStorage(use, r, pin, f)
+				switch scenario {
+				case "canceled":
+					require.ErrorIs(t, err, context.Canceled)
+					require.Zero(t, stage)
+					require.Zero(t, f.emptyChecks)
+				case "refused storage":
+					require.ErrorIs(t, err, ErrTransferConflict)
+					require.Zero(t, stage)
+					require.Equal(t, 1, f.emptyChecks)
+				default:
+					require.NoError(t, err)
+					require.ErrorIs(t, stage.CheckImportClaim(y.receiverLink, p.scope, worker.LaunchAttempt{}), ErrTransferBusy)
+					require.Equal(t, 1, f.emptyChecks)
+					require.ErrorIs(t, stage.checkStorage(0), ErrTransferConflict)
+					require.NoError(t, stage.checkStorage(worker.StageDelivered))
+					require.Equal(t, 1, f.deliveredChecks)
+				}
+				calls := *f
+				none, err = l.attachStorage(ctx, r, pin, f)
+				require.ErrorIs(t, err, ErrTransferBusy)
+				require.Zero(t, none)
+				require.Equal(t, calls, *f)
+				check()
+				return nil
+			}))
+		})
+	}
+}

@@ -1,0 +1,57 @@
+package shared
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+type checkedStageFixture struct {
+	want                         StagePin
+	emptyChecks, deliveredChecks int
+	stop                         error
+}
+
+func (f *checkedStageFixture) CheckEmptyImport(_ context.Context, pin StagePin) error {
+	f.emptyChecks++
+	if pin != f.want {
+		return ErrTransferConflict
+	}
+	return f.stop
+}
+
+func (f *checkedStageFixture) CheckDeliveredImport(_ context.Context, pin StagePin) error {
+	f.deliveredChecks++
+	if pin != f.want {
+		return ErrTransferConflict
+	}
+	return f.stop
+}
+
+func TestZeroStageCannotReachStorage(t *testing.T) {
+	var guard StageGuard
+	zero, err := guard.PinStage(nil, migration.Transfer{}, 0, nil, nil, volumetree.Bindings{})
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, zero)
+	var launch importLaunch
+	watch := &checkedStageFixture{}
+	for _, fixture := range []struct {
+		pin     StagePin
+		receipt StageReceipt
+	}{
+		{}, {pin: StagePin{pinnedSetup: &setupBinding{}}},
+		{pin: StagePin{pinnedSetup: &setupBinding{setupOrigin: &launch}}, receipt: StageReceipt{completedSetup: &launch}},
+	} {
+		for _, ctx := range []context.Context{nil, t.Context()} {
+			attached, err := launch.attachStorage(ctx, fixture.receipt, fixture.pin, watch)
+			require.ErrorIs(t, err, ErrTransferConflict)
+			require.Zero(t, attached)
+		}
+	}
+	require.Zero(t, watch.emptyChecks)
+	require.Zero(t, watch.deliveredChecks)
+}

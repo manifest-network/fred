@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"sync/atomic"
 
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/sys/unix"
@@ -27,9 +28,10 @@ type StageReceipt struct{ completedSetup *importLaunch }
 type StageGuard struct{ activePreparation *preparationScope }
 
 type preparationScope struct {
-	ctx    context.Context
-	launch *importLaunch
-	borrow worker.Exclusive
+	ctx      context.Context
+	launch   *importLaunch
+	borrow   worker.Exclusive
+	pinSpent atomic.Bool
 }
 
 func (l importLaunch) stagePermit() StagePermit {

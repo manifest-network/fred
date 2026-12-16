@@ -1,0 +1,127 @@
+package worker
+
+import (
+	"os"
+	"slices"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// StageRoot records an empty stage under the original setup guard.
+// The storage owner retains both files. No accessor lends a descriptor
+// and the observations alone do not grant permission to use either.
+type StageRoot struct{ stagedPins *pinnedStage }
+
+type pinnedStage struct {
+	pinnedScope     migration.Transfer
+	initialTree     treeAnchor
+	markerReference *os.File
+}
+
+func readReference(file *os.File) (unix.Stat_t, error) {
+	var st unix.Stat_t
+	if file == nil {
+		return st, errRootLoan
+	}
+	raw, err := file.SyscallConn()
+	if err != nil {
+		return st, errRootLoan
+	}
+	ok := false
+	err = raw.Control(func(fd uintptr) {
+		flags, err := unix.FcntlInt(fd, unix.F_GETFL, 0)
+		if err != nil || flags&(unix.O_ACCMODE|unix.O_PATH) != unix.O_RDONLY {
+			return
+		}
+		flags, err = unix.FcntlInt(fd, unix.F_GETFD, 0)
+		ok = err == nil && flags&unix.FD_CLOEXEC != 0 && unix.Fstat(int(fd), &st) == nil && st.Ino != 0
+	})
+	if err != nil || !ok {
+		return unix.Stat_t{}, errRootLoan
+	}
+	return st, nil
+}
+
+// CaptureStage only accepts read handles before the first write. The
+// Docker owner checks project assignment, quotas and allocator indexes.
+// The transfer and device are independently bound to the worker lease.
+func CaptureStage(t migration.Transfer, device uint64, dir, marker *os.File, paths volumetree.Bindings) (StageRoot, error) {
+	var none StageRoot
+	if t.Validate() != nil || device == 0 || dir == marker || len(paths.Targets()) == 0 {
+		return none, errRootLoan
+	}
+	root, err := readReference(dir)
+	if err != nil || root.Dev != device || root.Mode != unix.S_IFDIR|0o700 || root.Nlink != 2 {
+		return none, errRootLoan
+	}
+	id, err := readReference(marker)
+	if err != nil || id.Dev != device || id.Ino == root.Ino || id.Mode != unix.S_IFREG|0o600 || id.Nlink != 1 {
+		return none, errRootLoan
+	}
+	a := treeAnchor{volume: dir, root: root, marker: id, bindings: paths}
+	fd, err := duplicateMount(dir)
+	if err != nil {
+		return none, errRootLoan
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if !a.onlyMarker(fd) {
+		return none, errRootLoan
+	}
+	return StageRoot{stagedPins: &pinnedStage{pinnedScope: t, initialTree: a, markerReference: marker}}, nil
+}
+
+// The phase selects a mandatory storage check. It grants no authority.
+// Only a consumed, authenticated delivery can enter verification.
+type StagePhase uint8
+
+const (
+	StageEmpty StagePhase = iota + 1
+	StageDelivered
+)
+
+// PhaseAt checks the command's own immutable root commitment. Merely
+// closing the socket also spends a loan. Verification additionally
+// requires the reservation made after reading the authenticated report.
+func (p StageRoot) PhaseAt(a LaunchAttempt, t migration.Transfer) (StagePhase, error) {
+	v, c := p.stagedPins, a.checkingCommand
+	if v == nil || c == nil || v.pinnedScope != t || t.Validate() != nil {
+		return 0, errRootLoan
+	}
+	l := c.commandLoan.pendingLoan
+	tree := v.initialTree
+	if l == nil || l.loanAnchor.volume != tree.volume || l.loanPacket.Role != stagedTree ||
+		l.loanPacket.Scope != t || l.loanPacket.Directory != snapshotInode(tree.root) ||
+		l.loanPacket.Marker != snapshotInode(tree.marker) ||
+		!sameObservation(tree.root, l.loanAnchor.root) || !sameObservation(tree.marker, l.loanAnchor.marker) {
+		return 0, errRootLoan
+	}
+	targets := tree.bindings.Targets()
+	if !slices.Equal(targets, l.loanAnchor.bindings.Targets()) {
+		return 0, errRootLoan
+	}
+	for i := range targets {
+		targets[i] = "/" + targets[i]
+	}
+	if !slices.Equal(targets, l.loanPacket.Targets) {
+		return 0, errRootLoan
+	}
+	id, err := readReference(v.markerReference)
+	if err != nil || !sameObservation(tree.marker, id) {
+		return 0, errRootLoan
+	}
+	root, err := readReference(tree.volume)
+	if err != nil || root.Dev != tree.root.Dev || root.Ino != tree.root.Ino || root.Mode != tree.root.Mode ||
+		root.Uid != tree.root.Uid || root.Gid != tree.root.Gid || root.Nlink < 2 {
+		return 0, errRootLoan
+	}
+	if !l.loanSpent.Load() && !l.verificationReserved.Load() && sameObservation(tree.root, root) {
+		return StageEmpty, nil
+	}
+	if l.loanSpent.Load() && l.verificationReserved.Load() {
+		return StageDelivered, nil
+	}
+	return 0, errRootLoan
+}

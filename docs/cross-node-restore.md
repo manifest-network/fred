@@ -1643,6 +1643,27 @@ the pinned objects before delivery. These files cannot authorize
 cleanup, adoption or deletion. Setup remains disconnected from external
 requests.
 
+The [attachment model](../models/quint/migration_attachment.qnt) separates
+the files observed during setup from the receipt issued after the
+successful guard check. [Bind the pins](../internal/backend/shared/migration_attachment_linux.go)
+once, while the setup guard still owns the exclusive borrow. Match
+the original launch by pointer when attaching the storage owner
+after the outer postcheck. A copy of that receipt cannot attach a
+second owner, even if an earlier attachment failed.
+
+At each process start, each root submission and the final comparison,
+check the journal before and after storage I/O. The [worker](../internal/backend/shared/internal/worker/attachment_linux.go)
+checks the exact command, original directory handle, still-open marker,
+matching target list and setup snapshot. Before rsync, require only
+the private marker. A spent socket alone cannot select the populated
+check. The original receiver must have reserved verification after
+authenticating its report. Allow changed directory timestamps and
+link count then. Keep checking the owner, mode, marker, active project,
+inheritance, hard limits, usage and backend identity. The independent
+reader still owes full name, content and metadata verification. The
+storage owner serializes these descriptor checks with return of the
+borrow so a copied observation cannot check a recycled descriptor.
+
 B [tracks verified instances](../internal/backend/shared/migration_received.go)
 in the booking, independently of the most recent transfer. Admit only
 the next unverified ordinal. Keep the exact project, root and marker

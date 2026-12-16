@@ -26,6 +26,7 @@ type freshImport struct {
 	freshRoot    fsidentity.Identity
 	freshMarker  uint64
 	setupReceipt shared.StageReceipt
+	stageBinding shared.StagePin
 }
 
 // Private to one synchronous WithStage callback. Only the volume owner
@@ -64,6 +65,10 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 			pendingFiles: files, recheckGrant: func() error { return guard.Check(store, t, device) }}
 		var setupErr error
 		stage, setupErr = work.makeStage(ctx)
+		if setupErr != nil {
+			return setupErr
+		}
+		stage.stageBinding, setupErr = guard.PinStage(store, t, device, files.heldDirectory, files.heldMarker, selected.instanceVolume.durableBindings)
 		return setupErr
 	})
 	if err != nil {
@@ -259,8 +264,12 @@ func importEntryStat(parent *os.File, entry storagePathComponent) (unix.Stat_t, 
 }
 
 func privateImportRoot(st unix.Stat_t, dev uint64) bool {
+	return ownedImportRoot(st, dev) && st.Nlink == 2
+}
+
+func ownedImportRoot(st unix.Stat_t, dev uint64) bool {
 	return st.Dev == dev && st.Ino != 0 && st.Mode == unix.S_IFDIR|0o700 &&
-		st.Uid == uint32(os.Geteuid()) && st.Nlink == 2
+		st.Uid == uint32(os.Geteuid()) && st.Nlink >= 2
 }
 
 func (a *allocatedImport) checkStageRoot(ctx context.Context) error {

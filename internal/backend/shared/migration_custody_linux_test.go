@@ -65,7 +65,7 @@ func TestWorkerClaimRequiresRoleAndPreparation(t *testing.T) {
 	p := newAdmissionPair(t)
 	x, y := p.paired(t)
 	check := p.unchanged(t)
-	for _, v := range []any{PairedExport{}, PairedImport{}, importLaunch{}, StagePermit{}, StageGuard{}, StageReceipt{}, worker.LaunchClaim{}, worker.LaunchAttempt{}} {
+	for _, v := range []any{PairedExport{}, PairedImport{}, importLaunch{}, StagePermit{}, StageGuard{}, StageReceipt{}, StagePin{}, preparedImport{}, worker.StageRoot{}, worker.LaunchClaim{}, worker.LaunchAttempt{}} {
 		for _, typ := range []reflect.Type{reflect.TypeOf(v), reflect.PointerTo(reflect.TypeOf(v))} {
 			require.False(t, typ.Implements(reflect.TypeFor[source]()))
 			require.False(t, typ.Implements(reflect.TypeFor[target]()))
@@ -75,7 +75,7 @@ func TestWorkerClaimRequiresRoleAndPreparation(t *testing.T) {
 	require.False(t, reflect.TypeFor[preparedImport]().Implements(reflect.TypeFor[source]()))
 	var (
 		out source = exportLaunch{}
-		in  target = preparedImport{}
+		in  target = attachedImport{}
 	)
 	require.ErrorIs(t, out.CheckExportClaim(x.senderLink, p.scope, worker.LaunchAttempt{}), ErrTransferConflict)
 	require.ErrorIs(t, in.CheckImportClaim(y.receiverLink, p.scope, worker.LaunchAttempt{}), ErrTransferConflict)

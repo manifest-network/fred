@@ -405,3 +405,58 @@ func TestIntegration_XFS_ImportRecheck(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegration_XFS_ImportWorkingStage(t *testing.T) {
+	mount := testutil.SetupXFSLoopback(t)
+	for _, cause := range []string{"unchanged", "quota", "allocation", "marker", "owner", "inheritance", "directory mode", "directory bind"} {
+		t.Run(cause, func(t *testing.T) {
+			w := importTestWork(t, mount)
+			x, ctx := w.importManager, t.Context()
+			stage, err := w.makeStage(ctx)
+			require.NoError(t, err)
+			selected := w.selectedImport
+			check := func(phase importContents) error {
+				return x.inspectPinnedImport(ctx, selected, stage, w.pendingFiles, phase)
+			}
+			require.ErrorIs(t, check(0), errImportSetup)
+			require.NoError(t, check(importEmpty))
+			require.Error(t, check(importDelivered))
+			n := stage.freshName
+			root := filepath.Join(x.dataPath, n.value())
+			for _, name := range selected.instanceVolume.durableBindings.Targets() {
+				target := filepath.Join(root, name)
+				require.NoError(t, os.MkdirAll(target, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(target, "entry"), []byte("payload"), 0o600))
+			}
+			require.Error(t, check(importEmpty))
+			require.NoError(t, check(importDelivered))
+			switch cause {
+			case "unchanged":
+				require.NoError(t, check(importDelivered))
+				return
+			case "quota":
+				output, err := exec.CommandContext(ctx, "xfs_quota", xfsQuotaArgs(xfsLimitCmd(n.importID, "18m", 99), mount)...).CombinedOutput()
+				require.NoError(t, err, "%s", output)
+			case "allocation":
+				delete(x.activeIDs, n.importID)
+			case "marker":
+				require.NoError(t, os.WriteFile(filepath.Join(root, projectIDFile), []byte("0"), 0o600))
+			case "owner":
+				require.NoError(t, os.Chown(root, 12273, -1))
+			case "inheritance":
+				attr, err := readXFSProjectAttributes(w.pendingFiles.heldDirectory)
+				require.NoError(t, err)
+				attr.XFlags &^= linuxFSXFlagProjInherit
+				require.Zero(t, xfsAttributeIoctl(int(w.pendingFiles.heldDirectory.Fd()), linuxFSIOCFSSetXAttr, &attr))
+			case "directory mode":
+				require.NoError(t, os.Chmod(root, 0o755))
+			case "directory bind":
+				require.NoError(t, unix.Mount(root, root, "", unix.MS_BIND, ""))
+				t.Cleanup(func() { require.NoError(t, unix.Unmount(root, 0)) })
+			}
+			require.Error(t, check(importDelivered))
+			require.Equal(t, n, x.importNames[n.attemptHash])
+			require.Equal(t, n, x.liveImports[n.attemptHash])
+		})
+	}
+}
