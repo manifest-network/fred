@@ -41,6 +41,41 @@ func bridgeViolations(file *ast.File) []string {
 		}
 		return true
 	})
+	// Only the slot-four handle may be closed. Require its unique
+	// top-level declaration in main, then account for every use of out
+	// to reject shadowing, reassignment and indirect replacement.
+	output := map[*ast.Ident]bool{}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "main" || fn.Body == nil {
+			continue
+		}
+		for _, stmt := range fn.Body.List {
+			assign, ok := stmt.(*ast.AssignStmt)
+			if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+				continue
+			}
+			id, ok := assign.Lhs[0].(*ast.Ident)
+			call, invoked := assign.Rhs[0].(*ast.CallExpr)
+			if !ok || id.Name != "out" || !invoked || len(call.Args) != 2 {
+				continue
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			slot, literal := call.Args[0].(*ast.BasicLit)
+			if ok && base(sel.X, "os") && sel.Sel.Name == "NewFile" && literal && slot.Kind == token.INT && slot.Value == "4" && len(output) == 0 {
+				output[id] = true
+			}
+		}
+	}
+	bound := len(output) == 1
+	allowOutput := func(x ast.Expr) bool {
+		id, ok := x.(*ast.Ident)
+		if !bound || !ok || id.Name != "out" {
+			return false
+		}
+		output[id] = true
+		return true
+	}
 	checked := map[*ast.SelectorExpr]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch node := n.(type) {
@@ -48,13 +83,23 @@ func bridgeViolations(file *ast.File) []string {
 			if node.Body == nil {
 				bad = append(bad, "external function")
 			}
+		case *ast.BinaryExpr:
+			if node.Op == token.EQL {
+				allowOutput(node.X)
+			}
 		case *ast.Ident:
+			if node.Name == "out" && !output[node] {
+				bad = append(bad, "out")
+			}
 			// A declared name, parameter or short assignment could
 			// otherwise shadow a trusted package receiver.
 			if imports[node.Name] && !packages[node] {
 				bad = append(bad, node.Name)
 			}
 		case *ast.CallExpr:
+			if id, ok := node.Fun.(*ast.Ident); ok && id.Name == "forward" && len(node.Args) == 2 {
+				allowOutput(node.Args[0])
+			}
 			s, ok := node.Fun.(*ast.SelectorExpr)
 			if !ok {
 				break
@@ -72,8 +117,7 @@ func bridgeViolations(file *ast.File) []string {
 				checked[s] = base(s.X, "unix") && l && base(level.X, "unix") && level.Sel.Name == "SOL_SOCKET" &&
 					o && base(op.X, "unix") && slices.Contains([]string{"SO_DOMAIN", "SO_TYPE", "SO_ACCEPTCONN"}, op.Sel.Name)
 			case s.Sel.Name == "Close" && len(node.Args) == 0:
-				id, ok := s.X.(*ast.Ident)
-				checked[s] = ok && id.Name == "out"
+				checked[s] = allowOutput(s.X)
 			}
 		case *ast.SelectorExpr:
 			if checked[node] {
@@ -165,4 +209,19 @@ func breach() {
 `, parser.SkipObjectResolution)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"external function", "NewFile", "FcntlInt", "FcntlInt", "GetsockoptInt", "GetsockoptInt", "GetsockoptInt", "os", "unix"}, bridgeViolations(f))
+}
+
+func TestBridgeCloseOnlyOnSlotFour(t *testing.T) {
+	for _, src := range []string{
+		`out:=os.Stdin; out.Close()`,
+		`out:=os.NewFile(3,"input"); out.Close()`,
+		`out:=os.NewFile(4,"output"); out=os.Stdin; out.Close()`,
+		`out:=os.NewFile(4,"output"); func(out *os.File){out.Close()}(os.Stdin)`,
+		`out:=os.NewFile(4,"output"); {out:=os.Stdin; out.Close()}`,
+		`out:=os.NewFile(4,"output"); p:=&out; *p=os.Stdin; out.Close()`,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "swap.go", `package main; import "os"; func main(){`+src+`}`, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		require.Contains(t, bridgeViolations(f), "out", src)
+	}
 }

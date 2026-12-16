@@ -58,7 +58,7 @@ func TestWorkerFilterUsesExactABIAndRole(t *testing.T) {
 			t.Helper()
 			require.Equal(t, want, evaluateWorkerFilter(t, program, unix.AUDIT_ARCH_X86_64, nr, args...), "syscall %d args %x", nr, args)
 		}
-		for _, nr := range []uint32{unix.SYS_EXECVE, unix.SYS_OPENAT, unix.SYS_FSTATFS, unix.SYS_GETXATTR, unix.SYS_READ, unix.SYS_WRITE, unix.SYS_EXIT_GROUP} {
+		for _, nr := range []uint32{unix.SYS_EXECVE, unix.SYS_OPENAT, unix.SYS_FSTATFS, unix.SYS_GETXATTR, unix.SYS_GETXATTRAT, unix.SYS_READ, unix.SYS_WRITE, unix.SYS_EXIT_GROUP} {
 			check(allow, nr)
 			for _, arch := range []uint32{0, unix.AUDIT_ARCH_I386, unix.AUDIT_ARCH_AARCH64} {
 				require.EqualValues(t, unix.SECCOMP_RET_KILL_PROCESS, evaluateWorkerFilter(t, program, arch, nr))
@@ -116,7 +116,8 @@ func TestWorkerFilterUsesExactABIAndRole(t *testing.T) {
 		check(deny, unix.SYS_GETSOCKOPT, 1, unix.SOL_SOCKET, unix.SO_PEERCRED)
 		check(roleResult, unix.SYS_SOCKETPAIR, unix.AF_UNIX, unix.SOCK_STREAM)
 		check(roleResult, unix.SYS_SOCKETPAIR, unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
-		for _, nr := range []uint32{unix.SYS_MKDIRAT, unix.SYS_FCHOWNAT, unix.SYS_FCHMODAT, unix.SYS_RENAMEAT2, unix.SYS_SETXATTR, unix.SYS_UNLINKAT} {
+		for _, nr := range []uint32{unix.SYS_MKDIRAT, unix.SYS_FCHOWNAT, unix.SYS_FCHMODAT, unix.SYS_RENAMEAT2, unix.SYS_SETXATTR, unix.SYS_SETXATTRAT,
+			unix.SYS_REMOVEXATTRAT, unix.SYS_UNLINKAT} {
 			check(roleResult, nr)
 		}
 	}

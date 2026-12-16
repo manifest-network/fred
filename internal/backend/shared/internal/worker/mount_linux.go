@@ -35,6 +35,7 @@ type isolatedThread struct {
 	sealSpent       atomic.Bool
 	filterSpent     atomic.Bool
 	filterInstalled atomic.Bool
+	execSpent       atomic.Bool
 }
 
 // A loader process owns one irreversible entry. Even failure after the

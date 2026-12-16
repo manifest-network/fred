@@ -38,13 +38,19 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"execSpent":               {"type isolatedThread", "filteredView.execRsync"},
+			"execRsync":               {"filteredView.execRsync"},
+			"rsyncArguments":          {"treeSide.rsyncArguments", "filteredView.execRsync"},
+			"ForkExec":                {},
+			"SYS_EXECVE":              {"workerProgram"},
+			"SYS_EXECVEAT":            {},
 			"filteredView{}":          {"sealedView.restrictSyscalls"},
-			"filteredStreams":         {"type filteredView", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
+			"filteredStreams":         {"type filteredView", "sealedView.restrictSyscalls", "filteredView.filteredOnThread", "filteredView.execRsync"},
 			"filterSpent":             {"type isolatedThread", "sealedView.restrictSyscalls"},
 			"filterInstalled":         {"type isolatedThread", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
 			"workerProgram":           {"workerProgram", "sealedView.restrictSyscalls"},
 			"restrictSyscalls":        {"sealedView.restrictSyscalls"},
-			"filteredOnThread":        {"sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
+			"filteredOnThread":        {"sealedView.restrictSyscalls", "filteredView.filteredOnThread", "filteredView.execRsync"},
 			"SockFprog":               {"sealedView.restrictSyscalls"},
 			"SockFilter":              {"workerProgram"},
 			"SYS_SECCOMP":             {"sealedView.restrictSyscalls"},
@@ -55,7 +61,7 @@ func bypass(){
 			"pipeIdentity{}":          {"reducedView.sealStreams", "sealedView.sealedStreams", "pipeSlot"},
 			"sealedInput":             {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"sealedOutput":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
-			"sealedThread":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
+			"sealedThread":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.filteredOnThread", "filteredView.execRsync"},
 			"pipeDevice":              {"type pipeIdentity", "pipeSlot"},
 			"pipeInode":               {"type pipeIdentity", "pipeSlot"},
 			"sealSpent":               {"type isolatedThread", "reducedView.sealStreams", "sealedView.sealedStreams"},
@@ -122,12 +128,12 @@ func bypass(){
 			"loaderThread":            {"type loaderSpace", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts"},
 			"loaderTID":               {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderMount":             {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
-			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls"},
+			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync"},
 			"volumeSpent":             {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
 			"viewSpent":               {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderAnchor":            {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate"},
 			"loaderTransfer":          {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted"},
-			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls"},
+			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync"},
 			"acceptedRoot":            {"type acceptedRoot", "type loaderVolume", "type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
 			"viewThread":              {"type mountedView", "loaderSpace.mountVolume", "mountedView.reducePrivileges"},
 			"mountThread":             {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
@@ -157,7 +163,7 @@ func bypass(){
 			"Chdir":                   {"loaderSpace.mountVolume"},
 			"Setns":                   {},
 			"Chroot":                  {},
-			"Exec":                    {},
+			"Exec":                    {"filteredView.execRsync"},
 			"Start":                   {},
 			"StartProcess":            {},
 			"Command":                 {},
@@ -301,6 +307,12 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=x.execSpent
+    _=x.execRsync
+    _=x.rsyncArguments
+    _=sys.ForkExec
+    _=sys.SYS_EXECVE
+    _=sys.SYS_EXECVEAT
     _=filteredView{}
     _=x.filteredStreams
     _=x.filterSpent

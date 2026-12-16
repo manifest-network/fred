@@ -1254,9 +1254,37 @@ boundary, including write access through ordinary open calls.
 Verify the filter installation and read the resulting mode on the
 same thread. The mode alone cannot identify which filter was installed.
 The [kernel inherits the filter](https://docs.kernel.org/userspace-api/seccomp_filter.html)
-across process creation and exec. This step still requires a fixed
-executable, a trusted minimal runtime, bounded process resources and
-independent confirmation of the resulting tree.
+across process creation and exec. The [fixed exec path](../internal/backend/shared/internal/worker/rsync_linux.go)
+replaces the loader on this same thread. The accepted volume selects
+the role. Pass only the C locale and a two-thread Go scheduler setting
+for the helper. A failed exec consumes the attempt and requires
+immediate process exit. There is no alternate executable.
+
+Both roles use protocol 31 and exclude the two private root names.
+The non-root receiver uses `--super` to restore numeric ownership
+with its ambient capabilities. The syscall filter allows directory-relative
+extended attribute reads for both roles, plus writes and removals for the
+receiver. This includes ACLs. The filter cannot inspect attribute names.
+The kernel enforces access according to the reduced credentials. In particular,
+the worker lacks `CAP_SYS_ADMIN` for `trusted.*`, but readable attributes
+outside `user.*` can still be visible. The rsync filters select what to copy.
+`hidePrivate` masks the actual private entries independently of the peer.
+A successful exit still requires a separate content, metadata and
+sparse-range comparison.
+
+Qualify the kernel, binary and library combination together. The
+[confined transfer fixture](../internal/backend/shared/internal/worker/rsync_integration_linux_test.go)
+uses separate namespaces and XFS filesystems with direct pipes between
+them. Guest tests passed with rsync 3.2.8 on Linux 5.15 and 3.5.2 on
+6.18, including cross-version transfers both ways on 6.18. The same
+3.5.2 receiver build with libacl 2.4.0 on 5.15 failed ACL operations
+with `EBADF` and exited 23. That combination is unqualified. Keep the
+stage charged and refuse success on any such error. Do not expose a
+host procfs, weaken isolation or drop ACL preservation to retry.
+
+This fixture uses a test runtime. A production launcher still owes
+immutable runtime provenance, resource limits and independent
+authorization before making a live volume available.
 
 The model treats the runtime, loader and host configuration as trusted.
 It tracks device and set-ID restrictions across all mounts and

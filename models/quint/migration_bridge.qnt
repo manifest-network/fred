@@ -76,7 +76,7 @@ module migrationBridge {
   action step = any { healthy, abort(ClientLost), abort(LinkLost), exitAfterAbort }
   // Exercise long healthy prefixes without depending on a simulator
   // avoiding both possible failures for every preceding event.
-  action lateLoss = any { healthy, all { s.seen.contains(ReverseEOF), abort(LinkLost) } }
+  action lateLoss = any { healthy, all { s.seen.contains(HelperExit), s.seen.contains(ReverseEOF), abort(LinkLost) } }
 
   val aborted = s.status != Healthy
   val canFinish = aborted or s.seen.contains(Confirmed) or choices(s, "normal") != Set()

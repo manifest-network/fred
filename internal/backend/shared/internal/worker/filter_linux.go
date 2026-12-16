@@ -34,6 +34,7 @@ func (v sealedView) restrictSyscalls() (filteredView, error) {
 	l.filterInstalled.Store(true)
 	ready := filteredView{filteredStreams: v}
 	if !ready.filteredOnThread() {
+		l.filterInstalled.Store(false)
 		return none, errIsolation
 	}
 	return ready, nil
