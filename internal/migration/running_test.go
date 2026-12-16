@@ -24,7 +24,7 @@ func exampleCloseBinding(t *testing.T) CloseBinding {
 }
 
 func TestRunningCommandTypesCannotSubstitute(t *testing.T) {
-	commands := []any{PinRunning{}, AbortRunning{}, ArmClose{}, ExcludeClose{}, PinRetained{}, AbortSource{}, ReserveDestination{}, AbortDestination{}}
+	commands := []any{BindStopped{}, PinRunning{}, AbortRunning{}, ArmClose{}, ExcludeClose{}, PinRetained{}, AbortSource{}, ReserveDestination{}, AbortDestination{}}
 	for _, a := range commands {
 		for _, b := range commands {
 			if reflect.TypeOf(a) != reflect.TypeOf(b) {
@@ -156,5 +156,56 @@ func TestRunningSourceRequiresCompleteCloseBinding(t *testing.T) {
 		c, err := verifier.VerifyExcludeClose(commandRequest(body, path, time.Now()), body)
 		require.Error(t, err)
 		require.Zero(t, c)
+	}
+}
+
+func TestBindStoppedRequiresExactAuthority(t *testing.T) {
+	keys, err := hmacauth.NewVerifyKeys(testCommandSecret, "")
+	require.NoError(t, err)
+	v, a, err := NewBoundary(keys)
+	require.NoError(t, err)
+	_, other, err := NewBoundary(keys)
+	require.NoError(t, err)
+	close := exampleCloseBinding(t)
+	stopped := StoppedSource{Close: close, CloseIntentID: "e0c19c58-535c-4ee8-a802-ba3467c2bccb", RetentionFence: 8, Generation: 2, RowSHA256: strings.Repeat("d", 64)}
+	signed := func(input StoppedSource, peer Peer, action string) (*http.Request, []byte) {
+		t.Helper()
+		body, err := json.Marshal(input)
+		require.NoError(t, err)
+		id, err := peer.identity()
+		require.NoError(t, err)
+		path, err := backendidentity.BoundPath(id, action)
+		require.NoError(t, err)
+		return commandRequest(body, path, time.Now()), body
+	}
+	src := stopped.Close.Source.Intent.Source
+	cmd, err := v.VerifyBindStopped(signed(stopped, src, BindStoppedPath))
+	require.NoError(t, err)
+	result, err := a.BindStopped(cmd)
+	require.NoError(t, err)
+	require.Equal(t, stopped, result)
+	_, err = other.BindStopped(cmd)
+	require.Error(t, err)
+	_, err = a.BindStopped(BindStopped{})
+	require.Error(t, err)
+	cmd.bindStoppedExpiry = time.Now().Add(-time.Minute)
+	_, err = a.BindStopped(cmd)
+	require.Error(t, err)
+	_, err = v.VerifyBindStopped(signed(stopped, stopped.Close.Source.Intent.Destination, BindStoppedPath))
+	require.Error(t, err)
+	_, err = v.VerifyBindStopped(signed(stopped, src, ArmClosePath))
+	require.Error(t, err)
+	for _, change := range []func(*StoppedSource){
+		func(s *StoppedSource) { s.Close.DestinationFence = 0 },
+		func(s *StoppedSource) { s.CloseIntentID = "" },
+		func(s *StoppedSource) { s.Generation = -1 },
+		func(s *StoppedSource) { s.RetentionFence = 0 },
+		func(s *StoppedSource) { s.RowSHA256 = strings.Repeat("0", 64) },
+	} {
+		bad := stopped
+		change(&bad)
+		zero, err := v.VerifyBindStopped(signed(bad, src, BindStoppedPath))
+		require.Error(t, err)
+		require.Zero(t, zero)
 	}
 }

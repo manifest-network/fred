@@ -87,7 +87,7 @@ func (s *CloseSettlement) checkSourceCapacity(key string) (uint64, bool, error) 
 					if err != nil {
 						return err
 					}
-					if r == nil || (r.Phase == sourceSealing && !seals[string(k)].owns(r)) {
+					if r == nil || (r.RunningFence != 0 && !seals[string(k)].ownsOriginal(r)) {
 						return ErrRunningSourceConflict
 					}
 					return nil

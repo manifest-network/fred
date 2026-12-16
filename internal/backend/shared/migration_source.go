@@ -38,6 +38,7 @@ type migrationSourceRecord struct {
 	ProtectedSHA256 string                   `json:"protected_sha256,omitempty"`
 	RunningFence    uint64                   `json:"running_fence,omitempty"`
 	CloseIntentID   string                   `json:"close_intent_id,omitempty"`
+	OriginKey       string                   `json:"origin_key,omitempty"`
 }
 
 // RetainedSourcePin is a store-local observation of a held source. The
@@ -189,6 +190,9 @@ func (s *RetentionStore) pinRetainedSource(command migration.PinRetained, closed
 			if existing.Request != request || existing.Phase != sourceHeld {
 				return ErrNotRestorable
 			}
+			if err := existing.requireOriginalReceipt(tx, closed); err != nil {
+				return err
+			}
 			record = *existing
 			return nil
 		}
@@ -203,6 +207,7 @@ func (s *RetentionStore) pinRetainedSource(command migration.PinRetained, closed
 		if err != nil {
 			return err
 		}
+		var originKey string
 		if entry.Status == RetentionStatusMigrating {
 			previous, err := readMigrationSource(tx, entry.MigrationKey)
 			if err != nil {
@@ -211,6 +216,10 @@ func (s *RetentionStore) pinRetainedSource(command migration.PinRetained, closed
 			if previous == nil || previous.Phase != sourceRecoverable {
 				return ErrNotRestorable
 			}
+			if err := previous.requireOriginalReceipt(tx, closed); err != nil {
+				return err
+			}
+			originKey = previous.originKey()
 			previous.Phase = sourceReplaced
 			if err := writeMigrationSource(journal, *previous); err != nil {
 				return err
@@ -228,7 +237,7 @@ func (s *RetentionStore) pinRetainedSource(command migration.PinRetained, closed
 		if err != nil {
 			return err
 		}
-		record = migrationSourceRecord{Request: request, Phase: sourceHeld, Fence: fence, ProtectedSHA256: sourceDigest(encoded)}
+		record = migrationSourceRecord{Request: request, Phase: sourceHeld, Fence: fence, ProtectedSHA256: sourceDigest(encoded), OriginKey: originKey}
 		if err := writeMigrationSource(journal, record); err != nil {
 			return err
 		}
@@ -353,9 +362,9 @@ func fitsSourceSlot(keyBytes, rowBytes int, phase sourcePhase) bool {
 	return keyBytes+rowBytes+max(0, len(sourceRecoverable)-len(phase)) <= slot
 }
 
-// readMigrationSource validates both directions of a live ownership edge.
-// No record is distinct from a corrupt record, including after a restart.
-func readMigrationSource(tx *bolt.Tx, key string) (*migrationSourceRecord, error) {
+// readSourceMetadata validates one standalone record. It never follows
+// another reference, so following the immutable origin is bounded.
+func readSourceMetadata(tx *bolt.Tx, key string) (*migrationSourceRecord, error) {
 	journal := tx.Bucket(migrationSourcesBucket)
 	if journal == nil {
 		return nil, nil
@@ -386,37 +395,50 @@ func readMigrationSource(tx *bolt.Tx, key string) (*migrationSourceRecord, error
 	if record.Fence == 0 || record.Fence > journal.Sequence() {
 		return nil, errors.New("invalid migration source fence")
 	}
-	// A protected close creates its row and ownership edge together.
-	// A stopped pin instead advances an existing retention generation.
-	generation := record.Request.Generation
 	if record.RunningFence != 0 {
-		if record.Phase != sourceSealing || !backend.IsCanonicalLeaseUUID(record.CloseIntentID) ||
-			record.Request.RowSHA256 != record.ProtectedSHA256 {
+		if record.OriginKey != "" || !backend.IsCanonicalLeaseUUID(record.CloseIntentID) || record.Request.RowSHA256 != record.ProtectedSHA256 {
 			return nil, errors.New("invalid running source close protection")
 		}
 	} else if record.CloseIntentID != "" || record.Phase == sourceSealing {
 		return nil, errors.New("missing running source fence")
 	}
-	if record.Phase == sourceCanceled {
-		if record.ProtectedSHA256 != "" {
+	switch record.Phase {
+	case sourceCanceled:
+		if record.ProtectedSHA256 != "" || record.OriginKey != "" || record.RunningFence != 0 {
 			return nil, errors.New("invalid unclaimed migration cancellation")
 		}
-		return &record, nil
+	case sourceReplaced, sourceSealing, sourceHeld, sourceRecoverable:
+		if len(record.ProtectedSHA256) != sha256.Size*2 {
+			return nil, errors.New("invalid protected retention digest")
+		}
+	default:
+		return nil, errors.New("unsupported migration source phase")
 	}
-	if len(record.ProtectedSHA256) != sha256.Size*2 {
-		return nil, errors.New("invalid protected retention digest")
+	return &record, nil
+}
+
+// readMigrationSource validates both directions of a live ownership edge.
+// No record is distinct from a corrupt record, including after a restart.
+func readMigrationSource(tx *bolt.Tx, key string) (*migrationSourceRecord, error) {
+	record, err := readSourceMetadata(tx, key)
+	if err != nil || record == nil {
+		return nil, err
 	}
-	switch record.Phase {
-	case sourceReplaced:
-		return &record, nil
-	case sourceSealing:
-	case sourceHeld, sourceRecoverable:
+	if err := record.verifyOrigin(tx); err != nil {
+		return nil, err
+	}
+	if record.Phase == sourceCanceled || record.Phase == sourceReplaced {
+		return record, nil
+	}
+	intent := record.Request.Intent
+	// A protected close creates its original row in the same transaction.
+	// Each successor advances that generation once, as for a stopped pin.
+	generation := record.Request.Generation
+	if record.RunningFence == 0 {
 		if generation == math.MaxInt {
 			return nil, errors.New("migration source generation overflow")
 		}
 		generation++
-	default:
-		return nil, errors.New("unsupported migration source phase")
 	}
 	retained := tx.Bucket(retentionBucketName)
 	if retained == nil {
@@ -437,7 +459,7 @@ func readMigrationSource(tx *bolt.Tx, key string) (*migrationSourceRecord, error
 		entry.StackManifest == nil || len(entry.ResourceProfiles) == 0 || len(entry.RetainedVolumeNames) == 0 {
 		return nil, errors.New("migration source protection mismatch")
 	}
-	return &record, nil
+	return record, nil
 }
 
 func verifyProtectedRetention(tx *bolt.Tx, entry RetentionEntry) error {
