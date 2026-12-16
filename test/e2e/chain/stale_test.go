@@ -3,6 +3,7 @@
 package chain
 
 import (
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -117,7 +118,11 @@ func TestReplayedCommand_AcrossABackendRestartChangesNothing(t *testing.T) {
 // restarted: what the backend keeps about a lease across its own restart
 // must be enough to tell its tenant where to reach it, and to restart it.
 func TestRestart_AfterABackendRestart(t *testing.T) {
-	p := StartProvider(t, 1)
+	// Exercise the backend's own durable evidence without a provider
+	// sweep observing the intentional outage or repairing the lease.
+	p := StartProviderWith(t, 1, Options{ProviderSettings: map[string]any{"reconciliation_interval": "1h"}})
+	awaitStartupPass(t, p)
+	passes := p.Metric(t, reconcilerPasses)
 	backend, tenant := p.Backends[0], p.NewTenant(t)
 	lease := deployActive(t, p, tenant, p.SKUs.Stateless, sleeper("3600"))
 	first := running(t, backend, lease)
@@ -127,7 +132,39 @@ func TestRestart_AfterABackendRestart(t *testing.T) {
 	requireStatus(t, backend, lease, "ready")
 	requireUntouched(t, backend, lease, first)
 	requireReachable(t, tenant, backend, lease)
+	require.Equal(t, passes, p.Metric(t, reconcilerPasses))
 
+	tenant.Restart(t, lease)
+	restarted := replaced(t, backend, lease, first)
+	require.Equal(t, command(first), command(restarted))
+	require.Equal(t, LeaseActive, p.Chain.Lease(t, lease).State)
+}
+
+// A restart between the two inventory reads can leave a positive
+// provision without a matching retention inventory. Reproduce that
+// partial observation even on a fast machine. A fully silent backend
+// has different semantics and need not cause quarantine.
+func TestRestart_AfterPartialBackendInventory(t *testing.T) {
+	p, backend, link, tenant := lossy(t)
+	lease := deployActive(t, p, tenant, p.SKUs.Stateless, sleeper("3600"))
+	first := running(t, backend, lease)
+	partial := link.LoseRetentionInventory()
+	p.AwaitSweeps(t, 2, SweepDegraded)
+	require.True(t, partial.Lost())
+	require.Equal(t, http.StatusServiceUnavailable, tenant.Read(t, lease, "connection", nil))
+
+	backend.Stop()
+	backend.Start()
+	requireStatus(t, backend, lease, "ready")
+	// Once the backend is ready, fresh partial inventory sweeps
+	// must preserve quarantine until both inventories are complete.
+	p.AwaitSweeps(t, 2, SweepDegraded)
+	requireUntouched(t, backend, lease, first)
+	require.Equal(t, http.StatusServiceUnavailable, tenant.Read(t, lease, "connection", nil))
+	partial.Deliver()
+	p.AwaitSweeps(t, 2, SweepComplete)
+	requireUntouched(t, backend, lease, first)
+	requireReachable(t, tenant, backend, lease)
 	tenant.Restart(t, lease)
 	restarted := replaced(t, backend, lease, first)
 	require.Equal(t, command(first), command(restarted))

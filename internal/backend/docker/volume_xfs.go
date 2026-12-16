@@ -2143,11 +2143,6 @@ func (x *xfsVolumeManager) firstDeleteAttempt(
 	return x.cleanupXFSTombstoneWith(budget, tombstone, removeContent, removeFromXFSRoot).destroyAnswer()
 }
 
-// List is the raw on-disk listing. Only the startup scan uses it.
-func (x *xfsVolumeManager) List() ([]string, error) {
-	return x.rootWatch.list(x.dataPath)
-}
-
 // ListForProof is the on-disk listing united with every name whose deletion
 // has not settled its caller (a volume renamed to a tombstone that is not yet
 // acknowledged as counted), sorted and de-duplicated. The latch used to keep
@@ -2750,17 +2745,58 @@ func (x *xfsVolumeManager) waitForZeroProjectQuotaUsage(
 	}
 }
 
-func (x *xfsVolumeManager) loadProjectIDs() error {
-	ids, err := x.List()
-	if err != nil {
-		return fmt.Errorf("list volumes for active ID scan: %w", err)
-	}
+// One listing owns both descriptor capabilities and all names read
+// through them. An unrelated path lookup cannot supply part of the scan.
+type xfsProjectListing struct {
+	root    *os.Root
+	parent  *fsidentity.Directory
+	entries []os.DirEntry
+	ids     []string
+}
+
+func (l xfsProjectListing) close() {
+	_ = l.root.Close()
+	_ = l.parent.Close()
+}
+
+func (x *xfsVolumeManager) listProjects() (xfsProjectListing, error) {
+	var none xfsProjectListing
+	// Opening the directory is part of the observation. Even before pin,
+	// an older descriptor must never replace a newer provisional baseline.
+	w := &x.rootWatch
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
 	if err != nil {
-		return fmt.Errorf("open xfs volume root for active ID scan: %w", err)
+		return none, fmt.Errorf("open xfs volume root for active ID scan: %w", err)
 	}
-	defer func() { _ = root.Close() }()
-	defer func() { _ = parent.Close() }()
+	listing := xfsProjectListing{root: root, parent: parent}
+	id := parent.Identity()
+	if !id.Valid() || w.pinned && (!w.seen || w.dev != id.Device || w.ino != id.Inode) {
+		listing.close()
+		return none, fmt.Errorf("%w: xfs scan requires the pinned root", errVolumeRootIdentityDrift)
+	}
+	listing.entries, err = readXFSRootEntries(root)
+	if err != nil {
+		listing.close()
+		return none, fmt.Errorf("list xfs root for interrupted mutation scan: %w", err)
+	}
+	listing.ids, err = w.acceptListingLocked(x.dataPath, managedVolumeDirectories(listing.entries), volumeRootIdentity{dev: id.Device, ino: id.Inode})
+	if err != nil {
+		listing.close()
+		return none, err
+	}
+	return listing, nil
+}
+
+func (x *xfsVolumeManager) loadProjectIDs() error {
+	listing, err := x.listProjects()
+	if err != nil {
+		return err
+	}
+	defer listing.close()
+	root, parent := listing.root, listing.parent
+	entries, ids := listing.entries, listing.ids
 
 	candidateActive := make(map[uint32]string)
 	candidateReverse := make(map[string]uint32)
@@ -2779,10 +2815,6 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 		candidateActive[projID] = volumeID
 		candidateReverse[volumeID] = projID
 		return nil
-	}
-	entries, err := readXFSRootEntries(root)
-	if err != nil {
-		return fmt.Errorf("list xfs root for interrupted mutation scan: %w", err)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	// Delete authority must be loaded before ordinary volumes: a prior partial

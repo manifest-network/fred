@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,95 @@ func openLoan(t *testing.T, side treeSide) (rootDelivery, *os.File, rootExpectat
 	require.NoError(t, err)
 	t.Cleanup(func() { d.abandonLoan(); _ = child.Close() })
 	return d, child, d.pendingLoan.loanExpected
+}
+
+func TestRootLoanMaximumEncodedInputs(t *testing.T) {
+	d, _, _ := openLoan(t, stoppedTree)
+	p := d.pendingLoan.loanPacket
+	// Make the transfer as large as the signed envelope permits.
+	encoded, err := json.Marshal(p.Scope)
+	require.NoError(t, err)
+	p.Scope.Source.Intent.Tenant += strings.Repeat("a", migration.MaxTransferCommandBytes-len(encoded))
+	encoded, err = json.Marshal(p.Scope)
+	require.NoError(t, err)
+	require.Len(t, encoded, migration.MaxTransferCommandBytes)
+	// Sixteen sorted paths of four 255-byte components. All bytes
+	// except separators require six-byte JSON escaping.
+	p.Targets = nil
+	total := 0
+	for i := range 16 {
+		var path string
+		for bit := 3; bit >= 0; bit-- {
+			ch := "&"
+			if i&(1<<bit) != 0 {
+				ch = "<"
+			}
+			path += "/" + strings.Repeat(ch, 255)
+		}
+		p.Targets = append(p.Targets, path)
+		total += len(path)
+	}
+	require.Len(t, p.Targets, volumetree.MaxVolumes)
+	require.Equal(t, volumetree.MaxVolumeBytes, total)
+	bindings, err := p.validatePacket()
+	require.NoError(t, err)
+	wire, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.Greater(t, len(wire), 128<<10)
+	require.LessOrEqual(t, len(wire), maxRootPacket)
+
+	// Budget the longest decimal encodings, even for values this
+	// filesystem cannot produce. Only use real identities on the wire.
+	const minimum = -1 << (strconv.IntSize - 1)
+	longest := unix.Timespec{Sec: minimum, Nsec: minimum}
+	wide := p
+	wide.Directory = inodeSnapshot{Device: math.MaxUint64, Inode: math.MaxUint64, Links: math.MaxUint64,
+		Mode: math.MaxUint32&^unix.S_IFMT | unix.S_IFDIR, UID: math.MaxUint32, GID: math.MaxUint32,
+		Size: math.MinInt64, Modified: longest, Changed: longest}
+	wide.Marker = wide.Directory
+	wide.Marker.Inode--
+	wide.Marker.Mode = math.MaxUint32&^unix.S_IFMT | unix.S_IFREG
+	wide.Marker.Links = 1
+	_, err = wide.validatePacket()
+	require.NoError(t, err)
+	largest, err := json.Marshal(wide)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(largest), maxRootPacket)
+
+	// Probe a separate socket. The actual sender must arrange its own
+	// space, including on a host with a smaller default buffer.
+	requireLoanRoom(t, d, len(wire))
+	a := d.pendingLoan.loanAnchor
+	a.bindings = bindings
+	large, child, err := a.prepareLoan(p.Scope, p.Role)
+	require.NoError(t, err)
+	defer large.abandonLoan()
+	defer child.Close()
+	want := large.pendingLoan.loanExpected
+	require.Equal(t, sha256.Sum256(wire), want.loanDigest)
+	require.NoError(t, large.submitLoan(want))
+	got, scope, err := receiveLoan(child, want, time.Now().Add(time.Second))
+	require.NoError(t, err)
+	defer got.volume.Close()
+	require.Equal(t, p.Scope, scope)
+	require.Equal(t, bindings.Targets(), got.bindings.Targets())
+	require.True(t, sameObservation(a.root, got.root))
+	require.True(t, sameObservation(a.marker, got.marker))
+}
+
+func requireLoanRoom(t *testing.T, d rootDelivery, size int) {
+	t.Helper()
+	fd := int(d.pendingLoan.loanSocket.Fd())
+	room, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF)
+	require.NoError(t, err)
+	if room < size+rootPacketOverhead {
+		_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, maxRootPacket)
+		room, err = unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF)
+		require.NoError(t, err)
+	}
+	if room < size+rootPacketOverhead {
+		t.Skipf("host cannot queue %d bytes after increasing the private send buffer", size)
+	}
 }
 
 func TestRootLoanIdentityAndOneSpend(t *testing.T) {
@@ -67,6 +157,18 @@ func TestRootLoanIdentityAndOneSpend(t *testing.T) {
 	}
 }
 
+func TestRootLoanEmptyExpectationClosesReceiver(t *testing.T) {
+	d, child, _ := openLoan(t, stoppedTree)
+	require.ErrorIs(t, d.submitLoan(rootExpectation{}), errRootLoan)
+	require.False(t, d.pendingLoan.loanSpent.Load())
+	got, scope, err := receiveLoan(child, rootExpectation{}, time.Now().Add(time.Second))
+	require.ErrorIs(t, err, errRootLoan)
+	require.Zero(t, got)
+	require.Zero(t, scope)
+	_, err = child.Stat()
+	require.ErrorIs(t, err, os.ErrClosed)
+}
+
 func TestRootLoanConcurrentCopies(t *testing.T) {
 	d, child, want := openLoan(t, stoppedTree)
 	results := make(chan error, 16)
@@ -91,8 +193,57 @@ func TestRootLoanConcurrentCopies(t *testing.T) {
 	require.NoError(t, a.volume.Close())
 }
 
+func TestRootLoanAbandonDuringSubmission(t *testing.T) {
+	d, child, want := openLoan(t, stoppedTree)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.abandonLoan()
+	}()
+	sent := d.submitLoan(want)
+	<-done
+	require.True(t, d.pendingLoan.loanSpent.Load())
+	require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+	a, _, err := receiveLoan(child, want, time.Now().Add(time.Second))
+	if sent == nil {
+		require.NoError(t, err)
+		require.NoError(t, a.volume.Close())
+	} else {
+		require.ErrorIs(t, sent, errRootLoan)
+		require.ErrorIs(t, err, errRootLoan)
+		require.Zero(t, a)
+	}
+}
+
+func TestRootLoanClosesUntrustedRights(t *testing.T) {
+	file, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	defer file.Close()
+	for _, name := range []string{"inheritable", "credentials-with-rights"} {
+		t.Run(name, func(t *testing.T) {
+			before := descriptorsFor(t, file)
+			cmd := unix.F_DUPFD
+			if name == "credentials-with-rights" {
+				cmd = unix.F_DUPFD_CLOEXEC
+			}
+			// Simulate a newly installed descriptor. The parser owns
+			// this duplicate on every return, exactly as after recvmsg.
+			fd, err := unix.FcntlInt(file.Fd(), cmd, 3)
+			require.NoError(t, err)
+			control := unix.UnixRights(fd)
+			if name == "credentials-with-rights" {
+				control = append(control, unix.UnixCredentials(&unix.Ucred{})...)
+			}
+			got, err := takeLoanDescriptor(control)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Nil(t, got)
+			require.Equal(t, before, descriptorsFor(t, file))
+		})
+	}
+}
+
 func TestRootLoanNoImplicitAccess(t *testing.T) {
-	for _, test := range []string{"abandoned", "expired", "timeout", "marker replaced", "hardlinked", "modified after freeze", "source closed", "child vanished"} {
+	for _, test := range []string{"abandoned", "expired", "timeout", "marker replaced", "hardlinked", "modified after freeze", "root changed", "source closed", "child vanished"} {
 		t.Run(test, func(t *testing.T) {
 			d, child, want := openLoan(t, stoppedTree)
 			by := time.Now().Add(time.Second)
@@ -112,6 +263,8 @@ func TestRootLoanNoImplicitAccess(t *testing.T) {
 				require.NoError(t, os.Link(marker, marker+".alias"))
 			case "modified after freeze":
 				d.pendingLoan.loanPacket.Scope.Epoch++
+			case "root changed":
+				require.NoError(t, os.Mkdir(filepath.Join(a.volume.Name(), "new"), 0700))
 			case "source closed":
 				require.NoError(t, a.volume.Close())
 			case "child vanished":
@@ -165,6 +318,26 @@ func descriptorsFor(t *testing.T, target *os.File) int {
 	return n
 }
 
+func TestRootLoanRefusesEmptyBodyAndClosesRights(t *testing.T) {
+	d, _, want := openLoan(t, stoppedTree)
+	file := d.pendingLoan.loanAnchor.volume
+	before := descriptorsFor(t, file)
+	// x/sys adds a dummy byte to empty seqpacket sends with rights.
+	// Use a datagram to exercise the same receiver with a true empty body.
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	require.NoError(t, err)
+	defer unix.Close(pair[0])
+	child := os.NewFile(uintptr(pair[1]), "empty loan")
+	defer child.Close()
+	require.NoError(t, unix.Sendmsg(pair[0], nil, unix.UnixRights(int(file.Fd())), nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL))
+	want.loanDigest = sha256.Sum256(nil)
+	got, scope, err := receiveLoan(child, want, time.Now().Add(time.Second))
+	require.ErrorIs(t, err, errRootLoan)
+	require.Zero(t, got)
+	require.Zero(t, scope)
+	require.Equal(t, before, descriptorsFor(t, file))
+}
+
 func TestRootLoanRefusesMalformedAndClosesAllRights(t *testing.T) {
 	for _, name := range []string{"missing", "two", "truncated rights", "truncated body", "regular", "foreign directory", "after send", "changed in place", "wrong digest", "wrong role", "noncanonical", "duplicate", "broken json", "protocol", "bad scope", "empty targets", "forbidden target", "wrong marker", "wrong device"} {
 		t.Run(name, func(t *testing.T) {
@@ -197,7 +370,8 @@ func TestRootLoanRefusesMalformedAndClosesAllRights(t *testing.T) {
 			case "truncated rights":
 				count = 8
 			case "truncated body":
-				wire = append(wire, make([]byte, maxRootPacket)...)
+				requireLoanRoom(t, d, maxRootPacket+1)
+				wire = append(wire, make([]byte, maxRootPacket+1-len(wire))...)
 			case "regular":
 				file, err = os.Open(filepath.Join(a.volume.Name(), volumetree.ProjectMarker))
 				require.NoError(t, err)

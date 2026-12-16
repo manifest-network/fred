@@ -12,18 +12,19 @@ module migrationStage {
     phase: Phase,
     visible: Name, stable: Name, // directory entry and last parent sync
     registered: bool, // local allocator, rebuilt on supervisor restart
+    stamped: bool,    // XFS state installed before a possible unlink
     charged: bool,    // XFS still has usage or a limit for this ID
     competitor: bool, // ordinary creation reused this ID
     checked: Set[Check],
-    started: bool, writing: bool, verified: bool,
+    started: bool, writing: bool, exited: bool, verified: bool,
     wrongEffect: bool, recovered: Recovery,
   }
   var s: State
   pure val required = Set(Marker, Inherit, Blocks, Inodes)
   action init = s' = {
     phase: Claimed, visible: Missing, stable: Missing, registered: false,
-    charged: false, competitor: false, checked: Set(),
-    started: false, writing: false, verified: false,
+    stamped: false, charged: false, competitor: false, checked: Set(),
+    started: false, writing: false, exited: false, verified: false,
     wrongEffect: false, recovered: NoneYet,
   }
 
@@ -44,6 +45,7 @@ module migrationStage {
       s.phase == Claimed, s.visible == Hidden, not(s.started),
       s.stable == Hidden or not(wait),
       s' = { ...s, checked: s.checked.union(Set(resource)),
+             stamped: s.stamped or resource != Marker,
              charged: s.charged or resource != Marker },
     }
   }
@@ -61,10 +63,13 @@ module migrationStage {
     }
   }
   action exitChild = all {
-    s.writing, s' = { ...s, writing: false },
+    s.writing, s' = { ...s, writing: false, exited: true },
   }
-  action seal = all {
+  // A power loss can stop a child without a successful supervised exit.
+  // An interrupted import is still charged and can only be aborted.
+  action seal(checkExit: bool): bool = all {
     s.phase == Claimed, s.started, not(s.writing), s.checked == required,
+    s.exited or not(checkExit),
     // Independent successful check and sync of the whole import.
     s' = { ...s, verified: true, phase: Sealed },
   }
@@ -120,6 +125,9 @@ module migrationStage {
   // Power loss can keep either side of a pending directory mutation.
   action restart(power: bool, fault: str): bool = {
     nondet seen = (if (power) Set(s.visible, s.stable) else Set(s.visible)).oneOf()
+    // A lost unlink also revives the stamped inode. Even if usage
+    // drained during the volatile absence, recheck it after retry.
+    val revived = seen == Hidden and s.visible == Missing and s.stamped
     val event =
       if (s.visible == Final and s.stable == Hidden and power)
         (if (seen == Hidden) LostRename else KeptRename)
@@ -130,11 +138,12 @@ module migrationStage {
       else s.recovered
     s' = { ...s, visible: seen, stable: if (fault == "skipSync") s.stable else seen,
       registered: seen != Missing and (seen != Hidden or fault != "skipHidden"),
+      charged: s.charged or (revived and fault != "loseCharge"),
       writing: s.writing and not(power), recovered: event,
     }
   }
   action step = any {
-    create, syncParent, stamp(true), receive(required, true), exitChild, seal,
+    create, syncParent, stamp(true), receive(required, true), exitChild, seal(true),
     commit, rename(true), publish(true), abort, unlink("normal"), settled,
     release(true), ordinary(true), restart(true, "normal"), restart(false, "normal"),
   }
@@ -154,7 +163,15 @@ module migrationStage {
     not(s.writing), s.visible == Missing, s.stable == Missing, not(s.charged),
   }
   val authorized = not(s.wrongEffect)
-  val safe = and { reserved, exclusive, anchored, enforced, custody, durable, reclaimed, authorized }
+  val chargedWhenPresent = (s.stamped and s.visible != Missing) implies s.charged
+  val supervised = s.verified implies s.exited
+  val safe = and {
+    reserved, exclusive, anchored, enforced, custody, durable, reclaimed,
+    authorized, chargedWhenPresent, supervised,
+  }
+
+  action forgetCharge = any { step, restart(true, "loseCharge") }
+  action acceptCrash = any { step, seal(false) }
 
   action earlyStamp = any { step, stamp(false) }
   action noMarker = any { step, receive(required.exclude(Set(Marker)), true) }
@@ -175,7 +192,7 @@ module migrationStage {
   // Require complete paths through each recovery case, including ID
   // reuse after a discarded import and both possible rename outcomes.
   val noRestoredStage = not(s.recovered == BeforeStamp and s.phase == Published)
-  val noSupervisedExit = not(s.recovered == WithChild and s.phase == Published)
+  val noSupervisedExit = not(s.recovered == WithChild and s.exited and s.phase == Published)
   val noRetryRename = not(s.recovered == LostRename and s.phase == Published)
   val noConfirmedRename = not(s.recovered == KeptRename and s.phase == Published)
   val noRetryUnlink = not(s.recovered == LostUnlink and s.started and s.phase == Released and s.competitor)

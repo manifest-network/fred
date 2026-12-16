@@ -69,6 +69,7 @@ func TestWorkerFilterUsesExactABIAndRole(t *testing.T) {
 			unix.SYS_MOUNT, unix.SYS_UMOUNT2, unix.SYS_MOVE_MOUNT, unix.SYS_PIVOT_ROOT, unix.SYS_MOUNT_SETATTR,
 			unix.SYS_OPEN_TREE, unix.SYS_UNSHARE, unix.SYS_SETNS, unix.SYS_CHROOT, unix.SYS_PTRACE, unix.SYS_BPF,
 			unix.SYS_SECCOMP, unix.SYS_IOCTL, unix.SYS_IO_URING_SETUP, unix.SYS_SETUID, unix.SYS_SETGID,
+			unix.SYS_SETFSUID, unix.SYS_SETFSGID, unix.SYS_SETRLIMIT,
 			unix.SYS_MEMFD_CREATE, unix.SYS_CAPSET, unix.SYS_SOCKET, unix.SYS_CONNECT, unix.SYS_BIND, unix.SYS_ACCEPT,
 			unix.SYS_LISTEN, unix.SYS_SENDMSG, unix.SYS_RECVMSG, unix.SYS_OPEN_BY_HANDLE_AT, unix.SYS_KEYCTL,
 			unix.SYS_MKNOD, unix.SYS_MKNODAT, unix.SYS_PIDFD_GETFD, unix.SYS_PROCESS_VM_READV, unix.SYS_EXECVEAT, 1023,
@@ -86,7 +87,14 @@ func TestWorkerFilterUsesExactABIAndRole(t *testing.T) {
 		check(allow, unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_IS_SET)
 		check(deny, unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS)
 		check(deny, unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_RAISE)
+		check(deny, unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_LOWER)
+		check(deny, unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL)
+		check(deny, unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, 1<<32|unix.PR_CAP_AMBIENT_IS_SET)
 		check(deny, unix.SYS_PRCTL, unix.PR_SET_SECCOMP)
+		check(allow, unix.SYS_PRLIMIT64, 0, unix.RLIMIT_NOFILE, 0, 1)
+		for _, ptr := range []uint64{1, 1 << 32, 1 << 63, 1<<32 | 1} {
+			check(deny, unix.SYS_PRLIMIT64, 0, unix.RLIMIT_NOFILE, ptr, 0)
+		}
 		check(deny, unix.SYS_SOCKETPAIR, unix.AF_INET, unix.SOCK_STREAM)
 		check(deny, unix.SYS_SOCKETPAIR, unix.AF_UNIX, unix.SOCK_DGRAM)
 		check(deny, unix.SYS_SOCKETPAIR, unix.AF_UNIX, unix.SOCK_STREAM, 1)
