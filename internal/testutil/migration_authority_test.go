@@ -108,6 +108,8 @@ func bypass(){
 			"validatePacket":          {"rootPacket.validatePacket", "treeAnchor.prepareLoan", "rootPacket.pinPacket"},
 			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan"},
 			"receiveLoan":             {"receiveLoan", "loaderSpace.acceptVolume"},
+			"SO_SNDBUF":               {"treeAnchor.prepareLoan"},
+			"SetsockoptInt":           {"treeAnchor.prepareLoan"},
 			"Socketpair":              {"treeAnchor.prepareLoan"},
 			"Recvmsg":                 {"receiveLoan"},
 			"SendmsgN":                {"rootDelivery.submitLoan"},
@@ -283,6 +285,8 @@ func bypass(){
     _=p.validatePacket
     _=takeLoanDescriptor
     _=receiveLoan
+    _=unix.SO_SNDBUF
+    _=unix.SetsockoptInt
     _=unix.Socketpair
     _=unix.Recvmsg
     _=unix.SendmsgN

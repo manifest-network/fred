@@ -1050,13 +1050,20 @@ the canonical message and fix its digest before spawn. Pass only the
 loader's endpoint. The sender must still check the original grant,
 custody, domain and project at the point of use. It rechecks the
 directory and marker observations before a single nonblocking
-submission. Copies share the attempt, including on failure.
+submission. Only a matching expectation can spend this attempt.
+All copies share that spend even on failure. A foreign expectation
+cannot close the original owner's socket. The owner must always
+abandon an unused loan. Retry only an interrupted syscall with no
+transfer and bound each burst of retries.
 
 Require one descriptor with close-on-exec, the expected role, the
 exact committed message, valid transfer and sorted volume targets.
 Compare the directory and marker again on receipt. Refuse truncated or
 extra rights and close any descriptors installed by the kernel. The
-128 KiB bound covers the local message. No host path crosses this
+128 KiB bound covers the local message. Check the private send buffer
+against the [Linux size limit](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2022-L2025)
+before starting a child. Increase it locally if needed, without changing
+host limits. No host path crosses this
 channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
