@@ -216,7 +216,7 @@ func bypass(){
 			"finishBirth":         {"Exclusive.withBirth", "birthLease.finishBirth"},
 			"boundLocked":         {"lease.boundLocked", "lease.checkLocked", "birthLease.currentBirthLocked"},
 			"currentBirthLocked":  {"birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.spendCreation", "LaunchClaim.CheckAttempt"},
-			"leafDomain":          {"leafDomain", "birthLease.currentBirthLocked"},
+			"leafDomain":          {"leafDomain", "birthLease.currentBirthLocked", "lease.checkLocked"},
 			"vacantBirth":         {"birthSlot.vacantBirth", "birthSlot.prepareCommand", "birthSlot.afterChild", "birthSlot.startLoader", "birthSlot.inspectDelivery"},
 			"occupiedBirth":       {"birthSlot.occupiedBirth", "startedLoader.lendRoot", "birthSlot.inspectDelivery"},
 			"loaderPID":           {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader", "birthSlot.startLoader", "birthSlot.inspectDelivery"},
@@ -1986,10 +1986,11 @@ func bypass(store *RetentionStore) {
 
 const importNamespaceLiteral = ".fred-xfs-import-"
 
-// debug/elf.NewFile parses an existing reader. os.NewFile takes
-// ownership of a descriptor. Only an explicit debug/elf selector may
-// use the narrower parser permission, including through an import alias.
-func loaderParserReferences(file *ast.File) map[*ast.Ident]bool {
+// debug/elf.NewFile parses a reader. os.NewFile takes ownership of an
+// FD. Only grant the parser exception for an explicit import selector.
+// Reject dot imports or a second binding of a parser name in this file.
+// No local variable may impersonate the package through shadowing.
+func loaderParserReferences(file *ast.File) (map[*ast.Ident]bool, bool) {
 	names := map[string]bool{}
 	for _, spec := range file.Imports {
 		path, err := strconv.Unquote(spec.Path.Value)
@@ -2000,22 +2001,36 @@ func loaderParserReferences(file *ast.File) map[*ast.Ident]bool {
 		if spec.Name != nil {
 			name = spec.Name.Name
 		}
+		switch name {
+		case "_":
+			continue
+		case ".":
+			return nil, false
+		}
 		names[name] = true
 	}
 	if len(names) == 0 {
-		return nil
+		return nil, true
 	}
 	refs := map[*ast.Ident]bool{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		if ok && sel.Sel.Name == "NewFile" {
-			if pkg, ok := sel.X.(*ast.Ident); ok && names[pkg.Name] {
-				refs[sel.Sel] = true
+	clearName := true
+	ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok || !names[id.Name] {
+			return true
+		}
+		switch parent := stack[len(stack)-1].(type) {
+		case *ast.ImportSpec:
+		case *ast.SelectorExpr:
+			if parent.X == id && parent.Sel.Name == "NewFile" {
+				refs[parent.Sel] = true
 			}
+		default:
+			clearName = false
 		}
 		return true
 	})
-	return refs
+	return refs, clearName
 }
 
 func TestMigrationLoaderFileAuthority(t *testing.T) {
@@ -2035,6 +2050,17 @@ func (r loaderRelease) matchesLoader(){ _ = elf.NewFile }`, false},
 func (r loaderRelease) matchesLoader(){ _ = NewFile }`, false},
 		{`import "debug/elf"
 func (r loaderRelease) copyLoader(){ _ = elf.NewFile }`, false},
+		{`import . "debug/elf"
+func (r loaderRelease) copyLoader(){ _ = NewFile }`, false},
+		{`import _ "debug/elf"
+import "os"
+func (r loaderRelease) copyLoader(){ _ = os.NewFile }`, true},
+		{`import "debug/elf"
+func (elf loaderRelease) matchesLoader(){ _ = elf.NewFile }`, false},
+		{`import "debug/elf"
+func (r loaderRelease) matchesLoader(elf other){ _ = elf.NewFile }`, false},
+		{`import parser "debug/elf"
+func (r loaderRelease) matchesLoader(){ parser := other{}; _ = parser.NewFile }`, false},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "file.go", "package worker\n"+tc.code, parser.SkipObjectResolution)
 		require.NoError(t, err)
@@ -2048,14 +2074,19 @@ func (r loaderRelease) copyLoader(){ _ = elf.NewFile }`, false},
 				})
 			}
 		}
-		require.Equal(t, []bool{tc.want}, got, tc.code)
+		require.NotEmpty(t, got, tc.code)
+		require.Equal(t, tc.want, !slices.Contains(got, false), tc.code)
 	}
 }
 
 func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)) {
 	var parsers map[*ast.Ident]bool
 	if _, guard := b.allowed["debug/elf.NewFile"]; guard {
-		parsers = loaderParserReferences(file)
+		var unambiguous bool
+		parsers, unambiguous = loaderParserReferences(file)
+		if !unambiguous {
+			visit("ambiguous debug/elf import", "debug/elf.NewFile", false)
+		}
 	}
 	for _, decl := range file.Decls {
 		inspect := func(site string, node ast.Node) {
