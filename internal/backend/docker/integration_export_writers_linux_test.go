@@ -1,0 +1,107 @@
+//go:build integration
+
+package docker
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/fsidentity"
+	"github.com/manifest-network/fred/internal/testutil"
+)
+
+// The selected volume is the first of two. Any writer of the second
+// invalidates the measurement and blocks both exports.
+func TestIntegration_XFS_ExportWriters(t *testing.T) {
+	mount := testutil.SetupXFSLoopback(t)
+	f := makeExportDisk(t, mount)
+	ctx := t.Context()
+	lease := f.scope.Source.Intent.SourceLease
+	last := f.names[1].value()
+	root := f.manager.HostPath(last)
+	old := f.manager.HostPath(canonicalFromRetained(last))
+	nested := filepath.Join(root, "data")
+	require.NoError(t, os.MkdirAll(nested, 0700))
+	// A Docker mount recorded before retention can still use the old
+	// inode even after another directory appears at its reported path.
+	require.NoError(t, os.Mkdir(old, 0700))
+	unrelated, err := os.MkdirTemp(mount, "unrelated-")
+	require.NoError(t, err)
+	parent, err := os.MkdirTemp(mount, "recursive-")
+	require.NoError(t, err)
+	alias := filepath.Join(parent, "alias")
+	require.NoError(t, os.Mkdir(alias, 0700))
+	require.NoError(t, unix.Mount(nested, alias, "", unix.MS_BIND, ""))
+	defer func() { require.NoError(t, unix.Unmount(alias, 0)) }()
+	link, previous := filepath.Join(unrelated, "link"), filepath.Join(unrelated, "previous")
+	require.NoError(t, os.Symlink(nested, link))
+	require.NoError(t, os.Symlink(old, previous))
+	missing := filepath.Join(unrelated, "gone")
+	var outside *retainedReservation
+	var identities []fsidentity.Identity
+	require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+		outside = h.sourceReservation
+		_, err := outside.writerInventory("another")
+		require.ErrorIs(t, err, errExportStorage)
+		w, err := outside.writerInventory(lease)
+		require.NoError(t, err)
+		require.Len(t, w.physicalIDs, len(f.names))
+		for _, name := range f.names {
+			id := outside.reservedRoots.identities[name]
+			require.Equal(t, id, w.physicalIDs[name.value()])
+			identities = append(identities, id)
+			func() {
+				limited, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+				defer cancel()
+				release, err := f.backend.volumeAccess.retainNamespace(limited, []managedVolumeName{name})
+				if release != nil {
+					release()
+				}
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			}()
+			func() {
+				limited, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+				defer cancel()
+				claim, err := f.backend.volumeAccess.reserve(limited, []fsidentity.Identity{id})
+				if claim != nil {
+					claim.release()
+				}
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			}()
+		}
+		writer := func(kind, source string, ro bool) ContainerInfo {
+			return ContainerInfo{ContainerID: "candidate", Mounts: []ContainerMount{{Type: kind, Source: source, ReadOnly: ro}}}
+		}
+		disjoint := writer("bind", unrelated, false)
+		require.NoError(t, w.checkWriters(ctx, []ContainerInfo{disjoint, writer("bind", root, true), writer("tmpfs", "", false), writer("volume", nested, true)}))
+		for _, bad := range []ContainerInfo{
+			{}, {ContainerID: "same", LeaseUUID: lease},
+			writer("bind", root, false), writer("bind", nested, false), writer("volume", nested, false),
+			writer("bind", filepath.Dir(root), false), writer("bind", link, false), writer("bind", alias, false), writer("bind", parent, false),
+			writer("bind", old, false), writer("bind", previous, false), writer("bind", missing, false),
+			writer("bind", "relative", false), writer("volume", "", false), writer("unknown", unrelated, false),
+		} {
+			require.ErrorIs(t, w.checkWriters(ctx, []ContainerInfo{disjoint, bad}), errExportStorage, "%+v", bad)
+		}
+		stopped, cancel := context.WithCancel(ctx)
+		cancel()
+		require.ErrorIs(t, w.checkWriters(stopped, nil), context.Canceled)
+		return nil
+	}))
+	_, err = outside.writerInventory(lease)
+	require.ErrorIs(t, err, errExportStorage)
+	limited, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	release, err := f.backend.volumeAccess.retainNamespace(limited, f.names)
+	require.NoError(t, err)
+	defer release()
+	claim, err := f.backend.volumeAccess.reserve(limited, identities)
+	require.NoError(t, err)
+	claim.release()
+}

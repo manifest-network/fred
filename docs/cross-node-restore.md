@@ -1604,8 +1604,33 @@ the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
 Accept a decrease only with the same project and unchanged limits.
 Refuse a larger count. Serialize rechecks against close, including
-failure and panic. The reader remains disconnected until an owner
-establishes writer exclusion and supplies a live source guard.
+failure and panic.
+
+The [writer model](../models/quint/migration_writers.qnt) separates
+a Docker request still in flight from a container already running.
+A clean list can precede the completion of an earlier launch. Reserve
+the namespace and every physical root under the original worker borrow.
+Match the entire set to the pinned row on the worker's filesystem.
+Before and after listing Docker writers, inspect the durable launch
+journal for the same lease or any reserved identity. Treat either
+overlap as busy. Do not settle a request or stop a container here.
+
+Check the unfiltered writer list against all instances. A bind can
+survive the rename from its canonical name to the retained name.
+Check both paths, links and physical ancestors. A bind of a nested
+directory can also hide its original parent. Refuse writable sources
+on other mounts of the data filesystem and recursive binds containing
+such mounts. Reject missing or uncertain evidence. A disjoint writer
+or a read-only mount on an unrelated lease can coexist with a read.
+
+This assumes a trusted local daemon, stable host mount topology visible
+to the provider, and all lifecycle operations using the same reservation
+and launch journal. Out-of-band writes and a daemon with another view of
+host storage are outside the contract. Hold both reservations through
+the callback and return checks on the original descriptors, then release
+them on every path. The reader cannot start a process or expose a volume
+to a peer. Connecting it to a loader still requires a claim tied to the
+same borrow and the selected handles.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch

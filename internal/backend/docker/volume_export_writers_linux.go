@@ -1,0 +1,135 @@
+package docker
+
+import (
+	"context"
+	"path/filepath"
+
+	"github.com/moby/sys/mountinfo"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/fsidentity"
+	"github.com/manifest-network/fred/internal/util"
+)
+
+// Preserve both names. A bind established while the lease was live
+// can still reference the retained directory after its name changed.
+type retainedWriterRoot struct {
+	retainedPath  string
+	canonicalPath string
+	physicalRoot  fsidentity.Identity
+}
+
+func (v retainedWriterRoot) writerOverlaps(source string) bool {
+	return pathContains(v.retainedPath, source) || pathContains(source, v.retainedPath) ||
+		pathContains(v.canonicalPath, source) || pathContains(source, v.canonicalPath)
+}
+func (v retainedWriterRoot) writerPath() string                  { return v.retainedPath }
+func (v retainedWriterRoot) writerIdentity() fsidentity.Identity { return v.physicalRoot }
+
+type writerInventory struct {
+	rootsByName map[string]retainedWriterRoot
+	physicalIDs map[string]fsidentity.Identity
+	lease       string
+	dataMount   uint64
+	dataDevice  uint64
+}
+
+func inspectWriterMount(path string) (uint64, uint64, error) {
+	var st unix.Statx_t
+	if !filepath.IsAbs(path) || unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID, &st) != nil ||
+		st.Mask&unix.STATX_MNT_ID == 0 || st.Mnt_id == 0 {
+		return 0, 0, errExportStorage
+	}
+	return unix.Mkdev(st.Dev_major, st.Dev_minor), st.Mnt_id, nil
+}
+
+func (r *retainedReservation) writerInventory(lease string) (writerInventory, error) {
+	var none writerInventory
+	if r == nil || lease == "" {
+		return none, errExportStorage
+	}
+	x, owned := r.retainedManager, r.reservedRoots
+	if x == nil || owned == nil || owned.reservation == nil || owned.reservation.lifetime == nil ||
+		owned.reservation.lifetime.released.Load() || len(owned.identities) == 0 || len(owned.identities) != len(owned.reservation.ids) {
+		return none, errExportStorage
+	}
+	device, mount, err := inspectWriterMount(x.dataPath)
+	if err != nil || x.VerifyIdentityRoot() != nil {
+		return none, errExportStorage
+	}
+	w := writerInventory{
+		rootsByName: make(map[string]retainedWriterRoot, len(owned.identities)),
+		physicalIDs: make(map[string]fsidentity.Identity, len(owned.identities)),
+		lease:       lease, dataDevice: device, dataMount: mount,
+	}
+	for name, id := range owned.identities {
+		raw := name.value()
+		canonical, err := parseManagedVolumeName(canonicalFromRetained(raw))
+		if err != nil || retainedName(canonical.value()) != raw || managedVolumeLeaseUUID(name) != lease ||
+			!id.Valid() || id.Device != device || owned.reservation.entries[id] == nil {
+			return none, errExportStorage
+		}
+		w.physicalIDs[raw] = id
+		w.rootsByName[raw] = retainedWriterRoot{
+			retainedPath: name.hostPath(x.dataPath), canonicalPath: canonical.hostPath(x.dataPath), physicalRoot: id,
+		}
+	}
+	return w, nil
+}
+
+// The ordinary launch classifier handles ancestors, physical root
+// aliases and links without trusting a managed tenant's path tail.
+// Additionally refuse unresolved sources and other mounts of this
+// filesystem. A bind of a nested directory can hide both the original
+// path and its parent inode from a path walk.
+func (w writerInventory) checkWriters(ctx context.Context, writers []ContainerInfo) error {
+	if util.IsNilInterface(ctx) || len(w.rootsByName) == 0 || w.lease == "" || w.dataMount == 0 || w.dataDevice == 0 {
+		return errExportStorage
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A recursive bind can also include a mount beneath the advertised
+	// source. The source inode alone cannot exclude that case.
+	mounts, err := mountinfo.GetMounts(func(m *mountinfo.Info) (bool, bool) {
+		return m.Major != int(unix.Major(w.dataDevice)) || m.Minor != int(unix.Minor(w.dataDevice)), false
+	})
+	if err != nil || len(mounts) == 0 {
+		return errExportStorage
+	}
+	for _, writer := range writers {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if writer.LeaseUUID == w.lease || writer.ContainerID == "" {
+			return errExportStorage
+		}
+		affected, err := protectedVolumesAffectWriter(w.rootsByName, writer)
+		if err != nil || affected {
+			return errExportStorage
+		}
+		for _, m := range writer.Mounts {
+			if m.ReadOnly || m.Type == "tmpfs" {
+				continue
+			}
+			if m.Type != "bind" && m.Type != "volume" {
+				return errExportStorage
+			}
+			source := volumeWriterMountEvidence(writer.LeaseUUID, m.Source)
+			resolved, err := filepath.EvalSymlinks(source)
+			if err != nil {
+				return errExportStorage
+			}
+			for _, m := range mounts {
+				if !filepath.IsAbs(m.Mountpoint) || pathContains(resolved, m.Mountpoint) {
+					return errExportStorage
+				}
+			}
+			dev, mount, err := inspectWriterMount(resolved)
+			if err != nil || (dev == w.dataDevice && mount != w.dataMount) {
+				return errExportStorage
+			}
+		}
+	}
+	return ctx.Err()
+}
