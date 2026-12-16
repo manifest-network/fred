@@ -72,11 +72,21 @@ func supportedAttribute(name string, dir bool) bool {
 		!strings.HasPrefix(name, "user.rsync.") && !strings.HasPrefix(name, "user.overlay.")
 }
 
+const (
+	xfsAccessACL  = "trusted.SGI_ACL_FILE"
+	xfsDefaultACL = "trusted.SGI_ACL_DEFAULT"
+)
+
+// Preserve both names until the owner has checked the filesystem of the
+// same open descriptor. Neither private name can stand in for a POSIX ACL.
 func attributeNames(raw []byte, dir bool) ([]string, error) {
 	var names []string
 	for len(raw) > 0 {
 		name, rest, ok := bytes.Cut(raw, []byte{0})
-		if !ok || len(name) > 255 || len(names) >= maxAttrNames || !supportedAttribute(string(name), dir) {
+		if !ok || len(name) > 255 || len(names) >= maxAttrNames {
+			return nil, errMetadata
+		}
+		if string(name) != xfsAccessACL && string(name) != xfsDefaultACL && !supportedAttribute(string(name), dir) {
 			return nil, errMetadata
 		}
 		names = append(names, string(name))
@@ -87,6 +97,10 @@ func attributeNames(raw []byte, dir bool) ([]string, error) {
 		if names[i] == names[i-1] {
 			return nil, errMetadata
 		}
+	}
+	if (slices.Contains(names, xfsAccessACL) && !slices.Contains(names, "system.posix_acl_access")) ||
+		(slices.Contains(names, xfsDefaultACL) && !slices.Contains(names, "system.posix_acl_default")) {
+		return nil, errMetadata
 	}
 	return names, nil
 }
@@ -123,6 +137,18 @@ func (r *attributeReader) readMetadata(ctx context.Context, fd int, want unix.St
 	names, err := attributeNames(r.names[:n], st.Mode&unix.S_IFMT == unix.S_IFDIR)
 	if err != nil {
 		return none, err
+	}
+	// A privileged XFS listing includes aliases for the same on-disk
+	// ACLs. Never copy or hash a filesystem's private representation.
+	// Both names have already counted against the byte and name limits.
+	if slices.Contains(names, xfsAccessACL) || slices.Contains(names, xfsDefaultACL) {
+		var fs unix.Statfs_t
+		if unix.Fstatfs(fd, &fs) != nil || fs.Type != unix.XFS_SUPER_MAGIC {
+			return none, errMetadata
+		}
+		names = slices.DeleteFunc(names, func(name string) bool {
+			return name == xfsAccessACL || name == xfsDefaultACL
+		})
 	}
 	writeNumber(h, uint64(len(names)))
 	for _, name := range names {
