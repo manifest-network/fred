@@ -493,6 +493,23 @@ A restart cannot recreate a delivery from the claim. A partial,
 unaccepted stage remains charged until the storage owner settles it.
 The model gives no time bound for a stuck syscall.
 
+The [result model](../models/quint/migration_result.qnt) checks the
+reader's local handoff separately. Use a new pipe per reader. Give the
+reader the only write end and close the parent's duplicate after
+creation. Return one fixed-size message containing a version, the
+stage loan and source description commitments, and the measured stage
+digest. A nonblocking write must succeed in full before a clean exit.
+Reading only after the child exits would deadlock with a blocking
+write to a full pipe.
+
+After a clean wait and an empty group, drain the message using
+nonblocking reads. Short successful reads are allowed. Require the
+exact message followed immediately by EOF. An extra byte or an open
+writer with no more data invalidates the result. The model abstracts
+the message into two units and tests both a single read and a split.
+It assumes a trusted inspector and leaves final custody and deadline
+checks to the verification model.
+
 The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
 compares logical bytes independently of sparse layout. Version 1 hashes
 a length and ascending nonzero 4 KiB blocks with their offsets. It reads
