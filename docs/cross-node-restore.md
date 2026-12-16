@@ -1102,7 +1102,9 @@ Require one descriptor with close-on-exec, the expected role, the
 exact committed message, valid transfer and sorted volume targets.
 Compare the directory and marker again on receipt. Refuse truncated or
 extra rights and close any descriptors installed by the kernel. The
-128 KiB bound covers the local message. Check the private send buffer
+132 KiB bound covers the 32 KiB canonical transfer, up to 96 KiB of
+JSON-escaped targets and 4 KiB of framing and local metadata. Check
+the private send buffer
 against the [Linux size limit](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2022-L2025)
 before starting a child. Increase it locally if needed, without changing
 host limits. No host path crosses this

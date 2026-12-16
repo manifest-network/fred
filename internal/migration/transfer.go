@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	ExportPath              = "/migrations/source/export"
-	ImportPath              = "/migrations/destination/import"
-	maxTransferCommandBytes = 32 << 10
+	ExportPath = "/migrations/source/export"
+	ImportPath = "/migrations/destination/import"
+	// MaxTransferCommandBytes bounds the canonical signed body in either direction.
+	MaxTransferCommandBytes = 32 << 10
 )
 
 // ProtectedSource is a portable description of A's current pin. The
@@ -147,7 +148,7 @@ func (v Verifier) VerifyImport(r *http.Request, body []byte) (ImportGrant, error
 
 func (v Verifier) verifyTransfer(r *http.Request, body []byte) (authenticatedTransfer, error) {
 	var scope Transfer
-	expires, err := v.verifyEnvelope(r, body, maxTransferCommandBytes, &scope)
+	expires, err := v.verifyEnvelope(r, body, MaxTransferCommandBytes, &scope)
 	if err != nil {
 		return authenticatedTransfer{}, err
 	}
