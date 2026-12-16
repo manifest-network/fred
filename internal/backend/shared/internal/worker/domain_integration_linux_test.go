@@ -4,11 +4,9 @@ package worker
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -17,26 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/testutil"
 )
 
-// Use only fresh private test directories and an inert child. Do not
-// write to any controller, alter the runner's group, or move an existing
-// process. This fixture exercises the privileged kernel boundary.
+// Use an inert child in a fresh group. This fixture does not write
+// controller settings or move existing processes.
 func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
-	parentPath := groupRoot
-	if uid := os.Geteuid(); uid != 0 {
-		// Non-root developer runs may use their own systemd delegation.
-		delegated := fmt.Sprintf("user.slice/user-%d.slice/user@%d.service", uid, uid)
-		current, err := os.ReadFile("/proc/self/cgroup")
-		require.NoError(t, err)
-		if !strings.HasPrefix(string(current), "0::/"+delegated+"/") {
-			t.Skip("requires cgroup delegation or the root integration runner")
-		}
-		parentPath = filepath.Join(groupRoot, delegated)
-	}
-	root, err := os.MkdirTemp(parentPath, "fred-test-")
-	require.NoError(t, err)
-	defer func() { require.NoError(t, os.Remove(root)) }()
+	root := testutil.PrivateWorkerGroup(t)
 	child := filepath.Join(root, "child")
 	require.NoError(t, os.Mkdir(child, 0755))
 	defer func() { require.NoError(t, os.Remove(child)) }()
@@ -95,4 +80,81 @@ func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
 	require.NoError(t, in.Close())
 	require.NoError(t, cmd.Wait())
 	require.Eventually(t, func() bool { return emptyDomain(readControl(other, "cgroup.events")) == nil }, time.Second, time.Millisecond)
+}
+
+func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
+	fixture := testutil.ConfigureWorkerGroup(t)
+	root := filepath.Join(groupRoot, fixture.Name)
+	local := migration.Peer{Backend: "test", StorageID: uuid.NewString()}
+	p := testPolicy()
+	p.Group, p.Device = fixture.Name, Device{Major: fixture.Major, Minor: fixture.Minor}
+	d, err := Open(local, p)
+	require.NoError(t, err)
+	another, err := Open(local, p)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var escaped Idle
+	var identity string
+	refuse := func(Idle) error { t.Fatal("entered occupied or replaced group"); return nil }
+	require.NoError(t, d.WithIdle(ctx, local, p.Device, func(idle Idle) error {
+		before, err := idle.Check(local, p.Device)
+		require.NoError(t, err)
+		require.NotEmpty(t, before)
+		identity = before
+		require.ErrorIs(t, another.WithIdle(ctx, local, p.Device, refuse), ErrOccupied)
+		fixture.ChangePIDs("13")
+		_, err = idle.Check(local, p.Device)
+		require.ErrorIs(t, err, ErrDomain)
+		fixture.ChangePIDs("12")
+		_, err = idle.Check(local, p.Device)
+		require.NoError(t, err)
+		cancel()
+		_, err = idle.Check(local, p.Device)
+		require.ErrorIs(t, err, context.Canceled)
+		return nil
+	}))
+	// Revoke a previously working, uncanceled lease as well.
+	require.NoError(t, another.WithIdle(t.Context(), local, p.Device, func(idle Idle) error {
+		escaped = idle
+		got, err := escaped.Check(local, p.Device)
+		require.NoError(t, err)
+		require.Equal(t, identity, got)
+		return nil
+	}))
+	_, err = escaped.Check(local, p.Device)
+	require.ErrorIs(t, err, ErrDomain)
+
+	require.NoError(t, d.WithIdle(t.Context(), local, p.Device, func(idle Idle) error {
+		// Linux disallows renaming a v2 group. Model a live, distinct
+		// path while the real held directory still passes every check.
+		// Keep the actual assignment immutable.
+		differentPath, err := filepath.Rel(groupRoot, testutil.PrivateWorkerGroup(t))
+		require.NoError(t, err)
+		a := *d.assigned
+		a.policy.Group = differentPath
+		probe := &lease{directory: idle.idleLease.directory, owner: &a, ctx: t.Context()}
+		require.NoError(t, idle.idleLease.checkLocked(local, p.Device))
+		require.ErrorIs(t, probe.checkLocked(local, p.Device), ErrDomain)
+
+		// cgroup v2 permits removing this empty group while an observer
+		// still holds its directory FD. Recreate the same path and policy.
+		require.NoError(t, os.Remove(root))
+		require.NoError(t, os.Mkdir(root, 0755))
+		fixture.Restore()
+		_, err = idle.Check(local, p.Device)
+		require.ErrorIs(t, err, ErrDomain, "a live FD is insufficient after replacement")
+		return nil
+	}))
+	require.ErrorIs(t, d.WithIdle(t.Context(), local, p.Device, refuse), ErrDomain)
+	reopened, err := Open(local, p)
+	require.NoError(t, err)
+	require.NoError(t, reopened.WithIdle(t.Context(), local, p.Device, func(idle Idle) error {
+		got, err := idle.Check(local, p.Device)
+		require.NoError(t, err)
+		require.NotEqual(t, identity, got)
+		require.ErrorIs(t, d.WithIdle(t.Context(), local, p.Device, refuse), ErrDomain,
+			"stale assignment should fail identity before competing for the new lock")
+		return nil
+	}))
 }
