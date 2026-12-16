@@ -117,6 +117,9 @@ module migrationLaunch {
     and not(s.valid) and s.failedAt == Free and not(s.started))
   val noCreatingCrash = not(s.phase == Released and s.restartAt == Creating
     and not(s.valid) and s.failedAt == Creating)
-  val noInspectingCrash = not(s.phase == Released and s.restartAt == Inspecting and not(s.valid))
+  val noSurvivingFork = not(s.phase == Released and s.restartAt == Creating
+    and not(s.valid) and s.started and s.failedAt == Free)
+  val noInspectingCrash = not(s.phase == Released and s.restartAt == Inspecting
+    and not(s.valid) and s.started)
   val noHelper = not(s.tasks == Set(Helper) and not(s.valid))
 }

@@ -691,7 +691,9 @@ listener wiring, trust distribution and firewall changes remain disabled.
 The fault case `unlockAfterInspect` retains an empty observation but
 drops the lock before drain. A new launch can then race the old drain.
 Separate witnesses exercise release after a rejected fork and restart
-during preparation, creation or inspection. An abort before claim is
+during preparation, creation or inspection. The creation cases require
+both a rejected fork and a child that appears after supervisor loss.
+The inspection case requires a prior start. An abort before claim is
 insufficient evidence for any of those paths.
 
 The [launch model](../models/quint/migration_launch.qnt) follows one

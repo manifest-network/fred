@@ -1967,6 +1967,15 @@
   {
     "model": "migration_launch.qnt",
     "variant": "migrationLaunch",
+    "invariant": "noSurvivingFork",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
     "invariant": "noInspectingCrash",
     "expect_violation": true,
     "step": "step",
