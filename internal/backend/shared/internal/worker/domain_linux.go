@@ -137,11 +137,26 @@ func (i Idle) Check(local migration.Peer, device Device) (string, error) {
 // Check the binding before exposing contention to the caller. A nil
 // borrower requires an idle slot, a live borrower requires its own slot.
 func (l *lease) checkLocked(local migration.Peer, device Device, holder *borrow) error {
+	if err := l.boundLocked(local, device, holder); err != nil {
+		return err
+	}
+	if holder != nil && holder.birth != nil {
+		return ErrOccupied
+	}
+	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
+		return err
+	}
+	return l.ctx.Err()
+}
+
+// Revalidate the very same assignment both before and after process
+// creation. Occupancy is checked separately at each phase.
+func (l *lease) boundLocked(local migration.Peer, device Device, holder *borrow) error {
 	f, a := l.directory, l.owner
 	if l.closing || f == nil || a == nil || l.ctx == nil || a.local != local || a.policy.Device != device {
 		return ErrDomain
 	}
-	if holder != nil && holder != l.borrower {
+	if holder != nil && (holder != l.borrower || holder.retiring) {
 		return ErrDomain
 	}
 	if err := l.ctx.Err(); err != nil {
@@ -153,9 +168,6 @@ func (l *lease) checkLocked(local migration.Peer, device Device, holder *borrow)
 	stamp, err := identify(f, local)
 	if err != nil || stamp != a.stamp || !a.policy.verifyLimits(f) {
 		return ErrDomain
-	}
-	if err := emptyDomain(readControl(f, "cgroup.events")); err != nil {
-		return err
 	}
 	// A retained descriptor keeps addressing the old group even if
 	// the configured path was renamed and replaced with a new group.

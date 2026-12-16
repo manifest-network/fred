@@ -1,0 +1,167 @@
+//go:build integration
+
+package worker
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/testutil"
+)
+
+func TestIntegration_WorkerBirthMembership(t *testing.T) {
+	f := testutil.ConfigureWorkerGroup(t)
+	local := migration.Peer{Backend: "test", StorageID: uuid.NewString()}
+	p := testPolicy()
+	p.Group, p.Device = f.Name, Device{Major: f.Major, Minor: f.Minor}
+	d, err := Open(local, p)
+	require.NoError(t, err)
+	group, err := openGroup(p.Group)
+	require.NoError(t, err)
+	defer group.Close()
+	var stale birthSlot
+	forbidden := func(birthSlot) error { t.Fatal("reentered launch"); return nil }
+	require.NoError(t, d.WithIdle(t.Context(), local, p.Device, func(i Idle) error {
+		stamp, err := i.Check(local, p.Device)
+		require.NoError(t, err)
+		require.NoError(t, i.WithExclusive(local, p.Device, func(x Exclusive) error {
+			require.ErrorIs(t, x.withBirth(local, Device{}, forbidden), ErrDomain)
+			require.ErrorIs(t, x.withBirth(migration.Peer{}, p.Device, forbidden), ErrDomain)
+			require.ErrorIs(t, x.withBirth(local, p.Device, nil), ErrDomain)
+			require.NoError(t, x.withBirth(local, p.Device, func(s birthSlot) error {
+				stale = s
+				ref, err := s.vacantBirth()
+				require.NoError(t, err)
+				require.Equal(t, stamp, ref)
+				_, err = x.Check(local, p.Device)
+				require.ErrorIs(t, err, ErrOccupied)
+				require.ErrorIs(t, x.withBirth(local, p.Device, forbidden), ErrOccupied)
+				_, err = s.occupiedBirth(loaderProcess{})
+				require.ErrorIs(t, err, ErrDomain)
+				childDir := filepath.Join(groupRoot, p.Group, "other")
+				require.NoError(t, os.Mkdir(childDir, 0755))
+				_, err = s.vacantBirth()
+				require.NoError(t, os.Remove(childDir))
+				require.ErrorIs(t, err, ErrDomain)
+				leader, child := liveProcessFixture(t, group)
+				child.bornUnder = &birthLease{}
+				_, err = s.occupiedBirth(child)
+				require.ErrorIs(t, err, ErrDomain)
+				child.bornUnder = s.retainedBirth
+				_, err = s.vacantBirth()
+				require.ErrorIs(t, err, ErrOccupied)
+				ref, err = s.occupiedBirth(child)
+				require.NoError(t, err)
+				require.Equal(t, stamp, ref)
+				outsider, wrong := liveProcessFixture(t, nil)
+				wrong.bornUnder = s.retainedBirth
+				_, err = s.occupiedBirth(wrong)
+				require.ErrorIs(t, err, ErrDomain)
+				swapped := child
+				swapped.loaderPIDFD = wrong.loaderPIDFD
+				_, err = s.occupiedBirth(swapped)
+				require.ErrorIs(t, err, ErrDomain)
+				require.NoError(t, outsider.Process.Kill())
+				require.Error(t, outsider.Wait())
+				require.NoError(t, os.Mkdir(childDir, 0755))
+				_, err = s.occupiedBirth(child)
+				require.NoError(t, os.Remove(childDir))
+				require.ErrorIs(t, err, ErrDomain)
+				f.ChangePIDs("13")
+				_, err = s.occupiedBirth(child)
+				f.Restore()
+				require.ErrorIs(t, err, ErrDomain)
+				competitor, _ := liveProcessFixture(t, group)
+				_, err = s.occupiedBirth(child)
+				require.ErrorIs(t, err, ErrDomain)
+				require.NoError(t, competitor.Process.Kill())
+				require.Error(t, competitor.Wait())
+				_, err = s.occupiedBirth(child)
+				require.NoError(t, err)
+				require.NoError(t, leader.Process.Kill())
+				require.Eventually(t, func() bool { return !child.liveLoader() }, time.Second, time.Millisecond)
+				_, err = s.occupiedBirth(child)
+				require.ErrorIs(t, err, ErrDomain)
+				// Even the exit observation cannot take Wait from its owner.
+				require.Error(t, leader.Wait())
+				require.NotNil(t, leader.ProcessState)
+				require.Equal(t, leader.Process.Pid, leader.ProcessState.Pid())
+				return nil
+			}))
+			_, err := stale.vacantBirth()
+			require.ErrorIs(t, err, ErrDomain)
+			require.ErrorIs(t, x.withBirth(local, p.Device, forbidden), ErrOccupied)
+			return nil
+		}))
+		require.Eventually(t, func() bool { _, err := i.Check(local, p.Device); return err == nil }, time.Second, time.Millisecond)
+		return i.WithExclusive(local, p.Device, func(x Exclusive) error {
+			_, err := stale.vacantBirth()
+			require.ErrorIs(t, err, ErrDomain)
+			return x.withBirth(local, p.Device, func(s birthSlot) error {
+				_, err := s.vacantBirth()
+				return err
+			})
+		})
+	}))
+}
+
+func TestIntegration_WorkerBirthRetainsBorrow(t *testing.T) {
+	d, local, dev := exclusiveDomain(t)
+	entered := make(chan birthSlot, 1)
+	release := make(chan struct{})
+	done, outer := make(chan error, 1), make(chan error, 1)
+	ctx := t.Context()
+	go func() {
+		outer <- d.WithIdle(ctx, local, dev, func(i Idle) error {
+			return i.WithExclusive(local, dev, func(x Exclusive) error {
+				ready := make(chan struct{})
+				go func() {
+					done <- x.withBirth(local, dev, func(s birthSlot) error {
+						entered <- s
+						close(ready)
+						select {
+						case <-release:
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					})
+				}()
+				select {
+				case <-ready:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		})
+	}()
+	var s birthSlot
+	select {
+	case s = <-entered:
+	case err := <-outer:
+		t.Fatalf("early return %v", err)
+	case err := <-done:
+		t.Fatalf("missing slot %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("entry blocked")
+	}
+	require.Eventually(t, func() bool { _, err := s.vacantBirth(); return errors.Is(err, ErrDomain) }, time.Second, time.Millisecond)
+	select {
+	case err := <-outer:
+		t.Fatalf("released during the callback %v", err)
+	default:
+	}
+	require.ErrorIs(t, d.WithIdle(ctx, local, dev, func(Idle) error { t.Fatal("admitted a second borrower"); return nil }), ErrOccupied)
+	close(release)
+	require.NoError(t, <-done)
+	require.NoError(t, <-outer)
+	require.NoError(t, d.WithIdle(ctx, local, dev, func(Idle) error { return nil }))
+}

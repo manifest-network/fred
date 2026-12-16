@@ -1063,6 +1063,15 @@ after the last check. Only the supervisor can wait for that child. Keep
 the lock across both decisions, even on failure. Subsequent drain still
 requires the entire subtree to be empty.
 
+The [local launch guard](../internal/backend/shared/internal/worker/birth_linux.go)
+retains one exclusive borrow for a single callback. A concurrent return
+revokes further checks and waits for that callback before releasing
+the kernel lock. Require a leaf group with no nested groups, an exact
+one-line PID list after launch, matching PID information on the original
+descriptor, no stop or exit status from [a non-reaping wait](https://man7.org/linux/man-pages/man2/waitid.2.html)
+and no pending exit from poll. Reject a child from a different borrow.
+These observations do not replace the custody check or issue a loan.
+
 The model explores one invalidation per attempt. It includes execution
 after replacement of the input file, delivery after grant expiry and a
 stale numeric PID before submission. It assumes a trusted administrator,
