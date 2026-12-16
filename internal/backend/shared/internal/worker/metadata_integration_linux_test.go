@@ -90,13 +90,26 @@ func TestIntegration_MetadataXFSRejectLookalike(t *testing.T) {
 	f, err := os.CreateTemp(dir, "sample")
 	require.NoError(t, err)
 	defer f.Close()
-	fd := int(f.Fd())
-	require.NoError(t, unix.Fsetxattr(fd, "system.posix_acl_access", fixtureACL(4), 0))
-	_ = observeMetadata(t, f)
-	require.NoError(t, unix.Fsetxattr(fd, xfsAccessACL, []byte("independent"), 0))
-	st := fileStat(t, f)
-	got, err := newAttributeReader().readMetadata(t.Context(), fd, st)
-	require.ErrorIs(t, err, errMetadata)
-	require.Zero(t, got)
-	require.Equal(t, st, fileStat(t, f))
+	parent, err := os.Open(dir)
+	require.NoError(t, err)
+	defer parent.Close()
+	for _, tc := range []struct {
+		f          *os.File
+		key, alias string
+	}{
+		{f, "system.posix_acl_access", xfsAccessACL},
+		{parent, "system.posix_acl_default", xfsDefaultACL},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			fd := int(tc.f.Fd())
+			require.NoError(t, unix.Fsetxattr(fd, tc.key, fixtureACL(4), 0))
+			_ = observeMetadata(t, tc.f)
+			require.NoError(t, unix.Fsetxattr(fd, tc.alias, []byte("independent"), 0))
+			st := fileStat(t, tc.f)
+			got, err := newAttributeReader().readMetadata(t.Context(), fd, st)
+			require.ErrorIs(t, err, errMetadata)
+			require.Zero(t, got)
+			require.Equal(t, st, fileStat(t, tc.f))
+		})
+	}
 }

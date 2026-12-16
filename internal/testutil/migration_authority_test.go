@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -368,8 +370,8 @@ func bypass() {
 			"privateImportRoot":                {"xfsImportWork.makeStage", "privateImportRoot", "allocatedImport.checkStageRoot"},
 			"checkStageRoot":                   {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkStageRoot"},
 			"checkInitialEntries":              {"allocatedImport.setImportQuota", "allocatedImport.configureImport", "allocatedImport.checkInitialEntries"},
-			"xfsSetImportLimits":               {"package scope", "allocatedImport.setImportQuota"},
-			"xfsImportMask":                    {"package scope", "plannedInstance.importLimits"},
+			"xfsSetImportLimits":               {"declaration xfsSetImportLimits", "allocatedImport.setImportQuota"},
+			"xfsImportMask":                    {"declaration xfsImportMask", "plannedInstance.importLimits"},
 			"importLimits":                     {"plannedInstance.importLimits", "allocatedImport.setImportQuota", "plannedInstance.checkImportQuota", "xfsImportWork.reserveImportProject"},
 			"matchesLimits":                    {"linuxProjectQuota.matchesLimits", "allocatedImport.setImportQuota", "plannedInstance.checkImportQuota"},
 			"setImportQuota":                   {"allocatedImport.setImportQuota", "allocatedImport.configureImport"},
@@ -382,9 +384,9 @@ func bypass() {
 			"checkImportQuota":                 {"plannedInstance.checkImportQuota", "allocatedImport.configureImport"},
 			"linuxProjectQuota":                {"type linuxProjectQuota", "readImportQuota", "linuxProjectQuota.forProject", "plannedInstance.checkImportQuota", "plannedInstance.importLimits", "linuxProjectQuota.matchesLimits"},
 			"linuxQuotaState":                  {"type linuxQuotaState", "readImportQuota", "linuxQuotaState.enforced"},
-			"errAbsentProject":                 {"package scope", "readImportQuota", "allocatedImport.setImportQuota", "xfsImportWork.importProjectOccupied"},
-			"xfsGetProject":                    {"package scope", "readImportQuota"},
-			"xfsGetQuotaState":                 {"package scope", "readImportQuota"},
+			"errAbsentProject":                 {"declaration errAbsentProject", "readImportQuota", "allocatedImport.setImportQuota", "xfsImportWork.importProjectOccupied"},
+			"xfsGetProject":                    {"declaration xfsGetProject", "readImportQuota"},
+			"xfsGetQuotaState":                 {"declaration xfsGetQuotaState", "readImportQuota"},
 			"transferPlan{}":                   {"planTransfer"},
 			"plannedInstance{}":                {"transferPlan.selectInstance"},
 			"plannedSource":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
@@ -398,7 +400,10 @@ func bypass() {
 			"planMigrationVolumes":             {"planMigrationVolumes", "planTransfer"},
 			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject"},
 			"scanXFSImports":                   {"xfsVolumeManager.loadProjectIDs", "scanXFSImports"},
-			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports", "xfsImportWork.reserveImportProject"},
+			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports", "newXFSImportName"},
+			"newXFSImportName":                 {"newXFSImportName", "xfsImportWork.reserveImportProject"},
+			"xfsImportPrefix":                  {"declaration xfsImportPrefix", "newXFSImportName", "parseXFSImportName", "scanXFSImports", "importAllocation"},
+			importNamespaceLiteral:             {"declaration xfsImportPrefix"},
 			"xfsImportName{}":                  {"parseXFSImportName"},
 			"importEntry":                      {"type xfsImportName", "parseXFSImportName", "xfsImportName.value", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
 			"importID":                         {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "xfsImportWork.checkAllocation"},
@@ -486,6 +491,9 @@ func repriceOnRestart() {
     _=x.scannedVolumeRoot
     _=scanXFSImports
     _=parseXFSImportName
+    _=newXFSImportName
+    _=xfsImportPrefix
+    _=".fred-xfs-import-"
     _=xfsImportName{}
     _=n.importEntry
     _=n.importID
@@ -598,10 +606,10 @@ func bypass(v Verifier,a AbortSource) {
 			"receivedPrefix":                  {"type destinationRecord", "type receivedPrefix", "receivedPrefix.encodedSize"},
 			"receivedMember":                  {"type receivedPrefix", "type receivedMember"},
 			"Received":                        {"type destinationRecord", "destinationRecord.growth", "destinationRecord.nextInstance", "destinationRecord.validateReceived", "destinationRecord.preserveReceived"},
-			"workerReceived":                  {"package scope", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.epochSettled", "destinationRecord.preserveReceived", "destinationRecord.validateReceived"},
-			"workerCleared":                   {"package scope", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.epochSettled"},
-			"destinationCleared":              {"package scope", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
-			"destinationReceived":             {"package scope", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
+			"workerReceived":                  {"declaration workerReceived", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.epochSettled", "destinationRecord.preserveReceived", "destinationRecord.validateReceived"},
+			"workerCleared":                   {"declaration workerCleared", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.epochSettled"},
+			"destinationCleared":              {"declaration destinationCleared", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
+			"destinationReceived":             {"declaration destinationReceived", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
 			"preserveReceived":                {"ResourcePool.writeDestination", "destinationRecord.preserveReceived"},
 			"checkImportInstance":             {"destinationRecord.checkImportInstance", "RetentionStore.inspectImport", "RetentionStore.admitImport", "ImportAttempt.Current", "workerGuard.claimImport", "StageGuard.Check"},
 			"validateReceived":                {"destinationRecord.validate", "destinationRecord.validateReceived"},
@@ -616,10 +624,10 @@ func bypass(v Verifier,a AbortSource) {
 			"checkWorker":                     {"workerGuard.checkWorker", "workerGuard.claimExport", "workerGuard.claimImport", "epochJournal.reconcileWorker"},
 			"spendLaunch":                     {"epochCheckpoint.spendLaunch", "workerGuard.claimExport", "workerGuard.claimImport"},
 			"DomainSHA256":                    {"type epochCheckpoint", "epochJournal.requirePreviousWorker", "epochJournal.validWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker", "StageGuard.Check"},
-			"workerClaimed":                   {"package scope", "epochJournal.requirePreviousWorker", "epochJournal.validWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "StageGuard.Check"},
-			"workerDirty":                     {"package scope", "epochJournal.requirePreviousWorker", "epochJournal.validWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "destinationRecord.preserveReceived"},
-			"destinationWorking":              {"package scope", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
-			"destinationDirty":                {"package scope", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
+			"workerClaimed":                   {"declaration workerClaimed", "epochJournal.requirePreviousWorker", "epochJournal.validWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "StageGuard.Check"},
+			"workerDirty":                     {"declaration workerDirty", "epochJournal.requirePreviousWorker", "epochJournal.validWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "destinationRecord.preserveReceived"},
+			"destinationWorking":              {"declaration destinationWorking", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
+			"destinationDirty":                {"declaration destinationDirty", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
 			"workerGuard{}":                   {"CloseSettlement.DrainExport", "RetentionStore.DrainBoundImport", "RetentionStore.DrainRetainedImport", "withinWorkerDomain"},
 			"exportLaunch{}":                  {"workerGuard.claimExport"},
 			"importLaunch{}":                  {"workerGuard.claimImport"},
@@ -628,8 +636,8 @@ func bypass(v Verifier,a AbortSource) {
 			"launchGuard":                     {"type exportLaunch", "type importLaunch", "workerGuard.claimExport", "workerGuard.claimImport", "importLaunch.matchesStage", "StagePermit.WithStage", "StageGuard.Check"},
 			"idleGroup":                       {"type workerGuard", "workerGuard.checkWorker", "withinWorkerDomain", "StagePermit.WithStage"},
 			"volumeDevice":                    {"type workerGuard", "workerGuard.checkWorker", "withinWorkerDomain", "importLaunch.matchesStage", "StagePermit.WithStage", "StageGuard.Check"},
-			"workerDrained":                   {"package scope", "epochJournal.reconcileWorker", "epochJournal.requirePreviousWorker", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.afterWorker", "epochCheckpoint.importMarker"},
-			"destinationDrained":              {"package scope", "destinationRecord.decodeImportEpoch", "epochCheckpoint.importMarker"},
+			"workerDrained":                   {"declaration workerDrained", "epochJournal.reconcileWorker", "epochJournal.requirePreviousWorker", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.afterWorker", "epochCheckpoint.importMarker"},
+			"destinationDrained":              {"declaration destinationDrained", "destinationRecord.decodeImportEpoch", "epochCheckpoint.importMarker"},
 			"reconcileWorker":                 {"epochJournal.reconcileWorker", "workerGuard.drainExport", "RetentionStore.drainImport"},
 			"drainImport":                     {"workerGuard.drainBoundImport", "workerGuard.drainRetainedImport", "RetentionStore.drainImport"},
 			"requirePreviousWorker":           {"epochJournal.requirePreviousWorker", "epochJournal.writeEpoch"},
@@ -653,14 +661,14 @@ func bypass(v Verifier,a AbortSource) {
 			"requireWorker":                   {"ExportAttempt.Current", "ImportAttempt.Current", "epochCheckpoint.requireWorker", "epochCheckpoint.spendLaunch"},
 			"ConfirmImport":                   {"RetentionStore.admitImport", "ImportAttempt.Current", "workerGuard.claimImport", "StageGuard.Check"},
 			"ConfirmExport":                   {"CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.claimExport"},
-			"workerAdmitted":                  {"package scope", "epochCheckpoint.admitWorker", "epochCheckpoint.requireWorker", "epochJournal.reconcileWorker", "epochJournal.requirePreviousWorker", "epochJournal.writeEpoch", "epochJournal.validWorker"},
-			"workerUnused":                    {"package scope", "epochCheckpoint.epochSettled", "epochJournal.writeEpoch", "epochJournal.validWorker", "destinationRecord.validateReceived"},
-			"workerPhase":                     {"type workerPhase", "package scope", "type epochCheckpoint"},
+			"workerAdmitted":                  {"declaration workerAdmitted", "epochCheckpoint.admitWorker", "epochCheckpoint.requireWorker", "epochJournal.reconcileWorker", "epochJournal.requirePreviousWorker", "epochJournal.writeEpoch", "epochJournal.validWorker"},
+			"workerUnused":                    {"declaration workerUnused", "epochCheckpoint.epochSettled", "epochJournal.writeEpoch", "epochJournal.validWorker", "destinationRecord.validateReceived"},
+			"workerPhase":                     {"type workerPhase", "declaration workerClaimed", "declaration workerDirty", "declaration workerDrained", "declaration workerUnused", "declaration workerAdmitted", "declaration workerReceived", "declaration workerCleared", "type epochCheckpoint"},
 			"ExportSHA256":                    {"type migrationSourceRecord", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
 			"exportCommitment":                {"epochCheckpoint.exportCommitment", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
-			"exportEpochs":                    {"package scope", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources", "epochCheckpoint.exportCommitment", "epochJournal.validWorker", "epochJournal.afterWorker", "workerGuard.drainExport"},
-			"importEpochs":                    {"package scope", "validateRetentionRootBuckets", "destinationRecord.encodeImportEpoch", "destinationRecord.decodeImportEpoch", "inspectDestinations", "epochJournal.validWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "RetentionStore.drainImport"},
-			"epochJournal":                    {"type epochJournal", "package scope", "epochJournal.readEpoch", "epochJournal.writeEpoch", "epochJournal.dropUnused", "epochJournal.requireEpochOwners", "epochJournal.checksum", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker"},
+			"exportEpochs":                    {"declaration exportEpochs", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources", "epochCheckpoint.exportCommitment", "epochJournal.validWorker", "epochJournal.afterWorker", "workerGuard.drainExport"},
+			"importEpochs":                    {"declaration importEpochs", "validateRetentionRootBuckets", "destinationRecord.encodeImportEpoch", "destinationRecord.decodeImportEpoch", "inspectDestinations", "epochJournal.validWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "RetentionStore.drainImport"},
+			"epochJournal":                    {"type epochJournal", "declaration exportEpochs", "declaration importEpochs", "epochJournal.readEpoch", "epochJournal.writeEpoch", "epochJournal.dropUnused", "epochJournal.requireEpochOwners", "epochJournal.checksum", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker"},
 			"epochCheckpoint{}":               {"epochCheckpoint.admitWorker", "epochJournal.readEpoch", "epochCheckpoint.retireUnused", "migrationSourceRecord.pinIdentity", "epochJournal.reconcileWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker"},
 			"writeEpoch":                      {"epochJournal.writeEpoch", "migrationSourceRecord.encodeExportEpoch", "destinationRecord.encodeImportEpoch"},
 			"dropUnused":                      {"epochJournal.dropUnused", "migrationSourceRecord.encodeExportEpoch", "destinationRecord.encodeImportEpoch"},
@@ -703,17 +711,17 @@ func bypass(v Verifier,a AbortSource) {
 			"sourceCommands":                  {"type RetentionStore", "CloseSettlement.lockMigrationSource", "CloseSettlement.verifySourceCapacity", "CloseSettlement.recordProtectedClose"},
 			"writeRunningRequest":             {"writeRunningRequest", "CloseSettlement.PinRunningSource", "CloseSettlement.ArmRunningClose", "CloseSettlement.AbortRunningSource", "CloseSettlement.ExcludeRunningClose", "advanceProtectedClose"},
 			"runningBuckets":                  {"runningBuckets", "readRunningRequest", "runningOwner", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningSources", "CloseSettlement.checkSourceCapacity"},
-			"runningRequestsBucket":           {"package scope", "runningBuckets", "runningRecord.validate", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding"},
-			"runningOwnersBucket":             {"package scope", "runningBuckets", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding", "inspectCallbackStoreReadOnlyFile"},
+			"runningRequestsBucket":           {"declaration runningRequestsBucket", "runningBuckets", "runningRecord.validate", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding"},
+			"runningOwnersBucket":             {"declaration runningOwnersBucket", "runningBuckets", "writeRunningRequest", "validateCallbackRootBuckets", "validateCallbackStoreBeforeBinding", "inspectCallbackStoreReadOnlyFile"},
 			"sourceSlot":                      {"type sourceSlot", "CloseSettlement.sourceSlotFor", "RetentionStore.pinRetainedSource", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
 			"sourceSlot{}":                    {"CloseSettlement.sourceSlotFor"},
 			"slotSequence":                    {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.allocateSourceFence"},
-			"migrationSourcesBucket":          {"package scope", "validateRetentionRootBuckets", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "readSourceMetadata", "validateMigrationSources", "CloseSettlement.checkSourceCapacity", "sourceSlot.allocateSourceFence", "CloseSettlement.recordProtectedClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "workerGuard.drainExport", "workerGuard.claimExport"},
+			"migrationSourcesBucket":          {"declaration migrationSourcesBucket", "validateRetentionRootBuckets", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "readSourceMetadata", "validateMigrationSources", "CloseSettlement.checkSourceCapacity", "sourceSlot.allocateSourceFence", "CloseSettlement.recordProtectedClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "workerGuard.drainExport", "workerGuard.claimExport"},
 			"sourceStore":                     {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches"},
 			"slotKey":                         {"type sourceSlot", "CloseSettlement.sourceSlotFor", "sourceSlot.matches", "sourceSlot.allocateSourceFence"},
 			"sourceSlotFor":                   {"CloseSettlement.sourceSlotFor", "CloseSettlement.PinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.PinRunningSource", "CloseSettlement.recordProtectedClose"},
 			"allocateSourceFence":             {"sourceSlot.allocateSourceFence", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.recordProtectedClose"},
-			"runningSlotMarker":               {"package scope", "validateLeaseMutationUUIDSlotsContextTx", "readRunningRequest", "writeRunningRequest", "runningOwner"},
+			"runningSlotMarker":               {"declaration runningSlotMarker", "validateLeaseMutationUUIDSlotsContextTx", "readRunningRequest", "writeRunningRequest", "runningOwner"},
 			"runningOwner":                    {"runningOwner", "validateLeaseMutationUUIDSlotsContextTx", "applyLeaseMutationTx", "inspectRunningJournal", "RunningSourceConfig.admit", "CloseSettlement.verifyRunningLease", "CloseSettlement.PinRunningSource", "CloseSettlement.checkSourceCapacity", "CloseSettlement.protectedLease", "CloseSettlement.closeProtectionFor"},
 			"DestinationReservation{}":        {"RetentionStore.ReserveDestination"},
 			"RunningDestinationReservation{}": {"RetentionStore.ReserveRunningDestination"},
@@ -729,7 +737,7 @@ func bypass(v Verifier,a AbortSource) {
 			"stoppedExtension{}":              {"RetentionStore.BindRunningDestination"},
 			"heldDestination":                 {"RetentionStore.heldDestination", "RetentionStore.ReservedDestination", "RetentionStore.ReservedRunningDestination", "RetentionStore.DestinationBinding", "RetentionStore.InspectRetainedImport", "RetentionStore.InspectBoundImport"},
 			"writeDestination":                {"ResourcePool.writeDestination", "RetentionStore.changeDestination"},
-			"migrationDestinationsBucket":     {"package scope", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
+			"migrationDestinationsBucket":     {"declaration migrationDestinationsBucket", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
 			"bookingKey":                      {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination", "RetentionStore.InspectRetainedImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitRetainedImport", "workerGuard.drainRetainedImport"},
 			"bookingFence":                    {"type DestinationReservation", "DestinationReservation.Fence", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination", "RetentionStore.InspectRetainedImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitRetainedImport", "workerGuard.drainRetainedImport"},
 			"destinationConfig":               {"type RetentionStore", "newRetentionStore", "RetentionStore.QuoteDestination", "RetentionStore.destinationPool", "RetentionStore.currentDestination", "RetentionStore.reserveBooking", "RetentionStore.recoverDestinations"},
@@ -864,6 +872,8 @@ func bypass(store *RetentionStore) {
 	},
 }
 
+const importNamespaceLiteral = ".fred-xfs-import-"
+
 func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)) {
 	for _, decl := range file.Decls {
 		inspect := func(site string, node ast.Node) {
@@ -874,6 +884,15 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 						name := id.Name + "{}"
 						if allowed, guarded := b.allowed[name]; guarded {
 							visit(site, name, slices.Contains(allowed, site))
+						}
+					}
+				}
+				// Also catch a copied path prefix, including raw and escaped
+				// string literals. This is a tripwire, not constant evaluation.
+				if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					if allowed, guarded := b.allowed[importNamespaceLiteral]; guarded {
+						if value, err := strconv.Unquote(lit.Value); err == nil && strings.Contains(value, importNamespaceLiteral) {
+							visit(site, importNamespaceLiteral, slices.Contains(allowed, site))
 						}
 					}
 				}
@@ -891,8 +910,15 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 		case *ast.GenDecl:
 			for _, spec := range d.Specs {
 				site := "package scope"
-				if typ, ok := spec.(*ast.TypeSpec); ok {
-					site = "type " + typ.Name.Name
+				switch spec := spec.(type) {
+				case *ast.TypeSpec:
+					site = "type " + spec.Name.Name
+				case *ast.ValueSpec:
+					// Allowing all package-level code would also permit
+					// an alias, closure or method value in an initializer.
+					if len(spec.Names) == 1 {
+						site = "declaration " + spec.Names[0].Name
+					}
 				}
 				inspect(site, spec)
 			}
@@ -939,5 +965,34 @@ func TestMigrationAuthority(t *testing.T) {
 			require.True(t, used[name], "guard for %s matches no production site", name)
 			require.True(t, caught[name], "guard missed a deliberate bypass of %s", name)
 		}
+	}
+}
+
+func TestMigrationNamespaceRejectsPackageAliases(t *testing.T) {
+	var docker migrationBoundary
+	for _, b := range migrationBoundaries {
+		if b.dir == "internal/backend/docker" {
+			docker = b
+			break
+		}
+	}
+	require.NotEmpty(t, docker.allowed)
+	for _, tc := range []struct{ code, name string }{
+		{"const xfsImportPrefix = \".fred-xfs-import-\"\nconst alias = xfsImportPrefix", "xfsImportPrefix"},
+		{"var a,b = true,xfsImportPrefix", "xfsImportPrefix"},
+		{"var next = func() string { return xfsImportPrefix }", "xfsImportPrefix"},
+		{"var parse = parseXFSImportName", "parseXFSImportName"},
+		{"const literal = `tmp/.fred-xfs-import-45`", importNamespaceLiteral},
+		{"const escaped = \"\\x2efred-xfs-import-\"", importNamespaceLiteral},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "misuse.go", "package docker\n"+tc.code, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		var rejected []string
+		docker.scan(file, func(_ string, name string, allowed bool) {
+			if !allowed {
+				rejected = append(rejected, name)
+			}
+		})
+		require.Equal(t, []string{tc.name}, rejected, tc.code)
 	}
 }
