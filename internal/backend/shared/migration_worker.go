@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"sync/atomic"
 
 	bolt "go.etcd.io/bbolt"
 
@@ -183,9 +184,10 @@ type exportLaunch struct {
 	transfer    migration.Transfer
 }
 type importLaunch struct {
-	pullingPair PairedImport
-	launchGuard workerGuard
-	transfer    migration.Transfer
+	preparationSpent *atomic.Bool
+	pullingPair      PairedImport
+	launchGuard      workerGuard
+	transfer         migration.Transfer
 }
 
 func (g workerGuard) claimExport(p PairedExport) (exportLaunch, error) {
@@ -263,5 +265,5 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 	if err != nil {
 		return none, err
 	}
-	return importLaunch{pullingPair: p, launchGuard: g, transfer: scope}, nil
+	return importLaunch{preparationSpent: new(atomic.Bool), pullingPair: p, launchGuard: g, transfer: scope}, nil
 }
