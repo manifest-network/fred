@@ -61,7 +61,8 @@ type launchFixture struct {
 	install loaderInstall
 	tree    treeAnchor
 	plan    *loaderCommand
-	stage   deliveredStage
+	stage   Comparison
+	reader  *readerCommand
 }
 
 func newLaunchFixture(t *testing.T, scope migration.Transfer, pair relayPair, role treeSide, root string, installed loaderInstall) *launchFixture {
@@ -82,7 +83,7 @@ func (f *launchFixture) run(ctx context.Context) error {
 	return f.domain.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
 		return i.WithExclusive(f.local, f.dev, func(x Exclusive) error {
 			return x.withBirth(f.local, f.dev, func(s birthSlot) error {
-				defer func() { f.plan = s.retainedBirth.issuedCommand }()
+				defer func() { f.plan = s.retainedBirth.issuedCommand; f.reader = s.retainedBirth.issuedReader }()
 				p := f.custody.pair
 				if f.custody.role == stoppedTree {
 					return s.runExport(ctx, p.sender, p.source, p.a, f.custody, f.install, f.tree)
@@ -140,8 +141,6 @@ func TestIntegration_WorkerPairedLaunch(t *testing.T) {
 	right := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
 	stopped, err := left.tree.observeStopped(t.Context(), scope)
 	require.NoError(t, err)
-	want, err := stopped.encodeDescription(scope)
-	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -151,13 +150,18 @@ func TestIntegration_WorkerPairedLaunch(t *testing.T) {
 	require.NoError(t, ctx.Err())
 	require.NoError(t, sendErr, "receiver error %v", recvErr)
 	require.NoError(t, recvErr)
-	for _, f := range []*launchFixture{left, right} {
-		require.Equal(t, 2, f.custody.checks)
-		f.checkExit(t, true)
-	}
-	got, err := right.stage.authenticatedReport.ReadDelivery(p.receiver, right.plan.privateCommand, scope)
+	require.Equal(t, 2, left.custody.checks)
+	require.Equal(t, 5, right.custody.checks)
+	left.checkExit(t, true)
+	right.checkExit(t, true)
+	require.Nil(t, left.reader)
+	right.checkReader(t, true, true)
+	got, err := right.stage.Facts(scope)
 	require.NoError(t, err)
-	require.Equal(t, want, got)
+	foreign := scope
+	foreign.Epoch++
+	_, err = right.stage.Facts(foreign)
+	require.Error(t, err)
 	data, err := os.ReadFile(filepath.Join(to, volumetree.ProjectMarker))
 	require.NoError(t, err)
 	require.Equal(t, "127", string(data))
@@ -165,8 +169,9 @@ func TestIntegration_WorkerPairedLaunch(t *testing.T) {
 	// insufficient to verify or accept the destination.
 	compared, err := observeAnchor(t, to).compareReceived(t.Context(), scope, stopped)
 	require.NoError(t, err)
-	_, err = compared.Facts(scope)
+	want, err := compared.Facts(scope)
 	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
 
 func TestIntegration_WorkerPairedRefusals(t *testing.T) {
@@ -284,4 +289,130 @@ func TestIntegration_WorkerPairedExecFailure(t *testing.T) {
 	}))
 	require.Equal(t, 1, f.custody.checks)
 	require.NoError(t, ctx.Err())
+}
+
+func (f *launchFixture) checkReader(t *testing.T, started, success bool) {
+	t.Helper()
+	r := f.reader
+	require.NotNil(t, r)
+	cmd := r.readerExec
+	require.NotNil(t, cmd)
+	if started {
+		require.NotNil(t, cmd.ProcessState)
+		require.Equal(t, success, cmd.ProcessState.Success(), cmd.ProcessState.String())
+		require.NotNil(t, r.readerHandle)
+		_, err := r.readerHandle.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+	} else {
+		require.Nil(t, cmd.Process)
+		require.Nil(t, r.readerHandle)
+	}
+	for _, file := range append([]*os.File{r.readerLoan.pendingLoan.loanSocket, r.readerOutput.resultRead}, cmd.ExtraFiles...) {
+		_, err := file.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+	}
+	s := birthSlot{retainedBirth: f.plan.commandBirth}
+	_, _, err := s.reserveReader(f.plan)
+	require.ErrorIs(t, err, ErrDomain)
+}
+
+// Failures after clean rsync exit cannot produce a comparison. Interrupt
+// before the reader starts, before its loan and after a clean reader exit.
+func TestIntegration_WorkerPairedReaderRefusals(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	sender, receiver := commandRelease(t, stoppedTree), commandRelease(t, stagedTree)
+	for _, tc := range []struct {
+		name string
+		turn int
+	}{
+		{"retired-before-create", 3}, {"retired-before-loan", 4}, {"retired-before-result", 5},
+		{"marker-before-loan", 4}, {"marker-before-result", 5},
+		{"closed-session", 3}, {"closed-before-result", 5}, {"canceled", 4},
+		{"corrupt-contents", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(fs, tc.name)
+			require.NoError(t, os.Mkdir(dir, 0700))
+			to := freshTestStage(t, dir)
+			p := pairWorkers(t, scope)
+			left := newLaunchFixture(t, scope, p, stoppedTree, from, sender)
+			right := newLaunchFixture(t, scope, p, stagedTree, to, receiver)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			marker := filepath.Join(to, volumetree.ProjectMarker)
+			want := "127"
+			right.custody.atCheck = func(n int) error {
+				if n != tc.turn {
+					return nil
+				}
+				switch tc.name {
+				case "closed-session", "closed-before-result":
+					return p.target.Close()
+				case "canceled":
+					cancel()
+				case "marker-before-loan", "marker-before-result":
+					want = "999"
+					require.NoError(t, os.WriteFile(marker, []byte(want), 0600))
+				case "corrupt-contents":
+					require.NoError(t, os.WriteFile(filepath.Join(to, "var/db/x"), []byte("384"), 0600))
+				default:
+					return ErrDomain
+				}
+				return nil
+			}
+			done := make(chan error, 1)
+			go func() { done <- left.run(ctx) }()
+			err := right.run(ctx)
+			require.NoError(t, <-done)
+			require.Error(t, err)
+			require.Zero(t, right.stage)
+			require.Equal(t, tc.turn, right.custody.checks)
+			if tc.name == "canceled" {
+				require.ErrorIs(t, ctx.Err(), context.Canceled)
+			} else {
+				require.NoError(t, ctx.Err())
+			}
+			left.checkExit(t, true)
+			right.checkExit(t, true)
+			right.checkReader(t, tc.turn >= 4, tc.turn == 5)
+			data, err := os.ReadFile(marker)
+			require.NoError(t, err)
+			require.Equal(t, want, string(data))
+			require.FileExists(t, filepath.Join(to, "var/db/x"))
+			require.FileExists(t, filepath.Join(from, "var/db/x"))
+		})
+	}
+}
+
+func TestIntegration_WorkerPostWaitExclusion(t *testing.T) {
+	d, local, device := exclusiveDomain(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, d.WithIdle(ctx, local, device, func(i Idle) error {
+		stamp, err := i.Check(local, device)
+		require.NoError(t, err)
+		return i.WithExclusive(local, device, func(x Exclusive) error {
+			return x.withBirth(local, device, func(s birthSlot) error {
+				c := &loaderCommand{commandBirth: s.retainedBirth, commandStamp: stamp}
+				require.ErrorIs(t, s.afterChild(ctx, &loaderCommand{commandStamp: stamp}), ErrDomain)
+				require.ErrorIs(t, s.afterChild(ctx, &loaderCommand{commandBirth: s.retainedBirth, commandStamp: "foreign"}), ErrDomain)
+				other, _ := liveProcessFixture(t, i.idleLease.directory)
+				short, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+				defer stop()
+				require.ErrorIs(t, s.afterChild(short, c), ErrDomain)
+				_, err = s.vacantBirth()
+				require.ErrorIs(t, err, ErrOccupied)
+				// Neither timeout nor a successful leader exit may
+				// terminate another live member or grant a new birth.
+				require.ErrorIs(t, s.afterChild(ctx, c), ErrDomain)
+				require.NoError(t, ctx.Err())
+				require.NoError(t, other.Process.Kill())
+				require.Error(t, other.Wait())
+				require.NoError(t, s.afterChild(ctx, c))
+				return nil
+			})
+		})
+	}))
 }

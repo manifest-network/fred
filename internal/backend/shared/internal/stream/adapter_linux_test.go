@@ -145,6 +145,11 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 			}
 			require.NoError(t, resultB.err)
 			delivered := resultB.receipt
+			require.ErrorIs(t, (Delivery{}).CheckReaderWindow(q, right, f.transfer), errRelay)
+			require.ErrorIs(t, delivered.CheckReaderWindow(q, left, f.transfer), errRelay)
+			require.ErrorIs(t, delivered.CheckReaderWindow(q, right, migration.Transfer{}), errRelay)
+			require.ErrorIs(t, delivered.CheckReaderWindow(ReceiverLink{}, right, f.transfer), errRelay)
+			require.NoError(t, delivered.CheckReaderWindow(q, right, f.transfer))
 			_, err = delivered.ReadDelivery(q, left, f.transfer)
 			require.ErrorIs(t, err, errRelay)
 			_, err = delivered.ReadDelivery(q, right, migration.Transfer{})
@@ -153,6 +158,7 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 			require.ErrorIs(t, err, errRelay)
 			_ = a.Close()
 			_ = b.Close()
+			require.ErrorIs(t, delivered.CheckReaderWindow(q, right, f.transfer), errRelay)
 			otherA, otherB := f.connect(t, t.Context())
 			_, otherQ := readyLinks(t, f, otherA, otherB)
 			_, err = delivered.ReadDelivery(otherQ, right, f.transfer)

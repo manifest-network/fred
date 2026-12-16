@@ -23,7 +23,16 @@ func (noCustody) CheckImportClaim(stream.ReceiverLink, migration.Transfer, strin
 
 func TestLaunchRefusesAbsentSlotAndLostPeers(t *testing.T) {
 	var s birthSlot
-	_, err := s.startLoader(t.Context(), nil, senderWiring{})
+	d := deliveredStage{}
+	require.False(t, d.inReaderWindow(t.Context(), nil))
+	require.False(t, d.inReaderWindow(t.Context(), &loaderCommand{}))
+	require.ErrorIs(t, s.afterChild(t.Context(), nil), ErrDomain)
+	got, err := s.inspectDelivery(t.Context(), nil, loaderInstall{}, d)
+	require.ErrorIs(t, err, errRootLoan)
+	require.Zero(t, got)
+	_, _, err = s.reserveReader(nil)
+	require.ErrorIs(t, err, ErrDomain)
+	_, err = s.startLoader(t.Context(), nil, senderWiring{})
 	require.ErrorIs(t, err, errRootLoan)
 	_, err = (startedLoader{}).lendRoot(t.Context(), s, receivingWorker{})
 	require.ErrorIs(t, err, errRootLoan)

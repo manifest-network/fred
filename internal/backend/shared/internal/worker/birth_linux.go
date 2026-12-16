@@ -22,6 +22,7 @@ type birthLease struct {
 	birthDevice   Device
 	returned      chan struct{}
 	issuedCommand *loaderCommand
+	issuedReader  *readerCommand
 }
 
 func (x Exclusive) withBirth(local migration.Peer, device Device, run func(birthSlot) error) error {
