@@ -308,9 +308,12 @@ tenant data. A name by itself can only block reuse.
 After a process restart, rebuild all project ID exclusions and sync the
 parent **even when the private name is gone**. An earlier removal may
 still be volatile. Also check for residual kernel usage or limits before
-allocating the ID. Reconcile both possible outcomes of a lost rename
-under the committed decision. Reconcile a lost removal only with a
-drained, aborted import. The model assumes exclusive namespace ownership
+allocating the ID. Reconcile both possible outcomes of an ambiguous
+rename under the committed decision. Reconcile a lost removal only
+with a drained, aborted import. A revived project needs another kernel
+usage check after removal, even if usage drained before the crash.
+A power cut during receipt cannot supply the successful process exit
+needed for verification. The model assumes exclusive namespace ownership
 and exact identity observations. It does not prove a filesystem's crash
 semantics or the correctness of the readbacks.
 
@@ -744,6 +747,12 @@ the recovered stage before accepting it. A failed second transfer or
 retirement of an unused grant preserves the verified first volume.
 Keep the whole booking through cleanup. Before sealing the set, inspect
 every stage again. An abort must reclaim all of them before refund.
+Check both the recorded prefix and the absence of physical staging
+trees at refund. The fault controls separately lose track of an existing
+tree and leave the recorded obligation after physical removal.
+A recovery witness rechecks the same synchronized second stage after
+losing the original comparison and commits both volumes without another
+transfer.
 
 The [stream model](../models/quint/migration_stream.qnt) specifies the
 remaining admission and drain requirements. Check the actual layout,
@@ -881,7 +890,8 @@ A transport disconnect cannot stand in for an end record.
 Only A sends a terminal success notice. It requires the reverse stream
 to finish, local output to end and the sender process to exit cleanly.
 B must receive that notice on this connection after the forward stream
-ends. Require B's own process to exit cleanly and the local attempt to
+has reached B's local pipe in full and B has read its end record.
+Require B's own process to exit cleanly and the local attempt to
 remain live at acceptance. A failure after EOF, a lost notice or an
 unwritten suffix leaves B without a successful transport observation.
 Even success leaves the worker claim and the staging charge in place.
@@ -1074,8 +1084,10 @@ revokes that borrower permanently, even on a panic. No Go mutex spans
 the operation.
 
 The [destination permit](../internal/backend/shared/migration_preparation.go)
-spends the one preparation attempt shared by all copies of the launch.
-Inside the exclusive section the storage owner must present its own
+spends the one preparation attempt shared by all copies of the launch
+once it enters the exclusive section. Contention before entry returns
+a busy response and leaves that attempt available. A refusal after
+entry consumes the attempt. The storage owner must present its own
 store, transfer and filesystem device. Recheck the paired session,
 original signed grant, charged booking, next instance, claimed epoch
 and kernel identity at each mutation boundary. Disk failure, cancellation
@@ -1101,8 +1113,9 @@ observation alone grants no mutation or publication rights.
 The [storage bracket](../internal/backend/docker/storage_mutation_guard.go)
 binds one destination store, backend identity and XFS manager. It supplies
 a [private allocator](../internal/backend/docker/volume_xfs_import_setup_linux.go)
-with the exact selected instance and the single-use permit. Reject an
-inheriting parent or a default ACL before creating anything. Reserve
+with the exact selected instance and the single-use permit. Reject a
+parent with project inheritance, a setgid bit or a default ACL before
+creating anything. Reserve
 the transfer commitment in both allocator indexes and probe the pinned
 filesystem for collisions. After registration, keep that reservation
 even when exclusive directory creation fails. A live allocation cannot
