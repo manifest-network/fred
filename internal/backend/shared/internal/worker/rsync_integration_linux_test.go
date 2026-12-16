@@ -4,7 +4,9 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
 	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
 	"io"
 	"os"
@@ -26,14 +28,13 @@ import (
 // provisioning must independently qualify an immutable runtime.
 func rsyncTestImage(t *testing.T) string {
 	t.Helper()
-	dir := testRuntimeRoot(t)
+	dir := t.TempDir()
 	copyFile := func(source, target string) {
 		t.Helper()
 		require.True(t, filepath.IsLocal(target))
-		dst := filepath.Join(dir, target)
+		dst := filepath.Join(dir, filepath.Base(target))
 		body, err := os.ReadFile(source)
 		require.NoError(t, err)
-		require.NoError(t, os.MkdirAll(filepath.Dir(dst), 0755))
 		require.NoError(t, os.WriteFile(dst, body, 0555))
 	}
 	path, err := exec.LookPath("rsync")
@@ -43,8 +44,8 @@ func rsyncTestImage(t *testing.T) string {
 	copyFile(bridge, "bridge")
 	const loader = "lib64/ld-linux-x86-64.so.2"
 	copyFile("/"+loader, loader)
-	pending := []string{path, bridge}
-	included := map[string]bool{}
+	pending := []string{path, bridge, "/" + loader}
+	included := map[string]bool{filepath.Base(loader): true}
 	for len(pending) > 0 {
 		sourceFile := pending[0]
 		file, err := elf.Open(sourceFile)
@@ -91,6 +92,31 @@ func rsyncTestImage(t *testing.T) string {
 	return dir
 }
 
+// The trusted test parent qualifies the fixture independently of the
+// child's copier. This is never a production trust-on-first-use path.
+func testRuntimeDigest(t *testing.T, image string, role treeSide, suffix string) string {
+	t.Helper()
+	var host unix.Utsname
+	require.NoError(t, unix.Uname(&host))
+	h := sha256.New()
+	_, _ = h.Write([]byte("fred/rsync-runtime/v1\x00"))
+	number := func(n int) { _, _ = h.Write(binary.BigEndian.AppendUint64(nil, uint64(n))) }
+	field := func(p []byte) { number(len(p)); _, _ = h.Write(p) }
+	field([]byte("amd64"))
+	field([]byte(unix.ByteSliceToString(host.Release[:]) + suffix))
+	number(int(role))
+	list, err := os.ReadDir(image)
+	require.NoError(t, err)
+	number(len(list))
+	for _, entry := range list {
+		field([]byte(entry.Name()))
+		data, err := os.ReadFile(filepath.Join(image, entry.Name()))
+		require.NoError(t, err)
+		field(data)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // The two test loaders live in separate PID, network and mount namespaces.
 // Cross the two pipes directly to isolate the rsync executable boundary.
 // The stream package exercises the independent TLS and accounting paths.
@@ -109,7 +135,7 @@ func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, ancho
 	defer exe.Close()
 	cmd := exec.CommandContext(ctx, "/proc/self/fd/5", "-test.run=^TestRsyncLoaderChild$")
 	cmd.Env = []string{"FRED_TEST_LOAN=" + hex.EncodeToString(want.loanDigest[:]),
-		"FRED_TEST_SIDE=" + strconv.Itoa(int(role)), "GORACE=atexit_sleep_ms=0"}
+		"FRED_TEST_SIDE=" + strconv.Itoa(int(role)), "FRED_TEST_IMAGE=" + testRuntimeDigest(t, image, role, ""), "GORACE=atexit_sleep_ms=0"}
 	if spent {
 		cmd.Env = append(cmd.Env, "FRED_TEST_SPENT=yes")
 	}
@@ -177,8 +203,13 @@ func TestIntegration_ConfinedRsync(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestIntegration_ConfinedRsyncMissingBinary(t *testing.T) {
-	checkRefusedExec(t, testRuntimeRoot(t), false)
+func TestIntegration_ConfinedRsyncInvalidBinary(t *testing.T) {
+	// Both entries deliberately fail exec. Never fall back to the host.
+	dirImage := t.TempDir()
+	for _, name := range []string{"rsync", "bridge", "ld-linux-x86-64.so.2", "libc.so.6"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dirImage, name), []byte("invalid"), 0600))
+	}
+	checkRefusedExec(t, dirImage, false)
 }
 
 func TestIntegration_ConfinedRsyncSpent(t *testing.T) {
@@ -228,13 +259,25 @@ func TestRsyncLoaderChild(t *testing.T) {
 		os.Exit(92)
 	}
 	expect := rootExpectation{loanRole: treeSide(role), loanDigest: [32]byte(digest)}
-	v, err := space.acceptVolume(os.NewFile(3, "loan"), expect, time.Now().Add(15*time.Second))
+	id, err := hex.DecodeString(os.Getenv("FRED_TEST_IMAGE"))
+	if err != nil || len(id) != 32 {
+		os.Exit(100)
+	}
+	bundle := os.NewFile(4, "bundle")
+	target := runtimeTarget{imageRole: expect.loanRole, imageDigest: [32]byte(id)}
+	image, err := space.buildRuntime(bundle, target)
+	if err != nil {
+		os.Exit(101)
+	}
+	if _, err = space.buildRuntime(bundle, target); err != errIsolation || bundle.Close() != nil {
+		os.Exit(102)
+	}
+	v, err := space.acceptVolume(image, os.NewFile(3, "loan"), expect, time.Now().Add(15*time.Second))
 	if err != nil {
 		os.Exit(93)
 	}
-	image := os.NewFile(4, "runtime")
 	view, err := space.mountVolume(image, v)
-	if err != nil || image.Close() != nil || v.loaderAnchor.volume.Close() != nil {
+	if err != nil || image.imageRoot.Close() != nil || v.loaderAnchor.volume.Close() != nil {
 		os.Exit(94)
 	}
 	reduced, err := view.reducePrivileges()
