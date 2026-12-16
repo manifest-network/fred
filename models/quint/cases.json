@@ -3034,6 +3034,79 @@
     "exhaustive": true
   },
   {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 35
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "canFinish",
+    "expect_violation": true,
+    "step": "waitForClient",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "endsInOrder",
+    "expect_violation": true,
+    "step": "earlyEnd",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "drained",
+    "expect_violation": true,
+    "step": "dropTail",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "bothProcesses",
+    "expect_violation": true,
+    "step": "helperOnly",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "confirmed",
+    "expect_violation": true,
+    "step": "ignoreAbort",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "noSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "noBufferedEnd",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "noLateAbort",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
     "model": "migration_pressure.qnt",
     "variant": "migrationPressure",
     "invariant": "safe",
