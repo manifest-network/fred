@@ -38,6 +38,9 @@ func (c ImportSession) Close() error { return c.inbound.close() }
 
 type session struct {
 	pairing       atomic.Bool
+	processMu     sync.Mutex
+	pipesPrepared *processPipes
+	pipesTaken    bool
 	runBound      atomic.Bool
 	terminalSpent atomic.Bool
 	link          *tls.Conn
