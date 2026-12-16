@@ -369,9 +369,24 @@ Each path names the first member of its link group in byte order. Hash
 the metadata and data of that member once. Read symlink targets without
 following them and reject symlink attributes. Keep hole ranges separate
 so the receiver can check coverage per file without sending inode numbers.
-A synthetic local rsync test exercises these rules, including corruption
+A synthetic rsync test between two loopback XFS filesystems uses
+`--acls` for POSIX ACLs and filters `--xattrs` to `user.*` so the
+private XFS names stay local. It exercises these rules, including corruption
 after a successful copy. It does not exercise remote transport or grant
 permission to launch a worker.
+
+The [comparison description](../internal/backend/shared/internal/worker/description_linux.go)
+encodes a version tag, the transfer and tree digests, and at most 65,536
+hole ranges. A range gives the one-based ordinal in the sorted path
+list, the start and the exclusive end. Count and ordinal are unsigned
+32-bit values. Offsets are unsigned 64-bit values. Use big-endian
+integers throughout. Require the exact length, canonical ordering and
+separate nonempty holes within the total logical byte budget. Each
+source range must be covered by a hole at that ordinal on B, even when
+B also has holes in earlier files. No peer path, project or inode is a
+filesystem instruction. Decoding produces comparison inputs only. It
+cannot certify provenance, authorize adoption or recreate a local
+stopped observation.
 
 Before comparing a [received tree](../internal/backend/shared/internal/worker/received_linux.go),
 exclude writers and check link closure. Use [fsync](https://man7.org/linux/man-pages/man2/fsync.2.html)

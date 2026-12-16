@@ -15,7 +15,10 @@ import (
 
 func treeFixture(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	return treeFixtureIn(t, t.TempDir())
+}
+func treeFixtureIn(t *testing.T, dir string) string {
+	t.Helper()
 	for _, path := range []string{"data", "var/db", "var/shared/cache", "data/_wp"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, path), 0700))
 	}
