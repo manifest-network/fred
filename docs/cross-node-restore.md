@@ -376,13 +376,14 @@ runs two real rsync processes over one authenticated, metered loopback
 connection. Following the [Incus split between rsync and transport](https://github.com/lxc/incus/blob/main/internal/rsync/rsync.go),
 use a direct sender on A and a client on B. Pin protocol 31. Instead
 of contacting a host, B's client starts the test executable with two
-inherited pipes. The helper ignores the requested remote command and
-never runs it. A independently selects the source and excludes the root
-marker and transient workspace. The test omits the exclusions on B
-to check that a cooperative client can leave them out. The fixture uses
-a quiet client with shared descriptors. Before enabling a transfer,
-hide private entries in the sender's mount view and isolate the client's
-standard streams from the protocol pipes.
+inherited pipes. The helper checks the expected placeholder arguments
+and never executes or forwards the requested command. A selects the source
+and excludes the root marker and transient workspace. The tests omit the
+exclusions and xattr filters on B separately to check A’s local rules.
+A missing source must fail both endpoints and reap both processes.
+The fixture uses a quiet client with shared descriptors. Before enabling
+a transfer, hide private entries in the sender's mount view and isolate
+the client's standard streams from the protocol pipes.
 
 The [rsync client waits for its helper](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L1280-L1297).
 The [sender waits for the final protocol message](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L902-L909).
