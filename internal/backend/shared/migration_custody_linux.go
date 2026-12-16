@@ -106,10 +106,20 @@ func (l importLaunch) afterSetup(r StageReceipt) (preparedImport, error) {
 // checks the original session window separately. Neither the checkpoint
 // nor a spent preparation can renew a grant or extend the session.
 func (i preparedImport) checkImportJournal(link stream.ReceiverLink, t migration.Transfer, a worker.LaunchAttempt) error {
+	return i.withImportOwner(link, t, func(domain claimedWorkerDomain) error {
+		l := i.preparedLaunch
+		return domain.requireDomain(l.executionClaim.CheckAttempt(a, t.Source.Intent.Destination, l.launchGuard.volumeDevice))
+	})
+}
+
+// Both the live command and the completed reader require this exact
+// booking, epoch, instance and domain. Only the worker check runs with
+// the pool and journal locked. Neither path calls storage here.
+func (i preparedImport) withImportOwner(link stream.ReceiverLink, t migration.Transfer, check func(claimedWorkerDomain) error) error {
 	l := i.preparedLaunch
 	p := l.pullingPair
 	v := p.importAttemptReceipt.pulling
-	if v == nil || v.store == nil || link != p.receiverLink || !link.Matches(v.channel) || t != l.transfer || t.Validate() != nil {
+	if check == nil || v == nil || v.store == nil || link != p.receiverLink || !link.Matches(v.channel) || t != l.transfer || t.Validate() != nil {
 		return ErrTransferConflict
 	}
 	s := v.store
@@ -124,6 +134,6 @@ func (i preparedImport) checkImportJournal(link stream.ReceiverLink, t migration
 		if err != nil {
 			return err
 		}
-		return domain.requireDomain(l.executionClaim.CheckAttempt(a, t.Source.Intent.Destination, l.launchGuard.volumeDevice))
+		return check(domain)
 	})
 }

@@ -1896,8 +1896,15 @@ transaction. Once the transaction has established custody, a check bound
 to the original sender confirms the worker domain and session again.
 The sender still owes independent drain even after a successful check.
 
-The reader does not invoke the worker yet. Keep both reservations
-until the child has drained.
+The [destination owner](../internal/backend/shared/migration_attachment_linux.go)
+checks the returned receiver and its current booking on each side of
+the storage check. Only the delivered-stage check applies here. After
+acquiring the pool and journal, compare the original live domain to
+the exact checkpoint again. Return the comparison only after this last
+check succeeds. Keep the claim charged pending independent drain.
+
+The storage adapters do not invoke the worker yet. Keep both
+reservations until the child has drained.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
