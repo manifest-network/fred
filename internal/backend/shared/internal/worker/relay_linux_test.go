@@ -29,7 +29,7 @@ func TestReportRelayChild(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, digest, sha256.Size)
 	role := stoppedTree
-	send, recv := []byte("data"), []byte("request")
+	send, recv := []byte("\x1f\x00\x00\x00data"), []byte("\x1f\x00\x00\x00request")
 	if os.Getenv("FRED_TEST_REPORT_SIDE") == "import" {
 		role = stagedTree
 		send, recv = recv, send

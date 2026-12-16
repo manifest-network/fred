@@ -39,7 +39,12 @@ func TestRelayPipeHelper(t *testing.T) {
 	case "stuck":
 		time.Sleep(time.Minute)
 		os.Exit(91)
+	case "unqualified":
+		_, _ = os.Stdout.Write([]byte{30, 0, 0, 0, 42})
+		time.Sleep(time.Minute)
+		os.Exit(96)
 	case "flood":
+		_, _ = os.Stdout.WriteString(rsyncVersion)
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte{1}, (1<<20)+1))
 		time.Sleep(time.Minute)
 		os.Exit(92)
@@ -67,7 +72,8 @@ func TestRelayPipeHelper(t *testing.T) {
 }
 
 func relayPayloads() ([]byte, []byte) {
-	return bytes.Repeat([]byte{0, 0xfe, 0x12}, 71001), bytes.Repeat([]byte{0xff, 0, 0x21, 0x22}, 36871)
+	return append([]byte(rsyncVersion), bytes.Repeat([]byte{0, 0xfe, 0x12}, 71001)...),
+		append([]byte(rsyncVersion), bytes.Repeat([]byte{0xff, 0, 0x21, 0x22}, 36871)...)
 }
 
 func pipeHelper(t *testing.T, mode string) *exec.Cmd {
@@ -190,6 +196,7 @@ func TestPumpsSingleOwnerUnderContention(t *testing.T) {
 func TestPumpsFailClosedAndReapBothLeaders(t *testing.T) {
 	for _, tc := range []struct{ left, right string }{
 		{"empty", "stuck"}, {"stuck", "empty"},
+		{"unqualified", "stuck"}, {"stuck", "unqualified"},
 		{"flood", "stuck"}, {"stuck", "flood"},
 		{"fail-sender", "receiver"}, {"sender", "fail-receiver"},
 	} {

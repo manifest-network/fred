@@ -9,12 +9,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// rsync appends a host and a proposed remote command. Check the shape,
-// then discard everything. The sender has its own fixed arguments.
+// Compare the entire request, including the client capability string.
+// A different build or invocation must qualify before use. Never run
+// this command or pass its arguments to the sender.
 func receiverArgs(args []string) bool {
-	return len(args) >= 6 && args[0] == "source" && args[1] == "rsync" &&
-		args[2] == "--server" && args[3] == "--sender" &&
-		args[len(args)-2] == "." && args[len(args)-1] == "/volume/"
+	return len(args) == 8 && [8]string(args) == [8]string{
+		"source", "rsync", "--server", "--sender", "-qlHogtpAXrxSe.iLsfxCIvu",
+		"--numeric-ids", ".", "/volume/",
+	}
 }
 
 type pipeID struct {

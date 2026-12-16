@@ -911,6 +911,7 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
+			"rsyncVersion":         {"declaration rsyncVersion", "Limits.hasTrafficBudget", "Limits.sendFrames", "Limits.receiveFrames", "relayExit.completed"},
 			"attachedCommand":      {"processPipes.attachedCommand", "SenderPipes.CheckSenderStart", "ReceiverPipes.CheckReceiverStart", "BoundSender.CheckSenderLoan", "BoundReceiver.CheckReceiverLoan"},
 			"CheckSenderStart":     {"SenderPipes.CheckSenderStart"},
 			"CheckReceiverStart":   {"ReceiverPipes.CheckReceiverStart"},
@@ -1027,7 +1028,7 @@ func bypass(){
 			"receiveFrames":        {"Limits.receiveFrames", "processPipes.supervise"},
 			"chargeRelay":          {"TrafficBudget.chargeRelay", "TrafficBudget.sendRecord", "Limits.receiveFrames", "senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"sendRecord":           {"TrafficBudget.sendRecord", "Limits.sendFrames"},
-			"readRelayBytes":       {"readRelayBytes", "Limits.receiveFrames", "receiverRun.receiveNotice"},
+			"readRelayBytes":       {"readRelayBytes", "Limits.receiveFrames", "receiverRun.receiveNotice", "Limits.sendFrames"},
 			"NewLimiter":           {"NewTrafficBudget"},
 			"relayMeter":           {"type TrafficBudget", "NewTrafficBudget", "Limits.hasTrafficBudget", "TrafficBudget.chargeRelay"},
 			"WaitN":                {"TrafficBudget.chargeRelay"},
@@ -1082,6 +1083,7 @@ func bypass(){
 		},
 		violation: `package stream
 func bypass() {
+    _=rsyncVersion
     _=x.attachedCommand
     _=sys.CheckSenderStart
     _=sys.CheckReceiverStart

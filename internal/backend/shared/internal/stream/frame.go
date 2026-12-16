@@ -16,9 +16,13 @@ import (
 // Data records give their length. The final record gives the total
 // payload in this direction and has no body. Process success is separate.
 const (
-	relayHeader = 9
-	relayChunk  = 32 << 10
-	relayBurst  = relayHeader + relayChunk
+	// The client and server each write one little-endian protocol
+	// version before negotiating. Require 31 in its own first record.
+	// --protocol alone allows a peer to negotiate an older version.
+	rsyncVersion = "\x1f\x00\x00\x00"
+	relayHeader  = 9
+	relayChunk   = 32 << 10
+	relayBurst   = relayHeader + relayChunk
 )
 
 type relayDirection byte
@@ -48,7 +52,7 @@ func NewTrafficBudget(bytesPerSecond uint64) (TrafficBudget, error) {
 }
 
 func (l Limits) hasTrafficBudget() bool {
-	return l.PayloadBytes > 0 && l.PayloadBytes <= math.MaxInt64 && l.Traffic.relayMeter != nil
+	return l.PayloadBytes > uint64(len(rsyncVersion)) && l.PayloadBytes <= math.MaxInt64 && l.Traffic.relayMeter != nil
 }
 
 func (b TrafficBudget) chargeRelay(ctx context.Context, amount int) error {
@@ -80,7 +84,18 @@ func (l Limits) sendFrames(ctx context.Context, d relayDirection, output io.Read
 	}
 	packet := make([]byte, relayBurst)
 	defer clear(packet)
-	var sent uint64
+	// Read this word to completion across short pipe reads. No part of
+	// an unqualified version may reach the peer, even on a later error.
+	version := packet[relayHeader : relayHeader+len(rsyncVersion)]
+	if ctx.Err() != nil || !readRelayBytes(ctx, output, version) || string(version) != rsyncVersion {
+		return none, errRelay
+	}
+	sent := uint64(len(version))
+	packet[0] = d.dataTag()
+	binary.BigEndian.PutUint64(packet[1:relayHeader], sent)
+	if err := l.Traffic.sendRecord(ctx, wire, packet[:relayHeader+len(version)]); err != nil {
+		return none, err
+	}
 	for {
 		if ctx.Err() != nil {
 			return none, errRelay
@@ -93,7 +108,6 @@ func (l Limits) sendFrames(ctx context.Context, d relayDirection, output io.Read
 			return none, errRelay
 		}
 		if n > 0 {
-			packet[0] = d.dataTag()
 			binary.BigEndian.PutUint64(packet[1:relayHeader], uint64(n))
 			if err := l.Traffic.sendRecord(ctx, wire, packet[:relayHeader+n]); err != nil {
 				return none, err
@@ -104,7 +118,7 @@ func (l Limits) sendFrames(ctx context.Context, d relayDirection, output io.Read
 			break
 		}
 	}
-	if sent == 0 {
+	if sent == uint64(len(rsyncVersion)) {
 		return none, errRelay
 	}
 	packet[0] = d.endTag()
@@ -147,7 +161,7 @@ func (l Limits) receiveFrames(ctx context.Context, d relayDirection, wire io.Rea
 		}
 		value := binary.BigEndian.Uint64(header[1:])
 		if header[0] == d.endTag() {
-			if written == 0 || value != written || input.Close() != nil || ctx.Err() != nil {
+			if written <= uint64(len(rsyncVersion)) || value != written || input.Close() != nil || ctx.Err() != nil {
 				return none, errRelay
 			}
 			return deliveredEnd{deliveredDirection: d, deliveredPayload: written}, nil
@@ -155,11 +169,14 @@ func (l Limits) receiveFrames(ctx context.Context, d relayDirection, wire io.Rea
 		if header[0] != d.dataTag() || value == 0 || value > relayChunk || value > l.PayloadBytes-written {
 			return none, errRelay
 		}
+		if written == 0 && value != uint64(len(rsyncVersion)) {
+			return none, errRelay
+		}
 		if err := l.Traffic.chargeRelay(ctx, int(value)); err != nil {
 			return none, err
 		}
 		data := body[:value]
-		if !readRelayBytes(ctx, wire, data) {
+		if !readRelayBytes(ctx, wire, data) || (written == 0 && string(data) != rsyncVersion) {
 			return none, errRelay
 		}
 		if n, err := input.Write(data); err != nil || n != len(data) || ctx.Err() != nil {

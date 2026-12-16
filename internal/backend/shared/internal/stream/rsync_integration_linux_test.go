@@ -4,6 +4,7 @@ package stream
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"os"
 	"os/exec"
@@ -44,7 +45,7 @@ func rsyncCommands(t *testing.T, from, to string) (*exec.Cmd, *exec.Cmd) {
 	return server, client
 }
 
-func runRsyncPair(t *testing.T, server, client *exec.Cmd) {
+func startRsyncPair(t *testing.T, server, client *exec.Cmd) pumpPair {
 	t.Helper()
 	f := newPair(t)
 	a, b := f.connect(t, t.Context())
@@ -55,6 +56,10 @@ func runRsyncPair(t *testing.T, server, client *exec.Cmd) {
 	right, err := q.receiverPipes(b, f.b, client)
 	require.NoError(t, err)
 	t.Cleanup(right.discardPipes)
+	// This fixture aliases stdio for the fixed helper. Keep --quiet.
+	// The confined client needs separate standard streams so incidental
+	// output cannot corrupt the protocol.
+	require.Contains(t, client.Args, "--quiet")
 	client.ExtraFiles = []*os.File{right.childInput, right.childOutput}
 	require.NoError(t, server.Start())
 	exporter, err := p.bindSender(a, f.a, server)
@@ -62,8 +67,7 @@ func runRsyncPair(t *testing.T, server, client *exec.Cmd) {
 	require.NoError(t, client.Start())
 	importer, err := q.bindReceiver(b, f.b, client)
 	require.NoError(t, err)
-	pair := pumpPair{f, a, b, p, q, exporter, importer, left, right}
-	pair.complete(t)
+	return pumpPair{f, a, b, p, q, exporter, importer, left, right}
 }
 
 func rsyncACL() []byte {
@@ -79,6 +83,42 @@ func rsyncACL() []byte {
 		b = binary.LittleEndian.AppendUint32(b, e.id)
 	}
 	return b
+}
+
+func TestIntegration_RsyncRelayVersion(t *testing.T) {
+	for _, role := range []string{"client", "server"} {
+		t.Run(role, func(t *testing.T) {
+			from, to := t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(from, "tenant"), []byte("data"), 0600))
+			server, client := rsyncCommands(t, from, to)
+			selected := client
+			if role == "server" {
+				selected = server
+			}
+			n := slices.Index(selected.Args, "--protocol=31")
+			require.NotEqual(t, -1, n)
+			selected.Args[n] = "--protocol=30"
+			pair := startRsyncPair(t, server, client)
+			ctx, cancel := context.WithTimeout(t.Context(), pair.f.limits.Lifetime/2)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- pair.from.finishSender(ctx, pair.left, []byte("unreachable")) }()
+			notice, err := pair.to.finishReceiver(ctx, pair.right)
+			require.ErrorIs(t, <-done, errRelay)
+			require.ErrorIs(t, err, errRelay)
+			require.Zero(t, notice)
+			checkReaped(t, pair.left)
+			checkReaped(t, pair.right)
+			require.NoError(t, ctx.Err(), "relay waited for expiry")
+			require.False(t, server.ProcessState.Success())
+			require.False(t, client.ProcessState.Success())
+			require.Empty(t, pair.f.offer.exporter.slots)
+			require.Empty(t, pair.f.pull.importer.slots)
+			entries, err := os.ReadDir(to)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+		})
+	}
 }
 
 func exerciseRsync(t *testing.T, sourceFS, stageFS string, privileged bool) {
@@ -108,7 +148,7 @@ func exerciseRsync(t *testing.T, sourceFS, stageFS string, privileged bool) {
 	stamp := time.Unix(1700000000, 123456789)
 	require.NoError(t, os.Chtimes(original, stamp, stamp))
 	server, client := rsyncCommands(t, from, to)
-	runRsyncPair(t, server, client)
+	startRsyncPair(t, server, client).complete(t)
 	for key, want := range map[string]string{".fred-project-id": "126", "data/.fred-project-id": "tenant", "data/_wp": "nested", name: string(content)} {
 		got, err := os.ReadFile(filepath.Join(to, key))
 		require.NoError(t, err)
@@ -164,10 +204,12 @@ func TestIntegration_RsyncRelayIndependentExclusions(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(from, "_wp", "secret"), []byte("scratch"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(from, "transfer"), []byte("visible"), 0600))
 	server, client := rsyncCommands(t, from, to)
-	// Even a peer which fails to ask for exclusions must not receive
-	// private names from the independently configured sender.
+	// Check omission by a cooperative client. Deliberate changes to
+	// wire filters are outside this fixture.
+	before := len(client.Args)
 	client.Args = slices.DeleteFunc(client.Args, func(arg string) bool { return strings.HasPrefix(arg, "--exclude=") })
-	runRsyncPair(t, server, client)
+	require.Len(t, client.Args, before-2)
+	startRsyncPair(t, server, client).complete(t)
 	got, err := os.ReadDir(to)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
