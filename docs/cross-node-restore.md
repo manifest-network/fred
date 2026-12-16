@@ -305,7 +305,11 @@ name in each hard-link group, even when one of the links is in an
 ephemeral directory. A link leaving the durable set blocks inspection.
 Check mount boundaries on individual files as well as directories.
 The inventory accepts up to 262,144 entries and 32 MiB of relative
-names in one instance. These are implementation bounds. The caller
+names in one instance. An image declaration is limited to 4,096 bytes.
+Longer descendants still belong to their declared directory. The
+inventory refuses the whole instance if a relative name exceeds 4,095
+bytes. The comparison needs room for a terminating NUL in one Linux
+pathname lookup. Never truncate or silently skip an entry. The caller
 must hold the source stopped or staging private throughout both passes.
 
 The [fidelity model](../models/quint/migration_fidelity.qnt) makes one
