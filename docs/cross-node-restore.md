@@ -1035,6 +1035,35 @@ process-local mutex alone cannot bridge that gap. Any uncertainty keeps
 the obligation in place. The model assumes this ordering. The kernel
 adapter must establish it before launch can be enabled.
 
+The [confinement model](../models/quint/migration_confinement.qnt)
+covers the interval between a claim and rsync. Start only a trusted
+loader, already in its exact bounded domain with isolated networking.
+Bind the exact child to the original paired session before lending it a
+single pinned XFS root over a private [descriptor channel](https://man7.org/linux/man-pages/man7/unix.7.html).
+Never ask the child to reopen a host path by name. Check freshness when
+authorizing the loan. Once submitted, kernel delivery can outlive that
+check. A failed acknowledgment still requires the full drain procedure.
+
+Before parsing the tenant stream, make mount propagation private.
+[Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) only
+the intended tree without submounts. [Restrict the mount](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
+to prevent device use, privilege changes and code execution. Make the
+source read-only. Only the destination stage can be writable. Hide the
+actual project marker and any source workspace under read-only masks.
+Leave only a trusted, read-only runtime and the one data view. Remove
+access to the [old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html)
+and close [inherited descriptors](https://man7.org/linux/man-pages/man2/close_range.2.html)
+other than the protocol pipes and explicitly intended standard streams
+before exec. Drop administrative capabilities and require
+[no new privileges](https://man7.org/linux/man-pages/man2/PR_SET_NO_NEW_PRIVS.2const.html).
+
+The model treats the runtime, loader and host configuration as trusted.
+It abstracts the effects of successful kernel calls. It cannot prove
+the kernel policy, implementation or availability on a given host.
+[Systemd namespace restrictions](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#RestrictNamespaces=)
+can prevent this setup. Require a separately qualified launch context
+and refuse unavailable isolation. Never retry without the restrictions.
+
 The [Linux domain check](../internal/backend/shared/internal/worker/domain_linux.go)
 pins a preconfigured group to a local backend, storage ID, boot and
 cgroup device and inode. It opens beneath the cgroup v2 mount with

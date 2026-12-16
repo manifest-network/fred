@@ -2766,6 +2766,153 @@
     "sample": false
   },
   {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 44
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "contained",
+    "expect_violation": true,
+    "step": "moveLater",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "contained",
+    "expect_violation": true,
+    "step": "hostNetwork",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "granted",
+    "expect_violation": true,
+    "step": "lateLoan",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "granted",
+    "expect_violation": true,
+    "step": "reopenPath",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "contained",
+    "expect_violation": true,
+    "step": "sharedMount",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "recursive",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "writableSender",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "exposeMarker",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "exposeScratch",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "oldRoot",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "inherited",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "keepAdmin",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "earlyExec",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "noSender",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "noReceiver",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "noStranded",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
     "model": "migration_pressure.qnt",
     "variant": "migrationPressure",
     "invariant": "safe",
