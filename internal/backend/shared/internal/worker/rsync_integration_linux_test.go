@@ -44,8 +44,8 @@ func rsyncTestImage(t *testing.T) string {
 	copyFile(bridge, "bridge")
 	const loader = "lib64/ld-linux-x86-64.so.2"
 	copyFile("/"+loader, loader)
-	pending := []string{path, bridge}
-	included := map[string]bool{}
+	pending := []string{path, bridge, "/" + loader}
+	included := map[string]bool{filepath.Base(loader): true}
 	for len(pending) > 0 {
 		sourceFile := pending[0]
 		file, err := elf.Open(sourceFile)

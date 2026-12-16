@@ -47,7 +47,7 @@ func bridgeViolations(file *ast.File) []string {
 	output := map[*ast.Ident]bool{}
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "main" || fn.Body == nil {
+		if !ok || fn.Recv != nil || fn.Name.Name != "main" || fn.Body == nil {
 			continue
 		}
 		for _, stmt := range fn.Body.List {
@@ -224,4 +224,15 @@ func TestBridgeCloseOnlyOnSlotFour(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, bridgeViolations(f), "out", src)
 	}
+}
+
+func TestBridgeMethodCannotBindMainOutput(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "method.go", `package main
+ import "os"
+ type T struct{}
+ func main(){}
+ func (T) main(){out:=os.NewFile(4,"output"); out.Close()}
+ `, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	require.Contains(t, bridgeViolations(f), "out")
 }
