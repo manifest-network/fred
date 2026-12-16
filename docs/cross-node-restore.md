@@ -1119,9 +1119,18 @@ The handles in this model are those inherited from the loader. They
 exclude new pipes between rsync and its local helper. A close-on-exec
 sweep on a shared descriptor table can miss a concurrent open.
 [Unshare the table](https://man7.org/linux/man-pages/man2/close_range.2.html)
-on the locked thread when sealing it. Keep protocol input and output
-as standard streams for the sender or a dedicated pair for the
-receiver’s helper. Other standard streams must be harmless.
+on the locked thread when sealing it. The [descriptor check](../internal/backend/shared/internal/worker/descriptors_linux.go)
+requires two distinct anonymous blocking byte pipes and a write-only
+`/dev/null` for diagnostics. Require the original loan and runtime
+slots to be vacant. Mark all slots above standard error close-on-exec
+in the same operation that makes the table private.
+
+The sender keeps protocol input and output as standard streams. On
+the receiver, copy them to slots 3 and 4 for the fixed helper and
+redirect standard input and output to the null sink. Recheck the
+original pipe identities and direction before use. Sealing only
+prepares the table for exec. The loader must remain trusted until
+then. The stream is still off limits to the loader.
 
 The model treats the runtime, loader and host configuration as trusted.
 It abstracts the effects of successful kernel calls. It cannot prove
