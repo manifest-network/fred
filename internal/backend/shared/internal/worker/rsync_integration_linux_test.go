@@ -40,15 +40,33 @@ func rsyncTestImage(t *testing.T) string {
 	path, err := exec.LookPath("rsync")
 	require.NoError(t, err)
 	copyFile(path, "rsync")
-	copyFile(testutil.BuildRsyncBridge(t), "bridge")
+	bridge := testutil.BuildRsyncBridge(t)
+	copyFile(bridge, "bridge")
 	const loader = "lib64/ld-linux-x86-64.so.2"
 	copyFile("/"+loader, loader)
-	pending := []string{path}
+	pending := []string{path, bridge, "/" + loader}
 	included := map[string]bool{filepath.Base(loader): true}
 	for len(pending) > 0 {
-		file, err := elf.Open(pending[0])
+		sourceFile := pending[0]
+		file, err := elf.Open(sourceFile)
 		require.NoError(t, err)
 		pending = pending[1:]
+		// Qualify only the fixture's fixed system library layout. Reject
+		// custom interpreter and library search paths instead of silently
+		// substituting different libraries in the confined tree.
+		for _, p := range file.Progs {
+			// libc can itself be executable, but we only load it as a DSO.
+			if (sourceFile == path || sourceFile == bridge) && p.Type == elf.PT_INTERP {
+				interp, err := io.ReadAll(io.LimitReader(p.Open(), 256))
+				require.NoError(t, err)
+				require.Equal(t, "/"+loader+"\x00", string(interp))
+			}
+		}
+		for _, tag := range []elf.DynTag{elf.DT_RPATH, elf.DT_RUNPATH} {
+			paths, err := file.DynString(tag)
+			require.NoError(t, err)
+			require.Empty(t, paths)
+		}
 		libs, err := file.ImportedLibraries()
 		require.NoError(t, err)
 		require.NoError(t, file.Close())
@@ -111,6 +129,7 @@ type testLoaderRun struct {
 type loaderFixture struct {
 	binary string // Empty selects the test process with extra phase assertions.
 	fault  string
+	spent  bool
 }
 
 func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, image string, anchor treeAnchor, scope migration.Transfer, role treeSide, input, output *os.File) testLoaderRun {
@@ -141,6 +160,8 @@ func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, i
 		}
 		cmd.Args = []string{cmd.Path, side, digest, target}
 		cmd.Env = []string{"GOMAXPROCS=2"}
+	} else if f.spent {
+		cmd.Env = append(cmd.Env, "FRED_TEST_SPENT=yes")
 	}
 	cmd.Stdin, cmd.Stdout = input, output
 	cmd.ExtraFiles = []*os.File{endpoint, root, exe}
@@ -263,6 +284,20 @@ func (f loaderFixture) transfer(t *testing.T) {
 }
 
 func TestIntegration_ConfinedRsyncInvalidBinary(t *testing.T) {
+	// Both entries deliberately fail exec. Never fall back to the host.
+	dirImage := t.TempDir()
+	for _, name := range []string{"rsync", "bridge", "ld-linux-x86-64.so.2", "libc.so.6"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dirImage, name), []byte("invalid"), 0600))
+	}
+	checkRefusedExec(t, dirImage, false)
+}
+
+func TestIntegration_ConfinedRsyncSpent(t *testing.T) {
+	checkRefusedExec(t, rsyncTestImage(t), true)
+}
+
+func checkRefusedExec(t *testing.T, image string, spent bool) {
+	t.Helper()
 	dir := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "932")
 	input, write, err := os.Pipe()
 	require.NoError(t, err)
@@ -274,12 +309,7 @@ func TestIntegration_ConfinedRsyncInvalidBinary(t *testing.T) {
 	defer output.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	// Both entries deliberately fail exec. Never fall back to the host.
-	dirImage := t.TempDir()
-	for _, name := range []string{"rsync", "bridge", "ld-linux-x86-64.so.2", "libc.so.6"} {
-		require.NoError(t, os.WriteFile(filepath.Join(dirImage, name), []byte("invalid"), 0600))
-	}
-	cmd := loaderFixture{}.startRsyncTestLoader(t, ctx, dirImage, observeAnchor(t, dir), sampleTransfer(t), stoppedTree, input, output)
+	cmd := loaderFixture{spent: spent}.startRsyncTestLoader(t, ctx, image, observeAnchor(t, dir), sampleTransfer(t), stoppedTree, input, output)
 	require.NoError(t, write.Close())
 	var exit *exec.ExitError
 	require.ErrorAs(t, cmd.Wait(), &exit)
@@ -360,6 +390,16 @@ func TestRsyncLoaderChild(t *testing.T) {
 	filtered, err := sealed.restrictSyscalls()
 	if err != nil {
 		os.Exit(97)
+	}
+	if os.Getenv("FRED_TEST_SPENT") == "yes" {
+		// This runtime contains rsync. Off-thread use must fail before
+		// spending the view. A spent view must never reach exec.
+		offThread := make(chan error, 1)
+		go func() { offThread <- filtered.execRsync() }()
+		if <-offThread != errIsolation || filtered.filteredStreams.sealedThread.execSpent.Load() {
+			os.Exit(100)
+		}
+		filtered.filteredStreams.sealedThread.execSpent.Store(true)
 	}
 	if filtered.execRsync() == errIsolation && filtered.filteredStreams.sealedThread.execSpent.Load() &&
 		filtered.execRsync() == errIsolation {

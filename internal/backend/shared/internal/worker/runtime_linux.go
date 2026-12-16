@@ -141,9 +141,23 @@ func (d runtimeDraft) freezeRuntime() bool {
 	defer runtime.KeepAlive(d.draftMount)
 	fd := int(d.draftMount.Fd())
 	var fs unix.Statfs_t
-	const required = unix.ST_RDONLY | unix.ST_NODEV | unix.ST_NOSUID
 	return unix.MountSetattr(fd, "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: mountRuntime, Propagation: unix.MS_PRIVATE}) == nil &&
-		unix.Fstatfs(fd, &fs) == nil && fs.Type == unix.TMPFS_MAGIC && fs.Flags&(required|unix.ST_NOEXEC) == required
+		unix.Fstatfs(fd, &fs) == nil && fs.Type == unix.TMPFS_MAGIC && runtimeRestricted(fs)
+}
+
+func runtimeRestricted(fs unix.Statfs_t) bool {
+	const required = unix.ST_RDONLY | unix.ST_NODEV | unix.ST_NOSUID
+	return fs.Flags&(required|unix.ST_NOEXEC) == required
+}
+
+// Each regular file consumes whole pages in the private tmpfs. Bound
+// the allocation before copying so the last write cannot exceed it.
+func runtimeCharge(size int64) int64 {
+	if size <= 0 || size > maxRuntimeBytes {
+		return 0
+	}
+	page := int64(os.Getpagesize())
+	return (size + page - 1) / page * page
 }
 
 func (d runtimeDraft) populateRuntime(bundle *os.File, h hash.Hash) error {
@@ -176,7 +190,8 @@ func (d runtimeDraft) populateRuntime(bundle *os.File, h hash.Hash) error {
 	slices.Sort(names)
 	dst := int(d.draftMount.Fd())
 	for _, sub := range []string{"lib64", "usr", "usr/lib", "volume", "empty-dir"} {
-		if unix.Mkdirat(dst, sub, 0755) != nil || unix.Fchownat(dst, sub, 0, 0, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		if unix.Mkdirat(dst, sub, 0755) != nil || unix.Fchownat(dst, sub, 0, 0, unix.AT_SYMLINK_NOFOLLOW) != nil ||
+			unix.Fchmodat(dst, sub, 0755, 0) != nil {
 			return errIsolation
 		}
 	}
@@ -198,11 +213,12 @@ func (d runtimeDraft) populateRuntime(bundle *os.File, h hash.Hash) error {
 			return errIsolation
 		}
 		st, err := listedIdentity(root, name)
+		charge := runtimeCharge(st.Size)
 		if err != nil || st.Uid != 0 || st.Mode&unix.S_IFMT != unix.S_IFREG ||
-			st.Nlink != 1 || st.Mode&06022 != 0 || st.Size <= 0 || st.Size > left {
+			st.Nlink != 1 || st.Mode&06022 != 0 || charge == 0 || charge > left {
 			return errIsolation
 		}
-		left -= st.Size
+		left -= charge
 		writeField(h, []byte(name))
 		writeNumber(h, uint64(st.Size))
 		if err := d.copyAsset(reader, name, path, st, h); err != nil {
@@ -212,19 +228,19 @@ func (d runtimeDraft) populateRuntime(bundle *os.File, h hash.Hash) error {
 	return nil
 }
 
-func (d runtimeDraft) runtimeFile(path string, mode uint64) (*os.File, error) {
+func (d runtimeDraft) runtimeFile(path string, mode uint32) (*os.File, error) {
 	if d.draftMount == nil {
 		return nil, errIsolation
 	}
 	fd, err := unix.Openat2(int(d.draftMount.Fd()), path, &unix.OpenHow{
 		Flags: unix.O_CLOEXEC | unix.O_CREAT | unix.O_EXCL | unix.O_WRONLY | unix.O_NOFOLLOW,
-		Mode:  mode, Resolve: resolveVolume,
+		Mode:  uint64(mode), Resolve: resolveVolume,
 	})
 	runtime.KeepAlive(d.draftMount)
 	if err != nil {
 		return nil, errIsolation
 	}
-	if unix.Fchown(fd, 0, 0) != nil {
+	if unix.Fchown(fd, 0, 0) != nil || unix.Fchmod(fd, mode) != nil {
 		_ = unix.Close(fd)
 		return nil, errIsolation
 	}
@@ -245,7 +261,7 @@ func (d runtimeDraft) copyAsset(r treeReader, name, path string, st unix.Stat_t,
 	}
 	src := os.NewFile(uintptr(fd), "runtime input")
 	defer func() { _ = src.Close() }()
-	mode := uint64(0555)
+	mode := uint32(0555)
 	if strings.HasPrefix(path, "usr/lib/") {
 		mode = 0444
 	}
