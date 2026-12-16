@@ -64,6 +64,15 @@ func TestMigrationPinKeepsPhysicalAndRetentionBudgetCharges(t *testing.T) {
 	require.NoError(t, err)
 	checkCharges := func() {
 		t.Helper()
+		claims, err := b.snapshotVolumeClaims()
+		require.NoError(t, err)
+		for _, name := range entry.RetainedVolumeNames {
+			for _, owner := range []string{"", uuid.NewString()} {
+				claim, permitted := claims.mayDestroy(canonicalFromRetained(name), owner)
+				require.False(t, permitted)
+				require.Equal(t, volumeClaim{kind: claimRetained, owner: entry.OriginalLeaseUUID}, claim)
+			}
+		}
 		b.refreshRetentionAccounting()
 		require.Equal(t, before, b.pool.Stats())
 		mb, count, partitions, err := b.computeRetainedDiskMB()
@@ -81,4 +90,11 @@ func TestMigrationPinKeepsPhysicalAndRetentionBudgetCharges(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, b.closeSettlement.AbortRetainedSource(cancel))
 	checkCharges()
+}
+
+func TestMigrationPinPermitsLayoutPlanning(t *testing.T) {
+	input := migrationFitCase(t)
+	input.source.Status = shared.RetentionStatusMigrating
+	input.source.MigrationKey = strings.Repeat("a", 64)
+	require.NotZero(t, input.plan(t).layoutDigest)
 }
