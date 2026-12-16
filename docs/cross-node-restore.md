@@ -852,8 +852,9 @@ lost reply must follow the same drain protocol as an interrupted transfer.
 
 The [transfer lifetime model](../models/quint/migration_window.qnt)
 distinguishes the short launch window from the finite lifetime of
-an active stream. Check the original grant at pairing, preparation and
-the single local launch. The provider signature currently lasts five
+an active stream. Check both at pairing, preparation and the single
+local launch. The model covers sessions ending before, with and after
+the grant. The provider signature currently lasts five
 minutes. A 120 GiB volume would need about 410 MiB/s to finish in that
 time, even before verification. Never increase the rate to beat a
 command deadline.

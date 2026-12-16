@@ -2865,7 +2865,32 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 330
+    "distinct_states": 570
+  },
+  {
+    "model": "migration_window.qnt",
+    "variant": "migrationWindow",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "ignoreSessionAtLaunch",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_window.qnt",
+    "variant": "migrationWindow",
+    "invariant": "fixed",
+    "expect_violation": true,
+    "step": "resetDeadline",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_window.qnt",
+    "variant": "migrationWindow",
+    "invariant": "noShortRun",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_window.qnt",

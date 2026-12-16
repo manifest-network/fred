@@ -6,18 +6,22 @@ module migrationWindow {
   type Phase = Claimed | Running | Exited | Reported
   type Link = Original | Replacement
   type State = {
-    now: int, deadline: int, phase: Phase, launched: bool,
+    now: int, admittedEnd: int, deadline: int, phase: Phase, launched: bool,
     replacement: bool, interrupted: bool, crashed: bool, charged: bool,
     units: int, lateUnit: bool, badStart: bool, badUse: bool,
   }
   var s: State
   pure val grantEnd = 2
-  pure val sessionEnd = 4
-  action init = s' = {
-    now: 0, deadline: sessionEnd, phase: Claimed, launched: false,
-    replacement: false, interrupted: false, crashed: false, charged: true,
-    units: 0, lateUnit: false, badStart: false, badUse: false,
+  // The session can end before, with or after the signature.
+  action init = {
+    nondet end = Set(1, 2, 4).oneOf()
+    s' = {
+      now: 0, admittedEnd: end, deadline: end, phase: Claimed, launched: false,
+      replacement: false, interrupted: false, crashed: false, charged: true,
+      units: 0, lateUnit: false, badStart: false, badUse: false,
+    }
   }
+  val sessionEnd = s.admittedEnd
 
   action tick = all { s.now < sessionEnd, s' = { ...s, now: s.now + 1 } }
   // The provider sends a fresh signature for the same scope. It can
@@ -31,11 +35,12 @@ module migrationWindow {
   // launch, not admission. The deadline was fixed before the handshake.
   action launch(fault: str): bool = all {
     s.phase == Claimed or (fault == "again" and s.phase == Exited),
-    live or (fault == "resume" and s.crashed),
+    live or (fault == "resume" and s.crashed)
+      or (fault == "lateStart" and s.now == sessionEnd and not(s.interrupted)),
     s.now < grantEnd or (fault == "resign" and s.replacement),
     s' = { ...s, phase: Running, launched: true,
       deadline: if (fault == "reset") s.now + sessionEnd else s.deadline,
-      badStart: s.badStart or s.launched or s.now >= grantEnd or s.interrupted },
+      badStart: s.badStart or s.launched or s.now >= grantEnd or s.now >= sessionEnd or s.interrupted },
   }
 
   // A unit represents a relay operation or the terminal acceptance
@@ -69,7 +74,9 @@ module migrationWindow {
   val fresh = not(s.badStart)
   val scoped = not(s.badUse)
   val retained = s.charged
-  val safe = and { fresh, scoped, retained }
+  val fixed = s.deadline == sessionEnd
+  val safe = and { fresh, scoped, retained, fixed }
+  action ignoreSessionAtLaunch = any { step, launch("lateStart") }
   action renew = any { step, launch("resign") }
   action relaunch = any { step, launch("again") }
   action resume = any { step, launch("resume") }
@@ -80,8 +87,10 @@ module migrationWindow {
   action staleSuccess = any { step, use("lateReport") }
   action refund = any { step, all { s.now == sessionEnd, s' = { ...s, charged: false } } }
 
-  // These witnesses distinguish an actual post-grant data unit from
-  // a job completed in time followed by an idle clock advance.
+  // A report before session expiry includes an actual post-grant unit.
   val noLongRun = not(s.phase == Reported and s.lateUnit and not(s.interrupted) and s.now < sessionEnd)
+  // A shorter session can also finish while both credentials are live.
+  val noShortRun = not(sessionEnd < grantEnd and s.phase == Reported and s.now < sessionEnd)
+  // A crash can strand a charged child even before its first data unit.
   val noStranded = not(s.launched and s.phase == Running and s.crashed and s.now == sessionEnd and s.charged)
 }
