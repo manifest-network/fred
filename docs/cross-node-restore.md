@@ -375,9 +375,13 @@ A separate [protocol fixture](../internal/backend/shared/internal/stream/rsync_i
 runs two real rsync processes over one authenticated, metered loopback
 connection. Following the [Incus split between rsync and transport](https://github.com/lxc/incus/blob/main/internal/rsync/rsync.go),
 use a direct sender on A and a client on B. Pin protocol 31. Instead
-of contacting a host, B's client starts the test executable with two
-inherited pipes. The helper ignores the requested remote command and
-never runs it. A independently selects the source and excludes the root
+of contacting a host, B's client starts the [local helper](../internal/backend/shared/cmd/fred-rsync-bridge/main_linux.go)
+with two inherited pipes. The helper checks the envelope of the
+requested command and discards the entire argument list. It has no
+remote execution or path lookup API. Standard streams connect it to
+the client. Slots 3 and 4 must be distinct anonymous pipes in the
+correct direction. Each direction uses a 32 KiB buffer and ordinary
+reads and writes. A independently selects the source and excludes the root
 marker and transient workspace. The test also omits those exclusions
 on B to check the boundary.
 

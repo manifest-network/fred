@@ -1,0 +1,81 @@
+// Command fred-rsync-bridge is the fixed local transport for a confined
+// receiver. It cannot dial, execute a command or open a filesystem path.
+package main
+
+import (
+	"io"
+	"os"
+
+	"golang.org/x/sys/unix"
+)
+
+// rsync appends a host and a proposed remote command. Check the shape,
+// then discard everything. The sender has its own fixed arguments.
+func receiverArgs(args []string) bool {
+	return len(args) >= 6 && args[0] == "source" && args[1] == "rsync" &&
+		args[2] == "--server" && args[3] == "--sender" &&
+		args[len(args)-2] == "." && args[len(args)-1] == "/volume/"
+}
+
+type pipeID struct {
+	device uint64
+	inode  uint64
+}
+
+// The loader sealed slots 3 and 4. rsync creates its own connection to
+// this process with a pipe or local socket pair on standard streams.
+func endpoint(slot uintptr, access int) (pipeID, bool) {
+	var st unix.Stat_t
+	var fs unix.Statfs_t
+	flags, err := unix.FcntlInt(slot, unix.F_GETFL, 0)
+	if err != nil || flags&(unix.O_PATH|unix.O_NONBLOCK|unix.O_DIRECT|unix.O_ASYNC) != 0 ||
+		unix.Fstat(int(slot), &st) != nil || st.Dev == 0 || st.Ino == 0 {
+		return pipeID{}, false
+	}
+	id := pipeID{device: st.Dev, inode: st.Ino}
+	if slot < 2 && st.Mode&unix.S_IFMT == unix.S_IFSOCK {
+		return id, flags&unix.O_ACCMODE == unix.O_RDWR
+	}
+	return id, flags&unix.O_ACCMODE == access && st.Mode&unix.S_IFMT == unix.S_IFIFO &&
+		unix.Fstatfs(int(slot), &fs) == nil && fs.Type == unix.PIPEFS_MAGIC
+}
+
+func connected() bool {
+	fromSender, a := endpoint(3, unix.O_RDONLY)
+	toSender, b := endpoint(4, unix.O_WRONLY)
+	fromClient, c := endpoint(0, unix.O_RDONLY)
+	toClient, d := endpoint(1, unix.O_WRONLY)
+	return a && b && c && d && fromSender != toSender &&
+		fromSender != fromClient && fromSender != toClient &&
+		toSender != fromClient && toSender != toClient
+}
+
+// Hide optional file methods so the copy uses only read and write.
+// CopyBuffer writes a final partial buffer even on a read returning EOF.
+func forward(dst io.Writer, src io.Reader) error {
+	_, err := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, make([]byte, 32<<10))
+	return err
+}
+
+func main() {
+	if !receiverArgs(os.Args[1:]) || !connected() {
+		os.Exit(81)
+	}
+	in := os.NewFile(3, "from-sender")
+	out := os.NewFile(4, "to-sender")
+	if in == nil || out == nil {
+		os.Exit(82)
+	}
+	go func() {
+		if forward(out, os.Stdin) != nil {
+			os.Exit(83)
+		}
+	}()
+	// The client waits for this process before closing its pipe. The
+	// sender waits for the client's final message. Drain the sender,
+	// then exit even if the reverse reader is still blocked. Only the
+	// two supervisors can confirm the result of the whole exchange.
+	if forward(os.Stdout, in) != nil {
+		os.Exit(84)
+	}
+}
