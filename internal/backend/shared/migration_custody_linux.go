@@ -1,0 +1,113 @@
+package shared
+
+import (
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// A paired receipt ceases to be current at claim time. A claimed
+// worker needs the other side of that transition. The checkpoint was
+// read and authenticated by the journal owner inside this transaction.
+type claimedWorkerDomain struct{ expectedDomain string }
+
+func (e epochCheckpoint) requireWorkerClaim(t migration.Transfer) (claimedWorkerDomain, error) {
+	set, err := transferSet(t)
+	if err != nil || e.Phase != workerClaimed || e.Epoch != t.Epoch || e.Volume != t.Volume ||
+		e.SetSHA256 != set || !validCheckpointDigest(e.DomainSHA256) {
+		return claimedWorkerDomain{}, ErrTransferConflict
+	}
+	return claimedWorkerDomain{expectedDomain: e.DomainSHA256}, nil
+}
+
+func (d claimedWorkerDomain) requireDomain(stamp string, err error) error {
+	if err != nil || stamp != d.expectedDomain || stamp == "" {
+		return ErrTransferBusy
+	}
+	return nil
+}
+
+// Caller holds the pool mutex. Reconcile the charged ledger, exact
+// booking and next instance for both stage setup and worker effects.
+func (s *RetentionStore) importClaimAt(tx *bolt.Tx, t migration.Transfer) (claimedWorkerDomain, error) {
+	var none claimedWorkerDomain
+	r, err := s.importOwner(tx, s, t.Source.Intent.Key(), t.DestinationFence)
+	if err != nil {
+		return none, err
+	}
+	if err := r.checkImportInstance(t); err != nil {
+		return none, err
+	}
+	return r.importCheckpoint.requireWorkerClaim(t)
+}
+
+// CheckExportClaim checks local custody only. The stream owner still
+// checks the live grant and session after these potentially blocking
+// reads. No source lock or transaction crosses process creation.
+func (l exportLaunch) CheckExportClaim(link stream.SenderLink, t migration.Transfer, a worker.LaunchAttempt) error {
+	p := l.sendingPair
+	v := p.exportAttemptReceipt.sending
+	if v == nil || !v.settlement.valid() || link != p.senderLink || !link.Matches(v.channel) || t != l.transfer || t.Validate() != nil {
+		return ErrTransferConflict
+	}
+	s := v.settlement
+	unlock := s.lockMigrationSource(v.pin.sourceClaim.Request.Intent.SourceLease)
+	defer unlock()
+	source, volumes, err := s.currentExportLocked(v.pin, v.target)
+	if err != nil {
+		return err
+	}
+	return s.retentions.view(func(tx *bolt.Tx) error {
+		r, err := v.pin.exportOwner(tx)
+		if err != nil {
+			return err
+		}
+		if err := v.pin.checkExportScope(source, volumes, t); err != nil {
+			return err
+		}
+		domain, err := r.exportCheckpoint.requireWorkerClaim(t)
+		if err != nil {
+			return err
+		}
+		return domain.requireDomain(l.executionClaim.CheckAttempt(a, t.Source.Intent.Source, l.launchGuard.volumeDevice))
+	})
+}
+
+// A bare importLaunch can request preparation. Only a completed stage
+// for this very claim yields an owner for the receiving worker.
+type preparedImport struct{ preparedLaunch importLaunch }
+
+func (l importLaunch) afterSetup(r StageReceipt) (preparedImport, error) {
+	if l.preparationSpent == nil || r.completedSetup == nil || *r.completedSetup != l || !l.preparationSpent.Load() {
+		return preparedImport{}, ErrTransferConflict
+	}
+	return preparedImport{preparedLaunch: l}, nil
+}
+
+// CheckImportClaim remains required after the data exchange. The reader
+// checks the original session window separately. Neither the checkpoint
+// nor a spent preparation can renew a grant or extend the session.
+func (i preparedImport) CheckImportClaim(link stream.ReceiverLink, t migration.Transfer, a worker.LaunchAttempt) error {
+	l := i.preparedLaunch
+	p := l.pullingPair
+	v := p.importAttemptReceipt.pulling
+	if v == nil || v.store == nil || link != p.receiverLink || !link.Matches(v.channel) || t != l.transfer || t.Validate() != nil {
+		return ErrTransferConflict
+	}
+	s := v.store
+	pool, err := s.destinationPool()
+	if err != nil {
+		return err
+	}
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	return s.view(func(tx *bolt.Tx) error {
+		domain, err := s.importClaimAt(tx, t)
+		if err != nil {
+			return err
+		}
+		return domain.requireDomain(l.executionClaim.CheckAttempt(a, t.Source.Intent.Destination, l.launchGuard.volumeDevice))
+	})
+}

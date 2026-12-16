@@ -37,14 +37,16 @@ func (g workerGuard) checkWorker(peer migration.Peer) (string, error) {
 // A copied paired receipt no longer passes Current after a successful
 // claim. A launch must still check the grant and lock at point of use.
 type exportLaunch struct {
-	sendingPair PairedExport
-	launchGuard workerGuard
-	transfer    migration.Transfer
+	sendingPair    PairedExport
+	launchGuard    workerGuard
+	executionClaim worker.LaunchClaim
+	transfer       migration.Transfer
 }
 type importLaunch struct {
 	preparationSpent *atomic.Bool
 	pullingPair      PairedImport
 	launchGuard      workerGuard
+	executionClaim   worker.LaunchClaim
 	transfer         migration.Transfer
 }
 
@@ -62,6 +64,7 @@ func (g workerGuard) claimExport(p PairedExport) (exportLaunch, error) {
 	if err != nil {
 		return none, err
 	}
+	var claim worker.LaunchClaim
 	err = s.retentions.update(func(tx *bolt.Tx) error {
 		current, err := v.pin.exportOwner(tx)
 		if err != nil {
@@ -70,7 +73,8 @@ func (g workerGuard) claimExport(p PairedExport) (exportLaunch, error) {
 		if err := v.pin.checkExportScope(source, volumes, scope); err != nil {
 			return err
 		}
-		stamp, err := g.checkWorker(scope.Source.Intent.Source)
+		var stamp string
+		claim, stamp, err = g.idleGroup.ReserveLaunch(scope.Source.Intent.Source, g.volumeDevice)
 		if err != nil {
 			return err
 		}
@@ -87,7 +91,7 @@ func (g workerGuard) claimExport(p PairedExport) (exportLaunch, error) {
 	if err != nil {
 		return none, err
 	}
-	return exportLaunch{sendingPair: p, launchGuard: g, transfer: scope}, nil
+	return exportLaunch{sendingPair: p, launchGuard: g, executionClaim: claim, transfer: scope}, nil
 }
 
 func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
@@ -98,6 +102,7 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 	}
 	v := p.importAttemptReceipt.pulling
 	s := v.store
+	var claim worker.LaunchClaim
 	err = s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
 		r, err := s.importOwner(tx, s, scope.Source.Intent.Key(), scope.DestinationFence)
 		if err != nil {
@@ -106,7 +111,8 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 		if err := r.checkImportInstance(scope); err != nil {
 			return nil, err
 		}
-		stamp, err := g.checkWorker(scope.Source.Intent.Destination)
+		var stamp string
+		claim, stamp, err = g.idleGroup.ReserveLaunch(scope.Source.Intent.Destination, g.volumeDevice)
 		if err != nil {
 			return nil, err
 		}
@@ -123,5 +129,5 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 	if err != nil {
 		return none, err
 	}
-	return importLaunch{preparationSpent: new(atomic.Bool), pullingPair: p, launchGuard: g, transfer: scope}, nil
+	return importLaunch{preparationSpent: new(atomic.Bool), pullingPair: p, launchGuard: g, executionClaim: claim, transfer: scope}, nil
 }

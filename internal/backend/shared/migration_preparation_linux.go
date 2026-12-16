@@ -9,12 +9,18 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/util"
 )
 
 // StagePermit grants one local preparation attempt. All copies of the
 // underlying launch share the same spent bit. A failed or interrupted
 // operation still requires independent reconciliation of the claim.
 type StagePermit struct{ claimedImport *importLaunch }
+
+// StageReceipt is issued to the storage owner only after successful
+// setup under the original borrow. It proves neither the identity of a
+// reopened volume nor permission to publish its contents.
+type StageReceipt struct{ completedSetup *importLaunch }
 
 // StageGuard is borrowed only by the storage owner for one operation.
 // It grants no process, cleanup or publication rights.
@@ -48,16 +54,17 @@ func (l *importLaunch) matchesStage(s *RetentionStore, t migration.Transfer, dev
 // storage owner derives the transfer and filesystem device locally and
 // must check the guard again at every mutation boundary. Do not hold the
 // capacity mutex, the worker mutex or a bbolt transaction during disk I/O.
-func (p StagePermit) WithStage(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64, action func(StageGuard) error) error {
+func (p StagePermit) WithStage(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64, action func(StageGuard) error) (StageReceipt, error) {
+	var none StageReceipt
 	l := p.claimedImport
-	if ctx == nil || action == nil || !l.matchesStage(s, t, device) {
-		return ErrTransferConflict
+	if util.IsNilInterface(ctx) || action == nil || !l.matchesStage(s, t, device) {
+		return none, ErrTransferConflict
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return none, err
 	}
 	if l.preparationSpent.Load() {
-		return ErrTransferBusy
+		return none, ErrTransferBusy
 	}
 	g := l.launchGuard
 	// A different borrower can temporarily occupy this worker. Only
@@ -72,12 +79,18 @@ func (p StagePermit) WithStage(ctx context.Context, s *RetentionStore, t migrati
 		if err := guard.Check(s, t, device); err != nil {
 			return err
 		}
-		return action(guard)
+		if err := action(guard); err != nil {
+			return err
+		}
+		return guard.Check(s, t, device)
 	})
 	if !entered {
-		return ErrTransferBusy
+		return none, ErrTransferBusy
 	}
-	return err
+	if err != nil {
+		return none, err
+	}
+	return StageReceipt{completedSetup: l}, nil
 }
 
 // Check joins the original session to the exact claimed epoch and
@@ -98,21 +111,12 @@ func (g StageGuard) Check(s *RetentionStore, t migration.Transfer, device uint64
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return s.view(func(tx *bolt.Tx) error {
-		r, err := s.importOwner(tx, s, t.Source.Intent.Key(), t.DestinationFence)
+		domain, err := s.importClaimAt(tx, t)
 		if err != nil {
 			return err
 		}
-		if err := r.checkImportInstance(t); err != nil {
+		if err := domain.requireDomain(a.borrow.Check(t.Source.Intent.Destination, a.launch.launchGuard.volumeDevice)); err != nil {
 			return err
-		}
-		e := r.importCheckpoint
-		set, err := transferSet(t)
-		if err != nil || e.Phase != workerClaimed || e.Epoch != t.Epoch || e.Volume != t.Volume || e.SetSHA256 != set {
-			return ErrTransferConflict
-		}
-		stamp, err := a.borrow.Check(t.Source.Intent.Destination, a.launch.launchGuard.volumeDevice)
-		if err != nil || stamp != e.DomainSHA256 {
-			return ErrTransferBusy
 		}
 		v := a.launch.pullingPair.importAttemptReceipt.pulling
 		grant, err := stream.ConfirmImport(v.channel, s.migrationAuthority)
