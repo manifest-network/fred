@@ -124,7 +124,7 @@ func (a treeAnchor) prepareLoan(t migration.Transfer, role treeSide) (rootDelive
 	// Reserve capacity on this private socket only. Verify the effective
 	// value since the kernel may clamp the request to a host limit.
 	room, err := unix.GetsockoptInt(sender, unix.SOL_SOCKET, unix.SO_SNDBUF)
-	if err == nil && room < maxRootPacket+rootPacketOverhead {
+	if err == nil && room < len(wire)+rootPacketOverhead {
 		if unix.SetsockoptInt(sender, unix.SOL_SOCKET, unix.SO_SNDBUF, maxRootPacket) == nil {
 			room, err = unix.GetsockoptInt(sender, unix.SOL_SOCKET, unix.SO_SNDBUF)
 		}

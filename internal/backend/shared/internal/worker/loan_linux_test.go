@@ -103,6 +103,55 @@ func TestRootLoanConcurrentCopies(t *testing.T) {
 	require.NoError(t, a.volume.Close())
 }
 
+func TestRootLoanAbandonDuringSubmission(t *testing.T) {
+	d, child, want := openLoan(t, stoppedTree)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.abandonLoan()
+	}()
+	sent := d.submitLoan(want)
+	<-done
+	require.True(t, d.pendingLoan.loanSpent.Load())
+	require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+	a, _, err := receiveLoan(child, want, time.Now().Add(time.Second))
+	if sent == nil {
+		require.NoError(t, err)
+		require.NoError(t, a.volume.Close())
+	} else {
+		require.ErrorIs(t, sent, errRootLoan)
+		require.ErrorIs(t, err, errRootLoan)
+		require.Zero(t, a)
+	}
+}
+
+func TestRootLoanClosesUntrustedRights(t *testing.T) {
+	file, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	defer file.Close()
+	for _, name := range []string{"inheritable", "credentials-with-rights"} {
+		t.Run(name, func(t *testing.T) {
+			before := descriptorsFor(t, file)
+			cmd := unix.F_DUPFD
+			if name == "credentials-with-rights" {
+				cmd = unix.F_DUPFD_CLOEXEC
+			}
+			// Simulate a newly installed descriptor. The parser owns
+			// this duplicate on every return, exactly as after recvmsg.
+			fd, err := unix.FcntlInt(file.Fd(), cmd, 3)
+			require.NoError(t, err)
+			control := unix.UnixRights(fd)
+			if name == "credentials-with-rights" {
+				control = append(control, unix.UnixCredentials(&unix.Ucred{})...)
+			}
+			got, err := takeLoanDescriptor(control)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Nil(t, got)
+			require.Equal(t, before, descriptorsFor(t, file))
+		})
+	}
+}
+
 func TestRootLoanNoImplicitAccess(t *testing.T) {
 	for _, test := range []string{"abandoned", "expired", "timeout", "marker replaced", "hardlinked", "modified after freeze", "root changed", "source closed", "child vanished"} {
 		t.Run(test, func(t *testing.T) {
@@ -231,8 +280,14 @@ func TestRootLoanRefusesMalformedAndClosesAllRights(t *testing.T) {
 			case "truncated rights":
 				count = 8
 			case "truncated body":
-				room, err := unix.GetsockoptInt(int(d.pendingLoan.loanSocket.Fd()), unix.SOL_SOCKET, unix.SO_SNDBUF)
+				fd := int(d.pendingLoan.loanSocket.Fd())
+				room, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF)
 				require.NoError(t, err)
+				if room < maxRootPacket+1+rootPacketOverhead {
+					_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, maxRootPacket)
+					room, err = unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF)
+					require.NoError(t, err)
+				}
 				if room < maxRootPacket+1+rootPacketOverhead {
 					t.Skip("host cannot queue an oversized packet even after increasing the private send buffer")
 				}
