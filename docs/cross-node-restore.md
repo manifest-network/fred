@@ -913,6 +913,15 @@ borrower before closing the lock descriptor. Ending the inner callback
 revokes that borrower permanently, even on a panic. No Go mutex spans
 the operation.
 
+The [destination permit](../internal/backend/shared/migration_preparation.go)
+spends the one preparation attempt shared by all copies of the launch.
+Inside the exclusive section the storage owner must present its own
+store, transfer and filesystem device. Recheck the paired session,
+original signed grant, charged booking, next instance, claimed epoch
+and kernel identity at each mutation boundary. Disk failure, cancellation
+or a panic still leaves the claim charged and requires reconciliation.
+The permit has no launch, cleanup or publication methods.
+
 The model distinguishes a synchronous syscall from an unguarded helper
 that could survive its supervisor and change a project after reclamation.
 Use [descriptor-based quota operations](https://man7.org/linux/man-pages/man2/quotactl_fd.2.html)
