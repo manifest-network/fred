@@ -14,7 +14,7 @@ module migrationBirth {
     sourceChanged: bool, writer: bool,
     fromCopy: bool, untrusted: bool, stale: bool, outside: bool, crowded: bool,
     foreign: bool, duplicate: bool, wrongRecipient: bool,
-    childGone: bool, late: bool,
+    childGone: bool, boundAfterExit: bool, late: bool,
   }
   var s: State
   action init = s' = {
@@ -22,7 +22,7 @@ module migrationBirth {
     sourceChanged: false, writer: false,
     fromCopy: false, untrusted: false, stale: false, outside: false, crowded: false,
     foreign: false, duplicate: false, wrongRecipient: false,
-    childGone: false, late: false,
+    childGone: false, boundAfterExit: false, late: false,
   }
 
   // A sealed copy with the local release digest remains usable after
@@ -46,17 +46,18 @@ module migrationBirth {
     s.phase == Pinned, s.valid == Live or fault == "stale",
     s.group == Empty or fault == "busy",
     s' = { ...s, phase: Started, stale: s.valid != Live,
-           fromCopy: s.sourceChanged, untrusted: s.sourceChanged and (fault == "path" or s.writer),
+           fromCopy: s.sourceChanged, untrusted: s.writer or (s.sourceChanged and fault == "path"),
            outside: fault == "move", crowded: s.group != Empty,
            group: if (s.group == Empty) Child else Both },
   }
 
-  // The parent binds the one prepared command to the original paired
-  // session. A successful bind cannot freeze the child's membership,
-  // grant, domain controls or custody through the later loan.
-  action bind(same: bool): bool = all {
-    s.phase == Started, s.valid == Live,
-    s' = { ...s, phase: Bound, foreign: not(same) },
+  // Binding checks the command, pipes and live session. An exited but
+  // unreaped command can still bind. Model an invalidated domain or
+  // custody here too. Only lend checks the pidfd, group and custody.
+  action bind(fault: str): bool = all {
+    s.phase == Started, s.valid != Expired or fault == "expired",
+    s' = { ...s, phase: Bound, foreign: fault == "pair",
+           stale: s.stale or s.valid == Expired, boundAfterExit: s.childGone },
   }
   action exitChild = all {
     s.group == Child or s.group == Both,
@@ -100,7 +101,7 @@ module migrationBirth {
   }
   action step = any {
     pin(true), replaceFile, invalidate, intrude, start("normal"),
-    bind(true), exitChild, reusePID, lend("normal"), take(true), s' = s,
+    bind("normal"), exitChild, reusePID, lend("normal"), take(true), s' = s,
   }
 
   val qualified = not(s.untrusted)
@@ -118,7 +119,8 @@ module migrationBirth {
   action busyStart = any { step, start("busy") }
   action moveLater = any { step, start("move") }
   action unboundLoan = any { step, lend("unbound") }
-  action substitutePair = any { step, bind(false) }
+  action substitutePair = any { step, bind("pair") }
+  action expiredBind = any { step, bind("expired") }
   action expiredLoan = any { step, lend("expired") }
   action changedOwner = any { step, lend("owner") }
   action loosenedLimits = any { step, lend("limits") }
@@ -132,5 +134,6 @@ module migrationBirth {
 
   val noLateDelivery = not(s.late)
   val noReplacement = not(s.phase == Delivered and s.fromCopy)
+  val noBindAfterExit = not(s.boundAfterExit)
   val noDeadBeforeLoan = not(s.phase == Bound and s.group == Reused)
 }

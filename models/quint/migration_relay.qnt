@@ -57,11 +57,15 @@ module migrationRelay {
       s' = { ...s, out: s.out.set(from, { ...f, ended: true }) },
     }
   }
-  action closeInput(check: bool): bool = {
+  action closeInput(fault: str): bool = {
     nondet from = roles.oneOf()
     val f = s.out.get(from)
     all {
-      active, f.ended, not(f.delivered), f.written == f.sent or not(check),
+      not(f.delivered),
+      any {
+        all { active, f.ended, f.written == f.sent or fault == "short" },
+        all { fault == "cut", s.lost, not(f.ended), f.written == f.sent, f.sent > 0 },
+      },
       s' = { ...s, out: s.out.set(from, { ...f, delivered: true }) },
     }
   }
@@ -80,15 +84,15 @@ module migrationRelay {
   // consumed the entire reverse direction before it speaks. Forward
   // payload and its end may still be queued ahead of that notice.
   action announce(fault: str): bool = all {
-    active, s.notice == Absent, s.out.get(Sender).ended,
+    active, s.notice == Absent, s.out.get(Sender).ended or fault == "early",
     s.out.get(Receiver).delivered or fault == "oneWay",
     s.result.get(Sender) == Succeeded or (fault == "eof" and s.result.get(Sender) == Failed),
     s' = { ...s, notice: InFlight },
   }
-  action receive(current: bool): bool = all {
-    active, s.out.get(Sender).delivered,
-    if (current) s.notice == InFlight else s.notice == Absent,
-    s' = { ...s, notice: Received, foreign: not(current) },
+  action receive(fault: str): bool = all {
+    active, s.out.get(Sender).delivered or fault == "early",
+    if (fault != "foreign") s.notice == InFlight else s.notice == Absent,
+    s' = { ...s, notice: Received, foreign: fault == "foreign" },
   }
   // An observed error, timeout, cancellation or restart permanently
   // ends this attempt. Unobserved loss on A cannot withdraw a notice
@@ -102,8 +106,8 @@ module migrationRelay {
     s' = { ...s, reported: true },
   }
   action step = any {
-    send("normal"), write, endOutput, closeInput(true), waitProcess,
-    announce("normal"), receive(true), report("normal"), lose,
+    send("normal"), write, endOutput, closeInput("normal"), waitProcess,
+    announce("normal"), receive("normal"), report("normal"), lose,
     s' = s,
   }
 
@@ -114,18 +118,27 @@ module migrationRelay {
   })
   val final = not(s.extra)
   val authentic = not(s.foreign)
+  val ordered = and {
+    (s.notice != Absent and not(s.foreign)) implies and {
+      s.out.get(Sender).ended, s.out.get(Receiver).delivered, s.result.get(Sender) == Succeeded,
+    },
+    (s.notice == Received and not(s.foreign)) implies s.out.get(Sender).delivered,
+  }
   val complete = s.reported implies and {
     not(s.lost), s.notice == Received,
     roles.forall(r => s.out.get(r).delivered and s.result.get(r) == Succeeded),
   }
-  val safe = and { bounded, flushed, final, authentic, complete }
+  val safe = and { bounded, flushed, final, authentic, ordered, complete }
 
   action resetBudget = any { step, send("reset") }
   action dataAfterEnd = any { step, send("late") }
-  action shortWrite = any { step, closeInput(false) }
+  action shortWrite = any { step, closeInput("short") }
+  action disconnectAsEnd = any { step, closeInput("cut") }
+  action earlyNotice = any { step, announce("early") }
+  action earlyReceipt = any { step, receive("early") }
   action oneWay = any { step, announce("oneWay") }
   action eofOnly = any { step, announce("eof") }
-  action otherChannel = any { step, receive(false) }
+  action otherChannel = any { step, receive("foreign") }
   action skipLocalExit = any { step, report("unchecked") }
   action trustDisconnect = any { step, report("truncated") }
   action lateReport = any { step, report("stale") }

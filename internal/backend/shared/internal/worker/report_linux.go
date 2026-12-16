@@ -37,7 +37,7 @@ func (d rootDelivery) prepareReport(cmd *exec.Cmd) (reportInbox, *os.File, error
 	l := d.pendingLoan
 	if l == nil || cmd == nil || cmd.Process != nil || cmd.ProcessState != nil ||
 		l.loanExpected.loanRole != stoppedTree || l.loanSpent.Load() ||
-		!l.reportReserved.CompareAndSwap(false, true) {
+		!l.reportReserved.CompareAndSwap(false, true) || l.loanSpent.Load() {
 		return none, nil, errRootLoan
 	}
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
@@ -120,8 +120,15 @@ func (o stoppedObservation) sendReport(port *os.File, scope migration.Transfer, 
 		if kindErr != nil || kind != unix.SOCK_SEQPACKET || familyErr != nil || family != unix.AF_UNIX {
 			return
 		}
-		n, sendErr := unix.SendmsgN(int(fd), packet, unix.UnixRights(int(file.Fd())), nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
-		ok = sendErr == nil && n == len(packet)
+		control := unix.UnixRights(int(file.Fd()))
+		for range 4 {
+			n, sendErr := unix.SendmsgN(int(fd), packet, control, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
+			if sendErr == unix.EINTR && n <= 0 {
+				continue
+			}
+			ok = sendErr == nil && n == len(packet)
+			return
+		}
 	})
 	if err != nil || !ok {
 		return errRootLoan
@@ -161,14 +168,14 @@ func (r *reportState) receiveReport() (*os.File, error) {
 	var readErr error
 	var eof bool
 	err = raw.Control(func(fd uintptr) {
-		const how = unix.MSG_CMSG_CLOEXEC | unix.MSG_DONTWAIT
-		n, length, flags, _, readErr = unix.Recvmsg(int(fd), packet[:], control, how)
+		for range 4 {
+			n, length, flags, _, readErr = unix.Recvmsg(int(fd), packet[:], control, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
+			if readErr != unix.EINTR {
+				break
+			}
+		}
 		if readErr == nil {
-			// The loader closed its endpoint before exec. Refuse
-			// another message or a writer still present after Wait.
-			var extra [1]byte
-			m, _, bits, _, err := unix.Recvmsg(int(fd), extra[:], nil, how)
-			eof = err == nil && m == 0 && bits&(unix.MSG_CTRUNC|unix.MSG_TRUNC) == 0
+			eof = reportEnded(int(fd))
 		}
 	})
 	if readErr != nil {
@@ -185,6 +192,39 @@ func (r *reportState) receiveReport() (*os.File, error) {
 		return nil, errRootLoan
 	}
 	return file, nil
+}
+
+// A zero-length Unix sequence packet looks like EOF, even if another
+// packet follows. Require a full hangup (not just SHUT_WR), then ask
+// Linux to attach credentials on the final receive. With no control
+// buffer, even an empty packet sets MSG_CTRUNC. EOF has no credentials.
+// Enable this only after the descriptor packet, which has its own
+// strict control format. Discard any extra rights in the kernel.
+func reportEnded(fd int) bool {
+	if unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PASSCRED, 1) != nil {
+		return false
+	}
+	for range 4 {
+		poll := [1]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(poll[:], 0)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil || n != len(poll) {
+			return false
+		}
+		for _, event := range poll {
+			if event.Revents&unix.POLLHUP == 0 || event.Revents&(unix.POLLERR|unix.POLLNVAL) != 0 {
+				return false
+			}
+		}
+		var extra [1]byte
+		m, _, bits, _, err := unix.Recvmsg(fd, extra[:], nil, unix.MSG_CMSG_CLOEXEC|unix.MSG_DONTWAIT)
+		if err != unix.EINTR {
+			return err == nil && m == 0 && bits&(unix.MSG_CTRUNC|unix.MSG_TRUNC) == 0
+		}
+	}
+	return false
 }
 
 func readSealedReport(file *os.File, scope migration.Transfer) ([]byte, error) {
