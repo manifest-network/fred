@@ -1958,5 +1958,101 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 381
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "neverReclaimed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "neverRetriedUnseen",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "forgetUnused",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "confirmed",
+    "expect_violation": true,
+    "step": "oldReply",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "replay",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "inferExit",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "advanced",
+    "expect_violation": true,
+    "step": "onePeer",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "reclaimed",
+    "expect_violation": true,
+    "step": "earlyRefund",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "forgetBusy",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_epoch.qnt",
+    "variant": "migrationEpoch",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "staleRetire",
+    "exhaustive": true,
+    "sample": false
   }
 ]

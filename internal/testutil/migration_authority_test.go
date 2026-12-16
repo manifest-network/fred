@@ -95,10 +95,14 @@ func repriceOnRestart() {
 	{
 		dir: "internal/migration",
 		allowed: map[string][]string{
+			"RetireExport{}":                  {"Verifier.VerifyRetireExport"},
+			"RetireImport{}":                  {"Verifier.VerifyRetireImport"},
+			"retireExport":                    {"type RetireExport", "Verifier.VerifyRetireExport", "Authority.RetireExport"},
+			"retireImport":                    {"type RetireImport", "Verifier.VerifyRetireImport", "Authority.RetireImport"},
 			"ImportGrant{}":                   {"Verifier.VerifyImport"},
 			"ExportGrant{}":                   {"Verifier.VerifyExport"},
-			"authenticatedTransfer":           {"type authenticatedTransfer", "type ImportGrant", "type ExportGrant", "Verifier.verifyTransfer", "Authority.acceptTransfer"},
-			"verifyTransfer":                  {"Verifier.verifyTransfer", "Verifier.VerifyExport", "Verifier.VerifyImport"},
+			"authenticatedTransfer":           {"type authenticatedTransfer", "type ImportGrant", "type ExportGrant", "type RetireExport", "type RetireImport", "Verifier.verifyTransfer", "Authority.acceptTransfer"},
+			"verifyTransfer":                  {"Verifier.verifyTransfer", "Verifier.VerifyExport", "Verifier.VerifyImport", "Verifier.VerifyRetireExport", "Verifier.VerifyRetireImport"},
 			"authorizeExport":                 {"type ExportGrant", "Verifier.VerifyExport", "Authority.Export"},
 			"authorizeImport":                 {"type ImportGrant", "Verifier.VerifyImport", "Authority.Import"},
 			"BindDestination{}":               {"Verifier.VerifyBindDestination"},
@@ -139,6 +143,8 @@ func bypass(v Verifier,a AbortSource) {
     _=authenticatedSource{}
     _=ExportGrant{authorizeExport:ImportGrant{}.authorizeImport}
     _=ImportGrant{authenticatedTransfer{}}
+    _=RetireExport{retireExport:ExportGrant{}.authorizeExport}
+    _=RetireImport{retireImport:RetireExport{}.retireExport}
     _=v.verifyTransfer
     _=BindDestination{destinationStop:fake,bindDestinationIssuer:i,bindDestinationExpiry:later}
     _=BindDestination{i,fake,later}
