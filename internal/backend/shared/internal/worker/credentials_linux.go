@@ -45,7 +45,7 @@ func (c capabilitySets) bootstrapFor(side treeSide) bool {
 }
 
 // Only a dedicated non-root service credential can cross this boundary.
-// Refuse a saved root ID and unrelated supplementary groups as well.
+// Refuse saved root IDs and every supplementary group.
 func serviceCredential() bool {
 	uid, euid, suid := unix.Getresuid()
 	gid, egid, sgid := unix.Getresgid()
@@ -53,20 +53,21 @@ func serviceCredential() bool {
 		return false
 	}
 	supplementary, err := unix.Getgroups()
-	if err != nil {
-		return false
-	}
-	for _, group := range supplementary {
-		if group != gid {
-			return false
-		}
-	}
-	return true
+	return err == nil && len(supplementary) == 0
+}
+
+// Linux reserves -1 as an invalid ID. These two calls return the
+// previous filesystem IDs without changing them. Probe on the locked
+// thread before installing the filter, which denies both syscalls.
+func matchingFilesystemIDs() bool {
+	uid, uerr := unix.SetfsuidRetUid(-1)
+	gid, gerr := unix.SetfsgidRetGid(-1)
+	return uerr == nil && gerr == nil && uid == unix.Geteuid() && gid == unix.Getegid()
 }
 
 func (l *isolatedThread) stillMounted() bool {
 	return l != nil && unix.Getpid() == 1 && unix.Gettid() == l.loaderTID &&
-		l.viewSpent.Load() && l.receivedRoot != nil && l.receivedRoot.loaderTransfer.Validate() == nil
+		l.viewSpent.Load() && l.viewMounted.Load() && l.receivedRoot != nil && l.receivedRoot.loaderTransfer.Validate() == nil
 }
 
 // Never raise a capability. Linux lowers the ambient set on losing the
@@ -76,7 +77,7 @@ func (l *isolatedThread) stillMounted() bool {
 func (v mountedView) reducePrivileges() (reducedView, error) {
 	var none reducedView
 	l := v.viewThread
-	if !l.stillMounted() || !l.reductionSpent.CompareAndSwap(false, true) || !serviceCredential() {
+	if !l.stillMounted() || !l.reductionSpent.CompareAndSwap(false, true) || !serviceCredential() || !matchingFilesystemIDs() {
 		return none, errIsolation
 	}
 	side := l.receivedRoot.loaderRole

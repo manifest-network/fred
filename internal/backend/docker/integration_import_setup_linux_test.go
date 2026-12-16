@@ -158,7 +158,8 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 		{"mkdir", false, false, false},
 		{"limits", true, false, false},
 		{"tag", true, true, false},
-		{"marker", true, true, true},
+		{"empty-marker", true, true, true},
+		{"written-marker", true, true, true},
 	} {
 		t.Run(tc.phase, func(t *testing.T) {
 			ctx := t.Context()
@@ -183,6 +184,15 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				if tc.phase == "written-marker" && q.inodeCount >= 2 {
+					info, err := os.Stat(filepath.Join(dir, projectIDFile))
+					if err != nil {
+						return err
+					}
+					if info.Size() == 0 {
+						return nil
+					}
+				}
 				if !tc.tag || (!tc.marker && q.inodeCount >= 1) || q.inodeCount >= 2 {
 					return revoked
 				}
@@ -202,6 +212,13 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 			if tc.marker {
 				require.Len(t, names, 1)
 				require.Equal(t, projectIDFile, names[0].Name())
+				contents, err := os.ReadFile(filepath.Join(dir, projectIDFile))
+				require.NoError(t, err)
+				if tc.phase == "empty-marker" {
+					require.Empty(t, contents)
+				} else {
+					require.Equal(t, strconv.FormatUint(uint64(expected.importID), 10), string(contents))
+				}
 			} else {
 				require.Empty(t, names)
 			}
@@ -238,7 +255,7 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 
 func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 	mount := testutil.SetupXFSLoopback(t)
-	for _, special := range []string{"canceled", "stale parent", "wrong device file", "inheriting parent", "parent default ACL", "invalid sizing", "no grant", "existing directory", "symlink"} {
+	for _, special := range []string{"canceled", "stale parent", "wrong device file", "inheriting parent", "setgid parent", "parent default ACL", "invalid sizing", "no grant", "existing directory", "symlink"} {
 		t.Run(special, func(t *testing.T) {
 			w := importTestWork(t, mount)
 			x := w.importManager
@@ -261,6 +278,11 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 				w.importDevice = alt
 			case "inheriting parent":
 				require.NoError(t, (linuxXFSProjectAttributes{}).SetProjectID(w.importRoot, 74))
+			case "setgid parent":
+				require.NoError(t, w.importDevice.Chmod(os.ModeSetgid|0o700))
+				info, err := w.importDevice.Stat()
+				require.NoError(t, err)
+				require.NotZero(t, info.Mode()&os.ModeSetgid)
 			case "parent default ACL":
 				// Linux ACL v2 with owner, group and other entries.
 				acl := binary.LittleEndian.AppendUint32(nil, 2)
@@ -295,6 +317,8 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 				return
 			}
 			require.Empty(t, x.activeIDs)
+			require.Empty(t, x.volumeToID)
+			require.Empty(t, x.importNames)
 			require.Empty(t, x.liveImports)
 			_, err = w.importRoot.Lstat(expected.value())
 			require.ErrorIs(t, err, os.ErrNotExist)
