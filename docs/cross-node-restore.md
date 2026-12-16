@@ -990,6 +990,15 @@ only for the original command, link and transfer. This remains evidence
 of the exchange after the connection closes. Storage verification,
 drain and adoption require separate checks.
 
+The [worker](../internal/backend/shared/internal/worker/relay_linux.go)
+checks each private endpoint against the original loan before wiring
+the command. The source must also present the matching report socket.
+Each loan can reserve one relay. A different loan of the same tree
+cannot finish it. After the receiver joins, validate the authenticated
+description against the transfer before retaining it together with the
+local loan. These checks issue comparison input only. Leave the flush
+and tree scan to a separately bounded process after excluding writers.
+
 The [backpressure model](../models/quint/migration_pressure.qnt)
 checks interruption at an explicit polling turn or deadline callback.
 It tracks a stalled input pump. A reachable peer that aborts while

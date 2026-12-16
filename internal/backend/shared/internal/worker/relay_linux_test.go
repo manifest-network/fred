@@ -1,0 +1,271 @@
+package worker
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
+	"os/exec"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// This child exercises the handoff using the real loan and sealed
+// report channels. Stand in for rsync on stdin and stdout only.
+func TestReportRelayChild(t *testing.T) {
+	encoded := os.Getenv("FRED_TEST_REPORT_LOAN")
+	if encoded == "" {
+		return
+	}
+	digest, err := hex.DecodeString(encoded)
+	require.NoError(t, err)
+	require.Len(t, digest, sha256.Size)
+	role := stoppedTree
+	send, recv := []byte("data"), []byte("request")
+	if os.Getenv("FRED_TEST_REPORT_SIDE") == "import" {
+		role = stagedTree
+		send, recv = recv, send
+	}
+	want := rootExpectation{loanRole: role, loanDigest: [sha256.Size]byte(digest)}
+	a, scope, err := receiveLoan(os.NewFile(3, "loader"), want, time.Now().Add(10*time.Second))
+	require.NoError(t, err)
+	mode := os.Getenv("FRED_TEST_REPORT_MODE")
+	if role == stoppedTree {
+		port := os.NewFile(6, "source inspection")
+		if mode == "missing" {
+			require.NoError(t, port.Close())
+		} else {
+			observation, err := a.observeStopped(t.Context(), scope)
+			require.NoError(t, err)
+			require.NoError(t, observation.sendReport(port, scope, want))
+		}
+	}
+	require.NoError(t, a.volume.Close())
+	_, err = os.Stdout.Write(send)
+	require.NoError(t, err)
+	require.NoError(t, os.Stdout.Close())
+	got, err := io.ReadAll(io.LimitReader(os.Stdin, 64))
+	require.NoError(t, err)
+	require.Equal(t, recv, got)
+	if mode == "failed" && role == stoppedTree {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+type relayChild struct {
+	cmd   *exec.Cmd
+	root  rootDelivery
+	inbox reportInbox
+}
+
+func prepareRelayChild(t *testing.T, scope migration.Transfer, role treeSide, mode string) relayChild {
+	t.Helper()
+	root, endpoint, err := observeAnchor(t, treeFixture(t)).prepareLoan(scope, role)
+	require.NoError(t, err)
+	t.Cleanup(root.abandonLoan)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestReportRelayChild$")
+	cmd.Env = []string{"FRED_TEST_REPORT_LOAN=" + hex.EncodeToString(root.pendingLoan.loanExpected.loanDigest[:]), "FRED_TEST_REPORT_MODE=" + mode, "GORACE=atexit_sleep_ms=0"}
+	// No runtime or executable is needed for this child.
+	cmd.ExtraFiles = []*os.File{endpoint, nil, nil}
+	var inbox reportInbox
+	if role == stoppedTree {
+		var port *os.File
+		inbox, port, err = root.prepareReport(cmd)
+		require.NoError(t, err)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, port)
+	} else {
+		cmd.Env = append(cmd.Env, "FRED_TEST_REPORT_SIDE=import")
+	}
+	t.Cleanup(inbox.abandonReport)
+	t.Cleanup(func() { closeRelayEnds(cmd) })
+	return relayChild{cmd, root, inbox}
+}
+
+func closeRelayEnds(cmd *exec.Cmd) {
+	for _, f := range cmd.ExtraFiles {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
+}
+
+func TestRelayWiringRequiresLocalLoan(t *testing.T) {
+	require.False(t, reflect.TypeOf(senderWiring{}).ConvertibleTo(reflect.TypeOf(receiverWiring{})))
+	require.False(t, reflect.TypeOf(sendingWorker{}).ConvertibleTo(reflect.TypeOf(receivingWorker{})))
+	require.False(t, reflect.TypeOf(deliveredStage{}).ConvertibleTo(reflect.TypeOf(Comparison{})))
+	senderWiring{}.discardSender()
+	receiverWiring{}.discardReceiver()
+	_, err := (senderWiring{}).bindOutput()
+	require.ErrorIs(t, err, errRootLoan)
+	_, err = (receiverWiring{}).bindInput()
+	require.ErrorIs(t, err, errRootLoan)
+	require.ErrorIs(t, (sendingWorker{}).publishReport(t.Context(), submittedRoot{}), errRootLoan)
+	got, err := (receivingWorker{}).acceptReport(t.Context(), submittedRoot{})
+	require.ErrorIs(t, err, errRootLoan)
+	require.Zero(t, got)
+	scope := sampleTransfer(t)
+	foreign := scope
+	foreign.Epoch++
+	a, b := prepareRelayChild(t, scope, stoppedTree, ""), prepareRelayChild(t, scope, stagedTree, "")
+	exact, other := pairWorkers(t, scope), pairWorkers(t, foreign)
+	reject := func(pair relayPair) {
+		t.Helper()
+		x, err := a.inbox.attachSender(pair.sender, pair.source, pair.a)
+		require.ErrorIs(t, err, errRootLoan)
+		require.Zero(t, x)
+		y, err := b.root.attachReceiver(pair.receiver, pair.target, pair.b, b.cmd)
+		require.ErrorIs(t, err, errRootLoan)
+		require.Zero(t, y)
+	}
+	reject(relayPair{})
+	reject(other)
+	swapped := exact
+	swapped.a, swapped.b = exact.b, exact.a
+	reject(swapped)
+	swapped = exact
+	swapped.sender, swapped.receiver = other.sender, other.receiver
+	reject(swapped)
+	a.cmd.ExtraFiles[0], b.cmd.ExtraFiles[0] = b.cmd.ExtraFiles[0], a.cmd.ExtraFiles[0]
+	reject(exact)
+	a.cmd.ExtraFiles[0], b.cmd.ExtraFiles[0] = b.cmd.ExtraFiles[0], a.cmd.ExtraFiles[0]
+	a.cmd.ExtraFiles[3], b.cmd.ExtraFiles[0] = b.cmd.ExtraFiles[0], a.cmd.ExtraFiles[3]
+	reject(exact)
+	a.cmd.ExtraFiles[3], b.cmd.ExtraFiles[0] = b.cmd.ExtraFiles[0], a.cmd.ExtraFiles[3]
+	_, err = a.root.attachReceiver(exact.receiver, exact.target, exact.b, a.cmd)
+	require.ErrorIs(t, err, errRootLoan)
+	for _, c := range []relayChild{a, b} {
+		require.False(t, c.root.pendingLoan.loanSpent.Load())
+		require.False(t, c.root.pendingLoan.relayReserved.Load())
+		require.Nil(t, c.cmd.Process)
+		require.Nil(t, c.cmd.Stdin)
+		require.Nil(t, c.cmd.Stdout)
+	}
+	p, err := a.inbox.attachSender(exact.sender, exact.source, exact.a)
+	require.NoError(t, err)
+	defer p.discardSender()
+	q, err := b.root.attachReceiver(exact.receiver, exact.target, exact.b, b.cmd)
+	require.NoError(t, err)
+	defer q.discardReceiver()
+	reject(exact)
+	_, err = p.bindOutput()
+	require.ErrorIs(t, err, errRootLoan)
+	_, err = q.bindInput()
+	require.ErrorIs(t, err, errRootLoan)
+	require.Nil(t, a.cmd.Process)
+	require.Nil(t, b.cmd.Process)
+}
+
+func TestCompleteWorkerRelay(t *testing.T) {
+	for _, mode := range []string{"joined", "missing", "failed", "foreign", "malformed"} {
+		t.Run(mode, func(t *testing.T) {
+			scope := sampleTransfer(t)
+			pair := pairWorkers(t, scope)
+			a, b := prepareRelayChild(t, scope, stoppedTree, mode), prepareRelayChild(t, scope, stagedTree, mode)
+			observation, err := a.root.pendingLoan.loanAnchor.observeStopped(t.Context(), scope)
+			require.NoError(t, err)
+			expected, err := observation.encodeDescription(scope)
+			require.NoError(t, err)
+			p, err := a.inbox.attachSender(pair.sender, pair.source, pair.a)
+			require.NoError(t, err)
+			defer p.discardSender()
+			q, err := b.root.attachReceiver(pair.receiver, pair.target, pair.b, b.cmd)
+			require.NoError(t, err)
+			defer q.discardReceiver()
+			require.NoError(t, a.cmd.Start())
+			closeRelayEnds(a.cmd)
+			sender, err := p.bindOutput()
+			require.NoError(t, err)
+			require.NoError(t, b.cmd.Start())
+			closeRelayEnds(b.cmd)
+			receiver, err := q.bindInput()
+			require.NoError(t, err)
+			export, err := a.root.submitLoan(a.root.pendingLoan.loanExpected)
+			require.NoError(t, err)
+			stage, err := b.root.submitLoan(b.root.pendingLoan.loanExpected)
+			require.NoError(t, err)
+			ctx := t.Context()
+			require.ErrorIs(t, sender.publishReport(ctx, stage), errRootLoan)
+			none, err := receiver.acceptReport(ctx, export)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, none)
+			require.False(t, a.inbox.pendingReport.reportSpent.Load())
+			if mode == "foreign" || mode == "malformed" {
+				// An authenticated peer can still send invalid comparison
+				// input. Bypass our sealed report reader on that peer.
+				if mode == "foreign" {
+					expected[len(descriptionVersion)] ^= 1
+				} else {
+					expected = expected[:len(expected)-1]
+				}
+				rejected := make(chan error, 1)
+				go func() {
+					result, err := receiver.acceptReport(ctx, stage)
+					if !reflect.ValueOf(result).IsZero() {
+						t.Error("invalid report produced a delivery")
+					}
+					rejected <- err
+				}()
+				joined, err := sender.boundOutput.JoinSender(ctx)
+				require.NoError(t, err)
+				defer joined.Abandon()
+				require.NoError(t, joined.PublishDescription(ctx, a.cmd, scope, expected))
+				require.ErrorIs(t, <-rejected, errRootLoan)
+				require.True(t, b.cmd.ProcessState.Success())
+				return
+			}
+			var workers sync.WaitGroup
+			sends := make(chan error, 4)
+			deliveries := make(chan deliveredStage, 4)
+			for range cap(sends) {
+				workers.Go(func() { sends <- sender.publishReport(ctx, export) })
+				workers.Go(func() {
+					result, err := receiver.acceptReport(ctx, stage)
+					if err == nil {
+						deliveries <- result
+					} else if err != errRootLoan || !reflect.ValueOf(result).IsZero() {
+						t.Error("invalid failed delivery")
+					}
+				})
+			}
+			workers.Wait()
+			close(sends)
+			close(deliveries)
+			success := 0
+			for err := range sends {
+				if err == nil {
+					success++
+				} else {
+					require.ErrorIs(t, err, errRootLoan)
+				}
+			}
+			require.NotNil(t, a.cmd.ProcessState)
+			require.NotNil(t, b.cmd.ProcessState)
+			if mode != "joined" {
+				require.Zero(t, success)
+				require.Empty(t, deliveries)
+				require.Equal(t, mode == "missing", a.inbox.pendingReport.reportSpent.Load())
+				return
+			}
+			require.Equal(t, 1, success)
+			require.Len(t, deliveries, 1)
+			delivered := <-deliveries
+			require.Same(t, stage.submittedLoan, delivered.destinationRun.receivingLoan)
+			body, err := delivered.authenticatedReport.ReadDelivery(pair.receiver, b.cmd, scope)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(expected, body))
+			_, err = delivered.authenticatedReport.ReadDelivery(stream.ReceiverLink{}, b.cmd, scope)
+			require.Error(t, err)
+		})
+	}
+}
