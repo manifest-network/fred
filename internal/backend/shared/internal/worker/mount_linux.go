@@ -53,14 +53,31 @@ func enterLoaderSpace() (loaderSpace, error) {
 		return none, errIsolation
 	}
 	pid, err := strconv.ParseUint(outer, 10, 31)
-	var self, before, after, mounts unix.Stat_t
+	var self, mounts unix.Stat_t
 	if err != nil || pid <= 1 || strconv.FormatUint(pid, 10) != outer ||
-		unix.Stat("/proc/thread-self/ns/pid", &self) != nil || self.Ino == 0 ||
-		unix.Stat("/proc/thread-self/ns/mnt", &mounts) != nil || mounts.Ino == 0 || mounts.Dev != self.Dev ||
-		unix.Stat("/proc/thread-self/ns/net", &before) != nil || before.Ino == 0 || before.Dev != mounts.Dev ||
-		unix.Unshare(unix.CLONE_NEWNET|unix.CLONE_NEWIPC|unix.CLONE_NEWUTS) != nil ||
-		unix.Stat("/proc/thread-self/ns/net", &after) != nil || after.Dev != before.Dev || after.Ino == 0 || after.Ino == before.Ino {
+		unix.Stat("/proc/thread-self/ns/pid", &self) != nil || self.Ino == 0 || self.Dev == 0 ||
+		unix.Stat("/proc/thread-self/ns/mnt", &mounts) != nil || mounts.Ino == 0 || mounts.Dev != self.Dev {
 		return none, errIsolation
+	}
+	// All three switches are required. Read back each namespace on
+	// this locked thread, using the original nsfs device as the anchor.
+	paths := [...]string{"/proc/thread-self/ns/net", "/proc/thread-self/ns/ipc", "/proc/thread-self/ns/uts"}
+	var observed [len(paths)]uint64
+	for i, path := range paths {
+		var before unix.Stat_t
+		if unix.Stat(path, &before) != nil || before.Ino == 0 || before.Dev != self.Dev {
+			return none, errIsolation
+		}
+		observed[i] = before.Ino
+	}
+	if unix.Unshare(unix.CLONE_NEWNET|unix.CLONE_NEWIPC|unix.CLONE_NEWUTS) != nil {
+		return none, errIsolation
+	}
+	for i, path := range paths {
+		var after unix.Stat_t
+		if unix.Stat(path, &after) != nil || after.Dev != self.Dev || after.Ino == 0 || after.Ino == observed[i] {
+			return none, errIsolation
+		}
 	}
 	return loaderSpace{loaderThread: &isolatedThread{loaderTID: unix.Gettid(), loaderMount: mounts.Ino, loaderNSDevice: mounts.Dev}}, nil
 }
@@ -68,7 +85,7 @@ func enterLoaderSpace() (loaderSpace, error) {
 func (s loaderSpace) onLoaderThread() bool {
 	l := s.loaderThread
 	var here unix.Stat_t
-	return l != nil && unix.Getpid() == 1 && l.loaderTID == unix.Gettid() && l.loaderMount != 0 &&
+	return l != nil && unix.Getpid() == 1 && l.loaderTID == unix.Gettid() && l.loaderMount != 0 && l.loaderNSDevice != 0 &&
 		unix.Stat("/proc/thread-self/ns/mnt", &here) == nil && here.Dev == l.loaderNSDevice && here.Ino == l.loaderMount
 }
 

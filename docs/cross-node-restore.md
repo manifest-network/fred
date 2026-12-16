@@ -1116,8 +1116,9 @@ through `/proc/self`. This avoids requiring access to the host init
 process. Reserve entry once across the process, including failed attempts.
 Check namespace devices as well as inode numbers. The loader
 [locks the OS thread](https://pkg.go.dev/runtime#LockOSThread)
-for the rest of the process and isolates networking, IPC and UTS. The
-accepted loan belongs to that thread. A copy cannot substitute another
+for the rest of the process. Require new network, IPC and UTS
+namespace inodes on the original namespace device after isolation.
+The accepted loan belongs to that thread. A copy cannot substitute another
 role or root. Even failure spends the mount attempt after admission.
 
 [Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) just
