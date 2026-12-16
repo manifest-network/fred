@@ -229,6 +229,12 @@ func (a *allocatedImport) pinnedImportMarker(file *os.File) (uint64, error) {
 }
 
 func (n xfsImportName) confirmImportMarker(dir *os.File, root fsidentity.Identity, file *os.File) (uint64, error) {
+	return checkProjectMarker(dir, root, file, n.importID)
+}
+
+// Both roles require the same local marker checks. A marker supplies
+// no authority to choose the project or to reopen a different volume.
+func checkProjectMarker(dir *os.File, root fsidentity.Identity, file *os.File, project uint32) (uint64, error) {
 	st, err := importEntryStat(dir, projectIDFile)
 	if err != nil || st.Dev != root.Device || st.Ino == 0 || st.Ino == root.Inode ||
 		st.Mode != unix.S_IFREG|0o600 || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
@@ -239,7 +245,7 @@ func (n xfsImportName) confirmImportMarker(dir *os.File, root fsidentity.Identit
 		return 0, errImportSetup
 	}
 	attr, err := readXFSProjectAttributes(file)
-	if err != nil || attr.ProjectID != n.importID {
+	if err != nil || project == 0 || attr.ProjectID != project {
 		return 0, errImportSetup
 	}
 	return pinned.Ino, nil

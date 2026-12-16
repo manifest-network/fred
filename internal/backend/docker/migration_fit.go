@@ -222,6 +222,12 @@ func (layout migrationLayout) measureStopped(ctx context.Context, usage func(con
 		if cause := ctx.Err(); cause != nil {
 			return stoppedVolumeFit{}, cause
 		}
+		if errors.Is(err, backend.ErrDemoteDataExceedsTier) {
+			// The exact XFS reader can also establish inode exhaustion.
+			// Keep local quota records and paths out of the refusal.
+			return stoppedVolumeFit{}, fmt.Errorf("%w: service %q: instance %d exceeds the target quota",
+				backend.ErrDemoteDataExceedsTier, volume.durableService, volume.serviceIndex)
+		}
 		if err != nil || used < 0 {
 			// Preserve the local smaller-tier refusal contract. A failure
 			// measuring a promotion or lateral move is a backend error.
