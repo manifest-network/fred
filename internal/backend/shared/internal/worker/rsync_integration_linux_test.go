@@ -133,6 +133,25 @@ type loaderFixture struct {
 	spent  bool
 }
 
+// The service cannot traverse the root-only test build directory. Give
+// it a separate executable path for the wrong-inode case without adding
+// a seventh descriptor that would also fail the inherited-slot check.
+func accessibleTestLoader(t *testing.T, exe *os.File) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "fred-loader-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	path := filepath.Join(dir, "loader")
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	require.NoError(t, err)
+	_, copied := io.Copy(out, exe)
+	require.NoError(t, out.Close())
+	require.NoError(t, copied)
+	require.NoError(t, os.Chmod(path, 0555))
+	require.NoError(t, os.Chmod(dir, 0711))
+	return path
+}
+
 func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, image string, anchor treeAnchor, scope migration.Transfer, role treeSide, input, output *os.File) testLoaderRun {
 	t.Helper()
 	loan, endpoint, err := anchor.prepareLoan(scope, role)
@@ -189,17 +208,28 @@ func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, i
 		cmd.Env = append(cmd.Env, "LC_ALL=C")
 	case "missing-report":
 		cmd.ExtraFiles = cmd.ExtraFiles[:3]
-	case "wrong-role":
+	case "wrong-role", "wrong-loan-role":
 		cmd.Args[1] = "import"
-	case "extra-fd", "import-report":
+		if f.fault == "wrong-loan-role" {
+			// Admit the import runtime. Only the committed export loan is foreign.
+			cmd.Args[3] = testRuntimeDigest(t, image, stagedTree, "")
+		}
+		cmd.ExtraFiles = cmd.ExtraFiles[:3]
+	case "import-report":
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+		require.NoError(t, err)
+		defer unix.Close(fds[0])
+		port := os.NewFile(uintptr(fds[1]), "unexpected report")
+		defer port.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, port)
+	case "extra-fd":
 		cmd.ExtraFiles = append(cmd.ExtraFiles, root)
 	case "wrong-executable":
 		other, err := os.Open("/proc/self/exe")
 		require.NoError(t, err)
 		defer other.Close()
 		cmd.ExtraFiles[2] = other
-		cmd.ExtraFiles = append(cmd.ExtraFiles, exe)
-		cmd.Path = "/proc/self/fd/7"
+		cmd.Path = accessibleTestLoader(t, exe)
 	case "wrong-report":
 		cmd.ExtraFiles[3] = endpoint
 	case "no-pid-namespace":
@@ -377,28 +407,31 @@ func TestRsyncLoaderChild(t *testing.T) {
 	}
 	var port, retry *os.File
 	if expect.loanRole == stoppedTree {
-		port = os.NewFile(6, "source report")
-		fd, dupErr := unix.FcntlInt(port.Fd(), unix.F_DUPFD_CLOEXEC, 7)
+		fd, dupErr := unix.FcntlInt(6, unix.F_DUPFD_CLOEXEC, 7)
 		if dupErr != nil {
 			os.Exit(107)
 		}
+		port = os.NewFile(6, "source report")
 		retry = os.NewFile(uintptr(fd), "second report attempt")
 	}
 	if _, err = space.mountVolume(image, inspectedVolume{}); err != errIsolation || space.loaderThread.viewSpent.Load() {
 		os.Exit(103)
 	}
 	checked, err := space.inspectVolume(t.Context(), image, v, port)
-	if !space.loaderThread.inspectionSpent.Load() || !reportPortClosed(port) {
+	proof := space.loaderThread.inspectionResult.Load()
+	if proof == nil || *proof != checked || !reportPortClosed(port) {
 		os.Exit(108)
 	}
+	if _, retryErr := space.inspectVolume(t.Context(), image, v, retry); retryErr != errIsolation ||
+		!reportPortClosed(retry) || proof != space.loaderThread.inspectionResult.Load() {
+		os.Exit(106)
+	}
 	if err != nil {
-		if space.loaderThread.viewSpent.Load() || checked.forMount.acceptedRoot != nil {
+		if _, mountErr := space.mountVolume(image, inspectedVolume{forMount: v}); mountErr != errIsolation ||
+			space.loaderThread.viewSpent.Load() || checked.forMount.acceptedRoot != nil {
 			os.Exit(104)
 		}
 		os.Exit(105)
-	}
-	if _, err = space.inspectVolume(t.Context(), image, v, retry); err != errIsolation || !reportPortClosed(retry) {
-		os.Exit(106)
 	}
 	view, err := space.mountVolume(image, checked)
 	if err != nil || image.imageRoot.Close() != nil || v.loaderAnchor.volume.Close() != nil {
@@ -479,9 +512,7 @@ func TestIntegration_ConfinedRsyncInspectionRefusals(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, body)
 			if role == stoppedTree {
-				n, err := unix.Read(int(cmd.report.pendingReport.reportSocket.Fd()), make([]byte, 128))
-				require.NoError(t, err)
-				require.Zero(t, n)
+				require.True(t, reportEnded(int(cmd.report.pendingReport.reportSocket.Fd())))
 			} else {
 				leftover, err := os.ReadFile(filepath.Join(dir, "leftover"))
 				require.NoError(t, err)
@@ -499,11 +530,14 @@ func TestIntegration_ConfinedRsyncCommandRefusals(t *testing.T) {
 	binaryPath := testutil.BuildRsyncLoader(t)
 	fs := testutil.SetupXFSLoopback(t)
 	from := comparableFixtureIn(t, filepath.Join(fs, "source"), "933")
-	for _, test := range []string{"bad-commitment", "bad-image", "bad-env", "missing-report", "wrong-role", "wrong-executable", "wrong-report", "extra-fd", "import-report", "no-pid-namespace", "root"} {
+	for _, test := range []string{"bad-commitment", "bad-image", "bad-env", "missing-report", "wrong-role", "wrong-loan-role", "wrong-executable", "wrong-report", "extra-fd", "import-report", "no-pid-namespace", "root"} {
 		t.Run(test, func(t *testing.T) {
 			dir, role := from, stoppedTree
-			if test == "import-report" {
-				dir, role = filepath.Join(fs, "stage"), stagedTree
+			if test == "import-report" || test == "wrong-loan-role" {
+				dir = filepath.Join(fs, test)
+				if test == "import-report" {
+					role = stagedTree
+				}
 				require.NoError(t, os.Mkdir(dir, 0700))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, ".fred-project-id"), []byte("17"), 0600))
 			}

@@ -5,11 +5,12 @@
 module migrationReport {
   type Phase = Scanning | Ready | Queued | Executing | Done | Failed | QueueFull | Blocked
   type Payload = Empty | Original | Changed | Short | OtherEpoch
+  type Seal = Absent | Fixed | Writable | Substituted
   type Origin = Mine | OtherLoan | OtherProcess
-  type Packet = Single | ExtraRights | Truncated | ExtraPacket | EmptyPacket | HalfClosed | WriterOpen
+  type Packet = Single | ExtraRights | Truncated | ExtraPacket | TrailingRight | EmptyPacket | HalfClosed | WriterOpen
   type State = {
     phase: Phase, large: bool, room: bool, origin: Origin,
-    payload: Payload, sealed: bool, sent: bool, duplicate: bool,
+    payload: Payload, seal: Seal, sent: bool, duplicate: bool,
     channelOpen: bool, latePacket: bool, packet: Packet,
   }
   var s: State
@@ -19,7 +20,7 @@ module migrationReport {
     nondet room = Set(false, true).oneOf()
     s' = {
       phase: Scanning, large: large, room: room, origin: Mine,
-      payload: Empty, sealed: false, sent: false, duplicate: false,
+      payload: Empty, seal: Absent, sent: false, duplicate: false,
       channelOpen: true, latePacket: false, packet: Single,
     }
   }
@@ -36,7 +37,7 @@ module migrationReport {
     val wait = fault == "blocking" or (s.room and fault == "inline")
     all {
       s.phase == Ready,
-      s' = { ...s, sealed: fits and fault != "mutable",
+      s' = { ...s, seal: if (not(fits)) Absent else if (fault == "mutable") Writable else Fixed,
              phase: if (fits) Queued else if (wait) Blocked else QueueFull },
     }
   }
@@ -44,7 +45,7 @@ module migrationReport {
   // but well-formed digest of the same epoch.
   action rewrite = all {
     Set(Queued, Executing, Done).contains(s.phase), not(s.sent),
-    not(s.sealed), s' = { ...s, payload: Changed },
+    s.seal == Writable, s' = { ...s, payload: Changed },
   }
   action execute(leakChannel: bool): bool = all {
     s.phase == Queued, s.channelOpen,
@@ -74,7 +75,9 @@ module migrationReport {
       s' = { ...s, payload: Empty },
       s' = { ...s, payload: Short },
       s' = { ...s, payload: OtherEpoch },
-      s' = { ...s, sealed: false },
+      // An unsealed replacement tests collection independently.
+      // It gives no writer access to the original producer's bytes.
+      s' = { ...s, seal: Substituted },
     },
   }
 
@@ -87,7 +90,7 @@ module migrationReport {
   action badPacket = all {
     s.phase == Done, not(s.sent), s.packet == Single,
     {
-      nondet other = Set(ExtraRights, Truncated, ExtraPacket, EmptyPacket, HalfClosed, WriterOpen).oneOf()
+      nondet other = Set(ExtraRights, Truncated, ExtraPacket, TrailingRight, EmptyPacket, HalfClosed, WriterOpen).oneOf()
       s' = { ...s, packet: other }
     },
   }
@@ -100,10 +103,11 @@ module migrationReport {
     not(s.sent) or fault == "twice",
     s.origin == Mine or (s.origin == OtherProcess and fault == "command")
       or (s.origin == OtherLoan and fault == "root"),
-    s.sealed or fault == "mutable",
+    s.seal == Fixed or fault == "mutable",
     s.packet == Single or (s.packet == ExtraRights and fault == "rights")
       or (s.packet == Truncated and fault == "cut")
       or (s.packet == ExtraPacket and fault == "extra")
+      or (s.packet == TrailingRight and fault == "control")
       or (s.packet == EmptyPacket and fault == "empty")
       or (s.packet == HalfClosed and fault == "half")
       or (s.packet == WriterOpen and fault == "writer"),
@@ -122,9 +126,9 @@ module migrationReport {
   val afterExit = s.sent implies s.phase == Done
   val correctRun = s.sent implies s.origin == Mine
   val exact = s.sent implies s.payload == Original
-  val immutable = s.sent implies s.sealed
+  val immutable = s.sent implies s.seal == Fixed
   val once = not(s.duplicate)
-  val sealedBeforeExec = s.phase == Queued implies s.sealed
+  val sealedBeforeExec = s.phase == Queued implies s.seal == Fixed
   val closedBeforeExec = s.phase == Executing implies not(s.channelOpen)
   val noLatePacket = not(s.latePacket)
   val intact = s.sent implies s.packet == Single
@@ -147,6 +151,9 @@ module migrationReport {
   action acceptRights = any { step, notify("rights") }
   action acceptTruncation = any { step, notify("cut") }
   action acceptExtra = any { step, notify("extra") }
+  // After the valid packet a zero-byte receive may still discard
+  // ancillary rights, signalled by MSG_CTRUNC.
+  action ignoreControl = any { step, notify("control") }
   action trustHangup = any { step, notify("empty") }
   action trustShutdown = any { step, notify("half") }
   action acceptWriter = any { step, notify("writer") }
@@ -156,6 +163,6 @@ module migrationReport {
   action reuse = any { step, notify("twice") }
 
   val noLargeSuccess = not(s.large and s.sent)
-  val noQueuedFailure = not(s.phase == Failed and s.sealed)
+  val noQueuedFailure = not(s.phase == Failed and s.seal == Fixed)
   val noFullQueue = s.phase != QueueFull
 }
