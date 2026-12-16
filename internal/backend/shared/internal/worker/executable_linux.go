@@ -132,6 +132,10 @@ func (r loaderRelease) copyLoader(ctx context.Context, reader treeReader, src *o
 // Verify the sealed bytes before asking an ELF parser about them. A
 // dynamically linked loader would execute host code outside this pin.
 func (r loaderRelease) matchesLoader(file *os.File, size int64) bool {
+	if size <= 0 || size > maxRuntimeBytes {
+		return false
+	}
+	limit := uint64(size)
 	h := sha256.New()
 	n, err := io.Copy(h, io.NewSectionReader(file, 0, size))
 	if err != nil || n != size || [sha256.Size]byte(h.Sum(nil)) != r.loaderSHA256 {
@@ -152,6 +156,11 @@ func (r loaderRelease) matchesLoader(file *os.File, size int64) bool {
 		case elf.PT_INTERP, elf.PT_DYNAMIC:
 			return false
 		case elf.PT_LOAD:
+			// Bound the entire file-backed range before testing the
+			// entry. Subtraction avoids overflow in off + filesz.
+			if p.Filesz > p.Memsz || p.Off > limit || p.Filesz > limit-p.Off {
+				return false
+			}
 			if p.Flags&elf.PF_X != 0 && image.Entry >= p.Vaddr && image.Entry-p.Vaddr < p.Filesz {
 				executable = true
 			}

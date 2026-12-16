@@ -196,6 +196,10 @@ func TestBackend_RetainedDataIsDestroyedAtItsAgeLimit(t *testing.T) {
 	requireDestroyed(t, b, source.lease)
 	require.False(t, time.Now().Before(retained.RetainedUntil), "the data was destroyed %s before its age limit", time.Until(retained.RetainedUntil))
 	requireNoQuotaLeft(t, b, 0, source.project)
+	// The reaper confirms the empty footprint after the last unlink.
+	// The inventory retains its row until that confirmation commits.
+	// Check the age above, before waiting for this separate transition.
+	requireRetained(t, b)
 	requireNotListed(t, b, source.lease)
 }
 
