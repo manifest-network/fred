@@ -51,14 +51,17 @@ func (a treeAnchor) observeReceived(ctx context.Context, t migration.Transfer) (
 }
 
 func (a stoppedObservation) matches(b receivedObservation, t migration.Transfer) bool {
-	before, after := a.sourceSummary, b.stageSummary
-	scope, err := t.Digest()
-	if err != nil || before == nil || after == nil || before.scope != scope || after.scope != scope ||
-		before.digest == [sha256.Size]byte{} || before.digest != after.digest {
+	return a.describeTree().matches(b, t)
+}
+
+func (d comparisonDescription) matches(b receivedObservation, t migration.Transfer) bool {
+	after := b.stageSummary
+	if _, err := d.descriptionCount(t); err != nil || after == nil || d.describedTransfer != after.scope ||
+		d.describedTree != after.digest {
 		return false
 	}
 	got := after.sparse
-	for _, file := range before.sparse {
+	for _, file := range d.requiredHoles {
 		for len(got) != 0 && got[0].ordinal < file.ordinal {
 			got = got[1:]
 		}

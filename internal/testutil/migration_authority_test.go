@@ -36,6 +36,21 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
+			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
+			"describedTransfer":       {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
+			"describedTree":           {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
+			"requiredHoles":           {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
+			"encodeDescription":       {"stoppedObservation.encodeDescription"},
+			"parseDescription":        {"parseDescription"},
+			"describeTree":            {"stoppedObservation.describeTree", "stoppedObservation.encodeDescription", "stoppedObservation.matches"},
+			"descriptionCount":        {"comparisonDescription.descriptionCount", "parseDescription", "stoppedObservation.encodeDescription", "comparisonDescription.matches"},
+			"matches":                 {"stoppedObservation.matches", "comparisonDescription.matches", "treeAnchor.compareReceived"},
+			"sparse":                  {"type treeSummary", "stoppedObservation.describeTree", "treeSummary.stageDigest", "comparisonDescription.matches", "treeAnchor.observeTree"},
+			"sparseFile{}":            {"treeAnchor.observeTree", "parseDescription"},
+			"ordinal":                 {"type sparseFile", "comparisonDescription.descriptionCount", "stoppedObservation.encodeDescription", "comparisonDescription.matches", "treeAnchor.observeTree", "treeSummary.stageDigest", "parseDescription"},
+			"gaps":                    {"type sparseFile", "comparisonDescription.descriptionCount", "stoppedObservation.encodeDescription", "comparisonDescription.matches", "treeAnchor.observeTree", "treeSummary.stageDigest", "parseDescription"},
+
 			"Exclusive{}":           {"Idle.WithExclusive"},
 			"activeBorrow":          {"type Exclusive", "Idle.WithExclusive", "Exclusive.Check"},
 			"borrow{}":              {"Idle.WithExclusive"},
@@ -58,8 +73,8 @@ func bypass(){
 			"stoppedObservation{}":  {"treeAnchor.observeStopped"},
 			"receivedObservation{}": {"treeAnchor.observeReceived"},
 			"treeReader{}":          {"treeAnchor.observeTree", "treeAnchor.flushReceived"},
-			"sourceSummary":         {"type stoppedObservation", "treeAnchor.observeStopped", "stoppedObservation.matches", "treeAnchor.compareReceived"},
-			"stageSummary":          {"type receivedObservation", "treeAnchor.observeReceived", "stoppedObservation.matches", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
+			"sourceSummary":         {"type stoppedObservation", "treeAnchor.observeStopped", "treeAnchor.compareReceived", "stoppedObservation.describeTree"},
+			"stageSummary":          {"type receivedObservation", "treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived", "comparisonDescription.matches"},
 			"observeTree":           {"treeAnchor.observeTree", "treeAnchor.observeReceived", "treeAnchor.observeStopped"},
 			"observeStopped":        {"treeAnchor.observeStopped"},
 			"observeReceived":       {"treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
@@ -125,6 +140,14 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=comparisonDescription{describedTransfer:id,describedTree:hash,requiredHoles:files}
+    _=o.describeTree
+    _=o.encodeDescription
+    _=parseDescription
+    _=d.descriptionCount
+    _=d.matches
+    _=s.sparse
+    _=sparseFile{ordinal:1,gaps:offsets}
     _=Exclusive{activeBorrow:&borrow{}}
     l.borrower=nil
     l.closing=false

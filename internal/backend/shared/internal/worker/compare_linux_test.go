@@ -47,7 +47,11 @@ func normalizeTimes(t *testing.T, dir string) {
 
 func comparableFixture(t *testing.T, project string) string {
 	t.Helper()
-	dir := treeFixture(t)
+	return comparableFixtureIn(t, t.TempDir(), project)
+}
+func comparableFixtureIn(t *testing.T, dir, project string) string {
+	t.Helper()
+	treeFixtureIn(t, dir)
 	p := func(name string) string { return filepath.Join(dir, name) }
 	require.NoError(t, os.WriteFile(p(".fred-project-id"), []byte(project), 0600))
 	require.NoError(t, os.Symlink("../../outside", p("data/link")))
@@ -186,4 +190,31 @@ func TestTreeComparisonRefusesUnsupportedInputs(t *testing.T) {
 	none, err = a.observeReceived(t.Context(), scope)
 	require.ErrorIs(t, err, errMetadata)
 	require.Zero(t, none)
+}
+
+func TestTreeComparisonMultipleSparseFiles(t *testing.T) {
+	scope := sampleTransfer(t)
+	source := reportFixture(t, scope, sparseFile{2, []hole{{1, 4}, {7, 9}}}, sparseFile{7, []hole{{2, 8}}})
+	raw, err := source.encodeDescription(scope)
+	require.NoError(t, err)
+	remote, err := parseDescription(scope, raw)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		holes []sparseFile
+		fit   bool
+	}{
+		{"extra before and between", []sparseFile{{1, []hole{{1, 2}}}, {2, []hole{{0, 9}}}, {3, []hole{{0, 4}}}, {7, []hole{{1, 9}}}}, true},
+		{"missing second", []sparseFile{{2, []hole{{0, 9}}}, {8, []hole{{1, 9}}}}, false},
+		{"second shorter", []sparseFile{{2, []hole{{0, 9}}}, {7, []hole{{2, 7}}}}, false},
+		{"first incomplete", []sparseFile{{2, []hole{{1, 4}}}, {7, []hole{{2, 8}}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage := *source.sourceSummary
+			stage.sparse = tc.holes
+			got := receivedObservation{stageSummary: &stage}
+			require.Equal(t, tc.fit, source.matches(got, scope))
+			require.Equal(t, tc.fit, remote.matches(got, scope))
+		})
+	}
 }
