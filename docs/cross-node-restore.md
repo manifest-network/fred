@@ -308,9 +308,12 @@ tenant data. A name by itself can only block reuse.
 After a process restart, rebuild all project ID exclusions and sync the
 parent **even when the private name is gone**. An earlier removal may
 still be volatile. Also check for residual kernel usage or limits before
-allocating the ID. Reconcile both possible outcomes of a lost rename
-under the committed decision. Reconcile a lost removal only with a
-drained, aborted import. The model assumes exclusive namespace ownership
+allocating the ID. Reconcile both possible outcomes of an ambiguous
+rename under the committed decision. Reconcile a lost removal only
+with a drained, aborted import. A revived project needs another kernel
+usage check after removal, even if usage drained before the crash.
+A power cut during receipt cannot supply the successful process exit
+needed for verification. The model assumes exclusive namespace ownership
 and exact identity observations. It does not prove a filesystem's crash
 semantics or the correctness of the readbacks.
 
@@ -379,11 +382,18 @@ of contacting a host, B's client starts the [local helper](../internal/backend/s
 with two inherited pipes. The helper checks the envelope of the
 requested command and discards the entire argument list. It has no
 remote execution or path lookup API. Standard streams connect it to
-the client. Slots 3 and 4 must be distinct anonymous pipes in the
-correct direction. Each direction uses a 32 KiB buffer and ordinary
-reads and writes. A independently selects the source and excludes the root
-marker and transient workspace. The test also omits those exclusions
-on B to check the boundary.
+the client. Require distinct pipes or local stream sockets on slots
+0 and 1. Only the receiver can query the domain, type and listening
+state of these sockets. Slots 3 and 4 must be distinct anonymous pipes
+in the correct direction. Each direction uses a 32 KiB buffer and ordinary
+reads and writes. On a clean EOF from the client, close the reverse
+writer while continuing to drain the sender. A selects the source and
+excludes the root marker and transient workspace. The tests omit the
+exclusions and xattr filters on B separately to check A’s local rules.
+A missing source must fail both endpoints and reap both processes.
+The fixture uses a quiet client with shared descriptors. Before enabling
+a transfer, hide private entries in the sender's mount view and isolate
+the client's standard streams from the protocol pipes.
 
 The [rsync client waits for its helper](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L1280-L1297).
 The [sender waits for the final protocol message](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L902-L909).
@@ -394,12 +404,26 @@ unfinished healthy state permits another event. Waiting for reverse EOF
 would leave the helper waiting for a client that is waiting for the
 helper. A final buffered write must also complete even if the same read
 reported EOF. Only the supervisors can establish success after both
-commands and the authenticated exchange finish. The model assumes
-healthy pipes for the progress check and makes no scheduling guarantee.
+commands and the authenticated exchange finish. A stream can end
+before its owner exits. The model treats normal client and sender
+exits as successful. The [relay model](../models/quint/migration_relay.qnt)
+checks both successful commands and the authenticated terminal exchange.
+The reverse stream can outlive the helper
+while the client holds a descriptor. Neither EOF proves command
+success. The progress check assumes healthy commands, pipes and links
+and makes no scheduling guarantee. After a client failure the helper
+can exit separately. Cleanup still has to establish group emptiness.
 
 The fixture verifies the transport and selected file properties on two
 loopback XFS filesystems. Its terminal body is synthetic. It grants no
 production launch, isolation or storage authority.
+
+Before enabling a transfer, enforce the xattr policy independently of
+rsync filters that a peer can change. Inspect the exact stopped tree,
+reject unsupported namespaces, preserve supported POSIX ACLs separately
+and drop `CAP_SYS_ADMIN` before starting the sender. Qualify the actual
+client and server versions together and verify the entire worker group
+has drained, including helpers and receiver descendants.
 
 The [comparison description](../internal/backend/shared/internal/worker/description_linux.go)
 encodes a version tag, the transfer and tree digests, and at most 65,536
@@ -773,6 +797,12 @@ the recovered stage before accepting it. A failed second transfer or
 retirement of an unused grant preserves the verified first volume.
 Keep the whole booking through cleanup. Before sealing the set, inspect
 every stage again. An abort must reclaim all of them before refund.
+Check both the recorded prefix and the absence of physical staging
+trees at refund. The fault controls separately lose track of an existing
+tree and leave the recorded obligation after physical removal.
+A recovery witness rechecks the same synchronized second stage after
+losing the original comparison and commits both volumes without another
+transfer.
 
 The [stream model](../models/quint/migration_stream.qnt) specifies the
 remaining admission and drain requirements. Check the actual layout,
@@ -881,8 +911,9 @@ lost reply must follow the same drain protocol as an interrupted transfer.
 
 The [transfer lifetime model](../models/quint/migration_window.qnt)
 distinguishes the short launch window from the finite lifetime of
-an active stream. Check the original grant at pairing, preparation and
-the single local launch. The provider signature currently lasts five
+an active stream. Check both at pairing, preparation and the single
+local launch. The model covers sessions ending before, with and after
+the grant. The provider signature currently lasts five
 minutes. A 120 GiB volume would need about 410 MiB/s to finish in that
 time, even before verification. Never increase the rate to beat a
 command deadline.
@@ -909,7 +940,8 @@ A transport disconnect cannot stand in for an end record.
 Only A sends a terminal success notice. It requires the reverse stream
 to finish, local output to end and the sender process to exit cleanly.
 B must receive that notice on this connection after the forward stream
-ends. Require B's own process to exit cleanly and the local attempt to
+has reached B's local pipe in full and B has read its end record.
+Require B's own process to exit cleanly and the local attempt to
 remain live at acceptance. A failure after EOF, a lost notice or an
 unwritten suffix leaves B without a successful transport observation.
 Even success leaves the worker claim and the staging charge in place.
@@ -949,14 +981,21 @@ This layer cannot start a worker or open volume data.
 
 The [backpressure model](../models/quint/migration_pressure.qnt)
 checks interruption at an explicit polling turn or deadline callback.
-It treats a reachable peer abort as a visible hangup, and permits a
-partition to stay silent. A negative control leaves a FIN behind queued
-data in a full window. Other controls miss the hangup while blocked,
+It tracks a stalled input pump. A reachable peer that aborts while
+pumping or joining sends a reset. After restoring normal close, that
+peer can cancel during the terminal exchange. A FIN queued behind
+unsent data can then look like a silent partition. In that case the
+original session deadline interrupts the pumps. Separate witnesses
+show the supervisor returning after this timeout and after a visible
+hangup with output already complete. A negative control allows a queued
+FIN during the pump phase. Separate controls miss the hangup while
+input is blocked and after the input pump finishes. Other controls
 fail to interrupt the input pump, confuse TLS end with disconnect,
-ignore expiry, abandon outstanding work or keep abortive close for a
-terminal write. The model assumes no scheduling bound. It checks the
-requests to stop and the conditions for returning, without promising
-when a kernel operation will finish.
+ignore expiry, abandon outstanding work, restore normal close before
+accepting the joined pumps or retain abortive close for a terminal write.
+The model assumes no scheduling bound. It checks the requests to stop
+and the conditions for returning, without promising when a kernel
+operation will finish.
 
 A child can stop reading and writing at the same time. Both pumps may
 then be blocked on local pipes. During the pumps, use nonblocking
@@ -1052,9 +1091,22 @@ covers the interval between a claim and rsync. Start only a trusted
 loader, already in its exact bounded domain with isolated networking.
 Bind the exact child to the original paired session before lending it a
 single pinned XFS root over a private [descriptor channel](https://man7.org/linux/man-pages/man7/unix.7.html).
-Never ask the child to reopen a host path by name. Check freshness when
-authorizing the loan. Once submitted, kernel delivery can outlive that
-check. A failed acknowledgment still requires the full drain procedure.
+Never ask the child to reopen a host path by name. Start with no volume
+descriptor. Check the exact child, session and local endpoint before
+admitting a single loan. Require both the short grant and the original
+session to be live at creation, binding and submission. After making
+detached clones, enter a new mount namespace with `CLONE_NEWNS` before
+changing propagation or attaching mounts. Require
+`MOUNT_ATTR_NOSYMFOLLOW` on the data and mask mounts.
+
+A queued descriptor can reach its recipient after either check expires.
+Even an expired grant can leave the loader holding a volume or running
+under the original session. If the session expires first, the child
+can still receive the queued root and execute before interruption.
+The separate window model bounds success and the drain model covers
+retirement. Refusal after receipt, including loss of an
+acknowledgment, leaves the descriptor outstanding until independent
+drain.
 
 The private [root channel](../internal/backend/shared/internal/worker/loan_linux.go)
 uses a connected Unix sequence-packet pair with no listener. Prepare
@@ -1062,23 +1114,33 @@ the canonical message and fix its digest before spawn. Pass only the
 loader's endpoint. The sender must still check the original grant,
 custody, domain and project at the point of use. It rechecks the
 directory and marker observations before a single nonblocking
-submission. Copies share the attempt, including on failure.
+submission. Only a matching expectation can spend this attempt.
+All copies share that spend even on failure. A foreign expectation
+cannot close the original owner's socket. The owner must always
+abandon an unused loan. Retry only an interrupted syscall with no
+transfer and bound each burst of retries.
 
 Require one descriptor with close-on-exec, the expected role, the
 exact committed message, valid transfer and sorted volume targets.
 Compare the directory and marker again on receipt. Refuse truncated or
 extra rights and close any descriptors installed by the kernel. The
-128 KiB bound covers the local message. No host path crosses this
-channel. A digest alone authorizes nothing. The codec neither creates
+132 KiB bound covers the 32 KiB canonical transfer, up to 96 KiB of
+JSON-escaped targets and 4 KiB of framing and local metadata. Check
+the private send buffer against the [Linux size limit](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2022-L2025)
+before starting a child. Increase it locally if needed, without changing
+host limits. No host path crosses this channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
 The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
 requires PID 1 in a fresh PID namespace with the parent’s procfs still
 visible. Compare the child PID with the [PID visible in that procfs](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
 through `/proc/self`. This avoids requiring access to the host init
-process. The loader [locks the OS thread](https://pkg.go.dev/runtime#LockOSThread)
-for the rest of the process and isolates networking, IPC and UTS. The
-accepted loan belongs to that thread. A copy cannot substitute another
+process. Reserve entry once across the process, including failed attempts.
+Check namespace devices as well as inode numbers. The loader
+[locks the OS thread](https://pkg.go.dev/runtime#LockOSThread)
+for the rest of the process. Require new network, IPC and UTS
+namespace inodes on the original namespace device after isolation.
+The accepted loan belongs to that thread. A copy cannot substitute another
 role or root. Even failure spends the mount attempt after admission.
 
 [Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) just
@@ -1087,7 +1149,9 @@ copies while the descriptors still refer to mounts in the current
 namespace, as required by [Linux 5.15](https://github.com/torvalds/linux/blob/v5.15/fs/namespace.c#L2216-L2237).
 [Restrict](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
 the data mount against symlink traversal, device use, privilege changes
-and code execution. Make the source read-only. Only the destination
+and code execution. Check the detached mount flags, including the
+[Linux symlink restriction](https://github.com/torvalds/linux/blob/v5.15/include/linux/statfs.h#L42),
+before attachment. Make the source read-only. Only the destination
 stage can be writable. [Unshare](https://man7.org/linux/man-pages/man2/unshare.2.html)
 the mount namespace, verify the new identity and make propagation
 private before attaching anything. Cover the actual project marker
@@ -1112,8 +1176,26 @@ that can return at exec. The sender reads a read-only volume. The
 receiver additionally needs to restore numeric owners, change modes
 and preserve directory group inheritance within the private stage.
 
+The loader starts under a dedicated credential. Refuse any discrepancy
+across the real, effective, saved or filesystem IDs and any extra groups.
+The model starts at this readback, after the launcher has installed
+the credential. Check permitted, effective, inheritable and ambient
+sets. The [bounding set](https://man7.org/linux/man-pages/man7/capabilities.7.html)
+may still include administrative rights. Only ordinary, qualified
+executables on a set-ID-disabled mount may run. The loader has no
+`CAP_SETPCAP` to reconfigure the bounding set or securebits. Keep that
+privilege out of the loader. The filter requires [no new privileges
+or administrative authority](https://man7.org/linux/man-pages/man2/seccomp.2.html).
+The model checks both exec boundaries, including entry to the trusted
+helper with the receiver's rights. It makes no claim that the helper
+subsequently drops those rights. Each fault changes one assumption.
+The root-ID cases retain the no-new-privileges lock, so they test
+identity rejection independently of the bounding set. The model does
+not combine a root ID with removal of that lock.
+
 The [credential check](../internal/backend/shared/internal/worker/credentials_linux.go)
-requires matching real, effective and saved IDs and no extra groups.
+requires matching real, effective, saved and filesystem IDs and no
+supplementary groups.
 The bootstrap must already hold the data rights and
 `CAP_SYS_ADMIN`. The sender retains only `CAP_DAC_OVERRIDE` on its
 read-only view. The receiver additionally retains `CAP_CHOWN`,
@@ -1124,22 +1206,32 @@ acceptance. A host lacking these rights cannot launch the receiver.
 
 Set no-new-privileges and lower the permitted, inheritable and
 effective sets on the locked thread. Read back both capability words,
-the ambient bits and the privilege lock. The resulting value
+the required ambient bits and the privilege lock. Linux keeps ambient
+rights within both the permitted and inheritable sets. Checking those
+sets exactly excludes any other ambient bits. The resulting value
 cannot authorize a process start. Abort the entire loader on failure.
 
 The handles in this model are those inherited from the loader. They
 exclude new pipes between rsync and its local helper. A close-on-exec
 sweep on a shared descriptor table can miss a concurrent open.
 [Unshare the table](https://man7.org/linux/man-pages/man2/close_range.2.html)
-on the locked thread when sealing it. The [descriptor check](../internal/backend/shared/internal/worker/descriptors_linux.go)
-requires two distinct anonymous blocking byte pipes and a write-only
-`/dev/null` for diagnostics. Require the original loan and runtime
-slots to be vacant. Mark all slots above standard error close-on-exec
+on the locked thread before sweeping it, even within a single syscall.
+Inspect and redirect the protocol streams only on the private table.
+The [descriptor check](../internal/backend/shared/internal/worker/descriptors_linux.go)
+checks for distinct anonymous blocking pipes, the expected access
+modes, and a write-only `/dev/null` for diagnostics. The trusted
+[relay](../internal/backend/shared/internal/stream/pump.go) creates both
+pipes locally with `os.Pipe` and controls their other ends. The read end
+cannot reveal packet mode on the write end. A short read in packet
+mode can discard data. Never substitute an externally supplied pipe.
+Require the original loan and runtime slots to be vacant. Mark all slots above standard error close-on-exec
 in the same operation that makes the table private.
 
 The sender keeps protocol input and output as standard streams. On
 the receiver, copy them to slots 3 and 4 for the fixed helper and
-redirect standard input and output to the null sink. Recheck the
+redirect all standard streams to the write-only null sink. Reading
+slot 0 fails with `EBADF`. Neither the client nor its fixed helper may
+require standard input. Qualify each release using this layout. Recheck the
 original pipe identities and direction before use. Sealing only
 prepares the table for exec. The loader must remain trusted until
 then. The stream is still off limits to the loader.
@@ -1150,7 +1242,9 @@ is installed only on that thread after sealing. The
 checks the [audit architecture and syscall ABI](https://man7.org/linux/man-pages/man2/seccomp.2.html)
 and denies unlisted calls. Other architectures refuse setup. Deny
 new namespaces, access to other processes’ memory, device controls,
-credential changes and network sockets. The receiver can create a
+credential changes and network sockets. Resource limit queries require
+a null proposed limit. Check both words of the pointer and the full
+ambient capability selector. The receiver can create a
 local stream pair for its helper. Only the receiver needs the metadata
 mutation calls. The private mounts remain responsible for the path
 boundary, including write access through ordinary open calls.
@@ -1166,9 +1260,15 @@ immediate process exit. There is no alternate executable.
 
 Both roles use protocol 31 and exclude the two private root names.
 The non-root receiver uses `--super` to restore numeric ownership
-with its reduced rights. Permit directory-relative ACL reads in both
-roles and ACL writes only on the receiver. A successful exit still
-requires a separate content, metadata and sparse-range comparison.
+with its ambient capabilities. The syscall filter allows directory-relative
+extended attribute reads for both roles, plus writes and removals for the
+receiver. This includes ACLs. The filter cannot inspect attribute names.
+The kernel enforces access according to the reduced credentials. In particular,
+the worker lacks `CAP_SYS_ADMIN` for `trusted.*`, but readable attributes
+outside `user.*` can still be visible. The rsync filters select what to copy.
+`hidePrivate` masks the actual private entries independently of the peer.
+A successful exit still requires a separate content, metadata and
+sparse-range comparison.
 
 Qualify the kernel, binary and library combination together. The
 [confined transfer fixture](../internal/backend/shared/internal/worker/rsync_integration_linux_test.go)
@@ -1191,16 +1291,28 @@ can supply the expected digest. The model treats that digest as
 collision free. Provisioning can replace files during an attempt,
 including one library between two otherwise successful reads.
 
-Copy only permitted entries into a fresh private filesystem under a
-fixed size and file count limit. Check the bytes actually copied.
-Leave out every other host object. Keep the copy inaccessible to
-writers from the beginning, close each writer, then make the complete
-image read-only before use. A successful check cannot authorize
-reopening the original directory to execute its current contents.
-Rotation after the copy leaves this attempt on the qualified version.
-A failed build has no fallback to binaries from the host.
+Both roles qualify rsync, its local bridge, the dynamic linker and
+the libraries. Model the libraries by one representative file. Only
+single-link regular files with safe ownership and mode can enter the
+copy. Reject links, unsafe modes and oversized inputs. The digest binds
+each input name, size and the bytes actually copied. Destination paths,
+file types, ownership and modes are fixed by trusted loader code. No
+input can choose them.
+
+Build on a fresh, private filesystem. A read-only mount alone says
+nothing about a previously acquired writer. Close each writer, verify
+the entire image and check the read-only, `nodev` and `nosuid` restrictions
+before execution. Keep the image inaccessible to other writers from
+the beginning. Rotation after freezing leaves this attempt on the
+qualified version. The model exercises a late write after a leaked
+handle or premature exposure, plus refusal during construction, sealing
+or execution. No failure authorizes fallback to host binaries.
 
 The confinement model treats the runtime, loader and host configuration as trusted.
+It tracks device and set-ID restrictions across all mounts and
+execution and symlink restrictions on the data and private masks.
+Each flag denotes coverage of every applicable mount. Runtime and
+mask writability and the no-new-privileges lock are checked separately.
 It abstracts the effects of successful kernel calls. It cannot prove
 the kernel policy, implementation or availability on a given host.
 [Systemd namespace restrictions](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#RestrictNamespaces=)
@@ -1255,8 +1367,10 @@ revokes that borrower permanently, even on a panic. No Go mutex spans
 the operation.
 
 The [destination permit](../internal/backend/shared/migration_preparation.go)
-spends the one preparation attempt shared by all copies of the launch.
-Inside the exclusive section the storage owner must present its own
+spends the one preparation attempt shared by all copies of the launch
+once it enters the exclusive section. Contention before entry returns
+a busy response and leaves that attempt available. A refusal after
+entry consumes the attempt. The storage owner must present its own
 store, transfer and filesystem device. Recheck the paired session,
 original signed grant, charged booking, next instance, claimed epoch
 and kernel identity at each mutation boundary. Disk failure, cancellation
@@ -1282,8 +1396,9 @@ observation alone grants no mutation or publication rights.
 The [storage bracket](../internal/backend/docker/storage_mutation_guard.go)
 binds one destination store, backend identity and XFS manager. It supplies
 a [private allocator](../internal/backend/docker/volume_xfs_import_setup_linux.go)
-with the exact selected instance and the single-use permit. Reject an
-inheriting parent or a default ACL before creating anything. Reserve
+with the exact selected instance and the single-use permit. Reject a
+parent with project inheritance, a setgid bit or a default ACL before
+creating anything. Reserve
 the transfer commitment in both allocator indexes and probe the pinned
 filesystem for collisions. After registration, keep that reservation
 even when exclusive directory creation fails. A live allocation cannot
