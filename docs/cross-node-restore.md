@@ -918,6 +918,17 @@ successful wait and keeps all three observations private. A competing
 caller cannot reap the child or interrupt a different operation.
 This layer cannot start a worker or open volume data.
 
+The [backpressure model](../models/quint/migration_pressure.qnt)
+checks interruption at an explicit polling turn or deadline callback.
+It treats a reachable peer abort as a visible hangup, and permits a
+partition to stay silent. A negative control leaves a FIN behind queued
+data in a full window. Other controls miss the hangup while blocked,
+fail to interrupt the input pump, confuse TLS end with disconnect,
+ignore expiry, abandon outstanding work or keep abortive close for a
+terminal write. The model assumes no scheduling bound. It checks the
+requests to stop and the conditions for returning, without promising
+when a kernel operation will finish.
+
 A child can stop reading and writing at the same time. Both pumps may
 then be blocked on local pipes. During the pumps, use nonblocking
 [Linux hangup polling](https://man7.org/linux/man-pages/man2/poll.2.html)
