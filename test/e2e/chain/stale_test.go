@@ -156,6 +156,9 @@ func TestRestart_AfterPartialBackendInventory(t *testing.T) {
 	backend.Stop()
 	backend.Start()
 	requireStatus(t, backend, lease, "ready")
+	// Observe a complete attempt with the backend back online. The
+	// previous quarantine alone must not satisfy this assertion.
+	p.AwaitSweeps(t, 2, SweepDegraded)
 	requireUntouched(t, backend, lease, first)
 	require.Equal(t, http.StatusServiceUnavailable, tenant.Read(t, lease, "connection", nil))
 	partial.Deliver()
