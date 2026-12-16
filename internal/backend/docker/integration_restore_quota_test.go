@@ -165,7 +165,7 @@ func TestIntegration_MigrationFit_XFS(t *testing.T) {
 			}
 			srcLayout := plan()
 			for _, v := range srcLayout.volumes() {
-				src, _, err := source.Create(ctx, v.source.value(), tc.oldMB)
+				src, _, err := source.Create(ctx, v.retainedInstanceName.value(), tc.oldMB)
 				require.NoError(t, err)
 				if tc.dataMB > 0 {
 					writeNonSparse(t, filepath.Join(src, "data"), tc.dataMB)
@@ -183,13 +183,13 @@ func TestIntegration_MigrationFit_XFS(t *testing.T) {
 			target := newIntegrationLeaseUUID()
 			var last string
 			for _, v := range dstLayout.volumes() {
-				last = canonicalVolumeName(target, v.service, v.index)
+				last = canonicalVolumeName(target, v.durableService, v.serviceIndex)
 				dst, _, err := destination.Create(ctx, last, tc.newMB)
 				require.NoError(t, err)
 				if tc.dataMB > 0 {
 					writeNonSparse(t, filepath.Join(dst, "data"), tc.dataMB)
 				}
-				projects[v.source], err = readProjectIDFile(dst)
+				projects[v.retainedInstanceName], err = readProjectIDFile(dst)
 				require.NoError(t, err)
 			}
 			reader := destination.(migrationQuotaReader)
@@ -204,7 +204,7 @@ func TestIntegration_MigrationFit_XFS(t *testing.T) {
 			require.ErrorIs(t, err, backend.ErrInvalidState)
 			require.Zero(t, received)
 			for _, v := range srcLayout.volumes() {
-				used, err := source.Usage(ctx, v.source.value())
+				used, err := source.Usage(ctx, v.retainedInstanceName.value())
 				require.NoError(t, err)
 				require.GreaterOrEqual(t, used, tc.dataMB*bytesPerMiB)
 			}

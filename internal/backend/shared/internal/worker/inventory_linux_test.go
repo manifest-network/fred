@@ -200,3 +200,21 @@ func TestInventoryComponentAndNameLimits(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, w.complete(), "the inventory must still account for the remaining links")
 }
+
+func TestInventoryPathMaxBoundary(t *testing.T) {
+	a := observeAnchor(t, treeFixture(t))
+	w := inventoryWalk{bindings: a.bindings, device: a.root.Dev, nameBytesLeft: maxTreeNames, tree: treeInventory{entries: map[string]unix.Stat_t{}, groups: map[uint64]linkGroup{}}}
+	// Each component fits NAME_MAX. Include every separator and leave
+	// a byte for the terminating NUL used by openat2.
+	parent := "data" + strings.Repeat("/"+strings.Repeat("x", 255), 15)
+	w.parents = []string{parent}
+	last := strings.Repeat("y", unix.PathMax-1-len(parent)-1)
+	_, err := w.add(last+"z", 1, a.root)
+	require.ErrorIs(t, err, errTree)
+	require.Empty(t, w.tree.entries)
+	require.Empty(t, w.tree.groups)
+	require.Equal(t, maxTreeNames, w.nameBytesLeft)
+	got, err := w.add(last, 1, a.root)
+	require.NoError(t, err)
+	require.Len(t, got, unix.PathMax-1)
+}

@@ -117,11 +117,11 @@ func fitReadings(t *testing.T, layout migrationLayout) testProjectReports {
 	var id uint32 = 21
 	for _, v := range layout.volumes() {
 		id++
-		blocks, err := parseXfsReportRow(fmt.Sprintf("#%d %d 0 %d", id, v.bytes/xfsBlockBytes, v.bytes/xfsBlockBytes), id, xfsQuotaBlocks)
+		blocks, err := parseXfsReportRow(fmt.Sprintf("#%d %d 0 %d", id, v.bookedDiskBytes/xfsBlockBytes, v.bookedDiskBytes/xfsBlockBytes), id, xfsQuotaBlocks)
 		require.NoError(t, err)
-		inodes, err := parseXfsReportRow(fmt.Sprintf("#%d %d 0 %d", id, v.inodes, v.inodes), id, xfsQuotaInodes)
+		inodes, err := parseXfsReportRow(fmt.Sprintf("#%d %d 0 %d", id, v.bookedInodes, v.bookedInodes), id, xfsQuotaInodes)
 		require.NoError(t, err)
-		readings[v.source] = migrationProjectUsage{projectID: id, blocks: blocks, inodes: inodes}
+		readings[v.retainedInstanceName] = migrationProjectUsage{projectID: id, blocks: blocks, inodes: inodes}
 	}
 	return readings
 }
@@ -242,7 +242,7 @@ func TestMigrationFitRejectsDestinationMismatch(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			readings := fitReadings(t, layout)
-			key := layout.volumes()[1].source
+			key := layout.volumes()[1].retainedInstanceName
 			last := readings[key]
 			tamper(&last)
 			readings[key] = last
@@ -261,7 +261,7 @@ func TestMigrationFitRejectsDestinationMismatch(t *testing.T) {
 		})
 	}
 	readings := fitReadings(t, layout)
-	a, b := layout.volumes()[0].source, layout.volumes()[1].source
+	a, b := layout.volumes()[0].retainedInstanceName, layout.volumes()[1].retainedInstanceName
 	readings[b] = readings[a]
 	_, err := readings.measure(t, layout)
 	require.Error(t, err)
@@ -329,7 +329,7 @@ func (r *countingQuotaReader) readProjectQuotaRow(context.Context, uint32, xfsQu
 func TestMigrationFitRequiresUnambiguousProjectMapBeforeReads(t *testing.T) {
 	layout := migrationFitCase(t).plan(t)
 	projects := map[managedVolumeName]uint32{
-		layout.volumes()[0].source: 1, layout.volumes()[1].source: 1,
+		layout.volumes()[0].retainedInstanceName: 1, layout.volumes()[1].retainedInstanceName: 1,
 	}
 	reader := &countingQuotaReader{}
 	result, err := layout.measureReceived(t.Context(), projects, reader)
@@ -419,9 +419,9 @@ func TestMigrationFitUsesBookedInodeLimitsBySKU(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, plan.volumes(), 2)
 	for _, v := range plan.volumes() {
-		require.Equal(t, "db", v.service)
-		require.Equal(t, int64(987654), v.inodes)
-		require.Equal(t, int64(30*migrationGiB), v.bytes)
+		require.Equal(t, "db", v.durableService)
+		require.Equal(t, int64(987654), v.bookedInodes)
+		require.Equal(t, int64(30*migrationGiB), v.bookedDiskBytes)
 	}
 	stopped, err := plan.measureStopped(t.Context(), func(context.Context, string) (int64, error) { return 12 * migrationGiB, nil })
 	require.NoError(t, err)
@@ -432,7 +432,7 @@ func TestMigrationFitUsesBookedInodeLimitsBySKU(t *testing.T) {
 	// Changing the source slice after planning cannot change an issued
 	// measurement or the limits on an already selected instance.
 	booked.InodesPerSKU[1]++
-	require.Equal(t, int64(987654), plan.volumes()[0].inodes)
+	require.Equal(t, int64(987654), plan.volumes()[0].bookedInodes)
 	changed, err := planMigrationVolumes(f.source, f.images, f.target, booked)
 	require.NoError(t, err)
 	require.NotEqual(t, plan.layoutDigest, changed.layoutDigest)
@@ -461,8 +461,8 @@ func TestMigrationFitVolumesCannotChangeThePlan(t *testing.T) {
 	want := layout.volumes()
 	changed := layout.volumes()
 	changed[1] = changed[0]
-	changed[0].bytes = math.MaxInt64
-	changed[0].inodes = math.MaxInt64
+	changed[0].bookedDiskBytes = math.MaxInt64
+	changed[0].bookedInodes = math.MaxInt64
 	clear(f.source.RetainedVolumeNames)
 	clear(f.profiles)
 	clear(f.target)
@@ -523,7 +523,7 @@ func TestMigrationFitIndependentLocalChecks(t *testing.T) {
 	layout := migrationFitCase(t).plan(t)
 	readings := fitReadings(t, layout)
 	volumes := layout.volumes()
-	first, last := volumes[0].source, volumes[1].source
+	first, last := volumes[0].retainedInstanceName, volumes[1].retainedInstanceName
 	for _, interrupt := range []bool{true, false} {
 		ctx, cancel := context.WithCancel(t.Context())
 		projects := map[managedVolumeName]uint32{first: readings[first].projectID, last: readings[last].projectID}
