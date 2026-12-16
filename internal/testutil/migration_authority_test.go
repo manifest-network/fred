@@ -48,6 +48,9 @@ func bypass(){
 			"sourceReference":     {"type pinnedSource", "CaptureSource", "pinnedSource.checkSourceLoan"},
 			"sourceScope":         {"type pinnedSource", "CaptureSource", "pinnedSource.checkSourceLoan", "LaunchClaim.sendExport", "LaunchClaim.returnDomain"},
 			"CheckSource":         {"SourceRoot.CheckSource"},
+			"CheckedExport{}":     {"LaunchClaim.CheckExportReturn"},
+			"returnedDomain":      {"type CheckedExport", "LaunchClaim.CheckExportReturn", "CheckedExport.CheckReturnedDomain"},
+			"CheckReturnedDomain": {"LaunchClaim.CheckExportReturn", "CheckedExport.CheckReturnedDomain"},
 			"returnDomain":        {"LaunchClaim.CheckExportReturn", "LaunchClaim.returnDomain"},
 			"checkSourceLoan":     {"SourceRoot.CheckSource", "pinnedSource.checkSourceLoan", "LaunchClaim.CheckExportReturn"},
 			"returnedSource":      {"type ExportReturn", "LaunchClaim.sendExport", "LaunchClaim.CheckExportReturn", "LaunchClaim.returnDomain"},
@@ -590,6 +593,8 @@ func bypass(){
     _=x.sourceAnchor
     _=x.sourceReference
     _=x.sourceScope
+    _=CheckedExport{returnedDomain:nil}
+    _=sys.CheckReturnedDomain
     _=sys.returnDomain
     _=sys.checkSourceLoan
     _=sys.CheckSource
@@ -1878,35 +1883,40 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
-			"sourcePinSpent":                  {"type sourceOpening", "ExportGuard.PinSource"},
+			"sourcePinSpent":                  {"type sourceOpening", "ExportGuard.PinSource", "sourceBinding.checkReturnedOwner"},
 			"SourcePin{}":                     {"ExportGuard.PinSource"},
 			"sourceBinding{}":                 {"ExportGuard.PinSource"},
 			"PinSource":                       {"ExportGuard.PinSource"},
 			"CaptureSource":                   {"ExportGuard.PinSource"},
-			"pinnedRead":                      {"type SourcePin", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
-			"readOrigin":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
-			"readTree":                        {"type sourceBinding", "ExportGuard.PinSource", "attachedExport.CheckExportClaim"},
-			"readStore":                       {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource"},
-			"readDevice":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource"},
-			"readAttached":                    {"type sourceBinding", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
+			"pinnedRead":                      {"type SourcePin", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn"},
+			"readOrigin":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "sourceBinding.checkReturnedOwner", "attachedExport.checkExportReturn"},
+			"readTree":                        {"type sourceBinding", "ExportGuard.PinSource", "attachedExport.CheckExportClaim", "sourceBinding.checkReturnedOwner"},
+			"readStore":                       {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "sourceBinding.checkReturnedOwner"},
+			"readDevice":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "sourceBinding.checkReturnedOwner"},
+			"readAttached":                    {"type sourceBinding", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "sourceBinding.checkReturnedOwner"},
 			"attachedExport{}":                {"ExportPermit.attachSource"},
 			"attachSource":                    {"ExportPermit.attachSource"},
-			"boundRead":                       {"type attachedExport", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
-			"retainedStorage":                 {"type attachedExport", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
-			"CheckRetainedExport":             {"type sourceStorage", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
+			"boundRead":                       {"type attachedExport", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn"},
+			"retainedStorage":                 {"type attachedExport", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn"},
+			"CheckRetainedExport":             {"type sourceStorage", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn"},
 			"checkExportJournal":              {"exportLaunch.checkExportJournal", "attachedExport.CheckExportClaim"},
 			"CheckSendingAttempt":             {"exportLaunch.checkExportJournal"},
-			"CheckExportReturn":               {},
+			"CheckExportReturn":               {"sourceBinding.checkReturnedOwner"},
+			"CheckReturnedDomain":             {"sourceBinding.checkReturnedOwner"},
+			"CheckedExport":                   {},
+			"ExportReturn":                    {"sourceBinding.checkReturnedOwner", "attachedExport.checkExportReturn"},
+			"checkExportReturn":               {"attachedExport.checkExportReturn"},
+			"checkReturnedOwner":              {"sourceBinding.checkReturnedOwner", "attachedExport.checkExportReturn"},
 			"CheckSource":                     {"attachedExport.CheckExportClaim"},
 			"CheckReservations":               {"ExportGuard.CheckReservations"},
 			"reservedSourceIDs":               {"reservedSourceIDs", "ExportGuard.CheckReservations"},
-			"withExportOwner":                 {"exportLaunch.withExportOwner", "exportLaunch.checkExportJournal", "ExportGuard.Check"},
+			"withExportOwner":                 {"exportLaunch.withExportOwner", "exportLaunch.checkExportJournal", "ExportGuard.Check", "sourceBinding.checkReturnedOwner"},
 			"CheckBorrow":                     {"ExportGuard.Check", "StageGuard.Check"},
-			"sourceOpenSpent":                 {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.exportPermit", "exportLaunch.matchesSource", "ExportPermit.WithSource"},
+			"sourceOpenSpent":                 {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.exportPermit", "exportLaunch.matchesSource", "ExportPermit.WithSource", "sourceBinding.checkReturnedOwner"},
 			"ExportPermit{}":                  {"exportLaunch.exportPermit"},
 			"exportPermit":                    {"exportLaunch.exportPermit"},
 			"claimedExport":                   {"type ExportPermit", "exportLaunch.exportPermit", "ExportPermit.WithSource", "ExportPermit.attachSource"},
-			"matchesSource":                   {"exportLaunch.matchesSource", "ExportPermit.WithSource", "ExportGuard.Check"},
+			"matchesSource":                   {"exportLaunch.matchesSource", "ExportPermit.WithSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner"},
 			"activeSource":                    {"type ExportGuard", "ExportPermit.WithSource", "ExportGuard.Check", "ExportGuard.CheckReservations", "ExportGuard.PinSource", "ExportPermit.attachSource"},
 			"sourceOpening{}":                 {"ExportPermit.WithSource"},
 			"ExportGuard{}":                   {"ExportPermit.WithSource", "ExportPermit.attachSource"},
@@ -1933,14 +1943,14 @@ func bypass(v Verifier,a AbortSource) {
 			"claimedWorkerDomain{}":           {"epochCheckpoint.requireWorkerClaim"},
 			"expectedDomain":                  {"type claimedWorkerDomain", "epochCheckpoint.requireWorkerClaim", "claimedWorkerDomain.requireDomain"},
 			"requireWorkerClaim":              {"epochCheckpoint.requireWorkerClaim", "RetentionStore.importClaimAt", "exportLaunch.withExportOwner"},
-			"requireDomain":                   {"claimedWorkerDomain.requireDomain", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "StageGuard.Check", "ExportGuard.Check"},
+			"requireDomain":                   {"claimedWorkerDomain.requireDomain", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "StageGuard.Check", "ExportGuard.Check", "sourceBinding.checkReturnedOwner"},
 			"importClaimAt":                   {"RetentionStore.importClaimAt", "StageGuard.Check", "preparedImport.checkImportJournal"},
 			"completedSetup":                  {"type StageReceipt", "StagePermit.WithStage", "importLaunch.afterSetup", "importLaunch.attachStorage"},
 			"StageReceipt{}":                  {"StagePermit.WithStage"},
 			"preparedImport{}":                {"importLaunch.afterSetup"},
 			"afterSetup":                      {"importLaunch.afterSetup", "importLaunch.attachStorage"},
 			"preparedLaunch":                  {"type preparedImport", "preparedImport.checkImportJournal", "importLaunch.afterSetup"},
-			"executionClaim":                  {"type exportLaunch", "type importLaunch", "workerGuard.claimExport", "workerGuard.claimImport", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "ExportGuard.Check", "StageGuard.Check"},
+			"executionClaim":                  {"type exportLaunch", "type importLaunch", "workerGuard.claimExport", "workerGuard.claimImport", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "ExportGuard.Check", "StageGuard.Check", "sourceBinding.checkReturnedOwner"},
 			"ReserveLaunch":                   {"workerGuard.claimExport", "workerGuard.claimImport"},
 			"CheckAttempt":                    {"preparedImport.checkImportJournal"},
 			"LaunchAttempt":                   {"exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "attachedImport.CheckImportClaim", "attachedExport.CheckExportClaim"},
@@ -1985,11 +1995,11 @@ func bypass(v Verifier,a AbortSource) {
 			"workerGuard{}":                   {"CloseSettlement.DrainExport", "RetentionStore.DrainBoundImport", "RetentionStore.DrainRetainedImport", "withinWorkerDomain"},
 			"exportLaunch{}":                  {"workerGuard.claimExport"},
 			"importLaunch{}":                  {"workerGuard.claimImport"},
-			"sendingPair":                     {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.withExportOwner", "exportLaunch.matchesSource", "ExportGuard.Check", "ExportGuard.CheckReservations"},
+			"sendingPair":                     {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.withExportOwner", "exportLaunch.matchesSource", "ExportGuard.Check", "ExportGuard.CheckReservations", "sourceBinding.checkReturnedOwner"},
 			"pullingPair":                     {"type importLaunch", "workerGuard.claimImport", "importLaunch.matchesStage", "StageGuard.Check", "preparedImport.checkImportJournal"},
-			"launchGuard":                     {"type exportLaunch", "type importLaunch", "workerGuard.claimExport", "workerGuard.claimImport", "importLaunch.matchesStage", "StagePermit.WithStage", "StageGuard.Check", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "exportLaunch.matchesSource", "ExportPermit.WithSource", "ExportGuard.Check"},
+			"launchGuard":                     {"type exportLaunch", "type importLaunch", "workerGuard.claimExport", "workerGuard.claimImport", "importLaunch.matchesStage", "StagePermit.WithStage", "StageGuard.Check", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "exportLaunch.matchesSource", "ExportPermit.WithSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner"},
 			"idleGroup":                       {"type workerGuard", "workerGuard.checkWorker", "withinWorkerDomain", "StagePermit.WithStage", "workerGuard.claimExport", "workerGuard.claimImport", "ExportPermit.WithSource"},
-			"volumeDevice":                    {"type workerGuard", "workerGuard.checkWorker", "withinWorkerDomain", "importLaunch.matchesStage", "StagePermit.WithStage", "StageGuard.Check", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "workerGuard.claimExport", "workerGuard.claimImport", "exportLaunch.matchesSource", "ExportPermit.WithSource", "ExportGuard.Check"},
+			"volumeDevice":                    {"type workerGuard", "workerGuard.checkWorker", "withinWorkerDomain", "importLaunch.matchesStage", "StagePermit.WithStage", "StageGuard.Check", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "workerGuard.claimExport", "workerGuard.claimImport", "exportLaunch.matchesSource", "ExportPermit.WithSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner"},
 			"workerDrained":                   {"declaration workerDrained", "epochJournal.reconcileWorker", "epochJournal.requirePreviousWorker", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.afterWorker", "epochCheckpoint.importMarker"},
 			"destinationDrained":              {"declaration destinationDrained", "destinationRecord.decodeImportEpoch", "epochCheckpoint.importMarker"},
 			"reconcileWorker":                 {"epochJournal.reconcileWorker", "workerGuard.drainExport", "RetentionStore.drainImport"},
@@ -2000,7 +2010,7 @@ func bypass(v Verifier,a AbortSource) {
 			"PairedImport{}":                  {"ImportAttempt.Pair"},
 			"exportAttemptReceipt":            {"type PairedExport", "ExportAttempt.Pair", "PairedExport.Current", "workerGuard.claimExport", "exportLaunch.withExportOwner", "exportLaunch.matchesSource", "ExportGuard.Check", "ExportGuard.CheckReservations"},
 			"importAttemptReceipt":            {"type PairedImport", "ImportAttempt.Pair", "PairedImport.Current", "workerGuard.claimImport", "importLaunch.matchesStage", "StageGuard.Check", "preparedImport.checkImportJournal"},
-			"senderLink":                      {"type PairedExport", "ExportAttempt.Pair", "PairedExport.Current", "exportLaunch.withExportOwner", "exportLaunch.matchesSource", "ExportGuard.Check"},
+			"senderLink":                      {"type PairedExport", "ExportAttempt.Pair", "PairedExport.Current", "exportLaunch.withExportOwner", "exportLaunch.matchesSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner"},
 			"receiverLink":                    {"type PairedImport", "ImportAttempt.Pair", "PairedImport.Current", "importLaunch.matchesStage", "preparedImport.checkImportJournal"},
 			"PairExport":                      {"ExportAttempt.Pair"},
 			"PairImport":                      {"ImportAttempt.Pair"},
@@ -2121,6 +2131,11 @@ func bypass(store *RetentionStore) {
     _=x.retainedStorage
     _=sys.CheckRetainedExport
     _=x.checkExportJournal
+    _=x.checkReturnedOwner
+    _=x.checkExportReturn
+    _=sys.CheckReturnedDomain
+    _=worker.ExportReturn{}
+    _=worker.CheckedExport{}
     _=sys.CheckSendingAttempt
     _=sys.CheckExportReturn
     _=sys.CheckSource

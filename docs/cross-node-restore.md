@@ -1682,6 +1682,13 @@ source reservation. Before accepting it, recheck both read handles and
 the command’s root and marker commitments. Even a second capture of the
 same two files cannot substitute for the original pin.
 
+The [source owner](../internal/backend/shared/migration_source_attachment_linux.go)
+checks the completed sender and the current claim before and after the
+backend inspects its retained files. It reads no volume inside a journal
+transaction. Once the transaction has established custody, a check bound
+to the original sender confirms the worker domain and session again.
+The sender still owes independent drain even after a successful check.
+
 The reader does not invoke the worker yet. Keep both reservations
 until the child has drained.
 

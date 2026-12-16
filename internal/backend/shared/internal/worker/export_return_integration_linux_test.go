@@ -39,10 +39,15 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 		defer stop()
 		var escaped Exclusive
 		var sent ExportReturn
+		var verified CheckedExport
 		err = i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
 			escaped = x
 			check := func() error {
-				observed, err := claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
+				proof, err := claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
+				if err != nil {
+					return err
+				}
+				observed, err := proof.CheckReturnedDomain()
 				if err == nil && observed != stamp {
 					return ErrDomain
 				}
@@ -52,6 +57,8 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 			sent, err = claim.sendExport(call, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
 			require.NoError(t, err)
 			require.NoError(t, check())
+			verified, err = claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
+			require.NoError(t, err)
 			left.plan = sent.returnedExport.exportCommand
 			pins := left.source.sourcePins
 			require.Same(t, pins, sent.returnedSource)
@@ -129,6 +136,9 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 			require.ErrorIs(t, err, ErrDomain)
 			child, _ := liveProcessFixture(t, i.idleLease.directory)
 			require.ErrorIs(t, check(), ErrOccupied)
+			got, err := verified.CheckReturnedDomain()
+			require.ErrorIs(t, err, ErrOccupied)
+			require.Empty(t, got)
 			require.NoError(t, child.Process.Kill())
 			require.Error(t, child.Wait())
 			requireEmptyAfterWait(t, check)
@@ -148,6 +158,9 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 			require.NoError(t, call.Err())
 			require.True(t, time.Now().Before(sent.returnedExport.exportUntil))
 			require.NoError(t, sent.returnedExport.exportNotice.CheckSenderWindow(p.sender, left.plan.privateCommand, scope))
+			got, err := verified.CheckReturnedDomain()
+			require.ErrorIs(t, err, ErrDomain)
+			require.Empty(t, got)
 			for _, stale := range []Exclusive{escaped, next} {
 				_, err := claim.CheckExportReturn(stale, sent, left.source, p.sender, scope, left.dev)
 				require.ErrorIs(t, err, ErrDomain)
@@ -180,7 +193,11 @@ func TestIntegration_WorkerExportSourceChanges(t *testing.T) {
 		require.NoError(t, err)
 		left.plan = sent.returnedExport.exportCommand
 		check := func() (string, error) {
-			return claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
+			observed, err := claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
+			if err != nil {
+				return "", err
+			}
+			return observed.CheckReturnedDomain()
 		}
 		stamp, err := check()
 		require.NoError(t, err)
