@@ -100,18 +100,25 @@ module migrationVerification {
              report: equalTrees and synced },
     }
   }
+  // Wait records exit status. The cgroup can still report a departing
+  // task. Keep the reader bit until a separate observation of vacancy.
   action waitForReader = {
     nondet success = Set(false, true).oneOf()
     all {
       s.phase == Measured,
-      s' = { ...s, phase: Waited, reader: false, survived: success },
+      s' = { ...s, phase: Waited, survived: success },
     }
+  }
+
+  action readerGone = all {
+    s.phase == Waited, s.reader, s' = { ...s, reader: false },
   }
 
   // Abstract an unforgeable child-specific result channel and a final
   // check of the same claim. The comparison does not settle the epoch.
   action collect(fault: str): bool = all {
     s.phase == Waited or (s.phase == Measured and fault == "packet"),
+    quiet or fault == "packet" or fault == "wait",
     s.survived or fault == "packet" or fault == "failed",
     s.report or (fault == "bytes" and s.flushed)
       or (fault == "flush" and s.exact),
@@ -136,7 +143,7 @@ module migrationVerification {
 
   action step = any {
     writerExit, invalidate, reserve("normal"), start("normal"), refused,
-    appear, substitute, lend("normal"), measure, waitForReader,
+    appear, substitute, lend("normal"), measure, waitForReader, readerGone,
     collect("normal"), crash, exitOrphan, reconcile("normal"), s' = s,
   }
 
@@ -163,6 +170,7 @@ module migrationVerification {
   action swappedGroup = any { step, lend("group") }
   action removeLimits = any { step, lend("limits") }
   action trustPacket = any { step, collect("packet") }
+  action trustWait = any { step, collect("wait") }
   action failedExit = any { step, collect("failed") }
   action skipMatch = any { step, collect("bytes") }
   action skipFlush = any { step, collect("flush") }
@@ -172,6 +180,7 @@ module migrationVerification {
 
   val noPopulatedComparison = not(s.phase == Compared and s.identity == Populated)
   val noLateReader = not(s.bornLate)
+  val noDepartingReader = not(s.phase == Waited and s.report and s.survived and s.reader)
   val noFailedAfterReport = not(s.phase == Waited and s.report and not(s.survived))
   val noRecovery = not(s.phase == Reconciled and s.issued and s.exact and s.flushed)
 }
