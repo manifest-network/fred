@@ -18,10 +18,14 @@ import (
 // the kernel's POSIX representation even when both names are present.
 func TestIntegration_MetadataXFSACLs(t *testing.T) {
 	root := testutil.SetupXFSLoopback(t)
-	dir, err := os.Open(root)
+	// Tenant roots are subdirectories. A filesystem root can have its
+	// own trusted attributes (for example trusted.xfs:autofsck).
+	tree, err := os.MkdirTemp(root, "volume")
+	require.NoError(t, err)
+	dir, err := os.Open(tree)
 	require.NoError(t, err)
 	defer dir.Close()
-	f, err := os.CreateTemp(root, "sample")
+	f, err := os.CreateTemp(tree, "sample")
 	require.NoError(t, err)
 	defer f.Close()
 	for _, tc := range []struct {
