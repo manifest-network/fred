@@ -934,6 +934,21 @@ Replaying an old checkpoint from the same epoch fails its owner check.
 The change of phase preserves the epoch total and checks the exact
 previous bytes. No launch claim itself exposes a process entry point.
 
+The [preparation model](../models/quint/migration_preparation.qnt)
+covers a separate race before the data worker exists. A copied Go
+value can reach setup while its original callback returns or another
+copy tries to reconcile the claim. Spend one shared right to prepare.
+Exclude reconciliation through that same guard. Recheck the exact
+booking inside the exclusive section and release the booking lock
+before disk work. Revoke new users on callback return and keep the
+kernel lock until an in-flight operation is finished.
+
+The model distinguishes a synchronous syscall from an unguarded helper
+that could survive its supervisor and change a project after reclamation.
+Use [descriptor-based quota operations](https://man7.org/linux/man-pages/man2/quotactl_fd.2.html)
+on the pinned XFS filesystem for import setup. Treat missing support
+or a failed readback as a blocked import.
+
 B [tracks verified instances](../internal/backend/shared/migration_received.go)
 in the booking, independently of the most recent transfer. Admit only
 the next unverified ordinal. Keep the exact project, root and marker

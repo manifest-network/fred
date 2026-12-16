@@ -1030,6 +1030,115 @@
     "exhaustive": true
   },
   {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 120
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "afterReturn",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "replay",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "priorCheck",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "allowClosing",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "allowExpired",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "wrongDevice",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "protected",
+    "expect_violation": true,
+    "step": "abandonBorrow",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "clean",
+    "expect_violation": true,
+    "step": "detachedHelper",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "protected",
+    "expect_violation": true,
+    "step": "sameGuard",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "noLateRejection",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "noWaitedSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_preparation.qnt",
+    "variant": "migrationPreparation",
+    "invariant": "noCrashReclaim",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
     "model": "migration_prefix.qnt",
     "variant": "migrationPrefix",
     "invariant": "safe",
