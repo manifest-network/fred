@@ -2486,7 +2486,10 @@ func loaderParserReferences(file *ast.File) (map[*ast.Ident]bool, bool) {
 		}
 		return true
 	})
-	return refs, clearName
+	if !clearName {
+		return nil, false
+	}
+	return refs, true
 }
 
 func TestMigrationLoaderFileAuthority(t *testing.T) {
@@ -2517,6 +2520,8 @@ func (elf loaderRelease) matchesLoader(){ _ = elf.NewFile }`, false},
 func (r loaderRelease) matchesLoader(elf other){ _ = elf.NewFile }`, false},
 		{`import parser "debug/elf"
 func (r loaderRelease) matchesLoader(){ parser := other{}; _ = parser.NewFile }`, false},
+		{`import parser "debug/elf"
+func (r loaderRelease) copyLoader(parser other){ _ = parser.NewFile }`, false},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "file.go", "package worker\n"+tc.code, parser.SkipObjectResolution)
 		require.NoError(t, err)
@@ -2531,14 +2536,16 @@ func (r loaderRelease) matchesLoader(){ parser := other{}; _ = parser.NewFile }`
 			}
 		}
 		require.NotEmpty(t, got, tc.code)
-		require.Equal(t, tc.want, !slices.Contains(got, false), tc.code)
+		for _, allowed := range got {
+			require.Equal(t, tc.want, allowed, tc.code)
+		}
 	}
 }
 
 func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)) {
 	var parsers map[*ast.Ident]bool
+	unambiguous := true
 	if _, guard := b.allowed["debug/elf.NewFile"]; guard {
-		var unambiguous bool
 		parsers, unambiguous = loaderParserReferences(file)
 		if !unambiguous {
 			visit("ambiguous debug/elf import", "debug/elf.NewFile", false)
@@ -2571,7 +2578,10 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 						name = "debug/elf.NewFile"
 					}
 					if allowed, guarded := b.allowed[name]; guarded {
-						visit(site, name, slices.Contains(allowed, site))
+						// With an ambiguous import even a site allowed to call
+						// os.NewFile cannot prove which NewFile it selected.
+						knownSelector := name != "NewFile" || unambiguous
+						visit(site, name, knownSelector && slices.Contains(allowed, site))
 					}
 				}
 				return true

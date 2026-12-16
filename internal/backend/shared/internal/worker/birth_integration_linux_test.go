@@ -3,9 +3,11 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,11 +34,17 @@ func TestIntegration_WorkerBirthMembership(t *testing.T) {
 	require.NoError(t, d.WithIdle(t.Context(), local, p.Device, func(i Idle) error {
 		stamp, err := i.Check(local, p.Device)
 		require.NoError(t, err)
+		childPath := filepath.Join(p.Group, "nested")
+		nested := filepath.Join(groupRoot, childPath)
+		require.NoError(t, os.Mkdir(nested, 0755))
+		t.Cleanup(func() { _ = os.Remove(nested) })
+		// An empty subtree permits an idle drain check. Launch still
+		// requires a leaf, even before any child has joined the group.
+		got, err := i.Check(local, p.Device)
+		require.NoError(t, err)
+		require.Equal(t, stamp, got)
 		require.NoError(t, i.WithExclusive(local, p.Device, func(x Exclusive) error {
 			prior = x
-			childPath := filepath.Join(p.Group, "nested")
-			nested := filepath.Join(groupRoot, childPath)
-			require.NoError(t, os.Mkdir(nested, 0755))
 			require.ErrorIs(t, x.withBirth(local, p.Device, forbidden), ErrDomain)
 			subgroup, err := openGroup(childPath)
 			require.NoError(t, err)
@@ -191,4 +199,57 @@ func TestIntegration_WorkerBirthRetainsBorrow(t *testing.T) {
 	require.NoError(t, <-done)
 	require.NoError(t, <-outer)
 	require.NoError(t, d.WithIdle(ctx, local, dev, func(Idle) error { return nil }))
+}
+
+// Cancel at the final observation. The initial and final context checks
+// in boundLocked must already have returned successfully so that we
+// exercise the checks after reading occupancy and the live pidfd.
+type cancelAtBirthObservation struct {
+	context.Context
+	stop      context.CancelFunc
+	remaining atomic.Int32
+}
+
+func (c *cancelAtBirthObservation) Err() error {
+	if c.remaining.Load() > 0 && c.remaining.Add(-1) == 0 {
+		c.stop()
+	}
+	return c.Context.Err()
+}
+
+func TestIntegration_WorkerBirthCancellation(t *testing.T) {
+	for _, phase := range []string{"vacant", "occupied"} {
+		t.Run(phase, func(t *testing.T) {
+			d, local, dev := exclusiveDomain(t)
+			work, stop := context.WithCancel(t.Context())
+			defer stop()
+			guard := &cancelAtBirthObservation{Context: work, stop: stop}
+			err := d.WithIdle(guard, local, dev, func(i Idle) error {
+				return i.WithExclusive(local, dev, func(x Exclusive) error {
+					return x.withBirth(local, dev, func(s birthSlot) error {
+						check := s.vacantBirth
+						if phase == "occupied" {
+							cmd, child := liveProcessFixture(t, i.idleLease.directory)
+							defer func() {
+								require.NoError(t, cmd.Process.Kill())
+								require.Error(t, cmd.Wait())
+							}()
+							child.bornUnder = s.retainedBirth
+							check = func() (string, error) { return s.occupiedBirth(child) }
+						}
+						stamp, err := check()
+						require.NoError(t, err)
+						require.NotEmpty(t, stamp)
+						guard.remaining.Store(3)
+						stamp, err = check()
+						require.Empty(t, stamp)
+						require.Equal(t, context.Canceled, err)
+						require.Equal(t, context.Canceled, work.Err())
+						return nil
+					})
+				})
+			})
+			require.NoError(t, err)
+		})
+	}
 }

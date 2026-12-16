@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -135,6 +137,48 @@ func TestIntegration_ConfinedRsyncLoaderRefusals(t *testing.T) {
 			defer pinned.closeLoader()
 			require.ErrorIs(t, err, errIsolation)
 			require.Zero(t, pinned)
+		})
+	}
+}
+
+// A policy can deny explicit executable memfds even when the legacy
+// call would succeed. Simulate that denial on just this test thread.
+// The host's memfd policy and the loader's own filter stay unchanged.
+func TestIntegration_WorkerLoaderPolicyDenial(t *testing.T) {
+	for _, denied := range []unix.Errno{unix.EACCES, unix.EPERM} {
+		t.Run(denied.Error(), func(t *testing.T) {
+			// The runtime discards the locked OS thread on goroutine exit.
+			// Never return a thread with this filter to the scheduler.
+			runtime.LockOSThread()
+			require.NoError(t, unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+			const flagsOffset = 16 + 8 // seccomp_data.args[1], low word on amd64
+			program := [...]unix.SockFilter{
+				{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0},
+				{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: unix.SYS_MEMFD_CREATE, Jf: 3},
+				{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: flagsOffset},
+				{Code: unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K, K: unix.MFD_EXEC, Jf: 1},
+				{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ERRNO | uint32(denied)},
+				{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW},
+			}
+			filter := unix.SockFprog{Len: uint16(len(program)), Filter: &program[0]}
+			_, _, errno := unix.RawSyscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0,
+				uintptr(unsafe.Pointer(&filter))) // #nosec G103 -- kernel copies this fixed test filter synchronously
+			runtime.KeepAlive(program)
+			require.Zero(t, errno)
+			const flags = unix.MFD_CLOEXEC | unix.MFD_ALLOW_SEALING
+			control, err := unix.MemfdCreate("control", flags)
+			require.NoError(t, err)
+			require.NoError(t, unix.Close(control))
+			fd, err := unix.MemfdCreate("control", flags|unix.MFD_EXEC)
+			require.Equal(t, -1, fd)
+			require.ErrorIs(t, err, denied)
+			file, seals, err := loaderMemory()
+			if file != nil {
+				defer file.Close()
+			}
+			require.ErrorIs(t, err, errIsolation)
+			require.Nil(t, file)
+			require.Zero(t, seals)
 		})
 	}
 }
