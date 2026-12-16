@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -113,6 +114,10 @@ type xfsVolumeManager struct {
 	// consumed only by pinned-root startup cleanup; adoption/preflight sees the
 	// non-empty set and refuses without mutating it.
 	recoveredStages map[string]recoveredXFSStage
+	// Import entries can outlive a receiver and already contain data.
+	// The startup scan reserves them without granting create-stage cleanup.
+	importNames       map[[sha256.Size]byte]xfsImportName
+	scannedVolumeRoot fsidentity.Identity
 	// durableTombstones holds the tombstones this process recorded before
 	// their rename (rememberPendingTombstone), until the rename positively did
 	// not happen or the tombstone is gone. Like the two maps below, it is
@@ -2743,11 +2748,12 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	if err != nil {
 		return fmt.Errorf("list volumes for active ID scan: %w", err)
 	}
-	root, err := os.OpenRoot(x.dataPath)
+	root, parent, err := openXFSRootCapabilities(x.dataPath)
 	if err != nil {
 		return fmt.Errorf("open xfs volume root for active ID scan: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	defer func() { _ = parent.Close() }()
 
 	candidateActive := make(map[uint32]string)
 	candidateReverse := make(map[string]uint32)
@@ -2851,6 +2857,11 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 		candidateRecovered[stage.volumeID.value()] = recoveredXFSStage{stage: stage}
 	}
 
+	imports, err := scanXFSImports(root, entries, candidateActive, candidateReverse)
+	if err != nil {
+		return fmt.Errorf("reserve xfs imports: %w", err)
+	}
+
 	// Every recovered tombstone becomes a due hold: Start never removes or
 	// waits on tenant data itself, the hold executor does. The tombstone and
 	// its project authority are attested above.
@@ -2875,6 +2886,8 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	x.activeIDs = candidateActive
 	x.volumeToID = candidateReverse
 	x.recoveredStages = candidateRecovered
+	x.importNames = imports
+	x.scannedVolumeRoot = parent.Identity()
 	x.recoveredTombstones = candidateRecoveredDeletes
 	// Each recovered tombstone is counted in admission from here on.
 	x.deleteHolds = nil
@@ -2894,7 +2907,10 @@ func (x *xfsVolumeManager) RequireNoInterruptedVolumeMutations(ctx context.Conte
 	}
 	x.mu.Lock()
 	names := make([]string, 0,
-		len(x.recoveredStages)+len(x.durableStages)+len(x.recoveredTombstones)+len(x.durableTombstones))
+		len(x.recoveredStages)+len(x.durableStages)+len(x.recoveredTombstones)+len(x.durableTombstones)+len(x.importNames))
+	for _, n := range x.importNames {
+		names = append(names, n.value())
+	}
 	for _, recovered := range x.recoveredStages {
 		names = append(names, recovered.stage.value())
 	}
@@ -2912,7 +2928,7 @@ func (x *xfsVolumeManager) RequireNoInterruptedVolumeMutations(ctx context.Conte
 		return nil
 	}
 	sort.Strings(names)
-	return fmt.Errorf("xfs volume root contains interrupted creates/deletes: %s", strings.Join(names, ", "))
+	return fmt.Errorf("xfs volume root contains interrupted creates/deletes or imports: %s", strings.Join(names, ", "))
 }
 
 // RecoverInterruptedVolumeMutations consumes startup-scanned create stages but
@@ -2924,10 +2940,13 @@ func (x *xfsVolumeManager) RequireNoInterruptedVolumeMutations(ctx context.Conte
 //
 // Tombstones are not cleaned here. Validate registered each as a hold, which
 // counts it in admission, and the hold executor finishes them after Start.
-// This only makes them durable (syncRecoveredTombstones: one sync of the
-// root, no removal, no quota read) before the Backend serves.
+// This only makes the observed root durable before the Backend serves.
+// An import name never grants ordinary recovery authority.
 func (x *xfsVolumeManager) RecoverInterruptedVolumeMutations(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := x.syncRecoveredNamespace(); err != nil {
 		return err
 	}
 	x.mu.Lock()
@@ -2951,7 +2970,7 @@ func (x *xfsVolumeManager) RecoverInterruptedVolumeMutations(ctx context.Context
 			return fmt.Errorf("recover interrupted xfs create %q: %w", stage.value(), err)
 		}
 	}
-	return x.syncRecoveredTombstones()
+	return nil
 }
 
 func (x *xfsVolumeManager) Validate() error {
