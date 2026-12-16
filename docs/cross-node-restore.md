@@ -1069,7 +1069,9 @@ a process nor verifies the XFS project, mount policy or grant itself.
 
 The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
 requires PID 1 in a fresh PID namespace with the parent’s procfs still
-visible. It [locks the OS thread](https://pkg.go.dev/runtime#LockOSThread)
+visible. Reserve entry once across the process, including failed attempts.
+Check namespace devices as well as inode numbers. The loader
+[locks the OS thread](https://pkg.go.dev/runtime#LockOSThread)
 for the rest of the process and isolates networking, IPC and UTS. The
 accepted loan belongs to that thread. A copy cannot substitute another
 role or root. Even failure spends the mount attempt after admission.
@@ -1080,7 +1082,9 @@ copies while the descriptors still refer to mounts in the current
 namespace, as required by [Linux 5.15](https://github.com/torvalds/linux/blob/v5.15/fs/namespace.c#L2216-L2237).
 [Restrict](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
 the data mount against symlink traversal, device use, privilege changes
-and code execution. Make the source read-only. Only the destination
+and code execution. Check the detached mount flags, including the
+[Linux symlink restriction](https://github.com/torvalds/linux/blob/v5.15/include/linux/statfs.h#L42),
+before attachment. Make the source read-only. Only the destination
 stage can be writable. [Unshare](https://man7.org/linux/man-pages/man2/unshare.2.html)
 the mount namespace, verify the new identity and make propagation
 private before attaching anything. Cover the actual project marker

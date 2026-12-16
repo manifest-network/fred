@@ -38,6 +38,8 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"loaderEntered":           {"declaration loaderEntered", "enterLoaderSpace"},
+			"loaderNSDevice":          {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
 			"loaderSpace{}":           {"enterLoaderSpace"},
 			"isolatedThread{}":        {"enterLoaderSpace"},
 			"loaderVolume{}":          {"loaderSpace.acceptVolume"},
@@ -230,6 +232,8 @@ func bypass(){
     _=mountedView{}
     _=privateMounts{}
     _=x.loaderThread
+    _=loaderEntered
+    _=x.loaderNSDevice
     _=x.loaderTID
     _=x.loaderMount
     _=x.receivedRoot

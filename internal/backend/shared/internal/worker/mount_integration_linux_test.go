@@ -144,6 +144,9 @@ func TestWorkerMountChild(t *testing.T) {
 	}
 	space, err := enterLoaderSpace()
 	require.NoError(t, err)
+	second, err := enterLoaderSpace()
+	require.ErrorIs(t, err, errIsolation)
+	require.Zero(t, second)
 	encoded, err := hex.DecodeString(os.Getenv("FRED_TEST_MOUNT_EXPECT"))
 	require.NoError(t, err)
 	role, err := strconv.ParseUint(os.Getenv("FRED_TEST_MOUNT_ROLE"), 10, 8)
@@ -164,6 +167,12 @@ func TestWorkerMountChild(t *testing.T) {
 	_, err = space.mountVolume(image, loaderVolume{&other})
 	require.ErrorIs(t, err, errIsolation)
 	mounted, err := space.mountVolume(image, v)
+	if scenario == "non-xfs" {
+		require.True(t, space.onLoaderThread())
+		require.True(t, space.loaderThread.viewSpent.Load())
+		_, repeat := space.mountVolume(image, v)
+		require.ErrorIs(t, repeat, errIsolation)
+	}
 	require.NoError(t, image.Close())
 	require.NoError(t, v.loaderAnchor.volume.Close())
 	if scenario != "read-only" && scenario != "writable" {
@@ -209,4 +218,52 @@ func TestWorkerMountChild(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, names)
 	}
+}
+
+// A separate disposable process covers a directory with tmpfs before
+// cloning. A recursive clone would import the cover and hide the XFS
+// object. No mount or propagation change occurs in the test parent.
+func TestIntegration_WorkerMountOmitsNested(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	require.NoError(t, os.Mkdir(filepath.Join(fs, "covered"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(fs, "covered", "object"), []byte("xfs"), 0600))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, exe, "-test.run=^TestWorkerNestedMountChild$", "-test.v")
+	child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWNS}
+	child.Dir = fs
+	child.Env = []string{"FRED_TEST_NESTED=1"}
+	output, err := child.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, string(output), "--- PASS: TestWorkerNestedMountChild ")
+}
+
+func TestWorkerNestedMountChild(t *testing.T) {
+	if os.Getenv("FRED_TEST_NESTED") != "1" {
+		return
+	}
+	_, err := enterLoaderSpace()
+	require.NoError(t, err)
+	require.NoError(t, unix.Unshare(unix.CLONE_NEWNS))
+	require.NoError(t, unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""))
+	require.NoError(t, unix.Mount("tmpfs", "covered", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "size=1m"))
+	defer unix.Unmount("covered", 0)
+	_, err = os.Stat("covered/object")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	root, err := os.Open(".")
+	require.NoError(t, err)
+	defer root.Close()
+	fd, err := cloneRestricted(int(root.Fd()), mountMask)
+	require.NoError(t, err)
+	defer unix.Close(fd)
+	obj, err := unix.Openat(fd, "covered/object", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	require.NoError(t, err)
+	defer unix.Close(obj)
+	var body [3]byte
+	n, err := unix.Read(obj, body[:])
+	require.NoError(t, err)
+	require.Equal(t, len(body), n)
+	require.Equal(t, "xfs", string(body[:]))
 }
