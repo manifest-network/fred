@@ -350,6 +350,7 @@ func TestTransferReceivedRejectsSameEpochRewrites(t *testing.T) {
 			} else {
 				require.NoError(t, f.edit(clearStage))
 				f.reopen(t)
+				deny(markDirty)
 				deny(f.appendReceived)
 			}
 			f.reopen(t)
