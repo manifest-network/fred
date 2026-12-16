@@ -1767,6 +1767,9 @@ to bytes with overflow protection. Exact fit passes. The smaller-tier
 refusal covers unverifiable usage as well as a volume over its limit.
 The destination must still measure its own allocation after copying.
 
+Before inspecting a grant or opening a retained root for measurement,
+match every planned name to a distinct live directory reservation.
+An absent directory or incomplete set is a storage failure on every tier.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
