@@ -3540,7 +3540,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 1589
+    "distinct_states": 1596
   },
   {
     "model": "migration_runtime.qnt",
@@ -3708,6 +3708,62 @@
     "invariant": "noExecFailure",
     "expect_violation": true,
     "step": "failExec",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "noFrozenWrite",
+    "expect_violation": true,
+    "step": "lateWrite",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "noFrozenWrite",
+    "expect_violation": true,
+    "step": "shareDraft",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "exactBytes",
+    "expect_violation": true,
+    "step": "leaveWritable",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "exactBytes",
+    "expect_violation": true,
+    "step": "closeAfterCheck",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "noBuildFailure",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "noSealFailure",
+    "expect_violation": true,
+    "step": "failSeal",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "noMismatchFallback",
+    "expect_violation": true,
+    "step": "mismatchFallback",
     "exhaustive": true
   },
   {

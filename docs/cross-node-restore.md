@@ -1332,7 +1332,11 @@ before execution. Keep the image inaccessible to other writers from
 the beginning. Rotation after freezing leaves this attempt on the
 qualified version. The model exercises a late write after a leaked
 handle or premature exposure, plus refusal during construction, sealing
-or execution. No failure authorizes fallback to host binaries.
+or execution. A separate fault closes an escaped writer between the
+digest check and sealing. Require witnesses of a write on the sealed,
+read-only image itself when a writer escapes or the draft is exposed.
+Check both explicit refusal and digest mismatch for fallback to host
+binaries.
 
 The [runtime builder](../internal/backend/shared/internal/worker/runtime_linux.go)
 uses one detached tmpfs per loader, with at most 64 input files and
