@@ -1132,6 +1132,24 @@ original pipe identities and direction before use. Sealing only
 prepares the table for exec. The loader must remain trusted until
 then. The stream is still off limits to the loader.
 
+The [syscall filter](../internal/backend/shared/internal/worker/filter_linux.go)
+is installed only on that thread after sealing. The
+[Linux x86-64 policy](../internal/backend/shared/internal/worker/filter_linux_amd64.go)
+checks the [audit architecture and syscall ABI](https://man7.org/linux/man-pages/man2/seccomp.2.html)
+and denies unlisted calls. Other architectures refuse setup. Deny
+new namespaces, access to other processes’ memory, device controls,
+credential changes and network sockets. The receiver can create a
+local stream pair for its helper. Only the receiver needs the metadata
+mutation calls. The private mounts remain responsible for the path
+boundary, including write access through ordinary open calls.
+
+Verify the filter installation and read the resulting mode on the
+same thread. The mode alone cannot identify which filter was installed.
+The [kernel inherits the filter](https://docs.kernel.org/userspace-api/seccomp_filter.html)
+across process creation and exec. This step still requires a fixed
+executable, a trusted minimal runtime, bounded process resources and
+independent confirmation of the resulting tree.
+
 The model treats the runtime, loader and host configuration as trusted.
 It abstracts the effects of successful kernel calls. It cannot prove
 the kernel policy, implementation or availability on a given host.

@@ -38,16 +38,28 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"filteredView{}":          {"sealedView.restrictSyscalls"},
+			"filteredStreams":         {"type filteredView", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
+			"filterSpent":             {"type isolatedThread", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
+			"workerProgram":           {"workerProgram", "sealedView.restrictSyscalls"},
+			"restrictSyscalls":        {"sealedView.restrictSyscalls"},
+			"filteredOnThread":        {"sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
+			"SockFprog":               {"sealedView.restrictSyscalls"},
+			"SockFilter":              {"workerProgram"},
+			"SYS_SECCOMP":             {"sealedView.restrictSyscalls"},
+			"SECCOMP_SET_MODE_FILTER": {"sealedView.restrictSyscalls"},
+			"SECCOMP_RET_ALLOW":       {"workerProgram"},
+			"SECCOMP_RET_ERRNO":       {"workerProgram"},
 			"sealedView{}":            {"reducedView.sealStreams"},
 			"pipeIdentity{}":          {"reducedView.sealStreams", "sealedView.sealedStreams", "pipeSlot"},
 			"sealedInput":             {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"sealedOutput":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
-			"sealedThread":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"sealedThread":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
 			"pipeDevice":              {"type pipeIdentity", "pipeSlot"},
 			"pipeInode":               {"type pipeIdentity", "pipeSlot"},
 			"sealSpent":               {"type isolatedThread", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"sealStreams":             {"reducedView.sealStreams"},
-			"sealedStreams":           {"sealedView.sealedStreams", "reducedView.sealStreams"},
+			"sealedStreams":           {"sealedView.sealedStreams", "reducedView.sealStreams", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
 			"pipeSlot":                {"pipeSlot", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"nullSlot":                {"nullSlot", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"streamMode":              {"streamMode", "pipeSlot", "nullSlot"},
@@ -70,7 +82,7 @@ func bypass(){
 			"dataRights":              {"capabilitySets.bootstrapFor", "treeSide.dataRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
 			"Readlink":                {"enterLoaderSpace"},
 			"Prctl":                   {"mountedView.reducePrivileges"},
-			"PrctlRetInt":             {"isolatedThread.restrictedRights", "ambientIncludes"},
+			"PrctlRetInt":             {"isolatedThread.restrictedRights", "ambientIncludes", "filteredView.filteredOnThread"},
 			"Capset":                  {"mountedView.reducePrivileges"},
 			"Capget":                  {"callingRights"},
 			"Setuid":                  {},
@@ -82,7 +94,7 @@ func bypass(){
 			"Setfsgid":                {},
 			"Syscall":                 {},
 			"Syscall6":                {},
-			"RawSyscall":              {},
+			"RawSyscall":              {"sealedView.restrictSyscalls"},
 			"RawSyscall6":             {},
 			"loaderSpace{}":           {"enterLoaderSpace"},
 			"isolatedThread{}":        {"enterLoaderSpace"},
@@ -93,12 +105,12 @@ func bypass(){
 			"loaderThread":            {"type loaderSpace", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts"},
 			"loaderTID":               {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderMount":             {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
-			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls"},
 			"volumeSpent":             {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
 			"viewSpent":               {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderAnchor":            {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate"},
 			"loaderTransfer":          {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted"},
-			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls"},
 			"acceptedRoot":            {"type acceptedRoot", "type loaderVolume", "type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
 			"viewThread":              {"type mountedView", "loaderSpace.mountVolume", "mountedView.reducePrivileges"},
 			"mountThread":             {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
@@ -267,6 +279,18 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=filteredView{}
+    _=x.filteredStreams
+    _=x.filterSpent
+    _=x.workerProgram
+    _=x.restrictSyscalls
+    _=x.filteredOnThread
+    _=sys.SockFprog
+    _=sys.SockFilter
+    _=sys.SYS_SECCOMP
+    _=sys.SECCOMP_SET_MODE_FILTER
+    _=sys.SECCOMP_RET_ALLOW
+    _=sys.SECCOMP_RET_ERRNO
     _=sealedView{}
     _=pipeIdentity{}
     _=x.sealedInput

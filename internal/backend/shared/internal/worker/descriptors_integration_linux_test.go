@@ -3,6 +3,7 @@
 package worker
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,7 @@ func checkSealedStreams(t *testing.T, scenario string, view reducedView) {
 	}
 	require.NoError(t, err)
 	require.True(t, sealed.sealedStreams())
+	checkWorkerFilter(t, sealed, scenario == "pipes receiver")
 	in, out := 0, 1
 	if scenario == "pipes receiver" {
 		in, out = 3, 4
@@ -80,4 +82,35 @@ func checkSealedStreams(t *testing.T, scenario string, view reducedView) {
 	// A replaced stream must fail the final pre-exec recheck.
 	require.NoError(t, unix.Dup3(2, in, 0))
 	require.False(t, sealed.sealedStreams())
+}
+
+func checkWorkerFilter(t *testing.T, sealed sealedView, receiver bool) {
+	t.Helper()
+	filtered, err := sealed.restrictSyscalls()
+	if runtime.GOARCH != "amd64" {
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, filtered)
+		return
+	}
+	require.NoError(t, err)
+	require.True(t, filtered.filteredOnThread())
+	_, err = sealed.restrictSyscalls()
+	require.ErrorIs(t, err, errIsolation)
+	_, err = unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	require.ErrorIs(t, err, unix.EPERM)
+	_, err = unix.MemfdCreate("refuse", unix.MFD_CLOEXEC)
+	require.ErrorIs(t, err, unix.EPERM)
+	require.ErrorIs(t, unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), unix.EPERM)
+	_, err = unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	require.ErrorIs(t, err, unix.EPERM)
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if receiver {
+		require.NoError(t, err)
+		require.NoError(t, unix.Close(pair[0]))
+		require.NoError(t, unix.Close(pair[1]))
+	} else {
+		require.ErrorIs(t, err, unix.EPERM)
+		require.ErrorIs(t, unix.Mkdir("/volume/forbidden", 0700), unix.EPERM)
+	}
+	require.True(t, filtered.filteredOnThread())
 }

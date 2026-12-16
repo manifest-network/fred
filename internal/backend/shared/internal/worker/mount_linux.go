@@ -30,6 +30,7 @@ type isolatedThread struct {
 	viewSpent      atomic.Bool
 	reductionSpent atomic.Bool
 	sealSpent      atomic.Bool
+	filterSpent    atomic.Bool
 }
 
 // No namespace fallback. In particular, never change propagation before
