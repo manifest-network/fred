@@ -1064,6 +1064,54 @@ process-local mutex alone cannot bridge that gap. Any uncertainty keeps
 the obligation in place. The model assumes this ordering. The kernel
 adapter must establish it before launch can be enabled.
 
+The [confinement model](../models/quint/migration_confinement.qnt)
+covers the interval between a claim and rsync. Start only a trusted
+loader, already in its exact bounded domain with isolated networking.
+Bind the exact child to the original paired session before lending it a
+single pinned XFS root over a private [descriptor channel](https://man7.org/linux/man-pages/man7/unix.7.html).
+Never ask the child to reopen a host path by name. Start with no volume
+descriptor. Check the exact child, session and local endpoint before
+admitting a single loan. Require both the short grant and the original
+session to be live at creation, binding and submission. After making
+detached clones, enter a new mount namespace with `CLONE_NEWNS` before
+changing propagation or attaching mounts. Require
+`MOUNT_ATTR_NOSYMFOLLOW` on the data and mask mounts.
+
+A queued descriptor can reach its recipient after either check expires.
+Even an expired grant can leave the loader holding a volume or running
+under the original session. If the session expires first, the child
+can still receive the queued root and execute before interruption.
+The separate window model bounds success and the drain model covers
+retirement. Refusal after receipt, including loss of an
+acknowledgment, leaves the descriptor outstanding until independent
+drain.
+
+[Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) the
+pinned trees without submounts in the original namespace. While the
+copies are detached, [restrict the data mount](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
+to prevent device use, privilege changes and code execution. Make the
+source read-only. Only the destination stage can be writable. Enter and
+verify a new mount namespace, make propagation private there, then attach
+the copies. A later refusal cannot undo a host mount change. Hide the
+actual project marker and any source workspace under read-only masks.
+Leave only a trusted, read-only runtime and the one data view. Remove
+access to the [old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html)
+and close [inherited descriptors](https://man7.org/linux/man-pages/man2/close_range.2.html)
+other than the protocol pipes and explicitly intended standard streams
+before exec. Drop administrative capabilities and require
+[no new privileges](https://man7.org/linux/man-pages/man2/PR_SET_NO_NEW_PRIVS.2const.html).
+
+The model treats the runtime, loader and host configuration as trusted.
+It tracks device and set-ID restrictions across all mounts and
+execution and symlink restrictions on the data and private masks.
+Each flag denotes coverage of every applicable mount. Runtime and
+mask writability and the no-new-privileges lock are checked separately.
+It abstracts the effects of successful kernel calls. It cannot prove
+the kernel policy, implementation or availability on a given host.
+[Systemd namespace restrictions](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#RestrictNamespaces=)
+can prevent this setup. Require a separately qualified launch context
+and refuse unavailable isolation. Never retry without the restrictions.
+
 The [Linux domain check](../internal/backend/shared/internal/worker/domain_linux.go)
 pins a preconfigured group to a local backend, storage ID, boot and
 cgroup device and inode. It opens beneath the cgroup v2 mount with
