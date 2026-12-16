@@ -94,20 +94,20 @@ func (r testProjectReports) readProjectQuotaRow(_ context.Context, id uint32, re
 	return xfsProjectQuotaRow{}, errors.New("unexpected local quota query")
 }
 
-func (r testProjectReports) measure(t *testing.T, layout migrationLayout, stopped stoppedVolumeFit) (receivedVolumeFit, error) {
+func (r testProjectReports) measure(t *testing.T, layout migrationLayout) (receivedVolumeFit, error) {
 	t.Helper()
 	projects := make(map[managedVolumeName]uint32, len(r))
 	for name, project := range r {
 		projects[name] = project.projectID
 	}
-	return layout.measureReceived(t.Context(), stopped, projects, r)
+	return layout.measureReceived(t.Context(), projects, r)
 }
 
 func fitReadings(t *testing.T, layout migrationLayout) testProjectReports {
 	t.Helper()
 	readings := make(map[managedVolumeName]migrationProjectUsage)
 	var id uint32 = 21
-	for _, v := range layout.volumes {
+	for _, v := range layout.volumes() {
 		id++
 		blocks, err := parseXfsReportRow(fmt.Sprintf("#%d %d 0 %d", id, v.bytes/xfsBlockBytes, v.bytes/xfsBlockBytes), id, xfsQuotaBlocks)
 		require.NoError(t, err)
@@ -124,7 +124,7 @@ func TestMigrationFitEveryInstanceOnBothHosts(t *testing.T) {
 			f := migrationFitCase(t)
 			f.profiles[0].DiskMB = size * 1024
 			layout := f.plan(t)
-			require.Len(t, layout.volumes, 2, "a disk SKU with no declared VOLUME carries no data")
+			require.Len(t, layout.volumes(), 2, "a disk SKU with no declared VOLUME carries no data")
 			expected := slices.Clone(f.source.RetainedVolumeNames)
 			slices.Reverse(expected)
 			var reads []string
@@ -137,7 +137,7 @@ func TestMigrationFitEveryInstanceOnBothHosts(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, expected, reads)
-			copied, err := fitReadings(t, layout).measure(t, layout, stopped)
+			copied, err := fitReadings(t, layout).measure(t, layout)
 			require.NoError(t, err)
 			require.NotZero(t, copied)
 			require.Equal(t, stopped.stoppedLayout, copied.receivedLayout)
@@ -207,47 +207,58 @@ func TestMigrationFitSecondInstanceRefusal(t *testing.T) {
 			require.NotContains(t, err.Error(), "/host")
 			require.Equal(t, 2, calls)
 			require.Zero(t, fit)
-			_, err = fitReadings(t, layout).measure(t, layout, fit)
-			require.Error(t, err)
 		})
 	}
 }
 
 func TestMigrationFitRejectsDestinationMismatch(t *testing.T) {
 	layout := migrationFitCase(t).plan(t)
-	stopped, err := layout.measureStopped(t.Context(), func(context.Context, string) (int64, error) { return 12 * migrationGiB, nil })
-	require.NoError(t, err)
 	for name, tamper := range map[string]func(*migrationProjectUsage){
-		"measurement failure": func(u *migrationProjectUsage) { u.err = errors.New("/host/private/mount") },
-		"expanded":            func(u *migrationProjectUsage) { u.blocks.used++ },
-		"inode exhaustion":    func(u *migrationProjectUsage) { u.inodes.used++ },
-		"missing limits":      func(u *migrationProjectUsage) { u.blocks.limitsKnown = false },
-		"unbounded":           func(u *migrationProjectUsage) { u.inodes.hard = 0 },
-		"quota too high":      func(u *migrationProjectUsage) { u.blocks.hard++ },
-		"wrong units":         func(u *migrationProjectUsage) { u.inodes = u.blocks },
-		"wrong project":       func(u *migrationProjectUsage) { u.inodes.projID++ },
-		"zero project":        func(u *migrationProjectUsage) { u.projectID = 0 },
-		"missing row":         func(u *migrationProjectUsage) { u.inodes = xfsProjectQuotaRow{} },
-		"overflow":            func(u *migrationProjectUsage) { u.blocks.used = 1 << 54 },
+		"measurement failure":  func(u *migrationProjectUsage) { u.err = errors.New("/host/private/mount") },
+		"expanded":             func(u *migrationProjectUsage) { u.blocks.used++ },
+		"inode exhaustion":     func(u *migrationProjectUsage) { u.inodes.used++ },
+		"wrong block units":    func(u *migrationProjectUsage) { u.blocks = u.inodes },
+		"wrong block project":  func(u *migrationProjectUsage) { u.blocks.projID++ },
+		"unbounded blocks":     func(u *migrationProjectUsage) { u.blocks.hard = 0 },
+		"low block limit":      func(u *migrationProjectUsage) { u.blocks.hard-- },
+		"high inode limit":     func(u *migrationProjectUsage) { u.inodes.hard++ },
+		"missing inode limits": func(u *migrationProjectUsage) { u.inodes.limitsKnown = false },
+		"missing limits":       func(u *migrationProjectUsage) { u.blocks.limitsKnown = false },
+		"unbounded":            func(u *migrationProjectUsage) { u.inodes.hard = 0 },
+		"quota too high":       func(u *migrationProjectUsage) { u.blocks.hard++ },
+		"wrong units":          func(u *migrationProjectUsage) { u.inodes = u.blocks },
+		"wrong project":        func(u *migrationProjectUsage) { u.inodes.projID++ },
+		"zero project":         func(u *migrationProjectUsage) { u.projectID = 0 },
+		"missing row":          func(u *migrationProjectUsage) { u.inodes = xfsProjectQuotaRow{} },
+		"overflow":             func(u *migrationProjectUsage) { u.blocks.used = 1 << 54 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			readings := fitReadings(t, layout)
-			key := layout.volumes[1].source
+			key := layout.volumes()[1].source
 			last := readings[key]
 			tamper(&last)
 			readings[key] = last
-			fit, err := readings.measure(t, layout, stopped)
+			fit, err := readings.measure(t, layout)
 			require.Error(t, err)
+			require.NotContains(t, err.Error(), "/host")
+			switch name {
+			case "expanded", "inode exhaustion":
+				require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+			case "zero project":
+				require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+			default:
+				require.ErrorIs(t, err, backend.ErrInvalidState)
+			}
 			require.Zero(t, fit)
 		})
 	}
 	readings := fitReadings(t, layout)
-	a, b := layout.volumes[0].source, layout.volumes[1].source
+	a, b := layout.volumes()[0].source, layout.volumes()[1].source
 	readings[b] = readings[a]
-	_, err = readings.measure(t, layout, stopped)
+	_, err := readings.measure(t, layout)
 	require.Error(t, err)
 	delete(readings, b)
-	_, err = readings.measure(t, layout, stopped)
+	_, err = readings.measure(t, layout)
 	require.Error(t, err)
 }
 
@@ -260,6 +271,14 @@ func TestMigrationFitBoundToLayout(t *testing.T) {
 	require.Equal(t, initial.layoutDigest, f.plan(t).layoutDigest)
 	for _, change := range []func(*fitCase){
 		func(f *fitCase) { f.source.Generation++ },
+		func(f *fitCase) { f.source.Partition = "other" },
+		func(f *fitCase) { f.source.ProviderUUID = "77777777-7777-4777-8777-777777777777" },
+		func(f *fitCase) {
+			f.source.OriginalLeaseUUID = "88888888-8888-4888-8888-888888888888"
+			for i := range f.source.RetainedVolumeNames {
+				f.source.RetainedVolumeNames[i] = retainedName(canonicalVolumeName(f.source.OriginalLeaseUUID, "db", i))
+			}
+		},
 		func(f *fitCase) { f.source.Tenant = "another" },
 		func(f *fitCase) { f.profiles[0].DiskMB++ },
 		func(f *fitCase) { f.source.ResourceProfiles[0].CPUCores++ },
@@ -269,9 +288,9 @@ func TestMigrationFitBoundToLayout(t *testing.T) {
 		next := migrationFitCase(t)
 		change(&next)
 		changed := next.plan(t)
-		result, err := fitReadings(t, changed).measure(t, changed, stopped)
-		require.Error(t, err)
-		require.Zero(t, result)
+		result, err := fitReadings(t, changed).measure(t, changed)
+		require.NoError(t, err)
+		require.NotEqual(t, stopped.stoppedLayout, result.receivedLayout)
 	}
 }
 
@@ -282,14 +301,14 @@ func TestMigrationFitCancellationCannotCompleteLastRead(t *testing.T) {
 	count := 0
 	fit, err := layout.measureStopped(ctx, func(context.Context, string) (int64, error) {
 		count++
-		if count == len(layout.volumes) {
+		if count == len(layout.volumes()) {
 			cancel()
 		}
 		return 0, nil
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, fit)
-	require.Equal(t, len(layout.volumes), count)
+	require.Equal(t, len(layout.volumes()), count)
 }
 
 type countingQuotaReader struct{ calls int }
@@ -301,13 +320,11 @@ func (r *countingQuotaReader) readProjectQuotaRow(context.Context, uint32, xfsQu
 
 func TestMigrationFitRequiresUnambiguousProjectMapBeforeReads(t *testing.T) {
 	layout := migrationFitCase(t).plan(t)
-	stopped, err := layout.measureStopped(t.Context(), func(context.Context, string) (int64, error) { return 0, nil })
-	require.NoError(t, err)
 	projects := map[managedVolumeName]uint32{
-		layout.volumes[0].source: 1, layout.volumes[1].source: 1,
+		layout.volumes()[0].source: 1, layout.volumes()[1].source: 1,
 	}
 	reader := &countingQuotaReader{}
-	result, err := layout.measureReceived(t.Context(), stopped, projects, reader)
+	result, err := layout.measureReceived(t.Context(), projects, reader)
 	require.Error(t, err)
 	require.Zero(t, result)
 	require.Zero(t, reader.calls)
@@ -316,7 +333,7 @@ func TestMigrationFitRequiresUnambiguousProjectMapBeforeReads(t *testing.T) {
 func TestMigrationFitCarriesOnlyDeclaredDurableBindings(t *testing.T) {
 	f := migrationFitCase(t)
 	base := f.plan(t)
-	for _, v := range base.volumes {
+	for _, v := range base.volumes() {
 		require.Equal(t, []string{"config", "data"}, v.durableBindings.Targets())
 		require.Equal(t, []string{"config", "data"}, v.durableBindings.Roots())
 	}
@@ -341,10 +358,121 @@ func TestMigrationFitCarriesOnlyDeclaredDurableBindings(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.NotEqual(t, base.layoutDigest, layout.layoutDigest)
-			for _, v := range layout.volumes {
+			for _, v := range layout.volumes() {
 				require.Equal(t, []string{"data"}, v.durableBindings.Roots())
 				require.Equal(t, []string{path[1:]}, v.durableBindings.Targets())
 			}
 		})
+	}
+}
+
+func TestMigrationFitVolumesCannotChangeThePlan(t *testing.T) {
+	f := migrationFitCase(t)
+	layout := f.plan(t)
+	want := layout.volumes()
+	changed := layout.volumes()
+	changed[1] = changed[0]
+	changed[0].bytes = math.MaxInt64
+	changed[0].inodes = math.MaxInt64
+	clear(f.source.RetainedVolumeNames)
+	clear(f.profiles)
+	clear(f.target)
+	require.Equal(t, want, layout.volumes())
+	calls := 0
+	fit, err := layout.measureStopped(t.Context(), func(context.Context, string) (int64, error) {
+		clear(layout.volumes())
+		calls++
+		if calls == 2 {
+			return 30*migrationGiB + 1, nil
+		}
+		return 0, nil
+	})
+	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+	require.Zero(t, fit)
+	require.Equal(t, 2, calls)
+}
+
+func TestMigrationFitDigestIncludesImageAndEffectiveInodeLimit(t *testing.T) {
+	f := migrationFitCase(t)
+	initial := f.plan(t)
+	for _, size := range []int64{0, defaultMinAvgFileBytes, 512, 2048, -1, 511} {
+		layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, size)
+		switch size {
+		case -1, 511:
+			require.ErrorIs(t, err, backend.ErrValidation)
+			require.Zero(t, layout)
+		case 0, defaultMinAvgFileBytes:
+			require.NoError(t, err)
+			require.Equal(t, initial.layoutDigest, layout.layoutDigest)
+		default:
+			require.NoError(t, err)
+			require.NotEqual(t, initial.layoutDigest, layout.layoutDigest)
+			require.NotEqual(t, initial.volumes()[0].inodes, layout.volumes()[0].inodes)
+		}
+	}
+	for _, info := range []ImageInfo{
+		{ID: fixtureImageID("db:2"), Volumes: map[string]struct{}{"/data": {}, "/config": {}}},
+		{ID: fixtureImageID("db:1"), Volumes: map[string]struct{}{"/data": {}}},
+	} {
+		client := &mockDockerClient{InspectImageFn: func(context.Context, string) (*ImageInfo, error) { return &info, nil }}
+		image, err := client.AdmitImage(t.Context(), "db:1")
+		require.NoError(t, err)
+		f.images.services["db"] = admittedImageSetup{image: image}
+		require.NotEqual(t, initial.layoutDigest, f.plan(t).layoutDigest)
+	}
+}
+
+func TestMigrationFitSourceFailuresOutsideDemotion(t *testing.T) {
+	for _, size := range []int64{120, 240} {
+		f := migrationFitCase(t)
+		f.profiles[0].DiskMB = size * 1024
+		fit, err := f.plan(t).measureStopped(t.Context(), func(context.Context, string) (int64, error) {
+			return -1, errors.New("/host/path")
+		})
+		require.Zero(t, fit)
+		require.ErrorIs(t, err, backend.ErrInvalidState)
+		require.NotContains(t, err.Error(), "/host")
+	}
+}
+
+type observingQuotaReader struct {
+	reports testProjectReports
+	observe func(uint32, xfsQuotaResource)
+}
+
+func (r observingQuotaReader) readProjectQuotaRow(ctx context.Context, id uint32, resource xfsQuotaResource) (xfsProjectQuotaRow, error) {
+	r.observe(id, resource)
+	return r.reports.readProjectQuotaRow(ctx, id, resource)
+}
+
+func TestMigrationFitIndependentLocalChecks(t *testing.T) {
+	layout := migrationFitCase(t).plan(t)
+	readings := fitReadings(t, layout)
+	volumes := layout.volumes()
+	first, last := volumes[0].source, volumes[1].source
+	for _, interrupt := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		projects := map[managedVolumeName]uint32{first: readings[first].projectID, last: readings[last].projectID}
+		var ids []uint32
+		reader := observingQuotaReader{reports: readings, observe: func(id uint32, kind xfsQuotaResource) {
+			ids = append(ids, id)
+			// Mutate the caller's map after validation during the first
+			// read. Both reports for each instance must still name its
+			// own distinct project.
+			projects[last] = projects[first]
+			if interrupt && id == readings[last].projectID && kind == xfsQuotaInodes {
+				cancel()
+			}
+		}}
+		received, err := layout.measureReceived(ctx, projects, reader)
+		cancel()
+		require.Equal(t, []uint32{22, 22, 23, 23}, ids)
+		if interrupt {
+			require.ErrorIs(t, err, context.Canceled)
+			require.Zero(t, received)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, layout.layoutDigest, received.receivedLayout)
+		}
 	}
 }
