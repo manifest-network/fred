@@ -85,6 +85,42 @@ func rsyncACL() []byte {
 	return b
 }
 
+func TestIntegration_RsyncRelayVersion(t *testing.T) {
+	for _, role := range []string{"client", "server"} {
+		t.Run(role, func(t *testing.T) {
+			from, to := t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(from, "tenant"), []byte("data"), 0600))
+			server, client := rsyncCommands(t, from, to)
+			selected := client
+			if role == "server" {
+				selected = server
+			}
+			n := slices.Index(selected.Args, "--protocol=31")
+			require.NotEqual(t, -1, n)
+			selected.Args[n] = "--protocol=30"
+			pair := startRsyncPair(t, server, client)
+			ctx, cancel := context.WithTimeout(t.Context(), pair.f.limits.Lifetime/2)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- pair.from.finishSender(ctx, pair.left, []byte("unreachable")) }()
+			notice, err := pair.to.finishReceiver(ctx, pair.right)
+			require.ErrorIs(t, <-done, errRelay)
+			require.ErrorIs(t, err, errRelay)
+			require.Zero(t, notice)
+			checkReaped(t, pair.left)
+			checkReaped(t, pair.right)
+			require.NoError(t, ctx.Err(), "relay waited for expiry")
+			require.False(t, server.ProcessState.Success())
+			require.False(t, client.ProcessState.Success())
+			require.Empty(t, pair.f.offer.exporter.slots)
+			require.Empty(t, pair.f.pull.importer.slots)
+			entries, err := os.ReadDir(to)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+		})
+	}
+}
+
 func exerciseRsync(t *testing.T, sourceFS, stageFS string, privileged bool) {
 	t.Helper()
 	from, to := filepath.Join(sourceFS, "from"), filepath.Join(stageFS, "to")

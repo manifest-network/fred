@@ -25,18 +25,17 @@ func TestMain(m *testing.M) {
 }
 
 func goodArgs() []string {
-	return []string{"source", "rsync", "--server", "--sender", "-r", ".", "/volume/"}
+	return []string{"source", "rsync", "--server", "--sender", "-qlHogtpAXrxSe.iLsfxCIvu", "--numeric-ids", ".", "/volume/"}
 }
 
 func TestReceiverArgs(t *testing.T) {
 	require.True(t, receiverArgs(goodArgs()))
+	require.False(t, receiverArgs(append(goodArgs(), "--extra")))
 	for i := range len(goodArgs()) {
 		require.False(t, receiverArgs(goodArgs()[:i]))
-		if i != 4 {
-			args := goodArgs()
-			args[i] = "unexpected"
-			require.False(t, receiverArgs(args))
-		}
+		args := goodArgs()
+		args[i] = "unexpected"
+		require.False(t, receiverArgs(args))
 	}
 }
 
@@ -81,8 +80,6 @@ func TestBridgeClientWaitsForExit(t *testing.T) {
 	fromClient, client := pipe(t)
 	var toClient bytes.Buffer
 	args := goodArgs()
-	path := filepath.Join(t.TempDir(), "unexpected")
-	args[4] = "--log-file=" + path
 	cmd := command(t, args)
 	cmd.ExtraFiles = []*os.File{fromSender, toSender}
 	cmd.Stdin, cmd.Stdout = fromClient, &toClient
@@ -111,11 +108,10 @@ func TestBridgeClientWaitsForExit(t *testing.T) {
 	require.NoError(t, cmd.Wait())
 	require.NoError(t, client.Close())
 	require.Equal(t, payload, toClient.Bytes())
-	require.NoFileExists(t, path)
 }
 
 func TestBridgeRefusalBeforeForwarding(t *testing.T) {
-	for _, bad := range []string{"host", "alias", "file", "standard", "read0", "write1", "read3", "write4", "missing3", "missing4"} {
+	for _, bad := range []string{"host", "capabilities", "options", "alias", "file", "standard", "read0", "write1", "read3", "write4", "missing3", "missing4"} {
 		t.Run(bad, func(t *testing.T) {
 			in, feed := pipe(t)
 			drain, out := pipe(t)
@@ -131,7 +127,12 @@ func TestBridgeRefusalBeforeForwarding(t *testing.T) {
 			file, err := os.CreateTemp(t.TempDir(), "trap")
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = file.Close() })
+			trap := filepath.Join(t.TempDir(), "unexpected")
 			switch bad {
+			case "capabilities":
+				args[4] = "-qlHogtpAXrxSe.iLsfxCIv"
+			case "options":
+				args[4] = "--log-file=" + trap
 			case "host":
 				args[0] = "other"
 			case "alias":
@@ -163,6 +164,7 @@ func TestBridgeRefusalBeforeForwarding(t *testing.T) {
 			var exit *exec.ExitError
 			require.ErrorAs(t, cmd.Run(), &exit)
 			require.Equal(t, 81, exit.ExitCode())
+			require.NoFileExists(t, trap)
 			require.Empty(t, capture.Bytes())
 			require.NoError(t, out.Close())
 			data, err := io.ReadAll(drain)

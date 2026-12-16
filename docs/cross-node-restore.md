@@ -377,10 +377,11 @@ after a successful copy.
 A separate [protocol fixture](../internal/backend/shared/internal/stream/rsync_integration_linux_test.go)
 runs two real rsync processes over one authenticated, metered loopback
 connection. Following the [Incus split between rsync and transport](https://github.com/lxc/incus/blob/main/internal/rsync/rsync.go),
-use a direct sender on A and a client on B. Pin protocol 31. Instead
-of contacting a host, B's client starts the [local helper](../internal/backend/shared/cmd/fred-rsync-bridge/main_linux.go)
-with two inherited pipes. The helper checks the envelope of the
-requested command and discards the entire argument list. It has no
+use a direct sender on A and a client on B. The fixture sets a protocol
+ceiling of 31 on both. B's client starts the [local helper](../internal/backend/shared/cmd/fred-rsync-bridge/main_linux.go)
+with two inherited pipes. The helper checks the exact proposed
+command, including the option and capability string, then discards
+the entire argument list. It has no
 remote execution or path lookup API. Standard streams connect it to
 the client. Require distinct pipes or local stream sockets on slots
 0 and 1. Only the receiver can query the domain, type and listening
@@ -990,9 +991,19 @@ Prove drain, stable storage and content independently.
 The private [record codec](../internal/backend/shared/internal/stream/frame.go)
 uses a one-byte tag followed by one unsigned 64-bit big-endian number.
 A to B uses tags `0x11` for data and `0x12` for end. B to A uses `0x21`
-and `0x22`. Data lengths range from one byte to 32 KiB. The end record
-contains the cumulative nonzero payload count for its direction and no
-body. Require the exact total, successful pipe writes and a clean close
+and `0x22`. Each direction must begin with a four-byte data record
+containing the little-endian integer 31. The rsync
+[version exchange](https://github.com/RsyncProject/rsync/blob/v3.2.7/compat.c#L557-L586)
+can otherwise negotiate a lower version even with `--protocol=31`.
+Gather short local pipe reads into a single record. Validate the entire
+word before sending it and again before forwarding it to a child.
+Reject a split or combined first record. The relay model abstracts
+this prerequisite into the first data unit.
+
+At least one more payload byte must follow. Subsequent data lengths
+range from one byte to 32 KiB. Charge the version and its header too.
+The end record contains the cumulative payload count for its direction
+including the version and has no body. Require the exact total, successful pipe writes and a clean close
 of the worker input. Leave any later records for the terminal exchange.
 
 Require a local payload cap per direction and a shared byte rate.
@@ -1445,7 +1456,9 @@ requires matching real, effective, saved and filesystem IDs and no
 supplementary groups.
 Both roles require exactly the same five capabilities to build the
 private image. The loader checks `CAP_SYS_ADMIN`, `CAP_DAC_OVERRIDE`,
-`CAP_CHOWN`, `CAP_FOWNER` and `CAP_FSETID` before construction. The sender retains only `CAP_DAC_OVERRIDE` on its
+`CAP_CHOWN`, `CAP_FOWNER` and `CAP_FSETID` before construction. Both
+roles enter rsync without `CAP_SYS_ADMIN` or `CAP_SETFCAP`, including
+on the destination. The sender retains only `CAP_DAC_OVERRIDE` on its
 read-only view. The receiver additionally retains `CAP_CHOWN`,
 `CAP_FOWNER` and `CAP_FSETID` for the private stage. This last right
 allows restoring directories with group inheritance. The separate
@@ -1506,7 +1519,10 @@ the role. Pass only the C locale and a two-thread Go scheduler setting
 for the helper. A failed exec consumes the attempt and requires
 immediate process exit. There is no alternate executable.
 
-Both roles use protocol 31 and exclude the two private root names.
+Both roles cap rsync at protocol 31 and exclude the two private root
+names. The supervised relay enforces the exact version. The fixed
+sender option string and the bridge's expected client request must
+agree on capabilities. Requalify changes to either binary or flag set.
 The non-root receiver uses `--super` to restore numeric ownership
 with its ambient capabilities. The syscall filter allows directory-relative
 extended attribute reads for both roles, plus writes and removals for the

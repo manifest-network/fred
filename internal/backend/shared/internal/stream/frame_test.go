@@ -41,6 +41,7 @@ func TestRelayRejectsMissingLimits(t *testing.T) {
 	for _, change := range []func(*Limits){
 		func(l *Limits) { l.Traffic = TrafficBudget{} },
 		func(l *Limits) { l.PayloadBytes = 0 },
+		func(l *Limits) { l.PayloadBytes = 4 },
 		func(l *Limits) { l.PayloadBytes = math.MaxUint64 },
 	} {
 		l := f.limits
@@ -101,39 +102,42 @@ func relayHeaderBytes(tag byte, n uint64) []byte {
 func TestRelayFramingAndExactBudget(t *testing.T) {
 	for _, d := range []relayDirection{senderData, receiverData} {
 		for _, n := range []int{1, relayChunk - 1, relayChunk, relayChunk + 1, 2*relayChunk + 5} {
-			data := bytes.Repeat([]byte{0xff}, n)
-			l := frameLimits(t, uint64(n))
+			data := append([]byte(rsyncVersion), bytes.Repeat([]byte{0xff}, n)...)
+			l := frameLimits(t, uint64(len(data)))
 			var wire bytes.Buffer
 			sent, err := l.sendFrames(t.Context(), d, iotest.DataErrReader(bytes.NewReader(data)), &wire)
 			require.NoError(t, err)
-			require.Equal(t, sentEnd{d, uint64(n)}, sent)
+			require.Equal(t, sentEnd{d, uint64(len(data))}, sent)
 			extra := []byte("next record")
 			wire.Write(extra)
 			sink := new(relaySink)
 			got, err := l.receiveFrames(t.Context(), d, iotest.OneByteReader(&wire), sink)
 			require.NoError(t, err)
-			require.Equal(t, deliveredEnd{d, uint64(n)}, got)
+			require.Equal(t, deliveredEnd{d, uint64(len(data))}, got)
 			require.Equal(t, data, sink.Bytes())
 			require.Equal(t, 1, sink.closes)
 			require.Equal(t, extra, wire.Bytes(), "leave the terminal notice to its separate decoder")
 		}
 	}
-	l := frameLimits(t, 3)
+	l := frameLimits(t, 7)
 	var wire bytes.Buffer
-	_, err := l.sendFrames(t.Context(), senderData, bytes.NewReader([]byte("abc")), &wire)
+	_, err := l.sendFrames(t.Context(), senderData, bytes.NewReader([]byte(rsyncVersion+"abc")), &wire)
 	require.NoError(t, err)
-	exact := append(relayHeaderBytes(0x11, 3), []byte("abc")...)
-	exact = append(exact, relayHeaderBytes(0x12, 3)...)
+	exact := append(relayHeaderBytes(0x11, 4), 31, 0, 0, 0)
+	exact = append(exact, relayHeaderBytes(0x11, 3)...)
+	exact = append(exact, "abc"...)
+	exact = append(exact, relayHeaderBytes(0x12, 7)...)
 	require.Equal(t, exact, wire.Bytes())
-	_, err = l.sendFrames(t.Context(), senderData, bytes.NewReader([]byte("abcd")), new(bytes.Buffer))
+	_, err = l.sendFrames(t.Context(), senderData, bytes.NewReader([]byte(rsyncVersion+"abcd")), new(bytes.Buffer))
 	require.ErrorIs(t, err, errRelay)
 }
 
 func TestRelayRejectsTruncationAndUnpayableLengths(t *testing.T) {
-	l := frameLimits(t, 3)
+	l := frameLimits(t, 7)
+	version := append(relayHeaderBytes(0x21, 4), 31, 0, 0, 0)
 	a := append(relayHeaderBytes(0x21, 2), 'a', 'b')
 	b := append(relayHeaderBytes(0x21, 1), 'c')
-	msg := bytes.Join([][]byte{a, b, relayHeaderBytes(0x22, 3)}, nil)
+	msg := bytes.Join([][]byte{version, a, b, relayHeaderBytes(0x22, 7)}, nil)
 	refuse := func(d relayDirection, raw []byte) *relaySink {
 		t.Helper()
 		sink := new(relaySink)
@@ -156,16 +160,16 @@ func TestRelayRejectsTruncationAndUnpayableLengths(t *testing.T) {
 		require.Zero(t, refuse(receiverData, bad).Len())
 	}
 	for _, tag := range []byte{0x22, 0x12, 0x21} {
-		bad := bytes.Join([][]byte{a, b, relayHeaderBytes(tag, 2)}, nil)
-		require.Equal(t, "abc", refuse(receiverData, bad).String())
+		bad := bytes.Join([][]byte{version, a, b, relayHeaderBytes(tag, 6)}, nil)
+		require.Equal(t, rsyncVersion+"abc", refuse(receiverData, bad).String())
 	}
 	// Refuse the excess before consuming any of its body.
-	excess := bytes.NewBuffer(bytes.Join([][]byte{a, a}, nil))
+	excess := bytes.NewBuffer(bytes.Join([][]byte{version, a, a}, nil))
 	sink := new(relaySink)
 	_, err := l.receiveFrames(t.Context(), receiverData, excess, sink)
 	require.ErrorIs(t, err, errRelay)
 	require.Equal(t, "ab", excess.String())
-	require.Equal(t, "ab", sink.String())
+	require.Equal(t, rsyncVersion+"ab", sink.String())
 	require.Zero(t, sink.closes)
 }
 
@@ -188,14 +192,14 @@ func (f relayReadFunc) Read(p []byte) (int, error) { return f(p) }
 
 func TestRelayFailedIOCannotIssueEnd(t *testing.T) {
 	ctx := t.Context()
-	l := frameLimits(t, 2)
+	l := frameLimits(t, 6)
 	failure := errors.New("private diagnostic")
 	var wire bytes.Buffer
-	_, err := l.sendFrames(ctx, senderData, bytes.NewBufferString("ab"), &wire)
+	_, err := l.sendFrames(ctx, senderData, bytes.NewBufferString(rsyncVersion+"ab"), &wire)
 	require.NoError(t, err)
 	raw := wire.Bytes()
 	for _, bad := range []relayBadWrite{{short: true}, {err: failure}, {short: true, err: failure}} {
-		sent, err := l.sendFrames(ctx, senderData, bytes.NewBufferString("ab"), bad)
+		sent, err := l.sendFrames(ctx, senderData, bytes.NewBufferString(rsyncVersion+"ab"), bad)
 		require.ErrorIs(t, err, errRelay)
 		require.NotErrorIs(t, err, failure)
 		require.Zero(t, sent)
@@ -221,15 +225,15 @@ func TestRelayFailedIOCannotIssueEnd(t *testing.T) {
 	}
 	for _, r := range []io.Reader{typedNil, bytes.NewReader(nil), iotest.ErrReader(failure),
 		relayReadFunc(func([]byte) (int, error) { return 0, nil }),
-		relayReadFunc(func(p []byte) (int, error) { return copy(p, "ab"), failure }),
-		io.MultiReader(bytes.NewBufferString("ab"), iotest.ErrReader(failure)),
-		io.MultiReader(bytes.NewBufferString("ab"), bytes.NewBufferString("c")),
+		relayReadFunc(func(p []byte) (int, error) { return copy(p, rsyncVersion), failure }),
+		io.MultiReader(bytes.NewBufferString(rsyncVersion+"ab"), iotest.ErrReader(failure)),
+		io.MultiReader(bytes.NewBufferString(rsyncVersion+"ab"), bytes.NewBufferString("c")),
 	} {
 		var out bytes.Buffer
 		sent, err := l.sendFrames(ctx, senderData, r, &out)
 		require.ErrorIs(t, err, errRelay)
 		require.Zero(t, sent)
-		require.LessOrEqual(t, out.Len(), relayHeader+2, "no terminal record on failed output")
+		require.LessOrEqual(t, out.Len(), 2*relayHeader+6, "no terminal record on failed output")
 	}
 	sink := &relaySink{closeErr: failure}
 	got, err := l.receiveFrames(ctx, senderData, bytes.NewReader(raw), sink)
@@ -238,7 +242,7 @@ func TestRelayFailedIOCannotIssueEnd(t *testing.T) {
 	require.Equal(t, 1, sink.closes)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	sent, err := l.sendFrames(canceled, senderData, bytes.NewBufferString("ab"), io.Discard)
+	sent, err := l.sendFrames(canceled, senderData, bytes.NewBufferString(rsyncVersion+"ab"), io.Discard)
 	require.ErrorIs(t, err, errRelay)
 	require.Zero(t, sent)
 	untouched := bytes.NewReader(raw)
@@ -252,29 +256,97 @@ func TestRelayChargesBothDirectionsAndHeaders(t *testing.T) {
 		ctx := t.Context()
 		b, err := NewTrafficBudget(1000)
 		require.NoError(t, err)
-		l := Limits{PayloadBytes: 2, Traffic: b}
+		l := Limits{PayloadBytes: 6, Traffic: b}
 		require.NoError(t, b.chargeRelay(ctx, relayBurst))
 		start := time.Now()
 		for _, d := range []relayDirection{senderData, receiverData} {
 			wire := new(bytes.Buffer)
-			_, err = l.sendFrames(ctx, d, bytes.NewBufferString("ab"), wire)
+			_, err = l.sendFrames(ctx, d, bytes.NewBufferString(rsyncVersion+"ab"), wire)
 			require.NoError(t, err)
 			_, err = l.receiveFrames(ctx, d, wire, new(relaySink))
 			require.NoError(t, err)
 		}
-		require.Equal(t, 4*(2+2*relayHeader)*time.Millisecond, time.Since(start))
+		require.Equal(t, 4*(6+3*relayHeader)*time.Millisecond, time.Since(start))
 	})
 }
 
 func TestRelayFrameLimitIndependentOfTransferCap(t *testing.T) {
 	l := frameLimits(t, math.MaxInt64)
-	wire := bytes.NewBuffer(relayHeaderBytes(0x11, relayChunk+1))
+	wire := bytes.NewBuffer(relayHeaderBytes(0x11, 4))
+	wire.WriteString(rsyncVersion)
+	wire.Write(relayHeaderBytes(0x11, relayChunk+1))
 	wire.WriteByte('x')
 	sink := new(relaySink)
 	end, err := l.receiveFrames(t.Context(), senderData, wire, sink)
 	require.ErrorIs(t, err, errRelay)
 	require.Zero(t, end)
 	require.Equal(t, "x", wire.String())
-	require.Zero(t, sink.Len())
+	require.Equal(t, rsyncVersion, sink.String())
+	require.Zero(t, sink.closes)
+}
+
+func TestRelayProtocolWordBeforeAnyForwarding(t *testing.T) {
+	const version = "\x1f\x00\x00\x00"
+	l := frameLimits(t, 32)
+	for _, d := range []relayDirection{senderData, receiverData} {
+		var wire bytes.Buffer
+		want := version + "x"
+		// Both local pipe reads and wire reads may split the word.
+		sent, err := l.sendFrames(t.Context(), d, iotest.OneByteReader(bytes.NewBufferString(want)), &wire)
+		require.NoError(t, err)
+		require.Equal(t, sentEnd{d, 5}, sent)
+		require.Equal(t, append(relayHeaderBytes(d.dataTag(), 4), version...), wire.Bytes()[:relayHeader+4])
+		sink := new(relaySink)
+		got, err := l.receiveFrames(t.Context(), d, iotest.OneByteReader(&wire), sink)
+		require.NoError(t, err)
+		require.Equal(t, deliveredEnd{d, 5}, got)
+		require.Equal(t, want, sink.String())
+
+		for _, word := range []string{"", version[:1], version[:2], version[:3], "\x1e\x00\x00\x00",
+			"\x20\x00\x00\x00", "\x00\x00\x00\x1f", "\x1f\x00\x00\x01", "\xff\xff\xff\xff"} {
+			var out bytes.Buffer
+			input := word
+			if len(word) == 4 {
+				input += "x"
+			}
+			invalid, err := l.sendFrames(t.Context(), d, iotest.OneByteReader(bytes.NewBufferString(input)), &out)
+			require.ErrorIs(t, err, errRelay)
+			require.Zero(t, invalid)
+			require.Zero(t, out.Len())
+		}
+		for _, first := range []string{"", version[:1], version[:2], version[:3], version + "x",
+			"\x1e\x00\x00\x00", "\x20\x00\x00\x00", "\x00\x00\x00\x1f", "\x1f\x00\x00\x01", "\xff\xff\xff\xff"} {
+			// A noncanonical split across records must fail even when
+			// the concatenated payload starts with the correct version.
+			suffix := "x"
+			if len(first) < 4 {
+				suffix = version[len(first):] + suffix
+			}
+			data := append(relayHeaderBytes(d.dataTag(), uint64(len(first))), first...)
+			data = append(data, relayHeaderBytes(d.dataTag(), uint64(len(suffix)))...)
+			data = append(data, suffix...)
+			data = append(data, relayHeaderBytes(d.endTag(), uint64(len(first)+len(suffix)))...)
+			blocked := new(relaySink)
+			end, err := l.receiveFrames(t.Context(), d, bytes.NewReader(data), blocked)
+			require.ErrorIs(t, err, errRelay)
+			require.Zero(t, end)
+			require.Zero(t, blocked.Len())
+			require.Zero(t, blocked.closes)
+		}
+	}
+}
+
+func TestRelayProtocolWordAloneCannotFinish(t *testing.T) {
+	l := frameLimits(t, 32)
+	var wire bytes.Buffer
+	sent, err := l.sendFrames(t.Context(), senderData, bytes.NewBufferString(rsyncVersion), &wire)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, sent)
+	require.Equal(t, relayHeader+4, wire.Len())
+	wire.Write(relayHeaderBytes(senderData.endTag(), 4))
+	sink := new(relaySink)
+	got, err := l.receiveFrames(t.Context(), senderData, &wire, sink)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, got)
 	require.Zero(t, sink.closes)
 }

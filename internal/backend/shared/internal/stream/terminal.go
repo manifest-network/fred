@@ -46,8 +46,8 @@ func (r relayExit) completed(s *session, cmd *exec.Cmd, out, in relayDirection) 
 		return false
 	}
 	l := s.lease.endpoint.limits
-	return l.hasTrafficBudget() && r.exitSent.sentPayload > 0 && r.exitSent.sentPayload <= l.PayloadBytes &&
-		r.exitDelivered.deliveredPayload > 0 && r.exitDelivered.deliveredPayload <= l.PayloadBytes
+	return l.hasTrafficBudget() && r.exitSent.sentPayload > uint64(len(rsyncVersion)) && r.exitSent.sentPayload <= l.PayloadBytes &&
+		r.exitDelivered.deliveredPayload > uint64(len(rsyncVersion)) && r.exitDelivered.deliveredPayload <= l.PayloadBytes
 }
 
 // The exporter binds this exact channel and command. The MAC also binds

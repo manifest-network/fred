@@ -171,6 +171,8 @@ func TestNoticeRequiresBothEndsAndExactChild(t *testing.T) {
 		func(e *relayExit) { e.exitSent.sentDirection = e.exitDelivered.deliveredDirection },
 		func(e *relayExit) { e.exitDelivered.deliveredDirection = e.exitSent.sentDirection },
 		func(e *relayExit) { e.exitSent.sentPayload = 0 },
+		func(e *relayExit) { e.exitSent.sentPayload = 4 },
+		func(e *relayExit) { e.exitDelivered.deliveredPayload = 4 },
 		func(e *relayExit) { e.exitDelivered.deliveredPayload = 0 },
 		func(e *relayExit) { e.exitSent.sentPayload = 1<<20 + 1 },
 		func(e *relayExit) { e.exitDelivered.deliveredPayload = 1<<20 + 1 },
