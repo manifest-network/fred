@@ -1776,7 +1776,9 @@ XFS may finish reclaiming a previously unlinked inode during inspection.
 Track both counts under the lock shared by all copies of the reader.
 Accept a decrease only with the same project and unchanged limits.
 [Reject growth](../models/quint/migration_export_usage.qnt) above the
-last accepted count, even below the original fit. Losing the physical
+last accepted count, even below the original fit. A failed inspection
+invalidates all copies of that reader. Restoring the old counts cannot
+revive it. Require a fresh reservation and inspection. Losing the physical
 reservation is a custody failure regardless of the target tier.
 Serialize rechecks against close, including
 failure and panic. The reader remains disconnected until an owner

@@ -31,6 +31,7 @@ type retainedFiles struct {
 	stoppedDirectory *os.File
 	stoppedMarker    *os.File
 	lastStoppedRead  retainedObservation
+	stoppedReadErr   error
 }
 
 type retainedObservation struct {
@@ -193,13 +194,23 @@ func (next retainedObservation) followsStoppedRead(prior retainedObservation) bo
 // Serialize raw descriptor operations against callback return. Check
 // the current namespace through a mount-confined lookup. A same-device
 // bind can preserve the inode numbers of both pinned files.
-func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name managedVolumeName, files *retainedFiles) (retainedObservation, error) {
+func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name managedVolumeName, files *retainedFiles) (_ retainedObservation, err error) {
 	var none retainedObservation
 	if r == nil || r.retainedManager == nil || r.reservedRoots == nil || files == nil || util.IsNilInterface(ctx) {
 		return none, errExportStorage
 	}
 	files.filesLock.Lock()
 	defer files.filesLock.Unlock()
+	if files.stoppedReadErr != nil {
+		return none, files.stoppedReadErr
+	}
+	// A failed observation ends this borrow for every copy. Keep the
+	// handles pinned through cleanup, even if the old counts return.
+	defer func() {
+		if err != nil {
+			files.stoppedReadErr = errExportStorage
+		}
+	}()
 	x := r.retainedManager
 	owned := r.reservedRoots
 	dir, marker := files.stoppedDirectory, files.stoppedMarker

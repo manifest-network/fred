@@ -1428,6 +1428,7 @@ func bypass() {
 			"retainedFiles{}":       {"retainedReservation.openSourceFiles"},
 			"filesLock":             {"type retainedFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles"},
 			"stoppedDirectory":      {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles"},
+			"stoppedReadErr":        {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
 			"stoppedMarker":         {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles"},
 			"retainedIdentity":      {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
 			"sourceMarker":          {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
@@ -1589,6 +1590,7 @@ func repriceOnRestart() {
     _=retainedFiles{}
     _=x.filesLock
     _=x.stoppedDirectory
+    _=x.stoppedReadErr
     _=x.stoppedMarker
     _=x.retainedIdentity
     _=x.sourceMarker
