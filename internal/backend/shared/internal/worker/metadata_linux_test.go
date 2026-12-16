@@ -95,10 +95,18 @@ func TestMetadataAttributeList(t *testing.T) {
 	names, err := attributeNames([]byte("user.\xff\x00user.\xfe\x00system.posix_acl_access\x00"), false)
 	require.NoError(t, err)
 	require.Equal(t, []string{"system.posix_acl_access", "user.\xfe", "user.\xff"}, names)
+	longest := "user." + strings.Repeat("x", 250)
+	names, err = attributeNames([]byte(longest+"\x00"), false)
+	require.NoError(t, err)
+	require.Equal(t, []string{longest}, names)
 	var tooMany strings.Builder
-	for i := range maxAttrNames + 1 {
+	for i := range maxAttrNames {
 		fmt.Fprintf(&tooMany, "user.%d\x00", i)
 	}
+	names, err = attributeNames([]byte(tooMany.String()), false)
+	require.NoError(t, err)
+	require.Len(t, names, maxAttrNames)
+	tooMany.WriteString("user.extra\x00")
 	for _, raw := range []string{"user.a", "user.a\x00user.a\x00", "user.\x00", "\x00", "security.capability\x00", "trusted.overlay.opaque\x00", "system.posix_acl_default\x00", "system.invalid\x00", "user." + strings.Repeat("x", 251) + "\x00", tooMany.String()} {
 		got, err := attributeNames([]byte(raw), false)
 		require.ErrorIs(t, err, errMetadata)
@@ -170,5 +178,48 @@ func TestMetadataPOSIXACL(t *testing.T) {
 		require.NoError(t, unix.Fsetxattr(fd, name, fixtureACL(6), 0))
 		require.Equal(t, mode, fileStat(t, f).Mode)
 		require.NotEqual(t, first, observeMetadata(t, f))
+	}
+}
+
+func TestMetadataRejectInvalidInputs(t *testing.T) {
+	f := openFixture(t, 1)
+	st := fileStat(t, f)
+	for name, mutate := range map[string]func(*unix.Stat_t){
+		"inode":             func(s *unix.Stat_t) { s.Ino = 0 },
+		"unlinked":          func(s *unix.Stat_t) { s.Nlink = 0 },
+		"negative fraction": func(s *unix.Stat_t) { s.Mtim.Nsec = -1 },
+		"invalid fraction":  func(s *unix.Stat_t) { s.Mtim.Nsec = 1_000_000_000 },
+		"setuid link":       func(s *unix.Stat_t) { s.Mode = unix.S_IFLNK | unix.S_ISUID },
+		"setgid link":       func(s *unix.Stat_t) { s.Mode = unix.S_IFLNK | unix.S_ISGID },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := st
+			mutate(&bad)
+			h, err := metadataHash(bad)
+			require.ErrorIs(t, err, errMetadata)
+			require.Nil(t, h)
+		})
+	}
+
+	link, fd := st, int(f.Fd())
+	link.Mode = unix.S_IFLNK | 0o777
+	for _, tc := range []struct {
+		ctx    context.Context
+		fd     int
+		want   unix.Stat_t
+		budget int
+	}{
+		{nil, fd, st, maxTreeAttrBytes},
+		{t.Context(), fd, link, maxTreeAttrBytes},
+		{t.Context(), -1, st, maxTreeAttrBytes},
+		{t.Context(), fd, st, -1},
+		{t.Context(), fd, st, maxTreeAttrBytes + 1},
+	} {
+		r := newAttributeReader()
+		r.left = tc.budget
+		got, err := r.readMetadata(tc.ctx, tc.fd, tc.want)
+		require.ErrorIs(t, err, errMetadata)
+		require.Zero(t, got)
+		require.Equal(t, tc.budget, r.left)
 	}
 }
