@@ -2022,7 +2022,23 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 18
+    "distinct_states": 20
+  },
+  {
+    "model": "migration_fidelity.qnt",
+    "variant": "migrationFidelity",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "trustSourceProject",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_fidelity.qnt",
+    "variant": "migrationFidelity",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "skipSourcePolicy",
+    "exhaustive": true
   },
   {
     "model": "migration_fidelity.qnt",
