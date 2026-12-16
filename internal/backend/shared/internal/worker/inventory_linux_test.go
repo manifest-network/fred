@@ -185,4 +185,18 @@ func TestInventoryComponentAndNameLimits(t *testing.T) {
 	_, err = w.add("var", 0, a.root)
 	require.ErrorIs(t, err, errTree, "two directory names cannot share an inode")
 	require.False(t, w.complete())
+
+	w.parents = []string{"data"}
+	file := a.root
+	file.Mode = unix.S_IFREG | 0o600
+	file.Ino++
+	file.Nlink = maxTreeEntries + 1
+	_, err = w.add("too-many", 1, file)
+	require.ErrorIs(t, err, errTree)
+	require.NotContains(t, w.tree.entries, "data/too-many")
+	require.NotContains(t, w.tree.groups, file.Ino)
+	file.Nlink = maxTreeEntries
+	_, err = w.add("boundary", 1, file)
+	require.NoError(t, err)
+	require.False(t, w.complete(), "the inventory must still account for the remaining links")
 }
