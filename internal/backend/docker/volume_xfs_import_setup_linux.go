@@ -85,9 +85,11 @@ func (w *xfsImportWork) currentImport(ctx context.Context) error {
 	ready := x.scannedVolumeRoot.Equal(w.importParent.Identity()) && x.importNames != nil &&
 		x.activeIDs != nil && x.volumeToID != nil
 	x.mu.Unlock()
+	// A setgid parent makes mkdir inherit a mode that the private
+	// stage check must reject. Refuse before reserving a project.
 	var st unix.Stat_t
 	if !ready || w.importParent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil ||
-		unix.Fstat(int(w.importDevice.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR ||
+		unix.Fstat(int(w.importDevice.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&unix.S_ISGID != 0 ||
 		st.Dev != w.importParent.Identity().Device || st.Ino != w.importParent.Identity().Inode {
 		return errImportSetup
 	}
