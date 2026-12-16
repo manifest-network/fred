@@ -356,6 +356,23 @@ A synthetic local rsync test exercises these rules, including corruption
 after a successful copy. It does not exercise remote transport or grant
 permission to launch a worker.
 
+Before comparing a [received tree](../internal/backend/shared/internal/worker/received_linux.go),
+exclude writers and check link closure. Use [fsync](https://man7.org/linux/man-pages/man2/fsync.2.html)
+on each regular inode once, then on directories from leaves to root.
+Keep this work inside the bounded transfer worker. A filesystem-wide
+sync could force writes for unrelated paid leases. Never follow a link
+to flush its target. The XFS owner still owes a metadata barrier for
+symlink changes, durable marker and parent, project and quota checks
+and confirmation that the receiver reported no writeback failure.
+
+Compare the flushed stage to the authenticated observation from A.
+Keep the actual hole map in B's local digest together with its tree
+hash and exact transfer identity. Restoring allocated zeros over a
+hole changes that digest even when the data hash matches. Recheck
+the local root and marker inodes and the complete digest before
+sealing. Re-establish the filesystem identity independently after
+restart. A comparison grants no right to publish or clean up.
+
 The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
 compares logical bytes independently of sparse layout. Version 1 hashes
 a length and ascending nonzero 4 KiB blocks with their offsets. It reads

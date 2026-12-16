@@ -44,6 +44,14 @@ func TestIntegration_TreeComparisonAfterRsync(t *testing.T) {
 	stage, err := observeAnchor(t, to).observeReceived(t.Context(), scope)
 	require.NoError(t, err)
 	require.True(t, source.matches(stage, scope))
+	proof, err := observeAnchor(t, to).compareReceived(t.Context(), scope, source)
+	require.NoError(t, err)
+	facts, err := proof.Facts(scope)
+	require.NoError(t, err)
+	recheck := func() error {
+		return observeAnchor(t, to).recheckReceived(t.Context(), scope, facts.RootInode, facts.MarkerInode, facts.TreeSHA256)
+	}
+	require.NoError(t, recheck())
 
 	// A successful rsync exit is only transport status. Detect a
 	// subsequent same-size write even with the original times restored.
@@ -52,4 +60,5 @@ func TestIntegration_TreeComparisonAfterRsync(t *testing.T) {
 	corrupt, err := observeAnchor(t, to).observeReceived(t.Context(), scope)
 	require.NoError(t, err)
 	require.False(t, source.matches(corrupt, scope))
+	require.ErrorIs(t, recheck(), errTree)
 }

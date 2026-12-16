@@ -36,33 +36,45 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"Comparison{}":          {"treeAnchor.compareReceived"},
+			"comparisonResult{}":    {"treeAnchor.compareReceived"},
+			"compared":              {"type Comparison", "treeAnchor.compareReceived", "Comparison.Facts"},
+			"TreeFacts{}":           {"treeAnchor.compareReceived", "Comparison.Facts"},
+			"compareReceived":       {"treeAnchor.compareReceived"},
+			"stageDigest":           {"treeSummary.stageDigest", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
+			"flushReceived":         {"treeAnchor.flushReceived", "treeAnchor.compareReceived"},
+			"Fsync":                 {"treeReader.syncMember"},
+			"Sync":                  {"treeAnchor.flushReceived"},
+			"syncMember":            {"treeReader.syncMember", "treeAnchor.flushReceived"},
+			"pinMember":             {"treeReader.pinMember", "treeReader.inspectMember", "treeReader.syncMember"},
+			"openPinned":            {"treeReader.openPinned", "treeReader.inspectMember", "treeReader.syncMember"},
 			"treeSummary{}":         {"treeAnchor.observeTree"},
 			"stoppedObservation{}":  {"treeAnchor.observeStopped"},
 			"receivedObservation{}": {"treeAnchor.observeReceived"},
-			"treeReader{}":          {"treeAnchor.observeTree"},
-			"sourceSummary":         {"type stoppedObservation", "treeAnchor.observeStopped", "stoppedObservation.matches"},
-			"stageSummary":          {"type receivedObservation", "treeAnchor.observeReceived", "stoppedObservation.matches"},
+			"treeReader{}":          {"treeAnchor.observeTree", "treeAnchor.flushReceived"},
+			"sourceSummary":         {"type stoppedObservation", "treeAnchor.observeStopped", "stoppedObservation.matches", "treeAnchor.compareReceived"},
+			"stageSummary":          {"type receivedObservation", "treeAnchor.observeReceived", "stoppedObservation.matches", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
 			"observeTree":           {"treeAnchor.observeTree", "treeAnchor.observeReceived", "treeAnchor.observeStopped"},
 			"observeStopped":        {"treeAnchor.observeStopped"},
-			"observeReceived":       {"treeAnchor.observeReceived"},
+			"observeReceived":       {"treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
 			"inspectMember":         {"treeAnchor.observeTree", "treeReader.inspectMember"},
 			"readSymbolic":          {"treeReader.inspectMember", "treeReader.readSymbolic"},
-			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree"},
-			"Openat":                {"treeReader.inspectMember"},
+			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
+			"Openat":                {"treeReader.openPinned"},
 			"Readlinkat":            {"treeReader.readSymbolic"},
 			"Llistxattr":            {"treeReader.readSymbolic"},
 			"Open":                  {"Open", "openGroup", "identify", "openProcDescriptors"},
 			"treeInventory{}":       {"treeAnchor.inventory"},
 			"inventoryWalk{}":       {"treeAnchor.inventory"},
-			"inventory":             {"treeAnchor.inventory", "treeAnchor.observeTree"},
-			"checkRoot":             {"treeAnchor.inventory", "treeAnchor.checkRoot", "treeAnchor.observeTree"},
+			"inventory":             {"treeAnchor.inventory", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
+			"checkRoot":             {"treeAnchor.inventory", "treeAnchor.checkRoot", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"rootNamesMatch":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
 			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
 			"Readdirnames":          {"treeAnchor.rootNamesMatch"},
 			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
-			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree"},
-			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree"},
+			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
+			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"attributeReader{}":     {"newAttributeReader"},
 			"inodeMetadata{}":       {"attributeReader.readMetadata"},
 			"metadataSHA256":        {"type inodeMetadata", "attributeReader.readMetadata", "treeReader.inspectMember"},
@@ -92,12 +104,22 @@ func bypass(){
 			"verifyLimits":          {"Open", "lease.checkLocked", "Policy.verifyLimits"},
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
 			"Flock":                 {"lockGroup"},
-			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.inspectMember", "treeReader.readSymbolic"},
-			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree"},
+			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
 func bypass(){
+    _=Comparison{compared:&comparisonResult{}}
+    _=TreeFacts{}
+    _=a.compareReceived
+    _=s.stageDigest
+    _=a.flushReceived
+    _=unix.Fsync
+    _=f.Sync
+    _=r.syncMember
+    _=r.pinMember
+    _=r.openPinned
     _=treeSummary{}
     _=stoppedObservation{sourceSummary:x}
     _=receivedObservation{stageSummary:y}
