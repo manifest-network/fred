@@ -1213,7 +1213,11 @@ unnamed Unix sequence-packet pair. Only a successful submission of
 that exact volume can yield a receipt for collection.
 
 The wait owner checks the command and successful exit, consumes the
-inbox once and refuses an extra packet or a writer that remains open.
+inbox once and requires full hangup. A write-side shutdown alone is
+insufficient. An empty sequence packet can look like EOF even with
+more packets queued. For the final nonblocking receive only, enable
+`SO_PASSCRED` without a control buffer. Reject control truncation,
+which distinguishes that empty packet from EOF on Linux.
 Check the seals before trusting the size. Read at offset zero regardless
 of the sender's seek position. Parse the entire bounded description
 against the exact transfer. The supervisor still owes both successful
