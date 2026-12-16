@@ -1920,6 +1920,20 @@ acquiring the pool and journal, compare the original live domain to
 the exact checkpoint again. Return the comparison only after this last
 check succeeds. Keep the claim charged pending independent drain.
 
+The [storage return model](../models/quint/migration_storage_return.qnt)
+covers one local operation. Inspection and setup alone cannot start a
+transfer. A sender or receiver may return a private receipt only once.
+The storage owner can still fail its postcheck, skip the worker, or
+present a receipt from another opening. Require both the exact receipt
+and successful storage completion. For an import, distinguish cancellation
+during the worker from normal release of the storage step after its work.
+
+Keep the exclusive worker borrow through that storage wait. After the
+callback, check the original caller, session, borrow and journal without
+reopening any files. The storage owner may already have closed them.
+A successful local return neither acknowledges the other side's result
+nor releases its own durable claim.
+
 The storage adapters do not invoke the worker yet. Keep both
 reservations until the child has drained.
 
