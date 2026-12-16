@@ -1086,6 +1086,36 @@ process-local mutex alone cannot bridge that gap. Any uncertainty keeps
 the obligation in place. The model assumes this ordering. The kernel
 adapter must establish it before launch can be enabled.
 
+The [loader admission model](../models/quint/migration_birth.qnt)
+separates two decisions under the same exclusive borrow. Start the child
+with a sealed copy of the locally qualified executable in the exact empty,
+bounded domain. Then bind the original command to the paired connection
+and recheck custody, expiry, borrow, domain identity and limits before
+submitting the root. The expected group is now occupied. Require the
+original live child alone, with no prior wait or transfer of ownership.
+Binding checks the command and pipes against the live session. It can
+succeed after the child has exited but before the parent reaps it. The
+loan must still fail in that case.
+
+A [PID list](https://docs.kernel.org/admin-guide/cgroup-v2.html#core-interface-files)
+alone cannot distinguish a reused number. Reject ambiguous membership and
+check the [process descriptor](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)
+as well. The private socket still fixes the recipient if the child dies
+after the last check. Only the supervisor can wait for that child. Keep
+the lock across both decisions, even on failure. Subsequent drain still
+requires the entire subtree to be empty.
+
+The model explores one invalidation per attempt. It combines grant and
+session expiry at admission. The [confinement model](../models/quint/migration_confinement.qnt)
+distinguishes them. The birth model assumes lock retention on failure.
+The [launch model](../models/quint/migration_launch.qnt) covers
+exclusion against drain. The birth model includes execution
+after replacement of the input file, delivery after grant expiry and a
+stale numeric PID before submission. It assumes a trusted administrator,
+a dedicated domain with no outside movers or controller changes during
+an admitted effect, effective file seals and private channel endpoints.
+The checks cannot make independent kernel observations atomic.
+
 The [confinement model](../models/quint/migration_confinement.qnt)
 covers the interval between a claim and rsync. Start only a trusted
 loader, already in its exact bounded domain with isolated networking.
@@ -1151,6 +1181,21 @@ before starting a child. Increase it locally if needed, without changing
 host limits. No host path crosses this channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
+The [report reservation model](../models/quint/migration_report_admission.qnt)
+lets two commands race copies of one pending source loan. Only one can
+reserve the report. Check the loan again after reserving and before
+allocating the socket pair. Submission may start while the allocation
+is in progress. A failed allocation consumes the reservation, and
+abandoning the loan cannot produce a submission receipt.
+
+The low-level receipt identifies the loan alone. A test may race that
+operation with allocation. The launcher has a stricter order. It must
+first obtain the inbox and wire its endpoints into the private command.
+In production, submit a sender loan only through the bound launcher's
+`holdsClaim` check on the exact command, loan and inbox. On collection,
+require the original command and the submission receipt for the same
+loan. The model checks substitution at each boundary separately.
+
 The [inspection report model](../models/quint/migration_report.qnt)
 covers a different direction. Before pivoting, the trusted sender
 inspects its stopped source and produces a bounded comparison
@@ -1161,10 +1206,25 @@ leave both pumps waiting for a child that cannot start.
 
 Use a dedicated local channel for this one child. Queue one sealed
 file descriptor with the original loan commitment in a single
-nonblocking packet. A full queue aborts setup. Close the channel
+nonblocking packet. A full queue aborts setup. The model distinguishes
+a producer that retained write access from an unsealed replacement at
+collection. It also checks for a trailing zero-byte packet that carries
+a file descriptor. Close the channel
 before exec. The supervisor can collect after both pumps and a
-successful wait. Require the original command, loan, epoch and
-complete canonical bytes. An earlier queue submission cannot turn a
+successful wait. Require the original command, loan and epoch. Accept
+exactly one descriptor and an intact packet with no truncation of
+data or rights. Use nonblocking receives and require immediate EOF
+after the packet. Refuse another packet or a writer still present.
+
+Check all four seals (`F_SEAL_SEAL`, `F_SEAL_WRITE`, `F_SEAL_SHRINK`
+and `F_SEAL_GROW`) before trusting size. Require an anonymous regular file
+on tmpfs with zero links and mode `0400`. A mode change cannot revoke
+an existing writer. Require the write seal regardless of the descriptor
+access mode. Bound the size from the header through `maxDescription`.
+Read the exact canonical bytes at offset zero,
+independent of any file offset shared with the loader.
+
+An earlier queue submission cannot turn a
 failed exec, disconnect or partial transfer into success. A report
 permits neither adoption nor activation. A terminal notice carries
 only comparison input to the receiver.
