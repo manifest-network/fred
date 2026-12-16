@@ -93,9 +93,6 @@ func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, pl
 	if b == nil || x == nil || use == nil {
 		return errExportStorage
 	}
-	if b == nil || x == nil || use == nil {
-		return errExportStorage
-	}
 	if err := q.checkSurvey(ctx); err != nil {
 		return err
 	}
