@@ -54,6 +54,7 @@ func bypass(){
 			"RunRsyncLoader":  {"RunRsyncLoader"},
 			"inheritedLoader": {"RunRsyncLoader", "inheritedLoader"},
 			"loaderSocket":    {"inheritedLoader", "loaderSocket"},
+			"onlyLoaderSlots": {"inheritedLoader", "onlyLoaderSlots"},
 
 			"inspectedVolume{}": {"loaderSpace.inspectVolume"},
 			"forMount":          {"type inspectedVolume", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
@@ -275,8 +276,8 @@ func bypass(){
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
-			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "stoppedObservation.sealReport", "readSealedReport", "loaderSocket", "loaderRelease.copyLoader"},
-			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderRelease.matchesLoader"},
+			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "stoppedObservation.sealReport", "readSealedReport", "loaderSocket", "onlyLoaderSlots", "loaderRelease.copyLoader"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport", "treeAnchor.onlyMarker", "RunRsyncLoader", "onlyLoaderSlots", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderRelease.matchesLoader"},
 			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
@@ -325,7 +326,7 @@ func bypass(){
 			"observeReceived":       {"treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
 			"inspectMember":         {"treeAnchor.observeTree", "treeReader.inspectMember"},
 			"readSymbolic":          {"treeReader.inspectMember", "treeReader.readSymbolic"},
-			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "loaderRelease.pinLoader"},
+			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "onlyLoaderSlots", "loaderRelease.pinLoader"},
 			"Openat":                {"treeReader.openPinned"},
 			"Readlinkat":            {"treeReader.readSymbolic"},
 			"Llistxattr":            {"treeReader.readSymbolic"},
@@ -337,7 +338,7 @@ func bypass(){
 			"rootNamesMatch":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
 			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "loaderRelease.pinLoader"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
-			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker"},
+			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "onlyLoaderSlots"},
 			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
@@ -401,6 +402,7 @@ func bypass(){
     _=sys.RunRsyncLoader
     _=x.inheritedLoader
     _=x.loaderSocket
+    _=x.onlyLoaderSlots
 
     _=inspectedVolume{}
     _=x.forMount
@@ -1562,31 +1564,46 @@ func TestMigrationLoaderRequiresDisposableCommand(t *testing.T) {
 
 	const base = "internal/backend/shared/internal/worker/"
 	const entry = base + "cmd/fred-rsync-loader/main_linux.go"
-	references := func(file *ast.File, path string) (calls, violations int) {
+	const loader = base + "loader_linux.go"
+	const invocation = base + "internal/bootstrap/invocation_linux.go"
+	references := func(file *ast.File, path string) (map[string]int, int) {
 		b := migrationBoundary{allowed: map[string][]string{"RunRsyncLoader": {"main"}}}
-		b.scan(file, func(_ string, _ string, allowed bool) {
+		// The bootstrap package is internal to worker. Other packages
+		// under shared have unrelated methods named Current.
+		if strings.HasPrefix(path, base) {
+			b.allowed["Current"] = []string{"main"}
+		}
+		calls := map[string]int{}
+		violations := 0
+		b.scan(file, func(site, name string, allowed bool) {
+			if site == name && ((path == loader && name == "RunRsyncLoader") || (path == invocation && name == "Current")) {
+				return
+			}
 			if allowed && path == entry {
-				calls++
+				calls[name]++
 			} else {
 				violations++
 			}
 		})
 		return calls, violations
 	}
-	total := 0
+	foundEntry := false
 	walkGoFiles(t, filepath.Join(root, "internal/backend/shared"), root, func(rel string, file *ast.File, _ *token.FileSet) {
-		if rel == base+"loader_linux.go" {
-			return // The worker's own scan pins its definition.
-		}
 		calls, violations := references(file, rel)
 		require.Zero(t, violations, rel)
-		total += calls
+		if rel == entry {
+			foundEntry = true
+			require.Equal(t, map[string]int{"RunRsyncLoader": 1, "Current": 1}, calls)
+		}
 	})
-	require.Equal(t, 1, total)
+	require.True(t, foundEntry)
 	for _, misuse := range []struct{ path, code string }{
 		{entry, "var alias = worker.RunRsyncLoader"},
 		{"internal/backend/shared/other.go", "func main(){ worker.RunRsyncLoader(bootstrap.Current()) }"},
 		{entry, "func other(){ _ = RunRsyncLoader }"},
+		{entry, "var current = bootstrap.Current"},
+		{loader, "func other(){ _ = bootstrap.Current() }"},
+		{base + "other.go", "func main(){ _ = Current() }"},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "bypass.go", "package main\n"+misuse.code, parser.SkipObjectResolution)
 		require.NoError(t, err)
