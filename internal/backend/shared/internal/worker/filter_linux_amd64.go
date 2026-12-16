@@ -10,6 +10,7 @@ const (
 	archOffset   = 4
 	firstArg     = 16
 	secondArg    = 24
+	thirdArg     = 32
 	x32Bit       = 0x40000000
 )
 
@@ -68,12 +69,38 @@ func workerProgram(side treeSide) []unix.SockFilter {
 		{Code: equal, K: unix.PR_GET_NO_NEW_PRIVS, Jf: 1}, allow,
 		{Code: equal, K: unix.PR_GET_SECCOMP, Jf: 1}, allow,
 		{Code: equal, K: unix.PR_CAP_AMBIENT, Jt: 1}, deny,
+		loadWord(secondArg + 4),
+		{Code: equal, K: 0, Jt: 1}, deny,
 		loadWord(secondArg),
 		{Code: equal, K: unix.PR_CAP_AMBIENT_IS_SET, Jf: 1}, allow, deny,
 	}) {
 		return nil
 	}
+	// Permit a lookup only. The full new_limit pointer must be null.
+	if !branch(unix.SYS_PRLIMIT64, []unix.SockFilter{
+		loadWord(thirdArg),
+		{Code: equal, K: 0, Jt: 1}, deny,
+		loadWord(thirdArg + 4),
+		{Code: equal, K: 0, Jf: 1}, allow, deny,
+	}) {
+		return nil
+	}
 	if side == stagedTree {
+		// The fixed helper can inspect its standard streams. Each of
+		// these three read-only options takes int fd, level and optname.
+		if !branch(unix.SYS_GETSOCKOPT, []unix.SockFilter{
+			loadWord(firstArg),
+			{Code: equal, K: 0, Jt: 2},
+			{Code: equal, K: 1, Jt: 1}, deny,
+			loadWord(secondArg),
+			{Code: equal, K: unix.SOL_SOCKET, Jt: 1}, deny,
+			loadWord(thirdArg),
+			{Code: equal, K: unix.SO_DOMAIN, Jt: 3},
+			{Code: equal, K: unix.SO_TYPE, Jt: 2},
+			{Code: equal, K: unix.SO_ACCEPTCONN, Jt: 1}, deny, allow,
+		}) {
+			return nil
+		}
 		// The client and its fixed helper may create a connected
 		// stream pair. There is no socket, connect, bind or listener.
 		if !branch(unix.SYS_SOCKETPAIR, []unix.SockFilter{
@@ -82,7 +109,7 @@ func workerProgram(side treeSide) []unix.SockFilter {
 			loadWord(secondArg),
 			{Code: unix.BPF_ALU | unix.BPF_AND | unix.BPF_K, K: ^uint32(unix.SOCK_CLOEXEC | unix.SOCK_NONBLOCK)},
 			{Code: equal, K: unix.SOCK_STREAM, Jt: 1}, deny,
-			loadWord(secondArg + 8),
+			loadWord(thirdArg),
 			{Code: equal, K: 0, Jf: 1}, allow, deny,
 		}) {
 			return nil
@@ -106,7 +133,7 @@ func workerProgram(side treeSide) []unix.SockFilter {
 		unix.SYS_GETUID, unix.SYS_GETEUID, unix.SYS_GETGID, unix.SYS_GETEGID,
 		unix.SYS_GETRESUID, unix.SYS_GETRESGID, unix.SYS_GETGROUPS, unix.SYS_CAPGET,
 		unix.SYS_BRK, unix.SYS_MMAP, unix.SYS_MPROTECT, unix.SYS_MUNMAP, unix.SYS_MREMAP, unix.SYS_MADVISE,
-		unix.SYS_GETRANDOM, unix.SYS_GETRLIMIT, unix.SYS_PRLIMIT64, unix.SYS_GETRUSAGE,
+		unix.SYS_GETRANDOM, unix.SYS_GETRLIMIT, unix.SYS_GETRUSAGE,
 		unix.SYS_UNAME, unix.SYS_TIME, unix.SYS_TIMES, unix.SYS_GETTIMEOFDAY, unix.SYS_CLOCK_GETTIME,
 		unix.SYS_NANOSLEEP, unix.SYS_CLOCK_NANOSLEEP, unix.SYS_ALARM, unix.SYS_SETITIMER,
 	)

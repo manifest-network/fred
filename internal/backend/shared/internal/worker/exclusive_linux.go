@@ -29,10 +29,7 @@ func (b *borrow) begin(local migration.Peer, device Device) error {
 	l := b.slot
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.borrower != nil {
-		return ErrOccupied
-	}
-	if err := l.checkLocked(local, device); err != nil {
+	if err := l.checkLocked(local, device, nil); err != nil {
 		return err
 	}
 	l.borrower = b
@@ -57,10 +54,7 @@ func (x Exclusive) Check(local migration.Peer, device Device) (string, error) {
 	l := b.slot
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.borrower != b {
-		return "", ErrDomain
-	}
-	if err := l.checkLocked(local, device); err != nil {
+	if err := l.checkLocked(local, device, b); err != nil {
 		return "", err
 	}
 	return l.owner.stamp, nil

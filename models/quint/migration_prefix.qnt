@@ -6,6 +6,9 @@
 module migrationPrefix {
   type Member = (int, int)
   type Phase = Open | Writing | Dirty | Sealed | Committed | Aborting | Released
+  // Witness only. Follow the second member of a specific two-epoch
+  // commit through loss and reconstruction of a synced comparison.
+  type Recovery = Initial | Compared | Invalidated | Rechecked
   type State = {
     phase: Phase, epoch: int, volume: int,
     trees: Set[Member], exact: Set[Member], synced: Set[Member],
@@ -13,7 +16,7 @@ module migrationPrefix {
     prefix: Set[Member],
     observed: Set[Member], // completed, authenticated comparisons
     discarded: Set[Member],
-    rebootedAfterOne: bool, lostSecond: bool, retired: bool,
+    recovery: Recovery, rebootedAfterOne: bool, lostSecond: bool, retired: bool,
   }
   var s: State
   pure val volumes = Set(1, 2)
@@ -26,7 +29,7 @@ module migrationPrefix {
   action init = s' = {
     phase: Open, epoch: 0, volume: 0, trees: Set(), exact: Set(),
     synced: Set(), prefix: Set(), observed: Set(), discarded: Set(),
-    rebootedAfterOne: false, lostSecond: false, retired: false,
+    recovery: Initial, rebootedAfterOne: false, lostSecond: false, retired: false,
   }
 
   // Retiring an unused grant can advance the fence without adding
@@ -58,7 +61,10 @@ module migrationPrefix {
   }
   action compare = all {
     s.phase == Dirty, s.exact.contains(current),
-    s' = { ...s, observed: s.observed.union(Set(current)) },
+    s' = { ...s, observed: s.observed.union(Set(current)),
+           recovery: if (current != (2, 2) or not(s.synced.contains(current))) s.recovery
+             else if (s.recovery == Invalidated or s.recovery == Rechecked) Rechecked
+             else Compared },
   }
   action sync = all {
     s.phase == Dirty, s.trees.contains(current),
@@ -103,8 +109,10 @@ module migrationPrefix {
              exact: s.exact.exclude(Set(m)), synced: s.synced.exclude(Set(m)) },
     }
   }
-  action refund(check: bool): bool = all {
-    s.phase == Aborting, s.prefix == Set() or not(check),
+  action refund(fault: str): bool = all {
+    s.phase == Aborting,
+    s.prefix == Set() or fault == "early" or fault == "treesOnly",
+    s.trees == Set() or fault == "early" or fault == "prefixOnly",
     s' = { ...s, phase: Released },
   }
 
@@ -115,6 +123,9 @@ module migrationPrefix {
     ...s, phase: if (s.phase == Writing) Dirty else s.phase,
     exact: s.exact.intersect(s.synced),
     observed: if (invalidate and pending) s.observed.exclude(Set(current)) else s.observed,
+    recovery: if (invalidate and pending and current == (2, 2) and
+                  s.observed.contains(current) and s.recovery != Initial)
+                Invalidated else s.recovery,
     rebootedAfterOne: s.rebootedAfterOne or (s.prefix.size() == 1 and s.phase == Open),
     lostSecond: s.lostSecond or (pending and s.volume == 2 and
                 s.observed.contains(current) and not(s.synced.contains(current))),
@@ -122,7 +133,7 @@ module migrationPrefix {
 
   action step = any {
     retire(true), launch(true), write, drain, compare, sync, accept("exact"),
-    discard(true), seal(true), commit, abort, removeLast, refund(true), crash(true),
+    discard(true), seal(true), commit, abort, removeLast, refund("normal"), crash(true),
   }
   val ordered = and {
     s.prefix.size() == ordinals(s.prefix).size(),
@@ -144,8 +155,29 @@ module migrationPrefix {
   action reuseVolatileProof = any { step, crash(false) }
   action forgetDirty = any { step, discard(false) }
   action firstOnly = any { step, seal(false) }
-  action refundPrefix = any { step, refund(false) }
+  action refundPrefix = any { step, refund("early") }
+  // Even if a discard incorrectly leaves its tree behind, the distinct
+  // physical emptiness check at refund must still block release.
+  action refundForgotten = any { forgetDirty, refund("prefixOnly") }
 
+  // Complementary control. A crash after physical removal can leave a
+  // recorded cleanup obligation. Replaying removeLast settles it. Check
+  // funding alone here, since this fault intentionally loses a tree.
+  action splitCleanup = any {
+    step,
+    {
+      nondet m = s.prefix.oneOf()
+      all {
+        s.phase == Aborting, m._1 == s.prefix.size(), s.trees.contains(m),
+        s' = { ...s, trees: s.trees.exclude(Set(m)),
+               exact: s.exact.exclude(Set(m)), synced: s.synced.exclude(Set(m)) },
+      }
+    },
+  }
+  action refundUnrecorded = any { splitCleanup, refund("treesOnly") }
+
+  val noDurableRecheck = not(s.phase == Committed and s.recovery == Rechecked and
+    s.prefix == Set((1, 1), (2, 2)))
   val noRestartCommit = not(s.phase == Committed and s.rebootedAfterOne and
     s.prefix == Set((1, 1), (2, 2)))
   val noLostSecondRetry = not(s.phase == Committed and s.lostSecond and
