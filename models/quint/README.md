@@ -130,6 +130,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_pair](migration_pair.qnt) | Two channels, one grant per role. Local admission can split across connections. A worker requires the peer’s admission on this connection, a current local session and single use. | 108 |
 | [migration_stream](migration_stream.qnt) | One volume and two attempts, with independent exporter and importer. Launch consumes the current grant once, even across restart. A missing handle cannot prove a surviving process has drained. | 288 |
 | [migration_epoch](migration_epoch.qnt) | Two hosts, two issued transfers and independently delayed grants. Retire even an unused epoch on both hosts before retry. A worker exit alone leaves the staging charge in place. | 381 |
+| [migration_fidelity](migration_fidelity.qnt) | One quiet instance, four identical files in two link groups, a nested marker name, a symlink and 18 copy scenarios. Check project and metadata policy on each host, preserve holes, reject external links and bind the comparison to this attempt. | 20 |
 | [migration_import](migration_import.qnt) | Two instances, one worker and two transfer epochs. Revoke and drain before checking or discarding. Only synchronized, complete data survives a host crash and only a whole adoption can be published. | 230 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
@@ -141,7 +142,13 @@ The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
 only. Those are illustrative values. RAM, disk, inodes and paid CPU remain
 fully charged. This checks admission arithmetic and exclusion. It cannot
 establish acceptable latency or throughput. The import model abstracts the
-results of content, metadata and quota checks. The target model deliberately
+results of content, metadata and quota checks. The fidelity model refines
+one instance under quiescence. It assumes trustworthy local observations
+and collision-free comparisons. Its rewiring case preserves every file’s
+link count and bytes while changing which paths refer to the same inode.
+It checks an exact copy and a copy that also sparsifies an allocated
+zero range. It does not model kernel extent reporting or rsync’s encoder.
+The target model deliberately
 allows the chain to expire a lease between observation and commit. The
 ownership model must keep the data even then.
 
