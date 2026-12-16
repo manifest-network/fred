@@ -41,10 +41,15 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 		side treeSide
 	}{
 		{"sender", stoppedTree}, {"receiver", stagedTree}, {"root", stagedTree},
-		{"extra group", stoppedTree}, {"extra capability", stoppedTree}, {"incomplete", stagedTree},
+		{"extra group", stoppedTree}, {"duplicate group", stoppedTree}, {"extra capability", stoppedTree}, {"incomplete", stagedTree},
 		{"lost ambient right", stoppedTree},
+		{"wrong fsuid", stoppedTree}, {"wrong fsgid", stoppedTree},
+		{"saved uid", stoppedTree}, {"saved gid", stoppedTree},
 		{"pipes sender", stoppedTree}, {"pipes receiver", stagedTree},
-		{"pipes occupied", stagedTree}, {"pipes diagnostic", stoppedTree},
+		{"pipes occupied", stagedTree}, {"pipes occupied output", stagedTree},
+		{"pipes same", stoppedTree}, {"pipes swapped", stagedTree},
+		{"pipes fifo", stagedTree}, {"pipes readwrite", stoppedTree}, {"pipes diagnostic", stoppedTree},
+		{"pipes readwrite diagnostic", stagedTree},
 		{"pipes file", stoppedTree}, {"pipes nonblock", stagedTree}, {"pipes packet", stoppedTree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +77,12 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 				cmd.SysProcAttr.AmbientCaps = nil
 			case "extra group":
 				cmd.SysProcAttr.Credential.Groups = []uint32{0}
+			case "duplicate group":
+				cmd.SysProcAttr.Credential.Groups = []uint32{cmd.SysProcAttr.Credential.Gid}
+			case "wrong fsuid", "saved uid":
+				cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_SETUID)
+			case "wrong fsgid", "saved gid":
+				cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_SETGID)
 			case "extra capability":
 				cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_KILL)
 			case "incomplete":
@@ -87,12 +98,32 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 				cmd.Args = cmd.Args[:2]
 				cmd.ExtraFiles = append(cmd.ExtraFiles, exe)
 				cmd.Stderr = nil
+				if tc.name == "pipes readwrite diagnostic" {
+					rw, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+					require.NoError(t, err)
+					defer rw.Close()
+					cmd.Stderr = rw
+				}
 				if tc.name == "pipes diagnostic" {
 					// Use a distinct pipe. Instrumented test binaries may
 					// also write coverage diagnostics on exit.
 					cmd.Stderr = new(bytes.Buffer)
 				}
 				cmd.Stdin = strings.NewReader("x")
+				if tc.name == "pipes fifo" || tc.name == "pipes readwrite" {
+					path := filepath.Join(fs, tc.name+"-named")
+					require.NoError(t, unix.Mkfifo(path, 0o600))
+					mode := unix.O_RDONLY
+					if tc.name == "pipes readwrite" {
+						mode = unix.O_RDWR
+					}
+					fd, err := unix.Open(path, mode|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+					require.NoError(t, err)
+					require.NoError(t, unix.SetNonblock(fd, false))
+					fifo := os.NewFile(uintptr(fd), path)
+					defer fifo.Close()
+					cmd.Stdin = fifo
+				}
 				if tc.name == "pipes file" {
 					cmd.Stdin = exe
 				}
@@ -147,18 +178,61 @@ func TestWorkerCredentialChild(t *testing.T) {
 	image := mockRuntime(t, space, expect.loanRole)
 	v, err := space.acceptVolume(image, os.NewFile(3, "loan"), expect, time.Now().Add(10*time.Second))
 	require.NoError(t, err)
+	space.loaderThread.inspectionSpent.Store(true)
 	view, err := space.mountVolume(image, inspectedVolume{forMount: v})
 	require.NoError(t, err)
 	require.NoError(t, image.imageRoot.Close())
 	require.NoError(t, v.loaderAnchor.volume.Close())
+	switch scenario {
+	case "wrong fsuid", "wrong fsgid", "saved uid", "saved gid":
+		// Alter only the proposed credential in this disposable child.
+		// Remove the test-only right before evaluating the bootstrap.
+		const foreign = 64111
+		switch scenario {
+		case "wrong fsuid":
+			_, err = unix.SetfsuidRetUid(foreign)
+		case "wrong fsgid":
+			_, err = unix.SetfsgidRetGid(foreign)
+		case "saved uid":
+			err = unix.Setresuid(-1, -1, foreign)
+		case "saved gid":
+			err = unix.Setresgid(-1, -1, foreign)
+		}
+		require.NoError(t, err)
+		header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+		expected := capabilitySets{{Permitted: loaderRights, Effective: loaderRights, Inheritable: loaderRights}}
+		require.NoError(t, unix.Capset(&header, &expected[0]))
+		actual, err := callingRights()
+		require.NoError(t, err)
+		require.True(t, actual.bootstrapFor(stoppedTree))
+		if scenario == "wrong fsuid" || scenario == "wrong fsgid" {
+			require.True(t, serviceCredential())
+			require.False(t, matchingFilesystemIDs())
+		} else {
+			require.False(t, serviceCredential())
+			require.True(t, matchingFilesystemIDs())
+		}
+	}
 	if scenario == "lost ambient right" {
 		require.NoError(t, unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_LOWER, unix.CAP_DAC_OVERRIDE, 0, 0))
 	}
+	// The original goroutine remains pinned to the loader thread. An
+	// attempt from another thread must not spend the single reduction.
+	rejected := make(chan error, 1)
+	go func() {
+		_, refusal := view.reducePrivileges()
+		rejected <- refusal
+	}()
+	require.ErrorIs(t, <-rejected, errIsolation)
+	require.False(t, view.viewThread.reductionSpent.Load())
+	lockBefore, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
+	require.NoError(t, err)
 	before, err := callingRights()
 	require.NoError(t, err)
 	reduced, err := view.reducePrivileges()
 	_, replay := view.reducePrivileges()
 	require.ErrorIs(t, replay, errIsolation)
+	require.True(t, view.viewThread.reductionSpent.Load())
 	after, readErr := callingRights()
 	require.NoError(t, readErr)
 	if strings.HasPrefix(scenario, "pipes ") {
@@ -170,6 +244,19 @@ func TestWorkerCredentialChild(t *testing.T) {
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, reduced)
 		require.Equal(t, before, after)
+		lockAfter, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
+		require.NoError(t, err)
+		require.Equal(t, lockBefore, lockAfter)
+		require.False(t, view.viewThread.rightsReduced.Load())
+		if scenario == "wrong fsuid" || scenario == "wrong fsgid" {
+			// Matching syscall readback alone cannot repair failed reduction.
+			header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+			lower := capabilitySets{{Permitted: exportRights, Effective: exportRights, Inheritable: exportRights}}
+			require.NoError(t, unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+			require.NoError(t, unix.Capset(&header, &lower[0]))
+			require.True(t, view.viewThread.readReducedRights())
+			require.False(t, view.viewThread.restrictedRights())
+		}
 		return
 	}
 	require.NoError(t, err)
