@@ -244,6 +244,16 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace"},
+			"scanXFSImports":                   {"xfsVolumeManager.loadProjectIDs", "scanXFSImports"},
+			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports"},
+			"xfsImportName{}":                  {"parseXFSImportName"},
+			"importEntry":                      {"type xfsImportName", "parseXFSImportName", "xfsImportName.value"},
+			"importID":                         {"type xfsImportName", "parseXFSImportName", "scanXFSImports"},
+			"attemptHash":                      {"type xfsImportName", "parseXFSImportName", "scanXFSImports"},
+			"importAllocation":                 {"importAllocation", "scanXFSImports"},
+			"importNames":                      {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.RequireNoInterruptedVolumeMutations", "xfsVolumeManager.RequireNoUnheldVolumeMutations"},
+			"syncRecoveredNamespace":           {"xfsVolumeManager.RecoverInterruptedVolumeMutations", "xfsVolumeManager.syncRecoveredNamespace"},
 			"ProveRetention":                   {"Backend.classifyClosePhysical"},
 			"ProtectedVolumeNames":             {"Backend.retainProtectedVolumes", "storageMutations.requireProtectedRename", "storageMutations.requireProtectedDestroy"},
 			"retainProtectedVolumes":           {"Backend.retainProtectedVolumes", "Backend.doClosePhysical"},
@@ -253,6 +263,16 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+    _=x.scannedVolumeRoot
+    _=scanXFSImports
+    _=parseXFSImportName
+    _=xfsImportName{}
+    _=n.importEntry
+    _=n.importID
+    _=n.attemptHash
+    _=importAllocation
+    _=x.importNames
+    _=x.syncRecoveredNamespace
     _=resolveResourceProfilesForConfig
     _=settlement.ProveRetention
     _=settlement.ProtectedVolumeNames

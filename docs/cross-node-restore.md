@@ -317,6 +317,15 @@ needed for verification. The model assumes exclusive namespace ownership
 and exact identity observations. It does not prove a filesystem's crash
 semantics or the correctness of the readbacks.
 
+The [startup scan](../internal/backend/docker/volume_xfs_import.go)
+reserves `.fred-xfs-import-<project-id>-<transfer-sha256>` before the
+ordinary allocator can serve requests. It never walks the contents.
+These entries do not appear in ordinary inventory or startup deletion.
+An unaccounted entry blocks startup and explicit storage adoption. The
+scan does not establish a funded booking or authorize a receiver.
+During startup recovery, sync the scanned root once even if it was
+empty. Read-only preflight performs no directory sync.
+
 Use the [declared image bindings](../internal/backend/internal/volumetree/bindings.go)
 on each host to identify durable trees. Two disjoint targets under
 `/var` share one top-level directory. Require each intermediate and

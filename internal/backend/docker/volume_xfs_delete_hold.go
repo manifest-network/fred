@@ -765,6 +765,11 @@ func (x *xfsVolumeManager) RequireNoUnheldVolumeMutations(ctx context.Context) e
 	}
 	x.mu.Lock()
 	var names []string
+	// A directory alone gives no evidence of a funded import. Until
+	// the booking owner vouches for it, startup must not admit work.
+	for _, n := range x.importNames {
+		names = append(names, n.value())
+	}
 	for _, recovered := range x.recoveredStages {
 		names = append(names, recovered.stage.value())
 	}
@@ -790,7 +795,7 @@ func (x *xfsVolumeManager) RequireNoUnheldVolumeMutations(ctx context.Context) e
 		return nil
 	}
 	sort.Strings(names)
-	return fmt.Errorf("xfs volume root contains interrupted creates or unheld deletes: %s", strings.Join(names, ", "))
+	return fmt.Errorf("xfs volume root contains interrupted creates or unheld deletes or imports: %s", strings.Join(names, ", "))
 }
 
 // removalVisibleDeleteNamesLocked returns the name of every volume with a
@@ -861,28 +866,26 @@ func unionSortedNames(listed, extra []string) []string {
 	return union
 }
 
-// syncRecoveredTombstones makes every tombstone the startup scan found
-// durable, before the Backend serves. A tombstone found on disk was renamed
-// by a process that may have died before its parent sync, and that process
-// may already have answered its caller; the scan counts each at the bound in
-// its name. One sync of the root covers them all. It reads no quota and
-// removes nothing. A sync that fails is a fault of the shared root and fails
-// Start.
-func (x *xfsVolumeManager) syncRecoveredTombstones() error {
+// syncRecoveredNamespace makes every recovered tombstone and private
+// import durable before serving. Absence needs the same barrier. If the
+// previous process died after unlink and before its parent sync, an ID
+// might look free while its old name can still return after power loss.
+// One sync covers all names, including an empty root. No quota reads.
+func (x *xfsVolumeManager) syncRecoveredNamespace() error {
 	x.mu.Lock()
-	recovered := len(x.recoveredTombstones)
+	scanned := x.scannedVolumeRoot
 	x.mu.Unlock()
-	if recovered == 0 {
-		return nil
-	}
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
 	if err != nil {
-		return fmt.Errorf("open xfs root to make recovered tombstones durable: %w", err)
+		return fmt.Errorf("open xfs root to make recovered namespace durable: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
+	if !parent.Identity().Equal(scanned) {
+		return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
+	}
 	if err := parent.Sync(); err != nil {
-		return fmt.Errorf("make recovered xfs tombstones durable: %w", err)
+		return fmt.Errorf("make recovered xfs namespace durable: %w", err)
 	}
 	return nil
 }
