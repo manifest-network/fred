@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend"
@@ -245,6 +246,22 @@ func TestTransferRejectsDigestConsistentInvalidDescriptions(t *testing.T) {
 	}
 	require.NoError(t, validate(t, quote, pinned))
 	for name, change := range map[string]func(*DestinationQuote, *RetentionEntry){
+		"active": func(_ *DestinationQuote, r *RetentionEntry) {
+			r.Status = RetentionStatusActive
+			r.MigrationKey = ""
+		},
+		"active with key":  func(_ *DestinationQuote, r *RetentionEntry) { r.Status = RetentionStatusActive },
+		"foreign key":      func(_ *DestinationQuote, r *RetentionEntry) { r.MigrationKey = sourceDigest([]byte("other migration")) },
+		"missing key":      func(_ *DestinationQuote, r *RetentionEntry) { r.MigrationKey = "" },
+		"other provider":   func(_ *DestinationQuote, r *RetentionEntry) { r.ProviderUUID = uuid.NewString() },
+		"other lease":      func(_ *DestinationQuote, r *RetentionEntry) { r.OriginalLeaseUUID = uuid.NewString() },
+		"other tenant":     func(_ *DestinationQuote, r *RetentionEntry) { r.Tenant += "-other" },
+		"other generation": func(_ *DestinationQuote, r *RetentionEntry) { r.Generation++ },
+		"no creation time": func(_ *DestinationQuote, r *RetentionEntry) { r.CreatedAt = time.Time{} },
+		"missing volumes":  func(_ *DestinationQuote, r *RetentionEntry) { r.RetainedVolumeNames = nil },
+		"too many volumes": func(_ *DestinationQuote, r *RetentionEntry) {
+			r.RetainedVolumeNames = make([]string, backend.MaxOperationQuantity+1)
+		},
 		"policy mismatch": func(q *DestinationQuote, _ *RetentionEntry) { q.PolicyRevision++ },
 		"invalid charge":  func(q *DestinationQuote, _ *RetentionEntry) { q.TransferInodes = 0 },
 		"new lease":       func(_ *DestinationQuote, r *RetentionEntry) { r.NewLeaseUUID = r.OriginalLeaseUUID },
