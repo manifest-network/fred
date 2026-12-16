@@ -378,8 +378,11 @@ use a direct sender on A and a client on B. Pin protocol 31. Instead
 of contacting a host, B's client starts the test executable with two
 inherited pipes. The helper ignores the requested remote command and
 never runs it. A independently selects the source and excludes the root
-marker and transient workspace. The test also omits those exclusions
-on B to check the boundary.
+marker and transient workspace. The test omits the exclusions on B
+to check that a cooperative client can leave them out. The fixture uses
+a quiet client with shared descriptors. Before enabling a transfer,
+hide private entries in the sender's mount view and isolate the client's
+standard streams from the protocol pipes.
 
 The [rsync client waits for its helper](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L1280-L1297).
 The [sender waits for the final protocol message](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L902-L909).
@@ -877,8 +880,9 @@ lost reply must follow the same drain protocol as an interrupted transfer.
 
 The [transfer lifetime model](../models/quint/migration_window.qnt)
 distinguishes the short launch window from the finite lifetime of
-an active stream. Check the original grant at pairing, preparation and
-the single local launch. The provider signature currently lasts five
+an active stream. Check both at pairing, preparation and the single
+local launch. The model covers sessions ending before, with and after
+the grant. The provider signature currently lasts five
 minutes. A 120 GiB volume would need about 410 MiB/s to finish in that
 time, even before verification. Never increase the rate to beat a
 command deadline.
@@ -949,8 +953,8 @@ It treats a reachable peer abort as a visible hangup, and permits a
 partition to stay silent. A negative control leaves a FIN behind queued
 data in a full window. Other controls miss the hangup while blocked,
 fail to interrupt the input pump, confuse TLS end with disconnect,
-ignore expiry, abandon outstanding work or keep abortive close for a
-terminal write. The model assumes no scheduling bound. It checks the
+ignore expiry, abandon outstanding work, restore normal close before
+accepting the joined pumps or retain abortive close for a terminal write. The model assumes no scheduling bound. It checks the
 requests to stop and the conditions for returning, without promising
 when a kernel operation will finish.
 
