@@ -1109,6 +1109,25 @@ descriptor. The loader can still receive it. In this model a refusal
 ends the loader's attempt. Even a refusal or a lost acknowledgment
 leaves custody outstanding until an independent drain.
 
+Build the [disposable command](../internal/backend/shared/internal/worker/cmd/fred-rsync-loader/main_linux.go)
+statically. Its private startup parameters consist of the fixed executable
+slot, the local role, the predicted loan and the qualified runtime digests.
+The only environment setting is `GOMAXPROCS=2`. Pass distinct anonymous
+protocol pipes, a write-only null diagnostic sink, the loan socket (3),
+the bundle directory (4), the executing file (5) and, on export only,
+a distinct report socket (6). Reject any other inherited descriptor.
+The loader checks the slots before opening its descriptor directory and
+registers the loan socket with the Go poller before releasing slots 4 or 5.
+Runtime descriptors marked close-on-exec are allowed above the fixed slots.
+The loader allows 15 seconds to receive the loan after building the image.
+Every return terminates the process without a protocol response. Only a
+successful exec reaches rsync.
+
+The checks inside this process cannot establish trust in its own code.
+The parent must qualify and pin the executable before starting it, bind
+the child, enforce a lifetime through exit and keep the volume inaccessible
+until the last admission check. The backend has no enabled launcher.
+
 The private [root channel](../internal/backend/shared/internal/worker/loan_linux.go)
 uses a connected Unix sequence-packet pair with no listener. Prepare
 the canonical message and fix its digest before spawn. Pass only the

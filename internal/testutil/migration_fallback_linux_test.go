@@ -14,12 +14,14 @@ import (
 // The wider backend still depends on Linux-only filesystem identity
 // operations. Exercise the actual fallback sources and tests with those
 // dependencies intact. The overlay removes Linux implementations from
-// both packages and drops only the !linux constraint on the fallbacks.
+// the worker, shared and stream packages and drops only the !linux constraint on the fallbacks.
 func TestMigrationFallbacks(t *testing.T) {
 	root, tmp := repoRoot(t), t.TempDir()
 	replace := map[string]string{}
 	packages := []string{"./internal/backend/shared", "./internal/backend/shared/internal/stream"}
-	for _, pkg := range packages {
+	// On unsupported platforms the worker package contains only doc.go.
+	// Do not let the host worker definitions satisfy a fallback import.
+	for _, pkg := range append(packages, "./internal/backend/shared/internal/worker") {
 		linux, err := filepath.Glob(filepath.Join(root, pkg, "*_linux*.go"))
 		require.NoError(t, err)
 		for _, path := range linux {
