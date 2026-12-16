@@ -1799,8 +1799,12 @@ path for classification and mount inspection. Reject a replacement
 symlink at any depth during that inspection. A bind of a nested
 directory can also hide its original parent. Refuse writable sources
 on other mounts of the data filesystem and recursive binds containing
-such mounts. Reject missing or uncertain evidence. A disjoint writer
-or a read-only mount on an unrelated lease can coexist with a read.
+such mounts. The read-only setting in Docker's list covers the root.
+[Docker can leave nested mounts writable](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts).
+Refuse any data filesystem mount strictly below a listed source even
+when its root is read-only. Reject missing or uncertain evidence.
+A disjoint writer or a read-only mount with no such children on an
+unrelated lease can coexist with a read.
 
 This assumes a trusted local daemon, stable host mount topology visible
 to the provider, and all lifecycle operations using the same reservation

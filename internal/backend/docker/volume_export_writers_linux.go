@@ -118,27 +118,55 @@ func (w writerInventory) checkWriters(ctx context.Context, writers []ContainerIn
 			return errExportStorage
 		}
 		for _, m := range writer.Mounts {
-			if m.ReadOnly || m.Type == "tmpfs" {
-				continue
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			if m.Type != "bind" && m.Type != "volume" {
-				return errExportStorage
-			}
-			source := volumeWriterMountEvidence(writer.LeaseUUID, m.Source)
-			resolved, affected, err := classifyWriterSource(w.rootsByName, source)
-			if err != nil || affected || resolved == "" {
-				return errExportStorage
-			}
-			for _, m := range mounts {
-				if !filepath.IsAbs(m.Mountpoint) || pathContains(resolved, m.Mountpoint) {
-					return errExportStorage
-				}
-			}
-			dev, mount, err := inspectWriterMount(resolved)
-			if err != nil || (dev == w.dataDevice && mount != w.dataMount) {
-				return errExportStorage
+			if err := w.checkWriterMount(writer.LeaseUUID, m, mounts); err != nil {
+				return err
 			}
 		}
 	}
 	return ctx.Err()
+}
+
+func (w writerInventory) checkWriterMount(lease string, m ContainerMount, mounts []*mountinfo.Info) error {
+	if m.Type == "tmpfs" {
+		return nil
+	}
+	if m.Type != "bind" && m.Type != "volume" {
+		return errExportStorage
+	}
+	source := volumeWriterMountEvidence(lease, m.Source)
+	if !filepath.IsAbs(source) {
+		return errExportStorage
+	}
+	var resolved string
+	var err error
+	if m.ReadOnly {
+		// The root itself may overlap. The Docker list does not prove
+		// that descendants of a recursive bind are also read-only.
+		resolved, err = filepath.EvalSymlinks(source)
+	} else {
+		var affected bool
+		resolved, affected, err = classifyWriterSource(w.rootsByName, source)
+		if affected {
+			return errExportStorage
+		}
+	}
+	if err != nil || resolved == "" {
+		return errExportStorage
+	}
+	dev, mount, err := inspectWriterMount(resolved)
+	if err != nil || (!m.ReadOnly && dev == w.dataDevice && mount != w.dataMount) {
+		return errExportStorage
+	}
+	for _, child := range mounts {
+		if !filepath.IsAbs(child.Mountpoint) {
+			return errExportStorage
+		}
+		if pathContains(resolved, child.Mountpoint) && (!m.ReadOnly || filepath.Clean(child.Mountpoint) != resolved) {
+			return errExportStorage
+		}
+	}
+	return nil
 }

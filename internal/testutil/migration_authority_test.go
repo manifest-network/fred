@@ -1431,15 +1431,16 @@ func bypass() {
 			"CheckReservations":     {"Backend.withStoppedExport"},
 			"writerInventory{}":     {"retainedReservation.writerInventory"},
 			"retainedWriterRoot{}":  {"retainedReservation.writerInventory"},
-			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
-			"dataMount":             {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
-			"dataDevice":            {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
+			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriterMount", "writerInventory.checkWriters"},
+			"dataMount":             {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount"},
+			"dataDevice":            {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount"},
 			"physicalIDs":           {"type writerInventory", "retainedReservation.writerInventory", "Backend.withStoppedExport"},
 			"retainedPath":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerPath", "retainedWriterRoot.writerOverlaps"},
 			"canonicalPath":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerOverlaps"},
 			"physicalRoot":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerIdentity"},
+			"checkWriterMount":      {"writerInventory.checkWriters", "writerInventory.checkWriterMount"},
 			"checkWriters":          {"Backend.withStoppedExport", "writerInventory.checkWriters"},
-			"inspectWriterMount":    {"inspectWriterMount", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
+			"inspectWriterMount":    {"inspectWriterMount", "retainedReservation.writerInventory", "writerInventory.checkWriterMount"},
 			"coversRetainedVolumes": {"managedVolumeReservation.coversRetainedVolumes", "retainedReservation.measureSource"},
 			"lastStoppedRead":       {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
 			"followsStoppedRead":    {"retainedObservation.followsStoppedRead", "retainedReservation.inspectSourceFiles", "heldExport.recheckSourceFiles"},
@@ -1624,6 +1625,7 @@ func repriceOnRestart() {
     _=x.canonicalPath
     _=x.physicalRoot
     _=x.checkWriters
+    _=x.checkWriterMount
     _=x.inspectWriterMount
     _=x.coversRetainedVolumes
     _=x.lastStoppedRead
