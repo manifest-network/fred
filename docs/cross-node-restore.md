@@ -1095,6 +1095,22 @@ The parent must qualify and pin the executable before starting it, bind
 the child, enforce a lifetime through exit and keep the volume inaccessible
 until the last admission check. The backend has no enabled launcher.
 
+The [executable check](../internal/backend/shared/internal/worker/executable_linux.go)
+takes the loader's SHA-256 from local release configuration. Open the fixed
+entry `loader` in the pinned installation directory. Both objects must be
+root owned and deny group and other writes. Require a single-link regular
+file of at most 64 MiB, without set-ID bits. Copy to a private memory
+file, seal writes and size, then hash the actual sealed bytes. Parse only
+the qualified copy. Require a static amd64 ELF executable with no interpreter
+or dynamic section and an entry in executable file data.
+
+Enable execution on the verified copy, finish sealing and reopen it
+read-only for inheritance. Use [explicit executable memory files](https://docs.kernel.org/userspace-api/mfd_noexec.html)
+where supported. Only an unrecognized flag (`EINVAL`) permits the older
+Linux 5.15 creation call. An execution policy denial stops the attempt.
+The supervisor must budget the separate sealed loader and the child's
+private runtime for every concurrent attempt.
+
 The private [root channel](../internal/backend/shared/internal/worker/loan_linux.go)
 uses a connected Unix sequence-packet pair with no listener. Prepare
 the canonical message and fix its digest before spawn. Pass only the
