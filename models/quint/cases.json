@@ -2954,6 +2954,42 @@
     "variant": "migrationConfinement",
     "invariant": "granted",
     "expect_violation": true,
+    "step": "lateSpawn",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "granted",
+    "expect_violation": true,
+    "step": "closedSpawn",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "granted",
+    "expect_violation": true,
+    "step": "lateBind",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "granted",
+    "expect_violation": true,
+    "step": "closedBind",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "granted",
+    "expect_violation": true,
     "step": "closedLoan",
     "exhaustive": true,
     "sample": false
@@ -3132,6 +3168,15 @@
     "model": "migration_confinement.qnt",
     "variant": "migrationConfinement",
     "invariant": "noStrandedSource",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "noClosedRun",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
