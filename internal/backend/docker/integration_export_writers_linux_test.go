@@ -39,6 +39,23 @@ func TestIntegration_XFS_ExportWriters(t *testing.T) {
 	require.NoError(t, os.Mkdir(alias, 0700))
 	require.NoError(t, unix.Mount(nested, alias, "", unix.MS_BIND, ""))
 	defer func() { require.NoError(t, unix.Unmount(alias, 0)) }()
+	// Reproduce a bind with a read-only root and a writable XFS child.
+	// Docker's inventory only advertises the setting of the root.
+	mirror, err := os.MkdirTemp(mount, "mirror-")
+	require.NoError(t, err)
+	require.NoError(t, unix.Mount(parent, mirror, "", unix.MS_BIND|unix.MS_REC, ""))
+	defer func() { require.NoError(t, unix.Unmount(mirror, unix.MNT_DETACH)) }()
+	require.NoError(t, unix.Mount("", mirror, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY, ""))
+	var fs unix.Statfs_t
+	require.NoError(t, unix.Statfs(mirror, &fs))
+	require.NotZero(t, fs.Flags&unix.ST_RDONLY)
+	mirrored := filepath.Join(mirror, "alias")
+	require.NoError(t, unix.Statfs(mirrored, &fs))
+	require.Zero(t, fs.Flags&unix.ST_RDONLY)
+	require.NoError(t, os.WriteFile(filepath.Join(mirrored, "probe"), []byte("write"), 0600))
+	require.NoError(t, os.Remove(filepath.Join(nested, "probe")))
+	parentLink := filepath.Join(unrelated, "parent")
+	require.NoError(t, os.Symlink(parent, parentLink))
 	link, previous := filepath.Join(unrelated, "link"), filepath.Join(unrelated, "previous")
 	require.NoError(t, os.Symlink(nested, link))
 	require.NoError(t, os.Symlink(old, previous))
@@ -100,7 +117,11 @@ func TestIntegration_XFS_ExportWriters(t *testing.T) {
 		}
 		disjoint := writer("bind", unrelated, false)
 		require.NoError(t, w.checkWriters(ctx, []ContainerInfo{disjoint, writer("bind", root, true), writer("tmpfs", "", false), writer("volume", nested, true)}))
+		require.NoError(t, w.checkWriters(ctx, []ContainerInfo{writer("bind", alias, true), writer("volume", unrelated, true)}))
+		require.ErrorIs(t, w.checkWriters(ctx, []ContainerInfo{writer("bind", mirror, true)}), errExportStorage)
 		for _, bad := range []ContainerInfo{
+			writer("bind", parent, true), writer("bind", parentLink, true), writer("volume", parent, true),
+			writer("bind", missing, true), writer("volume", "", true), writer("unknown", unrelated, true),
 			{}, {ContainerID: "same", LeaseUUID: lease},
 			writer("bind", root, false), writer("bind", nested, false), writer("volume", nested, false),
 			writer("bind", filepath.Dir(root), false), writer("bind", link, false), writer("bind", alias, false), writer("bind", parent, false),

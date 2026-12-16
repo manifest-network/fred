@@ -1776,7 +1776,9 @@ XFS may finish reclaiming a previously unlinked inode during inspection.
 Track both counts under the lock shared by all copies of the reader.
 Accept a decrease only with the same project and unchanged limits.
 [Reject growth](../models/quint/migration_export_usage.qnt) above the
-last accepted count, even below the original fit. Losing the physical
+last accepted count, even below the original fit. A failed inspection
+invalidates all copies of that reader. Restoring the old counts cannot
+revive it. Require a fresh reservation and inspection. Losing the physical
 reservation is a custody failure regardless of the target tier.
 Serialize rechecks against close, including failure and panic.
 
@@ -1797,8 +1799,12 @@ path for classification and mount inspection. Reject a replacement
 symlink at any depth during that inspection. A bind of a nested
 directory can also hide its original parent. Refuse writable sources
 on other mounts of the data filesystem and recursive binds containing
-such mounts. Reject missing or uncertain evidence. A disjoint writer
-or a read-only mount on an unrelated lease can coexist with a read.
+such mounts. The read-only setting in Docker's list covers the root.
+[Docker can leave nested mounts writable](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts).
+Refuse any data filesystem mount strictly below a listed source even
+when its root is read-only. Reject missing or uncertain evidence.
+A disjoint writer or a read-only mount with no such children on an
+unrelated lease can coexist with a read.
 
 This assumes a trusted local daemon, stable host mount topology visible
 to the provider, and all lifecycle operations using the same reservation

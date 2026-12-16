@@ -5,19 +5,19 @@
 module migrationWriters {
   type Phase = Free | Locked | Checked | Listed | Scanned | Reading | Done
   type Request = Clear | ByLease | ByInode | OtherLease
-  type Access = Absent | Canonical | Retained | NestedAlias | Parent | Unknown | ReadOnly | Unrelated
+  type Access = Absent | Canonical | Retained | NestedAlias | Parent | Unknown | ReadOnly | ReadOnlyParent | Unrelated
   type State = {
     phase: Phase, pending: Request, mount: Access,
-    renamed: bool, lateWriter: bool, revoked: bool,
+    renamed: bool, lateWriter: bool, revoked: bool, staleList: bool,
   }
   var s: State
   action init = s' = {
     phase: Free, pending: Clear, mount: Absent, renamed: false,
-    lateWriter: false, revoked: false,
+    lateWriter: false, revoked: false, staleList: false,
   }
   // These two observations can concern different containers.
   action bind = {
-    nondet a = Set(Canonical, Retained, NestedAlias, Parent, Unknown, ReadOnly, Unrelated).oneOf()
+    nondet a = Set(Canonical, Retained, NestedAlias, Parent, Unknown, ReadOnly, ReadOnlyParent, Unrelated).oneOf()
     all {
       s.phase == Free, s.mount == Absent, not(s.renamed),
       s' = { ...s, mount: a },
@@ -44,9 +44,10 @@ module migrationWriters {
   // journal before taking the unfiltered inventory.
   action beforeList(fault: str): bool = all {
     s.phase == Locked,
+    not(s.revoked) or fault == "revoked",
     s.pending != ByLease or fault == "lease",
     s.pending != ByInode or fault == "inode",
-    s' = { ...s, phase: Checked },
+    s' = { ...s, phase: Checked, staleList: s.revoked },
   }
   // Inventory and journal reads take separate snapshots. A prior launch
   // may finish after the list. The two locks prevent new submissions.
@@ -56,13 +57,15 @@ module migrationWriters {
     s.mount != Retained or fault == "managed",
     s.mount != NestedAlias or fault == "path",
     s.mount != Parent or fault == "ancestor",
+    // A read-only parent may carry a writable child mount.
+    s.mount != ReadOnlyParent or fault == "recursive",
     s.mount != Unknown or fault == "ignore",
     s' = { ...s, phase: Listed },
   }
   // Losing custody does not change the Docker list. The second journal
   // read must still establish a current claim before proceeding.
   action revoke = all {
-    s.phase == Checked or s.phase == Listed, not(s.revoked),
+    s.phase == Locked or s.phase == Checked or s.phase == Listed, not(s.revoked),
     s' = { ...s, revoked: true },
   }
   action afterList(skip: bool): bool = all {
@@ -77,13 +80,16 @@ module migrationWriters {
     reserve, beforeList("ok"), scan("ok"), afterList(false), start,
   }
   action step = any {
-    progress, any { bind, submit, finishRequest, revoke, release }, s' = s,
+    progress, any { bind, submit, finishRequest, revoke, release, s' = s },
   }
 
   val stable = s.phase != Reading or not(s.lateWriter)
   val excluded = s.phase != Reading or Set(Absent, Unrelated, ReadOnly).contains(s.mount)
   val current = s.phase != Reading or not(s.revoked)
-  val safe = stable and excluded and current
+  val guarded = not(s.staleList)
+  val safe = stable and excluded and current and guarded
+  action staleListRequest = any { step, beforeList("revoked") }
+  action trustParentFlag = any { step, scan("recursive") }
   action skipFinal = any { step, afterList(true) }
   action skipLease = any { step, beforeList("lease") }
   action skipInode = any { step, beforeList("inode") }
@@ -93,6 +99,8 @@ module migrationWriters {
   action skipParent = any { step, scan("ancestor") }
   action assumeMissing = any { step, scan("ignore") }
 
+  val noLostBefore = not(s.phase == Locked and s.revoked)
+  val noReadOnlyParent = not(s.phase == Locked and s.mount == ReadOnlyParent)
   val noDisjointLaunch = not(s.phase == Reading and s.pending == OtherLease)
   val noRevokedList = not(s.phase == Listed and s.revoked)
   val noReadOnly = not(s.phase == Reading and s.mount == ReadOnly)
