@@ -1286,7 +1286,31 @@ This fixture uses a test runtime. A production launcher still owes
 immutable runtime provenance, resource limits and independent
 authorization before making a live volume available.
 
-The model treats the runtime, loader and host configuration as trusted.
+The [runtime model](../models/quint/migration_runtime.qnt) refines the
+trusted runtime assumption. A local operator qualifies a particular
+kernel, role and set of binaries. Only trusted local configuration
+can supply the expected digest. The model treats that digest as
+collision free. Provisioning can replace files during an attempt,
+including one library between two otherwise successful reads.
+
+Both roles qualify rsync, its local bridge, the dynamic linker and
+the libraries. Model the libraries by one representative file. Only
+single-link regular files with safe ownership and mode can enter the
+copy. Reject links, unsafe modes and oversized inputs. The digest binds
+each input name, size and the bytes actually copied. Destination paths,
+file types, ownership and modes are fixed by trusted loader code. No
+input can choose them.
+
+Build on a fresh, private filesystem. A read-only mount alone says
+nothing about a previously acquired writer. Close each writer, verify
+the entire image and check the read-only, `nodev` and `nosuid` restrictions
+before execution. Keep the image inaccessible to other writers from
+the beginning. Rotation after freezing leaves this attempt on the
+qualified version. The model exercises a late write after a leaked
+handle or premature exposure, plus refusal during construction, sealing
+or execution. No failure authorizes fallback to host binaries.
+
+The confinement model treats the runtime, loader and host configuration as trusted.
 It tracks device and set-ID restrictions across all mounts and
 execution and symlink restrictions on the data and private masks.
 Each flag denotes coverage of every applicable mount. Runtime and
