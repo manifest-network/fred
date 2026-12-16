@@ -126,6 +126,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_capacity](migration_capacity.qnt) | Three requests of the same shape on one host under four resource conditions. Recheck the entire stack and full remote charge at admission. Keep holds, ownership and cleanup funded across restart and pool conversion. | 1,647 |
 | [migration_booking](migration_booking.qnt) | One migration and two ordinary units. A stale quote, inventory rebuild or lost commit result cannot make the same capacity available twice. Recovery uses the frozen price even if the configured price changes. | 126 |
 | [migration_pool](migration_pool.qnt) | One free and one paid request compete on a host changing roles. Stale quotes cannot mix classes. Held, live and retained work all block conversion and removal of a needed profile. | 324 |
+| [migration_fidelity](migration_fidelity.qnt) | One quiet instance, four identical files in two link groups, a nested marker name, a symlink and 16 copy scenarios. Keep sparse holes, reject external links and bind the comparison to this attempt. | 18 |
 | [migration_launch](migration_launch.qnt) | One admitted role. Process creation, supervisor crash, surviving descendants, group identity and durable drain. A dirty receiver stays charged. | 32 |
 | [migration_pair](migration_pair.qnt) | Two channels, one grant per role. Local admission can split across connections. A worker requires the peer’s admission on this connection, a current local session and single use. | 108 |
 | [migration_stream](migration_stream.qnt) | One volume and two attempts, with independent exporter and importer. Launch consumes the current grant once, even across restart. A missing handle cannot prove a surviving process has drained. | 288 |
@@ -141,7 +142,13 @@ The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
 only. Those are illustrative values. RAM, disk, inodes and paid CPU remain
 fully charged. This checks admission arithmetic and exclusion. It cannot
 establish acceptable latency or throughput. The import model abstracts the
-results of content, metadata and quota checks. The target model deliberately
+results of content, metadata and quota checks. The fidelity model refines
+one instance under quiescence. It assumes trustworthy local observations
+and collision-free comparisons. Its rewiring case preserves every file’s
+link count and bytes while changing which paths refer to the same inode.
+It checks an exact copy and a copy that also sparsifies an allocated
+zero range. It does not model kernel extent reporting or rsync’s encoder.
+The target model deliberately
 allows the chain to expire a lease between observation and commit. The
 ownership model must keep the data even then.
 

@@ -288,6 +288,18 @@ dropping or applying them. Validate the received tree independently against
 the stopped set. Recheck actual block and inode usage on B. A successful
 rsync exit alone cannot issue the seal.
 
+The [fidelity model](../models/quint/migration_fidelity.qnt) makes one
+instance comparison precise. Match the exact set of relative names,
+including a tenant's nested `.fred-project-id`. Authenticate the local
+root marker on each host separately. For each hard-linked file, all
+links must be present in that one volume. Match the sets of paths
+sharing each inode on the two machines even when all bytes and link
+counts are identical. Preserve source holes. Allocated zeros can become
+holes if the logical contents still match. Bind evidence to the exact
+instance, stopped generation and transfer epoch, even for identical
+trees. These checks assume quiescent trees and trusted observations.
+They cannot establish durability, fit or authority to activate.
+
 Reserve and rate-limit transfer work at **both** endpoints, including
 verification, sync, retries and cleanup. Bound concurrent streams,
 temporary space, disk I/O, CPU and network use. Deny new transfers when
@@ -659,8 +671,9 @@ The [pairing model](../models/quint/migration_pair.qnt) checks two
 channels carrying the same transfer. Once B holds the local import
 attempt, B sends a readiness proof bound to that TLS connection. A checks
 the request against its admitted connection and sends a distinct reply
-for the sender. Use a separate TLS exporter label for these proofs so an
-initial handshake or a reflected request cannot be a readiness reply.
+for the sender. A separate TLS exporter label isolates this exchange
+from the initial handshake. The distinct `ready-import` and `ready-export`
+tags prevent a reflected request from passing as a reply.
 Recheck local validity and allow only one process per admitted role.
 
 A sent reply may never reach B. A can have started even if B never did.
