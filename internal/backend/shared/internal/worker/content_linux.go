@@ -130,7 +130,10 @@ func (r *contentReader) hashData(ctx context.Context, fd int, size int64, holes 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for len(holes) != 0 && holes[0].end <= pos {
+		// A trailing partial block must be read. Drop the old hole
+		// before sizing that batch so a nearby second hole can still
+		// stop the read at its first fully sparse block.
+		for len(holes) != 0 && holes[0].end < pos+contentBlock {
 			holes = holes[1:]
 		}
 		end := min(size, pos+int64(len(r.buf)))
@@ -146,8 +149,8 @@ func (r *contentReader) hashData(ctx context.Context, fd int, size int64, holes 
 			}
 		}
 		buf := r.buf[:end-pos]
-		if n, err := unix.Pread(fd, buf, pos); err != nil || n != len(buf) {
-			return errContent
+		if err := readContentAt(ctx, fd, buf, pos); err != nil {
+			return err
 		}
 		for len(buf) > 0 {
 			block := buf[:min(len(buf), contentBlock)]
@@ -158,6 +161,26 @@ func (r *contentReader) hashData(ctx context.Context, fd int, size int64, holes 
 			pos += int64(len(block))
 			buf = buf[len(block):]
 		}
+	}
+	return nil
+}
+
+// Signals can interrupt a positional read even on a local filesystem.
+// Never hash an unfilled suffix left over from the previous batch.
+func readContentAt(ctx context.Context, fd int, dst []byte, off int64) error {
+	for len(dst) != 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := unix.Pread(fd, dst, off)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil || n <= 0 {
+			return errContent
+		}
+		dst = dst[n:]
+		off += int64(n)
 	}
 	return nil
 }

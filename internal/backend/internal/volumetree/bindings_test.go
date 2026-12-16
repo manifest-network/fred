@@ -53,6 +53,17 @@ func TestDurableBindingsByteBoundary(t *testing.T) {
 	b, err := Parse(paths)
 	require.NoError(t, err)
 	require.Equal(t, Declared, b.Locate(paths[3][1:]))
+	require.Equal(t, Descendant, b.Locate(paths[3][1:]+"/a"))
+	deep, err := Parse([]string{"/a/b"})
+	require.NoError(t, err)
+	for _, length := range []int{MaxPathBytes - 1, MaxPathBytes, MaxPathBytes + 1, 2 * MaxPathBytes} {
+		rel := "a/b/" + strings.Repeat(strings.Repeat("x", 255)+"/", length/256+1)
+		rel = rel[:length-1] + "z"
+		require.Len(t, rel, length)
+		require.Equal(t, Descendant, deep.Locate(rel))
+		require.Equal(t, Outside, deep.Locate(rel+"/.."))
+		require.Equal(t, Outside, deep.Locate(rel+"/"+strings.Repeat("y", 256)))
+	}
 	b, err = Parse(append(paths, "/e"))
 	require.ErrorIs(t, err, errBindings)
 	require.Zero(t, b)
