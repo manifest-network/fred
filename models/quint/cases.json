@@ -1047,6 +1047,30 @@
   {
     "model": "migration_relay.qnt",
     "variant": "migrationRelay",
+    "invariant": "flushed",
+    "expect_violation": true,
+    "step": "disconnectAsEnd",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "ordered",
+    "expect_violation": true,
+    "step": "earlyNotice",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "ordered",
+    "expect_violation": true,
+    "step": "earlyReceipt",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
     "invariant": "complete",
     "expect_violation": true,
     "step": "oneWay",

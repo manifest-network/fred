@@ -838,7 +838,8 @@ A transport disconnect cannot stand in for an end record.
 Only A sends a terminal success notice. It requires the reverse stream
 to finish, local output to end and the sender process to exit cleanly.
 B must receive that notice on this connection after the forward stream
-ends. Require B's own process to exit cleanly and the local attempt to
+has reached B's local pipe in full and B has read its end record.
+Require B's own process to exit cleanly and the local attempt to
 remain live at acceptance. A failure after EOF, a lost notice or an
 unwritten suffix leaves B without a successful transport observation.
 Even success leaves the worker claim and the staging charge in place.

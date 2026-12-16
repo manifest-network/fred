@@ -157,7 +157,8 @@ Process exit can precede the delivery of buffered output. An end frame
 can precede process failure. A successful transport observation requires
 both directions to finish, a clean local exit and a terminal message
 from the sender on this channel. The model checks cumulative payload
-limits and ordering. It does not check a rate in wall-clock time,
+limits, disconnect before an end, and ordering at both emission and
+receipt of the notice. It does not check a rate in wall-clock time,
 framing bytes, cryptography, eventual progress or process isolation.
 
 The target model deliberately
