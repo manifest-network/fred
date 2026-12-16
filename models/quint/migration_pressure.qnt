@@ -5,7 +5,7 @@ module migrationPressure {
   type Job = InputPump | OutputPump | Leader
   pure val jobs = Set(InputPump, OutputPump, Leader)
   type Wire = Open | TlsEnd | Hangup | QueuedFin | Silent
-  type Phase = Pumping | Terminal | Stopping | Returned | Accepted
+  type Phase = Pumping | Joined | Terminal | Stopping | Returned | Accepted
   type State = {
     phase: Phase, pending: Set[Job], interrupted: Set[Job],
     wire: Wire, blocked: bool, expired: bool,
@@ -18,7 +18,7 @@ module migrationPressure {
     probedLoss: false, falseAlarm: false, abortive: true,
   }
 
-  val active = s.phase == Pumping or s.phase == Terminal
+  val active = s.phase == Pumping or s.phase == Joined or s.phase == Terminal
   // The input pump stalls with a full pipe while the output pump sees
   // no child data. The TCP receive window can then fill completely.
   action stall = all {
@@ -92,10 +92,15 @@ module migrationPressure {
     s' = { ...s, phase: Returned },
   }
 
-  // Join before leaving abortive mode. A terminal write must use normal
-  // TCP close so an immediate Close cannot discard queued record bytes.
-  action joinPumps(restore: bool): bool = all {
+  // A stop may still win after the watcher and all local work join.
+  // Keep abortive close until the Wait owner accepts the result.
+  action joinPumps(early: bool): bool = all {
     s.phase == Pumping, s.pending == Set(),
+    s' = { ...s, phase: Joined, abortive: not(early) },
+  }
+  // An immediate normal Close after exchange must preserve queued bytes.
+  action acceptPumps(restore: bool): bool = all {
+    s.phase == Joined,
     s' = { ...s, phase: Terminal, abortive: not(restore) },
   }
   action exchange = all {
@@ -103,15 +108,16 @@ module migrationPressure {
   }
   action step = any {
     stall, resume, localSuccess, halfClose, lose(true), probe("normal"),
-    deadline(true), cancel, settle, finish(true), joinPumps(true), exchange, s' = s,
+    deadline(true), cancel, settle, finish(true), joinPumps(false), acceptPumps(true), exchange, s' = s,
   }
 
   // A completed observation, never mere passage of time, obligates a
   // stop. The kernel can delay settlement independently of that request.
   val noticed = (s.probedLoss or s.expired) implies (s.phase == Stopping or s.phase == Returned)
   val interrupted = s.phase == Stopping implies s.interrupted == s.pending
-  val joined = (s.phase == Returned or s.phase == Terminal or s.phase == Accepted) implies s.pending == Set()
-  val validClose = not(s.falseAlarm) and ((s.phase == Terminal or s.phase == Accepted) implies not(s.abortive))
+  val joined = (s.phase == Returned or s.phase == Joined or s.phase == Terminal or s.phase == Accepted) implies s.pending == Set()
+  val validClose = not(s.falseAlarm) and (s.phase == Joined implies s.abortive)
+    and ((s.phase == Terminal or s.phase == Accepted) implies not(s.abortive))
   val safe = and { noticed, interrupted, joined, validClose }
   action onlyRead = any { step, probe("read") }
   action queueClose = any { step, lose(false) }
@@ -119,7 +125,8 @@ module migrationPressure {
   action forgetInput = any { step, probe("pipe") }
   action skipDeadline = any { step, deadline(false) }
   action abandon = any { step, finish(false) }
-  action keepReset = any { step, joinPumps(false) }
+  action keepReset = any { step, acceptPumps(false) }
+  action earlyFin = any { step, joinPumps(true) }
 
   val noSuccess = s.phase != Accepted
   val noBlockedStop = not(s.phase == Returned and s.blocked and s.probedLoss and not(s.expired))
