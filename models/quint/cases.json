@@ -3113,7 +3113,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 192
+    "distinct_states": 201
   },
   {
     "model": "migration_pressure.qnt",
@@ -3193,6 +3193,15 @@
     "model": "migration_pressure.qnt",
     "variant": "migrationPressure",
     "invariant": "noBlockedStop",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_pressure.qnt",
+    "variant": "migrationPressure",
+    "invariant": "noBlockedInput",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
