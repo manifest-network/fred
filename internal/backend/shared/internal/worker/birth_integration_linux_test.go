@@ -27,11 +27,25 @@ func TestIntegration_WorkerBirthMembership(t *testing.T) {
 	require.NoError(t, err)
 	defer group.Close()
 	var stale birthSlot
+	var prior Exclusive
 	forbidden := func(birthSlot) error { t.Fatal("reentered launch"); return nil }
 	require.NoError(t, d.WithIdle(t.Context(), local, p.Device, func(i Idle) error {
 		stamp, err := i.Check(local, p.Device)
 		require.NoError(t, err)
 		require.NoError(t, i.WithExclusive(local, p.Device, func(x Exclusive) error {
+			prior = x
+			childPath := filepath.Join(p.Group, "nested")
+			nested := filepath.Join(groupRoot, childPath)
+			require.NoError(t, os.Mkdir(nested, 0755))
+			require.ErrorIs(t, x.withBirth(local, p.Device, forbidden), ErrDomain)
+			subgroup, err := openGroup(childPath)
+			require.NoError(t, err)
+			cmd, _ := liveProcessFixture(t, subgroup)
+			require.NoError(t, subgroup.Close())
+			require.ErrorIs(t, x.withBirth(local, p.Device, forbidden), ErrDomain)
+			require.NoError(t, cmd.Process.Kill())
+			require.Error(t, cmd.Wait())
+			require.NoError(t, os.Remove(nested))
 			require.ErrorIs(t, x.withBirth(local, Device{}, forbidden), ErrDomain)
 			require.ErrorIs(t, x.withBirth(migration.Peer{}, p.Device, forbidden), ErrDomain)
 			require.ErrorIs(t, x.withBirth(local, p.Device, nil), ErrDomain)
@@ -95,13 +109,14 @@ func TestIntegration_WorkerBirthMembership(t *testing.T) {
 				require.Equal(t, leader.Process.Pid, leader.ProcessState.Pid())
 				return nil
 			}))
-			_, err := stale.vacantBirth()
+			_, err = stale.vacantBirth()
 			require.ErrorIs(t, err, ErrDomain)
 			require.ErrorIs(t, x.withBirth(local, p.Device, forbidden), ErrOccupied)
 			return nil
 		}))
 		require.Eventually(t, func() bool { _, err := i.Check(local, p.Device); return err == nil }, time.Second, time.Millisecond)
 		return i.WithExclusive(local, p.Device, func(x Exclusive) error {
+			require.ErrorIs(t, prior.withBirth(local, p.Device, forbidden), ErrDomain)
 			_, err := stale.vacantBirth()
 			require.ErrorIs(t, err, ErrDomain)
 			return x.withBirth(local, p.Device, func(s birthSlot) error {
@@ -160,6 +175,18 @@ func TestIntegration_WorkerBirthRetainsBorrow(t *testing.T) {
 	default:
 	}
 	require.ErrorIs(t, d.WithIdle(ctx, local, dev, func(Idle) error { t.Fatal("admitted a second borrower"); return nil }), ErrOccupied)
+	// A live sole child still cannot revive a retiring borrow.
+	group, err := openGroup(d.assigned.policy.Group)
+	require.NoError(t, err)
+	cmd, child := liveProcessFixture(t, group)
+	require.NoError(t, group.Close())
+	child.bornUnder = s.retainedBirth
+	require.True(t, child.liveLoader())
+	stamp, err := s.occupiedBirth(child)
+	require.ErrorIs(t, err, ErrDomain)
+	require.Empty(t, stamp)
+	require.NoError(t, cmd.Process.Kill())
+	require.Error(t, cmd.Wait())
 	close(release)
 	require.NoError(t, <-done)
 	require.NoError(t, <-outer)
