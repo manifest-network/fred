@@ -1044,6 +1044,22 @@ Never ask the child to reopen a host path by name. Check freshness when
 authorizing the loan. Once submitted, kernel delivery can outlive that
 check. A failed acknowledgment still requires the full drain procedure.
 
+The private [root channel](../internal/backend/shared/internal/worker/loan_linux.go)
+uses a connected Unix sequence-packet pair with no listener. Prepare
+the canonical message and fix its digest before spawn. Pass only the
+loader's endpoint. The sender must still check the original grant,
+custody, domain and project at the point of use. It rechecks the
+directory and marker observations before a single nonblocking
+submission. Copies share the attempt, including on failure.
+
+Require one descriptor with close-on-exec, the expected role, the
+exact committed message, valid transfer and sorted volume targets.
+Compare the directory and marker again on receipt. Refuse truncated or
+extra rights and close any descriptors installed by the kernel. The
+128 KiB bound covers the local message. No host path crosses this
+channel. A digest alone authorizes nothing. The codec neither creates
+a process nor verifies the XFS project, mount policy or grant itself.
+
 Before parsing the tenant stream, make mount propagation private.
 [Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) only
 the intended tree without submounts. [Restrict the mount](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)

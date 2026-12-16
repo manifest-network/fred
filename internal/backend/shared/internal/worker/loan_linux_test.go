@@ -1,0 +1,295 @@
+package worker
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+func openLoan(t *testing.T, side treeSide) (rootDelivery, *os.File, rootExpectation) {
+	t.Helper()
+	a := observeAnchor(t, treeFixture(t))
+	d, child, err := a.prepareLoan(sampleTransfer(t), side)
+	require.NoError(t, err)
+	t.Cleanup(func() { d.abandonLoan(); _ = child.Close() })
+	return d, child, d.pendingLoan.loanExpected
+}
+
+func TestRootLoanIdentityAndOneSpend(t *testing.T) {
+	for _, side := range []treeSide{stoppedTree, stagedTree} {
+		d, child, want := openLoan(t, side)
+		var empty rootDelivery
+		empty.abandonLoan()
+		require.ErrorIs(t, empty.submitLoan(want), errRootLoan)
+		other := want
+		other.loanRole = stagedTree
+		if side == stagedTree {
+			other.loanRole = stoppedTree
+		}
+		require.ErrorIs(t, d.submitLoan(other), errRootLoan)
+		other = want
+		other.loanDigest[0] ^= 1
+		require.ErrorIs(t, d.submitLoan(other), errRootLoan)
+		require.False(t, d.pendingLoan.loanSpent.Load())
+		before := d.pendingLoan.loanAnchor
+		require.NoError(t, d.submitLoan(want))
+		require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+		d.abandonLoan()
+		got, scope, err := receiveLoan(child, want, time.Now().Add(time.Second))
+		require.NoError(t, err)
+		require.Equal(t, d.pendingLoan.loanPacket.Scope, scope)
+		require.Equal(t, before.bindings.Targets(), got.bindings.Targets())
+		require.True(t, sameObservation(before.root, got.root))
+		require.True(t, sameObservation(before.marker, got.marker))
+		require.NotSame(t, before.volume, got.volume)
+		flags, err := unix.FcntlInt(got.volume.Fd(), unix.F_GETFD, 0)
+		require.NoError(t, err)
+		require.NotZero(t, flags&unix.FD_CLOEXEC)
+		require.NoError(t, got.volume.Close())
+		_, err = before.volume.Stat()
+		require.NoError(t, err)
+		_, err = child.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+	}
+}
+
+func TestRootLoanConcurrentCopies(t *testing.T) {
+	d, child, want := openLoan(t, stoppedTree)
+	results := make(chan error, 16)
+	var wg sync.WaitGroup
+	for range cap(results) {
+		copy := d
+		wg.Go(func() { results <- copy.submitLoan(want) })
+	}
+	wg.Wait()
+	close(results)
+	n := 0
+	for err := range results {
+		if err == nil {
+			n++
+		} else {
+			require.ErrorIs(t, err, errRootLoan)
+		}
+	}
+	require.Equal(t, 1, n)
+	a, _, err := receiveLoan(child, want, time.Now().Add(time.Second))
+	require.NoError(t, err)
+	require.NoError(t, a.volume.Close())
+}
+
+func TestRootLoanNoImplicitAccess(t *testing.T) {
+	for _, test := range []string{"abandoned", "expired", "timeout", "marker replaced", "hardlinked", "modified after freeze", "source closed", "child vanished"} {
+		t.Run(test, func(t *testing.T) {
+			d, child, want := openLoan(t, stoppedTree)
+			by := time.Now().Add(time.Second)
+			a := d.pendingLoan.loanAnchor
+			marker := filepath.Join(a.volume.Name(), volumetree.ProjectMarker)
+			switch test {
+			case "abandoned":
+				d.abandonLoan()
+			case "expired":
+				by = time.Now()
+			case "timeout":
+				by = time.Now().Add(10 * time.Millisecond)
+			case "marker replaced":
+				require.NoError(t, os.Rename(marker, marker+".prior"))
+				require.NoError(t, os.Symlink(marker+".prior", marker))
+			case "hardlinked":
+				require.NoError(t, os.Link(marker, marker+".alias"))
+			case "modified after freeze":
+				d.pendingLoan.loanPacket.Scope.Epoch++
+			case "source closed":
+				require.NoError(t, a.volume.Close())
+			case "child vanished":
+				require.NoError(t, child.Close())
+			}
+			if test != "expired" && test != "timeout" {
+				require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+				require.True(t, d.pendingLoan.loanSpent.Load())
+				require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+			}
+			got, scope, err := receiveLoan(child, want, by)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, got)
+			require.Zero(t, scope)
+		})
+	}
+	got, scope, err := receiveLoan(nil, rootExpectation{}, time.Now())
+	require.ErrorIs(t, err, errRootLoan)
+	require.Zero(t, got)
+	require.Zero(t, scope)
+	a := observeAnchor(t, treeFixture(t))
+	for _, v := range []struct {
+		a    treeAnchor
+		role treeSide
+		t    migration.Transfer
+	}{
+		{a, 0, sampleTransfer(t)}, {a, stoppedTree, migration.Transfer{}}, {treeAnchor{}, stagedTree, sampleTransfer(t)},
+	} {
+		d, f, err := v.a.prepareLoan(v.t, v.role)
+		require.ErrorIs(t, err, errRootLoan)
+		require.Zero(t, d)
+		require.Nil(t, f)
+	}
+}
+
+// Count only the selected file. Avoid a brittle process-wide descriptor
+// count while other tests, pollers and the runtime own unrelated files.
+func descriptorsFor(t *testing.T, target *os.File) int {
+	t.Helper()
+	want, err := target.Stat()
+	require.NoError(t, err)
+	files, err := os.ReadDir("/proc/self/fd")
+	require.NoError(t, err)
+	n := 0
+	for _, f := range files {
+		got, err := os.Stat("/proc/self/fd/" + f.Name())
+		if err == nil && os.SameFile(want, got) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRootLoanRefusesMalformedAndClosesAllRights(t *testing.T) {
+	for _, name := range []string{"missing", "two", "truncated rights", "truncated body", "regular", "foreign directory", "after send", "changed in place", "wrong digest", "wrong role", "noncanonical", "duplicate", "broken json", "protocol", "bad scope", "empty targets", "forbidden target", "wrong marker", "wrong device"} {
+		t.Run(name, func(t *testing.T) {
+			d, child, want := openLoan(t, stoppedTree)
+			a := d.pendingLoan.loanAnchor
+			p := d.pendingLoan.loanPacket
+			switch name {
+			case "protocol":
+				p.Version += "x"
+			case "bad scope":
+				p.Scope.Volume = 0
+			case "empty targets":
+				p.Targets = nil
+			case "forbidden target":
+				p.Targets = []string{"/_wp"}
+			case "wrong marker":
+				p.Marker.Inode++
+			case "wrong device":
+				p.Directory.Device++
+			}
+			wire, err := json.Marshal(p)
+			require.NoError(t, err)
+			file := a.volume
+			count := 1
+			switch name {
+			case "missing":
+				count = 0
+			case "two":
+				count = 2
+			case "truncated rights":
+				count = 8
+			case "truncated body":
+				wire = append(wire, make([]byte, maxRootPacket)...)
+			case "regular":
+				file, err = os.Open(filepath.Join(a.volume.Name(), volumetree.ProjectMarker))
+				require.NoError(t, err)
+				defer file.Close()
+			case "foreign directory":
+				file = observeAnchor(t, treeFixture(t)).volume
+			case "noncanonical":
+				wire = append(wire, ' ')
+			case "duplicate":
+				wire = append([]byte("{\"Version\":\"foreign\","), wire[1:]...)
+			case "broken json":
+				wire = wire[:len(wire)-1]
+			}
+			want.loanDigest = sha256.Sum256(wire)
+			if name == "wrong digest" || name == "truncated body" {
+				want.loanDigest = sha256.Sum256(wire[:min(len(wire)-1, maxRootPacket)])
+			}
+			if name == "wrong role" {
+				want.loanRole = stagedTree
+			}
+			before := descriptorsFor(t, file)
+			var fds []int
+			for range count {
+				fds = append(fds, int(file.Fd()))
+			}
+			var control []byte
+			if len(fds) != 0 {
+				control = unix.UnixRights(fds...)
+			}
+			require.NoError(t, unix.Sendmsg(int(d.pendingLoan.loanSocket.Fd()), wire, control, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL))
+			if name == "changed in place" {
+				require.NoError(t, os.WriteFile(filepath.Join(a.volume.Name(), volumetree.ProjectMarker), []byte("changed marker"), 0600))
+			}
+			if name == "after send" {
+				marker := filepath.Join(a.volume.Name(), volumetree.ProjectMarker)
+				require.NoError(t, os.Rename(marker, marker+".prior"))
+				require.NoError(t, os.WriteFile(marker, []byte("17"), 0600))
+			}
+			got, scope, err := receiveLoan(child, want, time.Now().Add(time.Second))
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, got)
+			require.Zero(t, scope)
+			require.Equal(t, before, descriptorsFor(t, file))
+		})
+	}
+}
+
+// Re-exec with just the private socket. The command line contains no
+// data directory. Validate both the kernel descriptor and the pre-spawn
+// commitment across exec, including the missing-parent path.
+func TestRootLoanChild(t *testing.T) {
+	encoded := os.Getenv("FRED_TEST_ROOT_EXPECTED")
+	if encoded == "" {
+		return
+	}
+	digest, err := hex.DecodeString(encoded)
+	require.NoError(t, err)
+	require.Len(t, digest, sha256.Size)
+	want := rootExpectation{loanRole: stoppedTree, loanDigest: [sha256.Size]byte(digest)}
+	socket := os.NewFile(3, "loader")
+	got, scope, err := receiveLoan(socket, want, time.Now().Add(5*time.Second))
+	if os.Getenv("FRED_TEST_ROOT_ABANDON") == "true" {
+		require.ErrorIs(t, err, errRootLoan)
+		require.Zero(t, got)
+		return
+	}
+	require.NoError(t, err)
+	defer got.volume.Close()
+	require.NoError(t, scope.Validate())
+	require.Equal(t, []string{"data", "var/db", "var/shared/cache"}, got.bindings.Targets())
+	_, err = got.inventory(t.Context(), stoppedTree)
+	require.NoError(t, err)
+}
+
+func TestRootLoanAcrossExec(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	for _, lost := range []bool{false, true} {
+		d, child, want := openLoan(t, stoppedTree)
+		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestRootLoanChild$")
+		cmd.ExtraFiles = []*os.File{child}
+		cmd.Env = []string{"GORACE=atexit_sleep_ms=0", "FRED_TEST_ROOT_EXPECTED=" + hex.EncodeToString(want.loanDigest[:]), "FRED_TEST_ROOT_ABANDON=" + strconv.FormatBool(lost)}
+		var output strings.Builder
+		cmd.Stdout, cmd.Stderr = &output, &output
+		require.NoError(t, cmd.Start())
+		require.NoError(t, child.Close())
+		if lost {
+			d.abandonLoan()
+		} else {
+			require.NoError(t, d.submitLoan(want))
+		}
+		err := cmd.Wait()
+		require.NoError(t, err, "%s", output.String())
+	}
+}

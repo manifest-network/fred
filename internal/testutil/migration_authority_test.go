@@ -38,6 +38,35 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"treeAnchor{}":            {"rootPacket.pinPacket"},
+			"rootPacket{}":            {"treeAnchor.prepareLoan"},
+			"rootDelivery{}":          {"treeAnchor.prepareLoan"},
+			"loanState{}":             {"treeAnchor.prepareLoan"},
+			"rootExpectation{}":       {"treeAnchor.prepareLoan"},
+			"pendingLoan":             {"type rootDelivery", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
+			"loanSocket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
+			"loanAnchor":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
+			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
+			"loanExpected":            {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
+			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
+			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan"},
+			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan"},
+			"prepareLoan":             {"treeAnchor.prepareLoan"},
+			"pinPacket":               {"rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan"},
+			"submitLoan":              {"rootDelivery.submitLoan"},
+			"abandonLoan":             {"rootDelivery.abandonLoan"},
+			"validatePacket":          {"rootPacket.validatePacket", "treeAnchor.prepareLoan", "rootPacket.pinPacket"},
+			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan"},
+			"receiveLoan":             {"receiveLoan"},
+			"Socketpair":              {"treeAnchor.prepareLoan"},
+			"Recvmsg":                 {"receiveLoan"},
+			"SendmsgN":                {"rootDelivery.submitLoan"},
+			"Sendmsg":                 {},
+			"UnixRights":              {"rootDelivery.submitLoan"},
+			"ParseUnixRights":         {"takeLoanDescriptor"},
+			"FcntlInt":                {"takeLoanDescriptor"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot"},
+			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
 			"describedTransfer":       {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
@@ -92,10 +121,10 @@ func bypass(){
 			"inventory":             {"treeAnchor.inventory", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"checkRoot":             {"treeAnchor.inventory", "treeAnchor.checkRoot", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"rootNamesMatch":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
-			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic"},
+			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
 			"Readdirnames":          {"treeAnchor.rootNamesMatch"},
-			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
+			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"newAttributeReader":    {"newAttributeReader", "treeAnchor.observeTree"},
@@ -142,6 +171,27 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=treeAnchor{}
+    _=rootPacket{}
+    _=rootDelivery{pendingLoan:fake}
+    _=loanState{loanSocket:pipe,loanAnchor:a,loanPacket:p,loanExpected:wrong,loanSpent:empty}
+    _=rootExpectation{loanRole:bad,loanDigest:other}
+    _=a.prepareLoan
+    _=p.pinPacket
+    _=d.submitLoan
+    _=d.abandonLoan
+    _=p.validatePacket
+    _=takeLoanDescriptor
+    _=receiveLoan
+    _=unix.Socketpair
+    _=unix.Recvmsg
+    _=unix.SendmsgN
+    _=unix.Sendmsg
+    _=unix.UnixRights
+    _=unix.ParseUnixRights
+    _=unix.FcntlInt
+    _=os.NewFile
+    _=s.Control
     _=comparisonDescription{describedTransfer:id,describedTree:hash,requiredHoles:files}
     _=o.describeTree
     _=o.encodeDescription
