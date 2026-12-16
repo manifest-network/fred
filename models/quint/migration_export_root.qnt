@@ -30,29 +30,33 @@ module migrationExportRoot {
     s.phase == Idle,
     s' = { ...s, phase: Reserved, namespace: names, physical: roots },
   }
+  val clean = s.damage == Sound
   action inventory(skip: bool): bool = all {
-    s.phase == Reserved, skip or s.writer == None,
+    s.phase == Reserved, clean, skip or s.writer == None,
     s' = { ...s, phase: Quiescent },
   }
   // Fit covers a positive, enforced quota, a matching allocation and
   // observations within both target dimensions. Unknown does not fit.
-  action measure(fits: bool, allowUnknown: bool): bool = all {
+  action measure(fits: bool, allowUnknown: bool, stale: bool): bool = all {
     s.phase == Quiescent or s.phase == Selected,
+    clean or stale,
     s' = { ...s, phase: if (not(fits) and not(allowUnknown)) Refused
         else if (s.phase == Quiescent) Selected else Complete,
       checked: if (fits) s.checked + 1 else s.checked,
-      pinned: true, unsafeRead: s.unsafeRead or s.writer != None },
+      pinned: true, unsafeRead: s.unsafeRead or s.writer != None or not(clean) },
   }
   action change = {
     nondet loss = Set(Directory, Marker, Project, Store, Expired).oneOf()
     all {
-      s.pinned, s.damage == Sound,
+      // The owner and the grant can change even before a file is open.
+      clean,
+      s.pinned or ((s.phase == Reserved or s.phase == Quiescent)
+        and (loss == Store or loss == Expired)),
       s' = { ...s, damage: loss },
     }
   }
   // One retained pair spans the postcheck, process birth and actual
   // descriptor submission. A copied observation dies before unlock.
-  val clean = s.damage == Sound
   val ready = clean and s.pinned and s.checked == 2 and s.writer == None
   action start(fault: str): bool = all {
     s.phase == Complete or (fault == "early" and s.phase == Selected),
@@ -72,20 +76,32 @@ module migrationExportRoot {
     s.phase != Returned,
     s' = { ...s, phase: Returned, namespace: false, physical: false, pinned: false },
   }
-  action step = any {
-    write(Managed), write(Alias), take(true, true), inventory(false),
-    measure(true, false), measure(false, false), change,
-    start("ok"), lend("ok"), release, s' = s,
+  // Sample normal progress separately from refusal and external
+  // interference. All three choices remain enabled in the full relation.
+  action progress = any {
+    take(true, true), inventory(false), measure(true, false, false),
+    start("ok"), lend("ok"),
   }
+  action disruption = any {
+    write(Managed), write(Alias), measure(false, false, false), change, release,
+  }
+  action step = any { progress, disruption, s' = s }
   val stopped = not(s.unsafeRead)
   val admitted = not(s.unsafeLoan)
   val safe = stopped and admitted
 
+  action readAfterLoss(at: Phase, loss: Damage): bool = all {
+    s.phase == at, s.damage == loss, measure(true, false, true),
+  }
+  action lostBeforeFirst = any { step, readAfterLoss(Quiescent, Store) }
+  action expiredBeforeFirst = any { step, readAfterLoss(Quiescent, Expired) }
+  action lostBeforeNext = any { step, readAfterLoss(Selected, Store) }
+  action expiredBeforeNext = any { step, readAfterLoss(Selected, Expired) }
   action omitNamespace = any { step, take(false, true) }
   action omitPhysical = any { step, take(true, false) }
   action omitInventory = any { step, inventory(true) }
   action incomplete = any { step, start("early") }
-  action guessFit = any { step, measure(false, true) }
+  action guessFit = any { step, measure(false, true, false) }
   action staleStart = any { step, start("unchecked") }
   action swapRoot = any { step, lend("directory") }
   action swapMarker = any { step, lend("marker") }

@@ -7,11 +7,16 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/hmacauth"
+	"github.com/manifest-network/fred/internal/migration"
 )
 
 // Borrow a real local worker lock with both ends of a paired mTLS
@@ -45,6 +50,30 @@ func TestIntegration_WorkerExportGuard(t *testing.T) {
 			require.ErrorIs(t, permit.WithSource(t.Context(), store, p.scope, dev, refused), ErrTransferBusy)
 			return nil
 		}))
+		// A second live connection authenticated for the same transfer
+		// cannot substitute for the session that owns the paired link.
+		fresh, _ := p.connect(t, p.scope)
+		wrong := *l.sendingPair.exportAttemptReceipt.sending
+		wrong.channel = fresh
+		foreign := l
+		foreign.sendingPair.exportAttemptReceipt.sending = &wrong
+		require.ErrorIs(t, foreign.exportPermit().WithSource(t.Context(), store, p.scope, dev, refused), ErrTransferConflict)
+		blocked := func() {
+			err := copyOfPermit.WithSource(t.Context(), store, p.scope, dev, refused)
+			require.ErrorIs(t, err, errExportLockBusy)
+			require.ErrorIs(t, err, ErrTransferBusy)
+			require.False(t, l.sourceOpenSpent.Load())
+			require.ErrorIs(t, l.CheckExportClaim(x.senderLink, p.scope, worker.LaunchAttempt{}), errExportLockBusy)
+		}
+		func() {
+			defer p.a.settlement.lockLease(p.scope.Source.Intent.SourceLease)()
+			blocked()
+		}()
+		func() {
+			store.sourceCommands.Lock()
+			defer store.sourceCommands.Unlock()
+			blocked()
+		}()
 		require.False(t, l.sourceOpenSpent.Load())
 		require.Zero(t, count.Load())
 		check()
@@ -111,11 +140,13 @@ func TestIntegration_WorkerExportLoss(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				disk := errors.New("inspection failed")
+				check := p.unchanged(t)
 				switch fault {
 				case "returned":
 					return nil
 				case "drained":
 					require.NoError(t, drain())
+					check = p.unchanged(t)
 				case "closed":
 					require.NoError(t, closeSession())
 				case "panic":
@@ -139,7 +170,7 @@ func TestIntegration_WorkerExportLoss(t *testing.T) {
 					require.ErrorIs(t, err, want[fault])
 				}
 				require.Error(t, escaped.Check(store, p.scope, dev))
-				check := p.unchanged(t)
+				check()
 				want := ErrTransferBusy
 				if fault == "closed" || fault == "drained" {
 					want = ErrTransferConflict
@@ -155,4 +186,76 @@ func TestIntegration_WorkerExportLoss(t *testing.T) {
 			check()
 		})
 	}
+}
+
+func TestIntegration_WorkerExportWrongClaim(t *testing.T) {
+	p := newAdmissionPair(t)
+	x, _ := p.paired(t)
+	local := p.scope.Source.Intent.Source
+	enter := liveWorker(t, local)
+	var stale worker.LaunchClaim
+	var prior string
+	require.NoError(t, enter(func(g workerGuard) error {
+		var err error
+		stale, prior, err = g.idleGroup.ReserveLaunch(local, g.volumeDevice)
+		return err
+	}))
+	require.NoError(t, enter(func(g workerGuard) error {
+		current, err := g.checkWorker(local)
+		require.NoError(t, err)
+		require.Equal(t, prior, current)
+		l, err := g.claimExport(x)
+		require.NoError(t, err)
+		check := p.unchanged(t)
+		original := l.exportPermit()
+		l.executionClaim = stale
+		dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
+		refuse := func(ExportGuard) error { t.Fatal("spent or stale permission entered storage"); return nil }
+		store := p.a.stores.retentions
+		err = l.exportPermit().WithSource(t.Context(), store, p.scope, dev, refuse)
+		require.ErrorIs(t, err, ErrTransferBusy)
+		require.NotErrorIs(t, err, errExportLockBusy)
+		require.True(t, l.sourceOpenSpent.Load())
+		require.ErrorIs(t, original.WithSource(t.Context(), store, p.scope, dev, refuse), ErrTransferBusy)
+		check()
+		return g.drainExport(p.a.settlement, p.pin, p.booking.Target, p.signer().drain(t, p.scope))
+	}))
+}
+
+func TestIntegration_WorkerExportExpired(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newAdmissionPair(t)
+		req, body := p.signer().signed(t, p.scope, migration.ExportPath)
+		stamp := time.Now().Add(-4*time.Minute - 50*time.Second)
+		req.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(migrationSecret, req.Method, req.URL.RequestURI(), body, stamp))
+		grant, err := p.a.verifier.VerifyExport(req, body)
+		require.NoError(t, err)
+		out, in := p.peers.connect(t, t.Context(), grant, p.b.receive(t, p.scope))
+		a, b := p.admit(t, out, in)
+		x, _ := pairAdmitted(t, a, b)
+		store := p.a.stores.retentions
+		enter := liveWorker(t, p.scope.Source.Intent.Source)
+		require.NoError(t, enter(func(g workerGuard) error {
+			l, err := g.claimExport(x)
+			require.NoError(t, err)
+			check := p.unchanged(t)
+			dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
+			// Advance past the source signature while both session leases
+			// and the destination grant remain current.
+			time.Sleep(11 * time.Second)
+			_, err = store.migrationAuthority.Export(grant)
+			require.Error(t, err)
+			_, err = stream.ConfirmImport(in, p.b.store.migrationAuthority)
+			require.NoError(t, err)
+			require.True(t, x.senderLink.Matches(out))
+			err = l.exportPermit().WithSource(t.Context(), store, p.scope, dev, func(ExportGuard) error {
+				t.Fatal("expired grant entered storage")
+				return nil
+			})
+			require.ErrorIs(t, err, ErrTransferConflict)
+			require.True(t, l.sourceOpenSpent.Load())
+			check()
+			return g.drainExport(p.a.settlement, p.pin, p.booking.Target, p.signer().drain(t, p.scope))
+		}))
+	})
 }

@@ -5569,7 +5569,39 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 115
+    "distinct_states": 123
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "lostBeforeFirst",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "expiredBeforeFirst",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "lostBeforeNext",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "expiredBeforeNext",
+    "exhaustive": true
   },
   {
     "model": "migration_export_root.qnt",

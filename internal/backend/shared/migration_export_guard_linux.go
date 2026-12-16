@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"errors"
 
 	"golang.org/x/sys/unix"
 
@@ -46,8 +47,9 @@ func (l *exportLaunch) matchesSource(s *RetentionStore, t migration.Transfer, de
 }
 
 // WithSource takes the worker before the lease namespace and physical
-// directory reservations. Contention before exclusive entry is retryable.
-// Once inside, even failure needs reconciliation of the recorded claim.
+// directory reservations. Worker or journal lock contention before the
+// first custody check leaves the permit available. A failed custody check
+// or any entry into the callback spends the opening for every copy.
 func (p ExportPermit) WithSource(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64, action func(ExportGuard) error) error {
 	l := p.claimedExport
 	if util.IsNilInterface(ctx) || action == nil || !l.matchesSource(s, t, device) {
@@ -63,11 +65,18 @@ func (p ExportPermit) WithSource(ctx context.Context, s *RetentionStore, t migra
 	entered := false
 	err := g.idleGroup.WithExclusive(t.Source.Intent.Source, g.volumeDevice, func(x worker.Exclusive) error {
 		entered = true
-		if !l.sourceOpenSpent.CompareAndSwap(false, true) {
+		if l.sourceOpenSpent.Load() {
 			return ErrTransferBusy
 		}
 		guard := ExportGuard{activeSource: &sourceOpening{ctx: ctx, launch: l, borrow: x}}
-		if err := guard.Check(s, t, device); err != nil {
+		err := guard.Check(s, t, device)
+		if errors.Is(err, errExportLockBusy) {
+			return err
+		}
+		if !l.sourceOpenSpent.CompareAndSwap(false, true) {
+			return ErrTransferBusy
+		}
+		if err != nil {
 			return err
 		}
 		if err := action(guard); err != nil {
