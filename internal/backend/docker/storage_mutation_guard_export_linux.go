@@ -11,7 +11,7 @@ import (
 // The read side accepts one claimed source and a locally admitted
 // layout. It has no mutation runner or authority to stop a writer.
 type exportReader struct {
-	inspectRetained func(context.Context, transferPlan, migration.Transfer, shared.ExportPermit, func(pinnedExport) error) error
+	inspectRetained func(context.Context, transferPlan, migration.Transfer, shared.ExportPermit, usePinnedSource) error
 }
 
 // The reservation owner must recheck this exact guard. A storage
@@ -65,7 +65,7 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 		}
 		return nil
 	}
-	return exportReader{inspectRetained: func(ctx context.Context, plan transferPlan, scope migration.Transfer, permit shared.ExportPermit, use func(pinnedExport) error) error {
+	return exportReader{inspectRetained: func(ctx context.Context, plan transferPlan, scope migration.Transfer, permit shared.ExportPermit, use usePinnedSource) error {
 		if util.IsNilInterface(ctx) || use == nil || scope.Source.Intent.Source != local {
 			return shared.ErrTransferConflict
 		}
@@ -89,7 +89,7 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 // identity before listing Docker. A previously accepted launch can still
 // arrive after the list, so reject overlapping journal debt first.
 // Never hold a journal transaction or source lock while waiting for I/O.
-func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, plan transferPlan, q sourceSurvey, use func(pinnedExport) error) error {
+func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, plan transferPlan, q sourceSurvey, use usePinnedSource) error {
 	if b == nil || x == nil || use == nil {
 		return errExportStorage
 	}
@@ -139,7 +139,12 @@ func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, pl
 			return err
 		}
 		return r.measureSource(ctx, plan, scope, func(h heldExport) error {
-			return h.withSourcePin(ctx, q, b.requireStorageIdentity, use)
+			if err := h.withSourcePin(ctx, q, b.requireStorageIdentity, use); err != nil {
+				return err
+			}
+			// This inspection cannot spend the command. Confirm the borrow
+			// before the file and namespace reservations are released.
+			return q.checkSurvey(ctx)
 		})
 	})
 }
