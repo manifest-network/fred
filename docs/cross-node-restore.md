@@ -1154,6 +1154,20 @@ that can return at exec. The sender reads a read-only volume. The
 receiver additionally needs to restore numeric owners, change modes
 and preserve directory group inheritance within the private stage.
 
+The loader starts under a dedicated credential. Refuse any discrepancy
+across the real, effective, saved or filesystem IDs and any extra groups.
+The model starts at this readback, after the launcher has installed
+the credential. Check permitted, effective, inheritable and ambient
+sets. The [bounding set](https://man7.org/linux/man-pages/man7/capabilities.7.html)
+may still include administrative rights. Only ordinary, qualified
+executables on a set-ID-disabled mount may run. The loader has no
+`CAP_SETPCAP` to reconfigure the bounding set or securebits. Keep that
+privilege out of the loader. The filter requires [no new privileges
+or administrative authority](https://man7.org/linux/man-pages/man2/seccomp.2.html).
+The model checks both exec boundaries, including entry to the trusted
+helper with the receiver's rights. It makes no claim that the helper
+subsequently drops those rights.
+
 The [credential check](../internal/backend/shared/internal/worker/credentials_linux.go)
 requires matching real, effective and saved IDs and no extra groups.
 The bootstrap must already hold the data rights and
@@ -1173,7 +1187,7 @@ The handles in this model are those inherited from the loader. They
 exclude new pipes between rsync and its local helper. A close-on-exec
 sweep on a shared descriptor table can miss a concurrent open.
 [Unshare the table](https://man7.org/linux/man-pages/man2/close_range.2.html)
-on the locked thread when sealing it. Keep protocol input and output
+on the locked thread before sweeping it, even within a single syscall. Keep protocol input and output
 as standard streams for the sender or a dedicated pair for the
 receiver’s helper. Other standard streams must be harmless.
 
