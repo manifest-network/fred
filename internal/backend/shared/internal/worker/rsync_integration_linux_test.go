@@ -509,7 +509,7 @@ func TestIntegration_ConfinedRsyncInspectionRefusals(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, body)
 			if role == stoppedTree {
-				require.True(t, reportEnded(int(cmd.report.pendingReport.reportSocket.Fd())))
+				requireEmptyReport(t, cmd.report)
 			} else {
 				leftover, err := os.ReadFile(filepath.Join(dir, "leftover"))
 				require.NoError(t, err)
@@ -520,6 +520,17 @@ func TestIntegration_ConfinedRsyncInspectionRefusals(t *testing.T) {
 			require.True(t, sameObservation(a.marker, after.marker))
 		})
 	}
+}
+
+// A zero-byte read alone cannot distinguish EOF from a packet
+// carrying a descriptor. Require a full hangup and no ancillary data.
+func requireEmptyReport(t *testing.T, inbox reportInbox) {
+	t.Helper()
+	var ended bool
+	withReportSocket(t, inbox.pendingReport.reportSocket, func(fd uintptr) {
+		ended = reportEnded(int(fd))
+	})
+	require.True(t, ended)
 }
 
 func TestIntegration_ConfinedRsyncCommandRefusals(t *testing.T) {
@@ -559,9 +570,7 @@ func TestIntegration_ConfinedRsyncCommandRefusals(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, body)
 			if role == stoppedTree {
-				n, err := unix.Read(int(cmd.report.pendingReport.reportSocket.Fd()), make([]byte, 128))
-				require.NoError(t, err)
-				require.Zero(t, n)
+				requireEmptyReport(t, cmd.report)
 			}
 			after := observeAnchor(t, dir)
 			require.True(t, sameObservation(a.root, after.root))
