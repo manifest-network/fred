@@ -178,6 +178,7 @@ func TestWorkerCredentialChild(t *testing.T) {
 	image := mockRuntime(t, space, expect.loanRole)
 	v, err := space.acceptVolume(image, os.NewFile(3, "loan"), expect, time.Now().Add(10*time.Second))
 	require.NoError(t, err)
+	space.loaderThread.inspectionSpent.Store(true)
 	view, err := space.mountVolume(image, inspectedVolume{forMount: v})
 	require.NoError(t, err)
 	require.NoError(t, image.imageRoot.Close())
