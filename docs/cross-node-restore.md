@@ -921,14 +921,20 @@ This layer cannot start a worker or open volume data.
 
 The [backpressure model](../models/quint/migration_pressure.qnt)
 checks interruption at an explicit polling turn or deadline callback.
-It treats a reachable peer abort as a visible hangup, and permits a
-partition to stay silent. A negative control leaves a FIN behind queued
-data in a full window. Other controls miss the hangup while blocked,
+It tracks a stalled input pump. A reachable peer that aborts while
+pumping or joining sends a reset. After restoring normal close, that
+peer can cancel during the terminal exchange. A FIN queued behind
+unsent data can then look like a silent partition. In that case the
+original session deadline interrupts the pumps. Separate witnesses
+show the supervisor returning after this timeout and after a visible
+hangup with output already complete. A negative control allows a queued
+FIN during the pump phase. Other controls miss the hangup while blocked,
 fail to interrupt the input pump, confuse TLS end with disconnect,
 ignore expiry, abandon outstanding work, restore normal close before
-accepting the joined pumps or retain abortive close for a terminal write. The model assumes no scheduling bound. It checks the
-requests to stop and the conditions for returning, without promising
-when a kernel operation will finish.
+accepting the joined pumps or retain abortive close for a terminal write.
+The model assumes no scheduling bound. It checks the requests to stop
+and the conditions for returning, without promising when a kernel
+operation will finish.
 
 A child can stop reading and writing at the same time. Both pumps may
 then be blocked on local pipes. During the pumps, use nonblocking

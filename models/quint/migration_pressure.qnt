@@ -1,10 +1,11 @@
-// ENG-2310. One local relay, after a successful start. Either direction
-// can stall on a local pipe. A polling turn and a deadline callback are
-// explicit events, without any assumption about wall-clock scheduling.
+// ENG-2310. One local relay, after a successful start. Model a stalled
+// input pump with a full receive window. Pending output can remain idle.
+// Polling and deadlines are explicit events with no scheduling bound.
 module migrationPressure {
   type Job = InputPump | OutputPump | Leader
   pure val jobs = Set(InputPump, OutputPump, Leader)
   type Wire = Open | TlsEnd | Hangup | QueuedFin | Silent
+  type Loss = PumpAbort | TerminalAbort | Partition
   type Phase = Pumping | Joined | Terminal | Stopping | Returned | Accepted
   type State = {
     phase: Phase, pending: Set[Job], interrupted: Set[Job],
@@ -40,20 +41,26 @@ module migrationPressure {
 
   // The receiver can finish earlier and send TLS close_notify while
   // our leader is still running. TCP stays open for the final record.
+  // TlsEnd models processing the notification on a readable connection.
+  // A notification behind unread data is still Open to this pump.
   action halfClose = all {
     active, s.wire == Open, not(s.blocked),
     not(s.pending.contains(OutputPump)),
     s' = { ...s, wire: TlsEnd },
   }
-  // A peer abort can become visible even with a full receive window.
-  // A physical partition, on the other hand, may produce no event.
+  // A reachable peer still pumping or joining uses abortive close.
+  // After restoring normal close, the peer can cancel in the terminal
+  // exchange. Its FIN behind queued data is indistinguishable locally
+  // from a silent partition until the session deadline intervenes.
+  action loss(cause: Loss, reset: bool): bool = all {
+    active, s.wire == Open or s.wire == TlsEnd,
+    cause != TerminalAbort or not(s.pending.contains(OutputPump)),
+    s' = { ...s, wire: if (cause == Partition or (cause == TerminalAbort and s.blocked)) Silent
+      else if (s.blocked and not(reset)) QueuedFin else Hangup },
+  }
   action lose(reset: bool): bool = {
-    nondet visible = Set(true, false).oneOf()
-    all {
-      active, s.wire == Open or s.wire == TlsEnd,
-      s' = { ...s, wire: if (not(visible)) Silent
-        else if (s.blocked and not(reset)) QueuedFin else Hangup },
-    }
+    nondet cause = Set(PumpAbort, TerminalAbort, Partition).oneOf()
+    loss(cause, reset)
   }
 
   // Stop requests interrupt outstanding local work. Neither a request
@@ -68,7 +75,7 @@ module migrationPressure {
     val inspected = { ...s, probedLoss: lost or s.wire == QueuedFin, falseAlarm: mistaken }
     all {
       s.phase == Pumping,
-      s' = if (mistaken or (lost and (not(s.blocked) or fault != "read")))
+      s' = if (mistaken or (lost and (fault != "read" or (s.pending.contains(InputPump) and not(s.blocked)))))
         interrupt(inspected, fault != "pipe") else inspected,
     }
   }
@@ -130,7 +137,20 @@ module migrationPressure {
 
   val noSuccess = s.phase != Accepted
   val noBlockedStop = not(s.phase == Returned and s.blocked and s.probedLoss and not(s.expired))
-  val noBlockedInput = not(s.phase == Pumping and s.pending == Set(InputPump, Leader)
-    and s.blocked and s.wire == Hangup)
+  // These witness paths restrict step so that the only possible return
+  // has the selected history. They add no state to the safety model.
+  action afterOutput = any {
+    localSuccess,
+    all { s.pending == Set(InputPump, Leader), stall },
+    all { s.blocked, loss(PumpAbort, true) },
+    probe("normal"), settle, finish(true),
+  }
+  val noPostOutputReturn = s.phase != Returned
+  action terminalDelay = any {
+    localSuccess, stall,
+    all { s.blocked, loss(TerminalAbort, true) },
+    probe("normal"), deadline(true), settle, finish(true),
+  }
+  val noTerminalTimeout = not(s.phase == Returned and s.wire == Silent and s.expired)
   val noSilentStop = not(s.phase == Returned and s.blocked and s.wire == Silent and s.expired)
 }

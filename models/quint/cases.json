@@ -2860,9 +2860,18 @@
   {
     "model": "migration_pressure.qnt",
     "variant": "migrationPressure",
-    "invariant": "noBlockedInput",
+    "invariant": "noPostOutputReturn",
     "expect_violation": true,
-    "step": "step",
+    "step": "afterOutput",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_pressure.qnt",
+    "variant": "migrationPressure",
+    "invariant": "noTerminalTimeout",
+    "expect_violation": true,
+    "step": "terminalDelay",
     "exhaustive": true,
     "sample": false
   },
