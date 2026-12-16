@@ -126,7 +126,12 @@ module migrationPressure {
   val validClose = not(s.falseAlarm) and (s.phase == Joined implies s.abortive)
     and ((s.phase == Terminal or s.phase == Accepted) implies not(s.abortive))
   val safe = and { noticed, interrupted, joined, validClose }
-  action onlyRead = any { step, probe("read") }
+  action onlyReadBlocked = any {
+    step, all { s.pending.contains(InputPump), s.blocked, probe("read") },
+  }
+  action onlyReadFinished = any {
+    step, all { not(s.pending.contains(InputPump)), not(s.blocked), probe("read") },
+  }
   action queueClose = any { step, lose(false) }
   action confuseTls = any { step, probe("tls") }
   action forgetInput = any { step, probe("pipe") }
@@ -149,7 +154,7 @@ module migrationPressure {
   action terminalDelay = any {
     localSuccess, stall,
     all { s.blocked, loss(TerminalAbort, true) },
-    probe("normal"), deadline(true), settle, finish(true),
+    all { s.wire == Silent, deadline(true) }, settle, finish(true),
   }
   val noTerminalTimeout = not(s.phase == Returned and s.wire == Silent and s.expired)
   val noSilentStop = not(s.phase == Returned and s.blocked and s.wire == Silent and s.expired)

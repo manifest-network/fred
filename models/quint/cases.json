@@ -2779,7 +2779,15 @@
     "variant": "migrationPressure",
     "invariant": "noticed",
     "expect_violation": true,
-    "step": "onlyRead",
+    "step": "onlyReadBlocked",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_pressure.qnt",
+    "variant": "migrationPressure",
+    "invariant": "noticed",
+    "expect_violation": true,
+    "step": "onlyReadFinished",
     "exhaustive": true
   },
   {

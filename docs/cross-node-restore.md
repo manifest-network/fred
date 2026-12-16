@@ -928,7 +928,8 @@ unsent data can then look like a silent partition. In that case the
 original session deadline interrupts the pumps. Separate witnesses
 show the supervisor returning after this timeout and after a visible
 hangup with output already complete. A negative control allows a queued
-FIN during the pump phase. Other controls miss the hangup while blocked,
+FIN during the pump phase. Separate controls miss the hangup while
+input is blocked and after the input pump finishes. Other controls
 fail to interrupt the input pump, confuse TLS end with disconnect,
 ignore expiry, abandon outstanding work, restore normal close before
 accepting the joined pumps or retain abortive close for a terminal write.
