@@ -3,6 +3,7 @@ package shared
 import (
 	"context"
 	"sync/atomic"
+	"time"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
@@ -31,11 +32,16 @@ type receiveOpening struct {
 type ReceivedStage struct {
 	receivedOpening *receiveOpening
 	receivedDomain  worker.CheckedImport
+	receivedUntil   time.Time
 }
 
 // ComparedStage records only a local comparison. It grants no right
 // to activate, settle or release the instance.
-type ComparedStage struct{ localComparison worker.Comparison }
+type ComparedStage struct {
+	localComparison worker.Comparison
+	comparedSetup   StageReceipt
+	comparedUntil   time.Time
+}
 
 func (l importLaunch) receivePermit() ReceivePermit {
 	return ReceivePermit{setupPermit: l.stagePermit()}
@@ -91,7 +97,7 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		result = ComparedStage{localComparison: observed}
+		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: got.receivedUntil}
 		return nil
 	})
 	if err != nil {
@@ -158,5 +164,6 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 	if !detach() || bound.Err() != nil || work.Err() != nil {
 		return none, ErrTransferBusy
 	}
-	return ReceivedStage{receivedOpening: a, receivedDomain: checked}, nil
+	by, _ := work.Deadline()
+	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedUntil: by}, nil
 }

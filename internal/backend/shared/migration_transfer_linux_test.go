@@ -30,7 +30,9 @@ func TestWorkerTransferZeroPermissions(t *testing.T) {
 	for _, call := range []context.Context{nil, ctx} {
 		writes := new(checkedStageFixture)
 		reads := new(neverReadSource)
-		require.ErrorIs(t, out.WithSender(call, nil, scope, 0, sender), ErrTransferConflict)
+		pub, err := out.WithSender(call, nil, scope, 0, sender)
+		require.ErrorIs(t, err, ErrTransferConflict)
+		require.Zero(t, pub)
 		got, err := in.WithReceiver(call, StageReceipt{}, StagePin{}, writes, receiver)
 		require.ErrorIs(t, err, ErrTransferConflict)
 		require.Zero(t, got)

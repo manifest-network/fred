@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"time"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
@@ -21,6 +22,14 @@ type SentSource struct {
 	sentDomain  worker.CheckedExport
 }
 
+// PublishedSource identifies a publication that survived the source
+// storage postcheck. Only the dispatch that supplied its permit can
+// accept it. It says nothing about the destination.
+type PublishedSource struct {
+	publishedFor   *exportLaunch
+	publishedUntil time.Time
+}
+
 func (l exportLaunch) sendPermit() SendPermit {
 	return SendPermit{sourcePermit: l.exportPermit()}
 }
@@ -29,11 +38,12 @@ func (l exportLaunch) sendPermit() SendPermit {
 // must finish its storage postcheck before returning the receipt. The
 // original file handles can already be closed by the final check.
 func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64,
-	action func(ExportGuard, SourceSender) (SentSource, error)) error {
+	action func(ExportGuard, SourceSender) (SentSource, error)) (PublishedSource, error) {
+	var none PublishedSource
 	if action == nil {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
-	return p.sourcePermit.borrowSource(ctx, s, t, device, func(g ExportGuard) error {
+	err := p.sourcePermit.borrowSource(ctx, s, t, device, func(g ExportGuard) error {
 		a := g.activeSource
 		sent, err := action(g, SourceSender{sendingOpening: a})
 		if err != nil {
@@ -44,6 +54,11 @@ func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migrati
 		}
 		return a.confirmSender(sent.sentDomain)
 	})
+	if err != nil {
+		return none, err
+	}
+	by, _ := ctx.Deadline()
+	return PublishedSource{publishedFor: p.sourcePermit.claimedExport, publishedUntil: by}, nil
 }
 
 // SendSource derives the command, session and issuer from the original

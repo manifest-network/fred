@@ -1,0 +1,141 @@
+package shared
+
+import (
+	"context"
+	"time"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// SendRetained and ReceivePrivate are the storage adapters for one
+// locally admitted instance. Neither adapter selects the peer, worker
+// or command. Storage receives the session-bounded caller context.
+type SendRetained func(context.Context, migration.Transfer, SendPermit) (PublishedSource, error)
+type ReceivePrivate func(context.Context, migration.Transfer, ReceivePermit) (ComparedStage, error)
+
+// RunSender holds the local group from the durable claim through the
+// adapter's return. Success describes a local publication only. Even
+// on failure, an issued claim stays charged for reconciliation.
+func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device worker.Device, send SendRetained) error {
+	if send == nil {
+		return ErrTransferConflict
+	}
+	if err := checkClaimContext(ctx); err != nil {
+		return err
+	}
+	t, err := p.Current()
+	if err != nil {
+		return err
+	}
+	v := p.exportAttemptReceipt.sending
+	work, stop, err := p.senderLink.ExportContext(ctx, v.channel, v.settlement.retentions.migrationAuthority)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	local := t.Source.Intent.Source
+	return withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
+		l, err := g.claimExport(p)
+		if err != nil {
+			return err
+		}
+		if err := checkClaimContext(work); err != nil {
+			return err
+		}
+		permit := l.sendPermit()
+		pub, err := send(work, t, permit)
+		if err != nil {
+			return err
+		}
+		if pub.publishedFor == nil || pub.publishedFor != permit.sourcePermit.claimedExport {
+			return ErrTransferConflict
+		}
+		return l.withExportOwner(p.senderLink, t, func(domain claimedWorkerDomain) error {
+			if err := domain.requireDomain(g.checkWorker(local)); err != nil {
+				return err
+			}
+			if err := p.senderLink.CheckExportRun(v.channel, t); err != nil {
+				return err
+			}
+			return checkAdapterReturn(work, pub.publishedUntil)
+		})
+	})
+}
+
+// RunReceiver accepts only a comparison from the preparation issued
+// inside this call. A successful comparison grants neither activation
+// nor permission to release either side's storage.
+func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device worker.Device, receive ReceivePrivate) (ComparedStage, error) {
+	var none, result ComparedStage
+	if receive == nil {
+		return none, ErrTransferConflict
+	}
+	if err := checkClaimContext(ctx); err != nil {
+		return none, err
+	}
+	t, err := p.Current()
+	if err != nil {
+		return none, err
+	}
+	v := p.importAttemptReceipt.pulling
+	work, stop, err := p.receiverLink.ImportContext(ctx, v.channel, v.store.migrationAuthority)
+	if err != nil {
+		return none, err
+	}
+	defer stop()
+	local := t.Source.Intent.Destination
+	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
+		l, err := g.claimImport(p)
+		if err != nil {
+			return err
+		}
+		if err := checkClaimContext(work); err != nil {
+			return err
+		}
+		permit := l.receivePermit()
+		got, err := receive(work, t, permit)
+		if err != nil {
+			return err
+		}
+		if got.comparedSetup.completedSetup != permit.setupPermit.claimedImport {
+			return ErrTransferConflict
+		}
+		i, err := l.afterSetup(got.comparedSetup)
+		if err != nil {
+			return err
+		}
+		if _, err := got.localComparison.Facts(t); err != nil {
+			return ErrTransferConflict
+		}
+		return i.withImportOwner(p.receiverLink, t, func(domain claimedWorkerDomain) error {
+			if err := domain.requireDomain(g.checkWorker(local)); err != nil {
+				return err
+			}
+			if err := p.receiverLink.CheckImportRun(v.channel, t); err != nil {
+				return err
+			}
+			if err := checkAdapterReturn(work, got.comparedUntil); err != nil {
+				return err
+			}
+			result = got
+			return nil
+		})
+	})
+	if err != nil {
+		return none, err
+	}
+	return result, nil
+}
+
+// A storage step may have had an earlier deadline. Its own context
+// can already be canceled by cleanup after a successful postcheck.
+func checkAdapterReturn(ctx context.Context, by time.Time) error {
+	if err := checkClaimContext(ctx); err != nil {
+		return err
+	}
+	if by.IsZero() || !time.Now().Before(by) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
