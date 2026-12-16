@@ -42,17 +42,28 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 		err = i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
 			escaped = x
 			check := func() error {
-				observed, err := claim.CheckExportReturn(x, sent, p.sender, scope, left.dev)
+				observed, err := claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
 				if err == nil && observed != stamp {
 					return ErrDomain
 				}
 				return err
 			}
 			require.ErrorIs(t, check(), ErrDomain)
-			sent, err = claim.sendExport(call, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.tree)
+			sent, err = claim.sendExport(call, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
 			require.NoError(t, err)
 			require.NoError(t, check())
 			left.plan = sent.returnedExport.exportCommand
+			pins := left.source.sourcePins
+			require.Same(t, pins, sent.returnedSource)
+			require.ErrorIs(t, left.source.CheckSource(LaunchAttempt{checkingCommand: left.plan}, scope), errRootLoan)
+			// Recapturing the very same pair of handles is still a new reservation.
+			again, err := CaptureSource(scope, left.tree.root.Dev, left.tree.volume, pins.sourceReference, left.tree.bindings)
+			require.NoError(t, err)
+			for _, other := range []SourceRoot{{}, again} {
+				_, err := claim.CheckExportReturn(x, sent, other, p.sender, scope, left.dev)
+				require.ErrorIs(t, err, ErrDomain)
+			}
+			require.NoError(t, check())
 			select {
 			case <-x.activeBorrow.birth.returned:
 			default:
@@ -86,29 +97,29 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 				return nil
 			})
 			require.ErrorIs(t, err, ErrOccupied)
-			_, err = other.CheckExportReturn(x, sent, p.sender, scope, left.dev)
+			_, err = other.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
 			require.ErrorIs(t, err, ErrDomain)
-			_, err = claim.CheckExportReturn(x, sent, stream.SenderLink{}, scope, left.dev)
+			_, err = claim.CheckExportReturn(x, sent, left.source, stream.SenderLink{}, scope, left.dev)
 			require.ErrorIs(t, err, ErrDomain)
 			foreign := scope
 			foreign.Epoch++
-			_, err = claim.CheckExportReturn(x, sent, p.sender, foreign, left.dev)
+			_, err = claim.CheckExportReturn(x, sent, left.source, p.sender, foreign, left.dev)
 			require.ErrorIs(t, err, ErrDomain)
-			_, err = claim.CheckExportReturn(x, sent, p.sender, scope, Device{})
+			_, err = claim.CheckExportReturn(x, sent, left.source, p.sender, scope, Device{})
 			require.ErrorIs(t, err, ErrDomain)
 
 			swapped := *sent.returnedExport
 			copied := *left.plan
 			swapped.exportCommand = &copied
-			_, err = claim.CheckExportReturn(x, ExportReturn{&swapped}, p.sender, scope, left.dev)
+			_, err = claim.CheckExportReturn(x, ExportReturn{returnedExport: &swapped, returnedSource: sent.returnedSource}, left.source, p.sender, scope, left.dev)
 			require.ErrorIs(t, err, ErrDomain)
 			missing := *sent.returnedExport
 			missing.exportNotice = stream.Publication{}
-			_, err = claim.CheckExportReturn(x, ExportReturn{&missing}, p.sender, scope, left.dev)
+			_, err = claim.CheckExportReturn(x, ExportReturn{returnedExport: &missing, returnedSource: sent.returnedSource}, left.source, p.sender, scope, left.dev)
 			require.ErrorIs(t, err, ErrDomain)
 			late := *sent.returnedExport
 			late.exportUntil = time.Now()
-			_, err = claim.CheckExportReturn(x, ExportReturn{&late}, p.sender, scope, left.dev)
+			_, err = claim.CheckExportReturn(x, ExportReturn{returnedExport: &late, returnedSource: sent.returnedSource}, left.source, p.sender, scope, left.dev)
 			require.ErrorIs(t, err, ErrDomain)
 
 			dir := filepath.Join(groupRoot, left.domain.assigned.policy.Group, "nested")
@@ -125,7 +136,7 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 			abandoned, abandon := context.WithCancel(call)
 			abandon()
 			canceled.exportCaller = abandoned
-			_, err = claim.CheckExportReturn(x, ExportReturn{&canceled}, p.sender, scope, left.dev)
+			_, err = claim.CheckExportReturn(x, ExportReturn{returnedExport: &canceled, returnedSource: sent.returnedSource}, left.source, p.sender, scope, left.dev)
 			require.ErrorIs(t, err, ErrDomain)
 			require.NoError(t, check())
 			return nil
@@ -138,11 +149,48 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 			require.True(t, time.Now().Before(sent.returnedExport.exportUntil))
 			require.NoError(t, sent.returnedExport.exportNotice.CheckSenderWindow(p.sender, left.plan.privateCommand, scope))
 			for _, stale := range []Exclusive{escaped, next} {
-				_, err := claim.CheckExportReturn(stale, sent, p.sender, scope, left.dev)
+				_, err := claim.CheckExportReturn(stale, sent, left.source, p.sender, scope, left.dev)
 				require.ErrorIs(t, err, ErrDomain)
 			}
 			return nil
 		})
+	})
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	left.checkExit(t, true)
+	right.checkExit(t, true)
+}
+
+// The child and relay have succeeded and the borrow and session are
+// still live. A later storage change must invalidate that same receipt.
+func TestIntegration_WorkerExportSourceChanges(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
+	scope := sampleTransfer(t)
+	p := pairWorkers(t, scope)
+	left := newLaunchFixture(t, scope, p, stoppedTree, from, commandRelease(t, stoppedTree))
+	right := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- right.run(ctx) }()
+	err := left.withLaunchBorrow(ctx, func(x Exclusive) error {
+		claim := left.custody.claim
+		sent, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
+		require.NoError(t, err)
+		left.plan = sent.returnedExport.exportCommand
+		check := func() (string, error) {
+			return claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
+		}
+		stamp, err := check()
+		require.NoError(t, err)
+		require.Equal(t, left.custody.stamp, stamp)
+		require.NoError(t, os.WriteFile(left.source.sourcePins.sourceReference.Name(), []byte("changed"), 0600))
+		stamp, err = check()
+		require.ErrorIs(t, err, errRootLoan)
+		require.Empty(t, stamp)
+		require.NoError(t, sent.returnedExport.exportNotice.CheckSenderWindow(p.sender, left.plan.privateCommand, scope))
+		return nil
 	})
 	require.NoError(t, err)
 	require.NoError(t, <-done)

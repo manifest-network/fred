@@ -12,7 +12,10 @@ import (
 // ExportReturn is a successful return from the original sender. It can
 // be checked only inside that exclusive borrow. It confers no right to
 // launch, settle a claim, release storage or activate a destination.
-type ExportReturn struct{ returnedExport *publishedExport }
+type ExportReturn struct {
+	returnedExport *publishedExport
+	returnedSource *pinnedSource
+}
 
 // A publication inside the birth callback still owes teardown. Keep the
 // caller's cancellation and the earlier deadline even after releasing
@@ -27,13 +30,14 @@ type publishedExport struct {
 // The launch owner alone bridges the birth callback. Neither an empty
 // cgroup nor a successful wait produces an ExportReturn on its own.
 func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device, link stream.SenderLink, session stream.ExportSession,
-	issuer migration.Authority, owner exportCustody, installed loaderInstall, a treeAnchor) (ExportReturn, error) {
+	issuer migration.Authority, owner exportCustody, installed loaderInstall, source SourceRoot) (ExportReturn, error) {
 	var none ExportReturn
 	if util.IsNilInterface(ctx) || ctx.Err() != nil || !link.Matches(session) || util.IsNilInterface(owner) {
 		return none, errRootLoan
 	}
 	scope, err := stream.ConfirmExport(session, issuer)
-	if err != nil {
+	pins := source.sourcePins
+	if err != nil || pins == nil || pins.sourceScope != scope {
 		return none, errRootLoan
 	}
 	local := scope.Source.Intent.Source
@@ -43,26 +47,42 @@ func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device,
 	var result *publishedExport
 	err = x.withBirth(local, device, func(s birthSlot) error {
 		var runErr error
-		result, runErr = s.runExport(ctx, link, session, issuer, owner, installed, a)
+		result, runErr = s.runExport(ctx, link, session, issuer, owner, installed, pins.sourceAnchor)
 		return runErr
 	})
 	if err != nil {
 		return none, err
 	}
-	proof := ExportReturn{returnedExport: result}
-	if _, err = v.CheckExportReturn(x, proof, link, scope, device); err != nil {
+	proof := ExportReturn{returnedExport: result, returnedSource: pins}
+	if _, err = v.CheckExportReturn(x, proof, source, link, scope, device); err != nil {
 		return none, err
 	}
 	return proof, nil
 }
 
-// CheckExportReturn rechecks the original group and command after any
+// CheckExportReturn rechecks the original source, group and command after any
 // blocking wait. Never reset the spent birth or revalidate a start grant
 // for a completed relay. The session and original caller still have to
 // be live at the end of the check.
-func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, link stream.SenderLink, scope migration.Transfer, device Device) (string, error) {
+func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, source SourceRoot, link stream.SenderLink, scope migration.Transfer, device Device) (string, error) {
+	if _, err := v.returnDomain(x, proof, source, link, scope, device); err != nil {
+		return "", err
+	}
+	// Inspect the files without the worker mutex or a journal lock.
+	// Discarding a failed command also spends the loan, so check the
+	// original publication on both sides of this potentially slow read.
+	loan := proof.returnedExport.exportCommand.commandLoan.pendingLoan
+	if loan == nil || !loan.loanSpent.Load() || !loan.reportReserved.Load() || !loan.relayReserved.Load() ||
+		proof.returnedSource.checkSourceLoan(loan, scope) != nil {
+		return "", errRootLoan
+	}
+	return v.returnDomain(x, proof, source, link, scope, device)
+}
+
+func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source SourceRoot, link stream.SenderLink, scope migration.Transfer, device Device) (string, error) {
 	claim, b, r := v.claimBinding, x.activeBorrow, proof.returnedExport
 	if claim == nil || claim.claimLease == nil || b == nil || b.slot != claim.claimLease ||
+		proof.returnedSource == nil || proof.returnedSource != source.sourcePins || proof.returnedSource.sourceScope != scope ||
 		r == nil || r.exportCommand == nil || r.exportCommand.commandBirth == nil || scope.Validate() != nil {
 		return "", ErrDomain
 	}

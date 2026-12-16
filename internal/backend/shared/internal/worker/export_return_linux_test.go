@@ -17,7 +17,9 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 	scope := sampleTransfer(t)
 	p := pairWorkers(t, scope)
 	other := pairWorkers(t, scope)
-	tree := observeAnchor(t, treeFixture(t))
+	a, marker := stoppedPins(t)
+	source, err := CaptureSource(scope, a.root.Dev, a.volume, marker, a.bindings)
+	require.NoError(t, err)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	var c LaunchClaim
@@ -33,12 +35,12 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 		{t.Context(), p.sender, nil},
 		{t.Context(), p.sender, noCustody{}},
 	} {
-		got, err := c.sendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, loaderInstall{}, tree)
+		got, err := c.sendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, loaderInstall{}, source)
 		require.Error(t, err)
 		require.Zero(t, got)
 	}
 	for _, r := range []ExportReturn{{}, {returnedExport: &publishedExport{}}, {returnedExport: &publishedExport{exportCommand: &loaderCommand{}}}} {
-		stamp, err := c.CheckExportReturn(x, r, p.sender, scope, Device{})
+		stamp, err := c.CheckExportReturn(x, r, source, p.sender, scope, Device{})
 		require.ErrorIs(t, err, ErrDomain)
 		require.Empty(t, stamp)
 	}

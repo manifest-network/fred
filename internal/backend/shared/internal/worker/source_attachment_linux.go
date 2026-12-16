@@ -46,14 +46,26 @@ func CaptureSource(t migration.Transfer, device uint64, dir, marker *os.File, pa
 // loan. A populated receiver may change across delivery. A stopped
 // source has no such transition.
 func (p SourceRoot) CheckSource(a LaunchAttempt, t migration.Transfer) error {
-	v, c := p.sourcePins, a.checkingCommand
-	if v == nil || c == nil || v.sourceScope != t || t.Validate() != nil {
+	c := a.checkingCommand
+	if c == nil {
 		return errRootLoan
 	}
-	l, tree := c.commandLoan.pendingLoan, v.sourceAnchor
-	if !tree.matchesAttachment(l, t, stoppedTree) || l.loanSpent.Load() || l.verificationReserved.Load() {
+	l := c.commandLoan.pendingLoan
+	if l == nil || l.loanSpent.Load() || p.sourcePins.checkSourceLoan(l, t) != nil || l.loanSpent.Load() {
 		return errRootLoan
 	}
+	return nil
+}
+
+// An unchanged source must still name the same files on both sides of
+// dispatch. Only the phase-specific callers can admit an unspent loan
+// or a successfully published one.
+func (v *pinnedSource) checkSourceLoan(l *loanState, t migration.Transfer) error {
+	if v == nil || v.sourceScope != t || t.Validate() != nil ||
+		!v.sourceAnchor.matchesAttachment(l, t, stoppedTree) || l.verificationReserved.Load() {
+		return errRootLoan
+	}
+	tree := v.sourceAnchor
 	id, err := readReference(v.sourceReference)
 	if err != nil || !sameObservation(id, tree.marker) {
 		return errRootLoan
