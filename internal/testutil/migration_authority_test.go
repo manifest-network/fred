@@ -509,7 +509,7 @@ func bypass() {
 			"tagImport":                        {"allocatedImport.configureImport", "allocatedImport.tagImport"},
 			"writeImportMarker":                {"allocatedImport.configureImport", "allocatedImport.writeImportMarker"},
 			"pinnedImportMarker":               {"allocatedImport.pinnedImportMarker", "allocatedImport.writeImportMarker", "allocatedImport.checkImportMarker"},
-			"linuxFSIOCFSSetXAttr":             {"package scope", "linuxXFSProjectAttributes.SetProjectID", "linuxXFSProjectAttributes.DetachTombstoneRoot", "linuxXFSProjectAttributes.DetachCondemnedAnchor", "allocatedImport.tagImport"},
+			"linuxFSIOCFSSetXAttr":             {"declaration linuxFSIOCFSSetXAttr", "linuxXFSProjectAttributes.SetProjectID", "linuxXFSProjectAttributes.DetachTombstoneRoot", "linuxXFSProjectAttributes.DetachCondemnedAnchor", "allocatedImport.tagImport"},
 			"configureImport":                  {"allocatedImport.configureImport", "xfsImportWork.makeStage"},
 			"checkImportMarker":                {"allocatedImport.configureImport", "allocatedImport.checkImportMarker"},
 			"SYS_QUOTACTL_FD":                  {"readImportQuota", "allocatedImport.setImportQuota"},
@@ -1125,6 +1125,9 @@ func TestMigrationNamespaceRejectsPackageAliases(t *testing.T) {
 		{"var a,b = true,xfsImportPrefix", "xfsImportPrefix"},
 		{"var next = func() string { return xfsImportPrefix }", "xfsImportPrefix"},
 		{"var parse = parseXFSImportName", "parseXFSImportName"},
+		{"const linuxFSIOCFSSetXAttr = 1\nconst move = linuxFSIOCFSSetXAttr", "linuxFSIOCFSSetXAttr"},
+		{"var call = func() uintptr { return linuxFSIOCFSSetXAttr }", "linuxFSIOCFSSetXAttr"},
+		{"var a,b = true,linuxFSIOCFSSetXAttr", "linuxFSIOCFSSetXAttr"},
 		{"const literal = `tmp/.fred-xfs-import-45`", importNamespaceLiteral},
 		{"const escaped = \"\\x2efred-xfs-import-\"", importNamespaceLiteral},
 	} {
