@@ -55,7 +55,7 @@ func (d deliveredStage) sealVerification(c *loaderCommand) (verificationInput, e
 	w := d.destinationRun
 	l := w.receivingLoan
 	if c == nil || l == nil || l != c.commandLoan.pendingLoan || w.receivingLoader != c.privateCommand ||
-		!l.relayReserved.Load() || !l.loanSpent.Load() || l.loanPacket.Role != stagedTree {
+		!l.hasRelay() || !l.loanSpent.Load() || l.loanPacket.Role != stagedTree {
 		return none, errRootLoan
 	}
 	scope := l.loanPacket.Scope

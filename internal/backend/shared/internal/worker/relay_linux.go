@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"os/exec"
+	"slices"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/migration"
@@ -29,6 +30,35 @@ type receiverWiring struct {
 	receivingLoan   *loanState
 }
 
+// Inspection of a private command must not race with the winner wiring
+// pipes into it. Check the reservation before reading mutable fields.
+// Release this lock before calling the session or preparing any pipes.
+// There is no rollback once a clean command has taken the slot.
+func (l *loanState) reserveRelay(cmd *exec.Cmd) bool {
+	l.relayMu.Lock()
+	defer l.relayMu.Unlock()
+	if l.relayReserved || l.loanSpent.Load() || cmd == nil ||
+		cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil ||
+		cmd.Process != nil || cmd.ProcessState != nil {
+		return false
+	}
+	// The role-specific caller has checked the fixed slot count and
+	// endpoints. Neither the runtime nor the executable may alias them.
+	for index, file := range cmd.ExtraFiles {
+		if file == nil || slices.Contains(cmd.ExtraFiles[:index], file) {
+			return false
+		}
+	}
+	l.relayReserved = true
+	return !l.loanSpent.Load()
+}
+
+func (l *loanState) hasRelay() bool {
+	l.relayMu.Lock()
+	defer l.relayMu.Unlock()
+	return l.relayReserved
+}
+
 func (i reportInbox) attachSender(link stream.SenderLink, session stream.ExportSession, a migration.Authority, owner exportCustody) (senderWiring, error) {
 	var none senderWiring
 	r := i.pendingReport
@@ -39,7 +69,7 @@ func (i reportInbox) attachSender(link stream.SenderLink, session stream.ExportS
 	l, cmd := r.reportLoan, r.reportCommand
 	if err != nil || l == nil || l.loanPacket.Role != stoppedTree || l.loanPacket.Scope != scope ||
 		cmd == nil || len(cmd.ExtraFiles) != 4 || cmd.ExtraFiles[0] != l.loanEndpoint ||
-		cmd.ExtraFiles[3] != r.reportOutlet || l.loanSpent.Load() || !l.relayReserved.CompareAndSwap(false, true) {
+		cmd.ExtraFiles[3] != r.reportOutlet || !l.reserveRelay(cmd) || r.reportSpent.Load() {
 		return none, errRootLoan
 	}
 	p, err := link.PrepareSender(session, a, cmd)
@@ -58,7 +88,7 @@ func (d rootDelivery) attachReceiver(link stream.ReceiverLink, session stream.Im
 	scope, err := stream.ConfirmImport(session, a)
 	if err != nil || l.loanPacket.Role != stagedTree || l.loanPacket.Scope != scope ||
 		cmd == nil || len(cmd.ExtraFiles) != 3 || cmd.ExtraFiles[0] != l.loanEndpoint ||
-		l.loanSpent.Load() || !l.relayReserved.CompareAndSwap(false, true) {
+		!l.reserveRelay(cmd) {
 		return none, errRootLoan
 	}
 	p, err := link.PrepareReceiver(session, a, cmd)

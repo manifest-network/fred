@@ -1094,6 +1094,14 @@ only for the original command, link and transfer. This remains evidence
 of the exchange after the connection closes. Storage verification,
 drain and adoption require separate checks.
 
+The [wiring model](../models/quint/migration_wiring.qnt) allows two
+sessions to present the same loan. Check and reserve the command
+under the loan lock. Check the spend before reading the standard
+streams, which the winner may already be filling in. Require distinct
+file handles in the fixed slots and no preexisting streams or process.
+Reject stale loans and abandoned reports again after reservation.
+A failed pipe setup cannot restore the reservation.
+
 The [worker](../internal/backend/shared/internal/worker/relay_linux.go)
 checks each private endpoint against the original loan before wiring
 the command. The source must also present the matching report socket.

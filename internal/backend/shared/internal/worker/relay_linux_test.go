@@ -2,12 +2,14 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -76,8 +78,14 @@ func prepareRelayChild(t *testing.T, scope migration.Transfer, role treeSide, mo
 	require.NoError(t, err)
 	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestReportRelayChild$")
 	cmd.Env = []string{"FRED_TEST_REPORT_LOAN=" + hex.EncodeToString(root.pendingLoan.loanExpected.loanDigest[:]), "FRED_TEST_REPORT_MODE=" + mode, "GORACE=atexit_sleep_ms=0"}
-	// No runtime or executable is needed for this child.
-	cmd.ExtraFiles = []*os.File{endpoint, nil, nil}
+	// Reserve distinct slots without supplying an actual runtime or
+	// executable to this test process.
+	placeholder := func() *os.File {
+		file, err := os.Open(os.DevNull)
+		require.NoError(t, err)
+		return file
+	}
+	cmd.ExtraFiles = []*os.File{endpoint, placeholder(), placeholder()}
 	var inbox reportInbox
 	if role == stoppedTree {
 		var port *os.File
@@ -148,7 +156,7 @@ func TestRelayWiringRequiresLocalLoan(t *testing.T) {
 	require.ErrorIs(t, err, errRootLoan)
 	for _, c := range []relayChild{a, b} {
 		require.False(t, c.root.pendingLoan.loanSpent.Load())
-		require.False(t, c.root.pendingLoan.relayReserved.Load())
+		require.False(t, c.root.pendingLoan.hasRelay())
 		require.Nil(t, c.cmd.Process)
 		require.Nil(t, c.cmd.Stdin)
 		require.Nil(t, c.cmd.Stdout)
@@ -203,6 +211,30 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			none, err := receiver.acceptReport(ctx, export)
 			require.ErrorIs(t, err, errRootLoan)
 			require.Zero(t, none)
+			// A second, genuinely submitted loan of the same tree and role
+			// must not join either command or spend the original inbox.
+			sibling := func(c relayChild) submittedRoot {
+				t.Helper()
+				l := c.root.pendingLoan
+				other, peer, err := l.loanAnchor.prepareLoan(scope, l.loanPacket.Role)
+				require.NoError(t, err)
+				defer peer.Close()
+				defer other.abandonLoan()
+				sent, err := other.submitLoan(other.pendingLoan.loanExpected)
+				require.NoError(t, err)
+				return sent
+			}
+			probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			rejectedPublication, err = sender.publishReport(probe, sibling(a))
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, rejectedPublication)
+			none, err = receiver.acceptReport(probe, sibling(b))
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, none)
+			require.NoError(t, probe.Err())
+			require.Nil(t, a.cmd.ProcessState)
+			require.Nil(t, b.cmd.ProcessState)
 			require.False(t, a.inbox.pendingReport.reportSpent.Load())
 			if mode == "foreign" || mode == "malformed" {
 				// An authenticated peer can still send invalid comparison
@@ -297,4 +329,142 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestRelayReservationRejectsDirtyCommands(t *testing.T) {
+	scope := sampleTransfer(t)
+	p := pairWorkers(t, scope)
+	left := prepareRelayChild(t, scope, stoppedTree, "")
+	right := prepareRelayChild(t, scope, stagedTree, "")
+	_, err := right.root.attachReceiver(p.receiver, p.target, p.b, nil, noCustody{})
+	require.ErrorIs(t, err, errRootLoan)
+	reject := func(c relayChild) {
+		t.Helper()
+		if c.cmd == left.cmd {
+			got, err := c.inbox.attachSender(p.sender, p.source, p.a, noCustody{})
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, got)
+		} else {
+			got, err := c.root.attachReceiver(p.receiver, p.target, p.b, c.cmd, noCustody{})
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, got)
+		}
+		require.False(t, c.root.pendingLoan.hasRelay())
+	}
+	for _, c := range []relayChild{left, right} {
+		cmd := c.cmd
+		original := cmd.ExtraFiles
+		cmd.ExtraFiles = original[:len(original)-1]
+		reject(c)
+		cmd.ExtraFiles = append(slices.Clone(original), nil)
+		reject(c)
+		for _, index := range []int{1, 2} {
+			for _, other := range append(slices.Clone(original), nil) {
+				if other == original[index] {
+					continue
+				}
+				cmd.ExtraFiles = slices.Clone(original)
+				cmd.ExtraFiles[index] = other
+				reject(c)
+			}
+		}
+		cmd.ExtraFiles = original
+		cmd.Stdin = bytes.NewReader(nil)
+		reject(c)
+		cmd.Stdin = nil
+		cmd.Stdout = io.Discard
+		reject(c)
+		cmd.Stdout = nil
+		cmd.Stderr = io.Discard
+		reject(c)
+		cmd.Stderr = nil
+		cmd.Process = &os.Process{}
+		reject(c)
+		cmd.Process = nil
+		cmd.ProcessState = &os.ProcessState{}
+		reject(c)
+		cmd.ProcessState = nil
+	}
+	left.inbox.abandonReport()
+	reject(left)
+	for _, c := range []relayChild{prepareRelayChild(t, scope, stoppedTree, ""), right} {
+		c.root.abandonLoan()
+		reject(c)
+		require.Nil(t, c.cmd.Stdin)
+		require.Nil(t, c.cmd.Stdout)
+	}
+}
+
+// Each contender owns a fresh, valid session. Receivers also present a
+// fresh command with the same endpoint. Neither a previous pipe setup
+// nor occupied command fields can mask a missing per-loan reservation.
+func TestRelayConcurrentReservation(t *testing.T) {
+	scope := sampleTransfer(t)
+	left := prepareRelayChild(t, scope, stoppedTree, "")
+	right := prepareRelayChild(t, scope, stagedTree, "")
+	type attempt struct {
+		pair          relayPair
+		cmd           *exec.Cmd
+		out           senderWiring
+		in            receiverWiring
+		outErr, inErr error
+	}
+	var attempts [4]attempt
+	var workers sync.WaitGroup
+	start := make(chan struct{})
+	for i := range attempts {
+		a := &attempts[i]
+		a.pair = pairWorkers(t, scope)
+		a.cmd = &exec.Cmd{ExtraFiles: slices.Clone(right.cmd.ExtraFiles)}
+		t.Cleanup(func() {
+			a.out.discardSender()
+			a.in.discardReceiver()
+		})
+	}
+	for i := range attempts {
+		a := &attempts[i]
+		workers.Go(func() {
+			<-start
+			p := a.pair
+			a.out, a.outErr = left.inbox.attachSender(p.sender, p.source, p.a, noCustody{})
+		})
+		workers.Go(func() {
+			<-start
+			p := a.pair
+			a.in, a.inErr = right.root.attachReceiver(p.receiver, p.target, p.b, a.cmd, noCustody{})
+		})
+	}
+	close(start)
+	workers.Wait()
+	senders, receivers := 0, 0
+	for i := range attempts {
+		a := &attempts[i]
+		if a.outErr == nil {
+			senders++
+			require.NotZero(t, a.out)
+		} else {
+			require.ErrorIs(t, a.outErr, errRootLoan)
+			require.Zero(t, a.out)
+		}
+		if a.inErr == nil {
+			receivers++
+			require.NotNil(t, a.cmd.Stdin)
+			require.NotNil(t, a.cmd.Stdout)
+		} else {
+			require.ErrorIs(t, a.inErr, errRootLoan)
+			require.Zero(t, a.in)
+			require.Nil(t, a.cmd.Stdin)
+			require.Nil(t, a.cmd.Stdout)
+		}
+		require.Nil(t, a.cmd.Process)
+	}
+	require.Equal(t, 1, senders)
+	require.Equal(t, 1, receivers)
+	require.NotNil(t, left.cmd.Stdin)
+	require.NotNil(t, left.cmd.Stdout)
+	other := pairWorkers(t, scope)
+	_, err := right.root.attachReceiver(other.receiver, other.target, other.b, right.cmd, noCustody{})
+	require.ErrorIs(t, err, errRootLoan)
+	require.Nil(t, right.cmd.Stdin)
+	require.Nil(t, right.cmd.Stdout)
 }

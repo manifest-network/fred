@@ -38,6 +38,9 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"relayMu":                   {"type loanState", "loanState.reserveRelay", "loanState.hasRelay"},
+			"reserveRelay":              {"loanState.reserveRelay", "reportInbox.attachSender", "rootDelivery.attachReceiver"},
+			"hasRelay":                  {"loanState.hasRelay", "deliveredStage.sealVerification", "LaunchClaim.CheckExportReturn"},
 			"completedLocked":           {"launchBinding.completedLocked", "LaunchClaim.returnDomain", "LaunchClaim.importDomain"},
 			"receiveImport":             {"LaunchClaim.receiveImport"},
 			"ImportReturn{}":            {"LaunchClaim.receiveImport"},
@@ -235,7 +238,7 @@ func bypass(){
 			"receivingWorker{}":   {"receiverWiring.bindInput"},
 			"deliveredStage{}":    {"receivingWorker.acceptReport"},
 			"loanEndpoint":        {"type loanState", "treeAnchor.prepareLoan", "reportInbox.attachSender", "rootDelivery.attachReceiver"},
-			"relayReserved":       {"type loanState", "reportInbox.attachSender", "rootDelivery.attachReceiver", "deliveredStage.sealVerification", "LaunchClaim.CheckExportReturn"},
+			"relayReserved":       {"type loanState", "loanState.reserveRelay", "loanState.hasRelay"},
 			"reportOutlet":        {"type reportState", "rootDelivery.prepareReport", "reportInbox.attachSender"},
 			"outputPipes":         {"type senderWiring", "reportInbox.attachSender", "senderWiring.discardSender", "senderWiring.bindOutput", "senderWiring.beforeCreation"},
 			"inputPipes":          {"type receiverWiring", "rootDelivery.attachReceiver", "receiverWiring.discardReceiver", "receiverWiring.bindInput", "receiverWiring.beforeCreation"},
@@ -249,7 +252,7 @@ func bypass(){
 			"boundInput":          {"type receivingWorker", "receiverWiring.bindInput", "receivingWorker.acceptReport", "receivingWorker.beforeSubmission"},
 			"destinationRun":      {"type deliveredStage", "receivingWorker.acceptReport", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.inspectDelivery"},
 			"authenticatedReport": {"type deliveredStage", "receivingWorker.acceptReport", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.runImport"},
-			"ExtraFiles":          {"reportInbox.attachSender", "rootDelivery.attachReceiver", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.prepareReader", "readerCommand.closeReaderFiles"},
+			"ExtraFiles":          {"reportInbox.attachSender", "rootDelivery.attachReceiver", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.prepareReader", "readerCommand.closeReaderFiles", "loanState.reserveRelay"},
 			"DiscardSender":       {"senderWiring.discardSender"},
 			"DiscardReceiver":     {"receiverWiring.discardReceiver"},
 			"AbandonPublication":  {"sendingWorker.publishReport"},
@@ -342,8 +345,8 @@ func bypass(){
 			"F_ADD_SEALS":      {"freezeDescription", "loaderRelease.copyLoader"},
 			"F_GET_SEALS":      {"readFrozenDescription", "loaderRelease.copyLoader", "inheritedReader"},
 			"Fchmod":           {"freezeDescription", "loaderMemory", "loaderRelease.copyLoader", "runtimeDraft.runtimeFile"},
-			"ProcessState":     {"rootDelivery.prepareReport", "reportInbox.collectReport", "birthSlot.reserveReader"},
-			"Process":          {"rootDelivery.prepareReport", "reportInbox.collectReport", "birthSlot.startLoader", "birthSlot.inspectDelivery"},
+			"ProcessState":     {"rootDelivery.prepareReport", "reportInbox.collectReport", "birthSlot.reserveReader", "loanState.reserveRelay"},
+			"Process":          {"rootDelivery.prepareReport", "reportInbox.collectReport", "birthSlot.startLoader", "birthSlot.inspectDelivery", "loanState.reserveRelay"},
 
 			"privateRuntime{}":        {"loaderSpace.buildRuntime"},
 			"runtimeTarget{}":         {"RunRsyncLoader", "domainRelease.installFor"},
@@ -514,7 +517,7 @@ func bypass(){
 			"loanAnchor":              {"type loanState", "treeAnchor.prepareLoan", "loanState.pinOriginal", "loanState.populatedAnchor", "treeAnchor.matchesAttachment"},
 			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "reportInbox.collectReport", "reportInbox.attachSender", "rootDelivery.attachReceiver", "sendingWorker.publishReport", "receivingWorker.acceptReport", "loanState.pinOriginal", "loaderCommand.confirmScope", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "deliveredStage.sealVerification", "loanState.populatedAnchor", "deliveredStage.inReaderWindow", "birthSlot.inspectDelivery", "treeAnchor.matchesAttachment"},
 			"loanExpected":            {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportState.receiveReport", "birthSlot.prepareCommand", "startedLoader.lendRoot", "loanState.populatedAnchor", "birthSlot.prepareReader", "birthSlot.inspectDelivery"},
-			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportInbox.attachSender", "rootDelivery.attachReceiver", "rootDelivery.pinnedXFS", "deliveredStage.sealVerification", "loanState.populatedAnchor", "StageRoot.PhaseAt", "SourceRoot.CheckSource", "LaunchClaim.CheckExportReturn", "comparedImport.checkComparedStage"},
+			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "loanState.reserveRelay", "rootDelivery.pinnedXFS", "deliveredStage.sealVerification", "loanState.populatedAnchor", "StageRoot.PhaseAt", "SourceRoot.CheckSource", "LaunchClaim.CheckExportReturn", "comparedImport.checkComparedStage"},
 			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume", "rootDelivery.prepareReport", "stoppedObservation.sendReport", "loaderSpace.inspectVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "RunRsyncLoader", "loanState.populatedAnchor", "RunStageReader", "resultPipe.collectResult"},
 			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "stoppedObservation.sendReport", "reportState.receiveReport", "RunRsyncLoader", "birthSlot.prepareCommand", "loanState.populatedAnchor", "RunStageReader", "resultPipe.collectResult", "birthSlot.prepareReader"},
 			"prepareLoan":             {"treeAnchor.prepareLoan", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
@@ -644,6 +647,9 @@ func bypass(){
 		violation: `package worker
 import "debug/elf"
 func bypass(){
+    _=x.relayMu
+    _=x.reserveRelay
+    _=x.hasRelay
     _=x.completedLocked
     _=x.receiveImport
     _=ImportReturn{}

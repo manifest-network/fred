@@ -94,7 +94,7 @@ func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, source S
 	// Discarding a failed command also spends the loan, so check the
 	// original publication on both sides of this potentially slow read.
 	loan := proof.returnedExport.exportCommand.commandLoan.pendingLoan
-	if loan == nil || !loan.loanSpent.Load() || !loan.reportReserved.Load() || !loan.relayReserved.Load() ||
+	if loan == nil || !loan.loanSpent.Load() || !loan.reportReserved.Load() || !loan.hasRelay() ||
 		proof.returnedSource.checkSourceLoan(loan, scope) != nil {
 		return none, errRootLoan
 	}

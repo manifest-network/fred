@@ -6488,5 +6488,96 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 123
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "unsynchronized",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "readAfterSpend",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "duplicate",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "valid",
+    "expect_violation": true,
+    "step": "dirty",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "valid",
+    "expect_violation": true,
+    "step": "alias",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lostLoan",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lostReport",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "spent",
+    "expect_violation": true,
+    "step": "retry",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "noRecovery",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "noSpentRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   }
 ]
