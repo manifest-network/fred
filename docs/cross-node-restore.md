@@ -1060,15 +1060,31 @@ extra rights and close any descriptors installed by the kernel. The
 channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
-Before parsing the tenant stream, make mount propagation private.
-[Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) only
-the intended tree without submounts. [Restrict the mount](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
-to prevent device use, privilege changes and code execution. Make the
-source read-only. Only the destination stage can be writable. Hide the
-actual project marker and any source workspace under read-only masks.
-Leave only a trusted, read-only runtime and the one data view. Remove
-access to the [old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html)
-and close [inherited descriptors](https://man7.org/linux/man-pages/man2/close_range.2.html)
+The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
+requires PID 1 in a fresh PID namespace with the parent’s procfs still
+visible. It [locks the OS thread](https://pkg.go.dev/runtime#LockOSThread)
+for the rest of the process and isolates networking, IPC and UTS. The
+accepted loan belongs to that thread. A copy cannot substitute another
+role or root. Even failure spends the mount attempt after admission.
+
+[Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) just
+the runtime and the pinned XFS root without submounts. Make detached
+copies while the descriptors still refer to mounts in the current
+namespace, as required by [Linux 5.15](https://github.com/torvalds/linux/blob/v5.15/fs/namespace.c#L2216-L2237).
+[Restrict](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
+the data mount against symlink traversal, device use, privilege changes
+and code execution. Make the source read-only. Only the destination
+stage can be writable. [Unshare](https://man7.org/linux/man-pages/man2/unshare.2.html)
+the mount namespace, verify the new identity and make propagation
+private before attaching anything. Cover the actual project marker
+and any source workspace with empty read-only mounts. Reject a
+workspace on the stage. Pivot into the read-only runtime with its one
+data view and [detach the old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html).
+
+The resulting view is still privileged. The trusted launcher must
+supply an immutable runtime without secrets or host controls and
+the loader must terminate on any error. No launch path is enabled.
+Close [inherited descriptors](https://man7.org/linux/man-pages/man2/close_range.2.html)
 other than the protocol pipes and explicitly intended standard streams
 before exec. Drop administrative capabilities and require
 [no new privileges](https://man7.org/linux/man-pages/man2/PR_SET_NO_NEW_PRIVS.2const.html).

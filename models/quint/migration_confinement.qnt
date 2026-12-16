@@ -45,7 +45,7 @@ module migrationConfinement {
   }
 
   // A nonrecursive clone excludes nested mounts. Private propagation
-  // must precede any changes. Only the receiver's one stage is writable.
+  // must precede attachment. Only the receiver's one stage is writable.
   // The trusted runtime contains no credentials or host control files.
   action attach(fault: str): bool = {
     val extra = if (fault == "recursive") Set(Submount) else Set()

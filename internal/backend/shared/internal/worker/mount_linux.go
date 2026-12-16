@@ -1,0 +1,315 @@
+package worker
+
+import (
+	"errors"
+	"io"
+	"os"
+	"runtime"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+var errIsolation = errors.New("cannot isolate migration worker")
+
+// This code belongs exclusively to a disposable, trusted loader. Run
+// as PID 1 of a fresh child PID namespace with the parent's procfs
+// initially mounted. Never return its thread to a Go thread pool. The
+// process must either exec after dropping privilege or terminate.
+type loaderSpace struct{ loaderThread *isolatedThread }
+type isolatedThread struct {
+	loaderTID    int
+	loaderMount  uint64
+	receivedRoot *acceptedRoot
+	volumeSpent  atomic.Bool
+	viewSpent    atomic.Bool
+}
+
+// No namespace fallback. In particular, never change propagation before
+// successful unshare and independent readback of this thread's namespace.
+func enterLoaderSpace() (loaderSpace, error) {
+	var none loaderSpace
+	if unix.Getpid() != 1 {
+		return none, errIsolation
+	}
+	runtime.LockOSThread()
+	var self, initPID, before, after, mounts unix.Stat_t
+	if unix.Stat("/proc/self/ns/pid", &self) != nil || unix.Stat("/proc/1/ns/pid", &initPID) != nil ||
+		self.Ino == 0 || self.Dev != initPID.Dev || self.Ino == initPID.Ino ||
+		unix.Stat("/proc/thread-self/ns/mnt", &mounts) != nil || mounts.Ino == 0 ||
+		unix.Stat("/proc/thread-self/ns/net", &before) != nil || before.Ino == 0 ||
+		unix.Unshare(unix.CLONE_NEWNET|unix.CLONE_NEWIPC|unix.CLONE_NEWUTS) != nil ||
+		unix.Stat("/proc/thread-self/ns/net", &after) != nil || after.Dev != before.Dev || after.Ino == 0 || after.Ino == before.Ino {
+		return none, errIsolation
+	}
+	return loaderSpace{loaderThread: &isolatedThread{loaderTID: unix.Gettid(), loaderMount: mounts.Ino}}, nil
+}
+
+func (s loaderSpace) onLoaderThread() bool {
+	l := s.loaderThread
+	var here unix.Stat_t
+	return l != nil && unix.Getpid() == 1 && l.loaderTID == unix.Gettid() && l.loaderMount != 0 &&
+		unix.Stat("/proc/thread-self/ns/mnt", &here) == nil && here.Ino == l.loaderMount
+}
+
+// Receiving and mounting are deliberately separate. The trusted source
+// inspector still needs its descriptor and procfs before pivot. Keep
+// the child's role attached to the accepted loan throughout.
+type loaderVolume struct{ *acceptedRoot }
+type acceptedRoot struct {
+	loaderAnchor   treeAnchor
+	loaderTransfer migration.Transfer
+	loaderRole     treeSide
+}
+
+func (s loaderSpace) acceptVolume(endpoint *os.File, want rootExpectation, by time.Time) (loaderVolume, error) {
+	if !s.onLoaderThread() || s.loaderThread.viewSpent.Load() || !s.loaderThread.volumeSpent.CompareAndSwap(false, true) {
+		if endpoint != nil {
+			_ = endpoint.Close()
+		}
+		return loaderVolume{}, errIsolation
+	}
+	a, t, err := receiveLoan(endpoint, want, by)
+	if err != nil {
+		return loaderVolume{}, errIsolation
+	}
+	s.loaderThread.receivedRoot = &acceptedRoot{loaderAnchor: a, loaderTransfer: t, loaderRole: want.loanRole}
+	return loaderVolume{acceptedRoot: s.loaderThread.receivedRoot}, nil
+}
+
+// A mounted view is still privileged. It cannot authorize execution.
+type mountedView struct {
+	viewThread *isolatedThread
+}
+
+const (
+	mountClone      = unix.AT_EMPTY_PATH | unix.OPEN_TREE_CLONE | unix.OPEN_TREE_CLOEXEC
+	mountEmptyPaths = unix.MOVE_MOUNT_F_EMPTY_PATH | unix.MOVE_MOUNT_T_EMPTY_PATH
+	mountBasic      = unix.MOUNT_ATTR_NODEV | unix.MOUNT_ATTR_NOSUID
+	mountData       = mountBasic | unix.MOUNT_ATTR_NOEXEC | unix.MOUNT_ATTR_NOSYMFOLLOW
+	mountMask       = mountData | unix.MOUNT_ATTR_RDONLY
+	mountRuntime    = mountBasic | unix.MOUNT_ATTR_RDONLY
+)
+
+// open_tree must see the original mounts in the calling thread's
+// namespace. Make the detached copies first. Do not attach anything
+// or change propagation on the host's existing mounts.
+type privateMounts struct {
+	mountThread  *isolatedThread
+	privateMount uint64
+}
+
+func (s loaderSpace) unshareMounts() (privateMounts, error) {
+	var after unix.Stat_t
+	if !s.onLoaderThread() || !s.loaderThread.viewSpent.Load() ||
+		unix.Unshare(unix.CLONE_NEWNS) != nil ||
+		unix.Stat("/proc/thread-self/ns/mnt", &after) != nil || after.Ino == 0 || after.Ino == s.loaderThread.loaderMount ||
+		unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "") != nil {
+		return privateMounts{}, errIsolation
+	}
+	return privateMounts{mountThread: s.loaderThread, privateMount: after.Ino}, nil
+}
+
+func (s privateMounts) attachClone(fd, target int) error {
+	l := s.mountThread
+	var here unix.Stat_t
+	if l == nil || !l.viewSpent.Load() || unix.Getpid() != 1 || unix.Gettid() != l.loaderTID ||
+		s.privateMount == 0 || s.privateMount == l.loaderMount ||
+		unix.Stat("/proc/thread-self/ns/mnt", &here) != nil || s.privateMount != here.Ino ||
+		unix.MoveMount(fd, "", target, "", mountEmptyPaths) != nil {
+		return errIsolation
+	}
+	return nil
+}
+
+func (s privateMounts) attachMask(source, target int) error {
+	mask, err := cloneRestricted(source, mountMask)
+	if err != nil {
+		return errIsolation
+	}
+	defer func() { _ = unix.Close(mask) }()
+	return s.attachClone(mask, target)
+}
+
+// Clone just this mount, without submounts. Set restrictions while it is
+// detached. Attach by pinned descriptor, never by a tenant-supplied path.
+// The caller keeps the new mount descriptor until pivot.
+func cloneRestricted(source int, attrs uint64) (int, error) {
+	if attrs != mountRuntime && attrs != mountData && attrs != mountMask {
+		return -1, errIsolation
+	}
+	fd, err := unix.OpenTree(source, "", mountClone)
+	if err != nil {
+		return -1, errIsolation
+	}
+	flags := &unix.MountAttr{Attr_set: attrs, Propagation: unix.MS_PRIVATE}
+	var fs unix.Statfs_t
+	if unix.MountSetattr(fd, "", unix.AT_EMPTY_PATH, flags) != nil ||
+		unix.Fstatfs(fd, &fs) != nil || fs.Flags&(unix.ST_NOSUID|unix.ST_NODEV) != unix.ST_NOSUID|unix.ST_NODEV ||
+		(fs.Flags&unix.ST_RDONLY != 0) != (attrs&unix.MOUNT_ATTR_RDONLY != 0) ||
+		(attrs&unix.MOUNT_ATTR_NOEXEC != 0 && fs.Flags&unix.ST_NOEXEC == 0) {
+		_ = unix.Close(fd)
+		return -1, errIsolation
+	}
+	return fd, nil
+}
+
+func mountEntry(parent int, name string, directoryOnly bool) (int, error) {
+	flags := uint64(unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC)
+	if directoryOnly {
+		flags |= unix.O_DIRECTORY
+	}
+	return unix.Openat2(parent, name, &unix.OpenHow{Flags: flags, Resolve: resolveVolume})
+}
+
+// Use trusted empty objects from the read-only runtime. A masked
+// mountpoint cannot be unlinked from a writable stage. No files are
+// created in a volume and no marker or workspace bytes are read.
+func (s privateMounts) hidePrivate(root, data int, v loaderVolume) error {
+	marker, err := mountEntry(data, volumetree.ProjectMarker, false)
+	if err != nil {
+		return errIsolation
+	}
+	defer func() { _ = unix.Close(marker) }()
+	empty, err := mountEntry(root, "empty-file", false)
+	if err != nil {
+		return errIsolation
+	}
+	defer func() { _ = unix.Close(empty) }()
+	var st unix.Stat_t
+	if unix.Fstat(marker, &st) != nil || !sameObservation(st, v.loaderAnchor.marker) ||
+		unix.Fstat(empty, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size != 0 || st.Uid != 0 || st.Mode&0022 != 0 {
+		return errIsolation
+	}
+	if s.attachMask(empty, marker) != nil {
+		return errIsolation
+	}
+
+	scratch, err := mountEntry(data, volumetree.WritablePaths, true)
+	if err == unix.ENOENT {
+		return nil
+	}
+	if err != nil {
+		return errIsolation
+	}
+	defer func() { _ = unix.Close(scratch) }()
+	if v.loaderRole != stoppedTree {
+		return errIsolation
+	}
+	blank, err := mountEntry(root, "empty-dir", true)
+	if err != nil {
+		return errIsolation
+	}
+	defer func() { _ = unix.Close(blank) }()
+	if unix.Fstat(blank, &st) != nil || st.Uid != 0 || st.Mode&0022 != 0 || !blankDirectory(blank) {
+		return errIsolation
+	}
+	return s.attachMask(blank, scratch)
+}
+
+func blankDirectory(pin int) bool {
+	fd, err := unix.Openat2(pin, ".", &unix.OpenHow{Flags: readDirectory, Resolve: resolveVolume})
+	if err != nil {
+		return false
+	}
+	dir := os.NewFile(uintptr(fd), "workspace mask")
+	defer func() { _ = dir.Close() }()
+	names, err := dir.Readdirnames(1)
+	return len(names) == 0 && err == io.EOF
+}
+
+// The launcher pins a trusted, immutable runtime root. It must contain no
+// secrets, host controls, writable code, nested dependencies or devices.
+// Mount it over a fixed point visible only in this namespace. This
+// method borrows both descriptors. The loader still owes their closure.
+func (s loaderSpace) mountVolume(image *os.File, v loaderVolume) (mountedView, error) {
+	var none mountedView
+	if !s.onLoaderThread() || !s.loaderThread.volumeSpent.Load() || image == nil ||
+		v.acceptedRoot == nil || v.acceptedRoot != s.loaderThread.receivedRoot || v.loaderAnchor.volume == nil ||
+		(v.loaderRole != stoppedTree && v.loaderRole != stagedTree) || v.loaderTransfer.Validate() != nil ||
+		!s.loaderThread.viewSpent.CompareAndSwap(false, true) {
+		return none, errIsolation
+	}
+
+	// Hold independent references. A concurrent descriptor close cannot
+	// redirect one of the mount operations to a newly opened object.
+	base, err := duplicateMount(image)
+	if err != nil {
+		return none, errIsolation
+	}
+	defer func() { _ = unix.Close(base) }()
+	a := v.loaderAnchor
+	source, err := duplicateMount(a.volume)
+	if err != nil {
+		return none, errIsolation
+	}
+	defer func() { _ = unix.Close(source) }()
+	var fs unix.Statfs_t
+	var st unix.Stat_t
+	if unix.Fstat(base, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0022 != 0 ||
+		unix.Fstatfs(source, &fs) != nil || fs.Type != unix.XFS_SUPER_MAGIC ||
+		unix.Fstat(source, &st) != nil || !sameObservation(st, a.root) {
+		return none, errIsolation
+	}
+	root, err := cloneRestricted(base, mountRuntime)
+	if err != nil {
+		return none, errIsolation
+	}
+	defer func() { _ = unix.Close(root) }()
+	attrs := uint64(mountData)
+	if v.loaderRole == stoppedTree {
+		attrs = mountMask
+	}
+	data, err := cloneRestricted(source, attrs)
+	if err != nil {
+		return none, errIsolation
+	}
+	defer func() { _ = unix.Close(data) }()
+	private, err := s.unshareMounts()
+	if err != nil {
+		return none, errIsolation
+	}
+	at, err := unix.Openat2(unix.AT_FDCWD, "/tmp", &unix.OpenHow{
+		Flags:   unix.O_CLOEXEC | unix.O_PATH | unix.O_DIRECTORY,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if err != nil {
+		return none, errIsolation
+	}
+	defer func() { _ = unix.Close(at) }()
+	if private.attachClone(root, at) != nil {
+		return none, errIsolation
+	}
+	target, err := mountEntry(root, "volume", true)
+	if err != nil {
+		return none, errIsolation
+	}
+	defer func() { _ = unix.Close(target) }()
+	if private.attachClone(data, target) != nil || unix.Fstat(data, &st) != nil || !sameObservation(st, a.root) ||
+		private.hidePrivate(root, data, v) != nil || unix.Fstat(data, &st) != nil || !sameObservation(st, a.root) ||
+		unix.Fchdir(root) != nil ||
+		unix.PivotRoot(".", ".") != nil || unix.Unmount(".", unix.MNT_DETACH) != nil || unix.Chdir("/") != nil {
+		return none, errIsolation
+	}
+	return mountedView{viewThread: s.loaderThread}, nil
+}
+
+func duplicateMount(file *os.File) (int, error) {
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return -1, errIsolation
+	}
+	fd := -1
+	err = conn.Control(func(raw uintptr) { fd, _ = unix.FcntlInt(raw, unix.F_DUPFD_CLOEXEC, 5) })
+	if err != nil || fd < 0 {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+		return -1, errIsolation
+	}
+	return fd, nil
+}
