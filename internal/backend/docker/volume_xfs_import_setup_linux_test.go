@@ -96,6 +96,8 @@ func TestImportSetupRejectsIncompleteAuthority(t *testing.T) {
 		require.Zero(t, stage)
 	}
 	for _, a := range []*allocatedImport{nil, {}} {
+		require.ErrorIs(t, a.tagImport(ctx), errImportSetup)
+		require.ErrorIs(t, a.writeImportMarker(ctx), errImportSetup)
 		stage, err := a.configureImport(ctx)
 		require.ErrorIs(t, err, errImportSetup)
 		require.Zero(t, stage)
