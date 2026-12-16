@@ -20,6 +20,7 @@ func receiverArgs(args []string) bool {
 type pipeID struct {
 	device uint64
 	inode  uint64
+	socket bool
 }
 
 // The loader sealed slots 3 and 4. rsync creates its own connection to
@@ -34,7 +35,20 @@ func endpoint(slot uintptr, access int) (pipeID, bool) {
 	}
 	id := pipeID{device: st.Dev, inode: st.Ino}
 	if slot < 2 && st.Mode&unix.S_IFMT == unix.S_IFSOCK {
-		return id, flags&unix.O_ACCMODE == unix.O_RDWR
+		if flags&unix.O_ACCMODE != unix.O_RDWR {
+			return pipeID{}, false
+		}
+		domain, err := unix.GetsockoptInt(int(slot), unix.SOL_SOCKET, unix.SO_DOMAIN)
+		if err != nil || domain != unix.AF_UNIX {
+			return pipeID{}, false
+		}
+		kind, err := unix.GetsockoptInt(int(slot), unix.SOL_SOCKET, unix.SO_TYPE)
+		if err != nil || kind != unix.SOCK_STREAM {
+			return pipeID{}, false
+		}
+		listening, err := unix.GetsockoptInt(int(slot), unix.SOL_SOCKET, unix.SO_ACCEPTCONN)
+		id.socket = true
+		return id, err == nil && listening == 0
 	}
 	return id, flags&unix.O_ACCMODE == access && st.Mode&unix.S_IFMT == unix.S_IFIFO &&
 		unix.Fstatfs(int(slot), &fs) == nil && fs.Type == unix.PIPEFS_MAGIC
@@ -46,6 +60,7 @@ func connected() bool {
 	fromClient, c := endpoint(0, unix.O_RDONLY)
 	toClient, d := endpoint(1, unix.O_WRONLY)
 	return a && b && c && d && fromSender != toSender &&
+		(fromClient.socket || fromClient != toClient) &&
 		fromSender != fromClient && fromSender != toClient &&
 		toSender != fromClient && toSender != toClient
 }
@@ -67,7 +82,8 @@ func main() {
 		os.Exit(82)
 	}
 	go func() {
-		if forward(out, os.Stdin) != nil {
+		// Propagate a clean reverse EOF even if the sender stays open.
+		if forward(out, os.Stdin) != nil || out.Close() != nil {
 			os.Exit(83)
 		}
 	}()
