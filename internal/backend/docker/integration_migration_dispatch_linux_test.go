@@ -130,7 +130,9 @@ type transferTrial struct {
 	selected          plannedInstance
 	destPlan          transferPlan
 	preparer          importPreparer
-	runSender         func() error
+	sourcePlan        transferPlan
+	reader            exportReader
+	runExport         func(shared.SendRetained) error
 	runReceiver       func(shared.ReceivePrivate) (shared.ComparedStage, error)
 	unchanged         func(*testing.T)
 }
@@ -193,7 +195,8 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	return transferTrial{
 		ctx: ctx, scope: scope, source: a, retained: x, staging: y, names: names,
 		selected: selected, destPlan: destPlan, preparer: write,
-		runSender: func() error { return left.RunSender(ctx, sender, devA, read.senderFor(sourcePlan)) },
+		reader: read, sourcePlan: sourcePlan,
+		runExport: func(send shared.SendRetained) error { return left.RunSender(ctx, sender, devA, send) },
 		runReceiver: func(receive shared.ReceivePrivate) (shared.ComparedStage, error) {
 			return right.RunReceiver(ctx, receiver, devB, receive)
 		},
@@ -228,6 +231,10 @@ func checkRetainedTree(t *testing.T, root string) {
 	entries, err := os.ReadDir(filepath.Join(root, "config"))
 	require.NoError(t, err)
 	require.Empty(t, entries)
+}
+
+func (trial transferTrial) runSender() error {
+	return trial.runExport(trial.reader.senderFor(trial.sourcePlan))
 }
 
 func (trial transferTrial) exchange() (shared.ComparedStage, error, error) {
