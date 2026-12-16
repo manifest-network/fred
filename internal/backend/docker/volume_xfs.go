@@ -116,7 +116,10 @@ type xfsVolumeManager struct {
 	recoveredStages map[string]recoveredXFSStage
 	// Import entries can outlive a receiver and already contain data.
 	// The startup scan reserves them without granting create-stage cleanup.
-	importNames       map[[sha256.Size]byte]xfsImportName
+	importNames map[[sha256.Size]byte]xfsImportName
+	// Runtime reservations can precede their directory entries. A
+	// startup scan must never replace these indexes during setup.
+	liveImports       map[[sha256.Size]byte]xfsImportName
 	scannedVolumeRoot fsidentity.Identity
 	// durableTombstones holds the tombstones this process recorded before
 	// their rename (rememberPendingTombstone), until the rename positively did
@@ -2916,7 +2919,7 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if len(x.durableStages) != 0 || len(x.durableTombstones) != 0 {
+	if len(x.durableStages) != 0 || len(x.durableTombstones) != 0 || len(x.liveImports) != 0 {
 		return errors.New("refuse startup xfs scan while live durable stages are registered")
 	}
 	x.activeIDs = candidateActive

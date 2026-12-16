@@ -123,12 +123,8 @@ func (q linuxProjectQuota) forProject(id uint32) bool {
 // stage must already own its root and marker. Even a matching count is
 // insufficient proof of their identities or of a successful transfer.
 func (p plannedInstance) checkImportQuota(id uint32, q linuxProjectQuota) error {
-	v := p.instanceVolume
-	if p.instanceScope.Validate() != nil || !q.forProject(id) ||
-		v.bookedDiskBytes <= 0 || v.bookedDiskBytes%xfsQuotaBasicBlock != 0 || v.bookedInodes < 2 ||
-		q.blockHard != uint64(v.bookedDiskBytes/xfsQuotaBasicBlock) || q.inodeHard != uint64(v.bookedInodes) ||
-		q.blockSoft != 0 || q.inodeSoft != 0 || q.inodeCount < 2 ||
-		q.realtimeHard != 0 || q.realtimeSoft != 0 || q.realtimeCount != 0 {
+	limits, err := p.importLimits(id)
+	if err != nil || !q.matchesLimits(limits) || q.inodeCount < 2 {
 		return errImportQuota
 	}
 	// Compare in basic blocks to avoid overflowing a byte conversion.

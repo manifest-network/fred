@@ -282,34 +282,87 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
-			"SYS_QUOTACTL_FD":                  {"readImportQuota"},
-			"readImportQuota":                  {"readImportQuota"},
-			"checkImportQuota":                 {"plannedInstance.checkImportQuota"},
-			"linuxProjectQuota":                {"type linuxProjectQuota", "readImportQuota", "linuxProjectQuota.forProject", "plannedInstance.checkImportQuota"},
+
+			"importPreparer":                   {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer"},
+			"importPreparer{}":                 {"newImportPreparer"},
+			"preparePrivate":                   {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer"},
+			"prepareStage":                     {"importPreparer.prepareStage"},
+			"newImportPreparer":                {"newImportPreparer"},
+			"StagePermit":                      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "xfsVolumeManager.prepareImport"},
+			"StageGuard":                       {"xfsVolumeManager.prepareImport"},
+			"WithStage":                        {"xfsVolumeManager.prepareImport"},
+			"prepareImport":                    {"newImportPreparer", "xfsVolumeManager.prepareImport"},
+			"freshImport":                      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.prepareImport", "xfsImportWork.makeStage"},
+			"freshImport{}":                    {"importPreparer.prepareStage", "allocatedImport.configureImport"},
+			"freshRoot":                        {"newImportPreparer", "allocatedImport.configureImport", "type freshImport"},
+			"freshName":                        {"allocatedImport.configureImport", "type freshImport"},
+			"freshMarker":                      {"newImportPreparer", "allocatedImport.configureImport", "type freshImport"},
+			"xfsImportWork":                    {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation", "type allocatedImport", "xfsImportWork.makeStage"},
+			"xfsImportWork{}":                  {"xfsVolumeManager.prepareImport"},
+			"liveImports":                      {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
+			"importManager":                    {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
+			"selectedImport":                   {"allocatedImport.setImportQuota", "allocatedImport.configureImport", "type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
+			"importRoot":                       {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.makeStage"},
+			"importParent":                     {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
+			"importDevice":                     {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
+			"recheckGrant":                     {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "allocatedImport.checkStageRoot", "allocatedImport.checkRootProject"},
+			"currentImport":                    {"xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation", "xfsImportWork.makeStage"},
+			"importProjectOccupied":            {"xfsImportWork.importProjectOccupied", "xfsImportWork.reserveImportProject"},
+			"reserveImportProject":             {"xfsImportWork.reserveImportProject", "xfsImportWork.makeStage"},
+			"makeStage":                        {"xfsVolumeManager.prepareImport", "xfsImportWork.makeStage"},
+			"checkAllocation":                  {"xfsImportWork.checkAllocation", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
+			"allocatedImport":                  {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.checkInitialEntries", "allocatedImport.tagImport", "allocatedImport.writeImportMarker", "allocatedImport.pinnedImportMarker"},
+			"allocatedImport{}":                {"xfsImportWork.makeStage"},
+			"stageWork":                        {"allocatedImport.setImportQuota", "allocatedImport.configureImport", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.checkRootProject"},
+			"allocatedName":                    {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.tagImport", "allocatedImport.writeImportMarker", "allocatedImport.pinnedImportMarker"},
+			"allocatedRoot":                    {"allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.checkInitialEntries", "allocatedImport.writeImportMarker"},
+			"allocatedDirectory":               {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.tagImport", "allocatedImport.pinnedImportMarker"},
+			"allocatedIdentity":                {"allocatedImport.configureImport", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.pinnedImportMarker"},
+			"importEntryStat":                  {"allocatedImport.checkImportMarker", "xfsImportWork.makeStage", "importEntryStat", "allocatedImport.checkStageRoot", "allocatedImport.pinnedImportMarker"},
+			"privateImportRoot":                {"xfsImportWork.makeStage", "privateImportRoot", "allocatedImport.checkStageRoot"},
+			"checkStageRoot":                   {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkStageRoot", "allocatedImport.tagImport"},
+			"checkInitialEntries":              {"allocatedImport.setImportQuota", "allocatedImport.configureImport", "allocatedImport.checkInitialEntries"},
+			"xfsSetImportLimits":               {"package scope", "allocatedImport.setImportQuota"},
+			"xfsImportMask":                    {"package scope", "plannedInstance.importLimits"},
+			"importLimits":                     {"plannedInstance.importLimits", "allocatedImport.setImportQuota", "plannedInstance.checkImportQuota", "xfsImportWork.reserveImportProject"},
+			"matchesLimits":                    {"linuxProjectQuota.matchesLimits", "allocatedImport.setImportQuota", "plannedInstance.checkImportQuota"},
+			"setImportQuota":                   {"allocatedImport.setImportQuota", "allocatedImport.configureImport"},
+			"neutralImportDirectory":           {"allocatedImport.setImportQuota", "neutralImportDirectory", "xfsImportWork.makeStage"},
+			"checkRootProject":                 {"allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.writeImportMarker"},
+			"tagImport":                        {"allocatedImport.configureImport", "allocatedImport.tagImport"},
+			"writeImportMarker":                {"allocatedImport.configureImport", "allocatedImport.writeImportMarker"},
+			"pinnedImportMarker":               {"allocatedImport.pinnedImportMarker", "allocatedImport.writeImportMarker", "allocatedImport.checkImportMarker"},
+			"linuxFSIOCFSSetXAttr":             {"package scope", "linuxXFSProjectAttributes.SetProjectID", "linuxXFSProjectAttributes.DetachTombstoneRoot", "linuxXFSProjectAttributes.DetachCondemnedAnchor", "allocatedImport.tagImport"},
+			"configureImport":                  {"allocatedImport.configureImport", "xfsImportWork.makeStage"},
+			"checkImportMarker":                {"allocatedImport.configureImport", "allocatedImport.checkImportMarker"},
+			"SYS_QUOTACTL_FD":                  {"readImportQuota", "allocatedImport.setImportQuota"},
+			"readImportQuota":                  {"readImportQuota", "allocatedImport.setImportQuota", "allocatedImport.configureImport", "xfsImportWork.importProjectOccupied"},
+			"checkImportQuota":                 {"plannedInstance.checkImportQuota", "allocatedImport.configureImport"},
+			"linuxProjectQuota":                {"type linuxProjectQuota", "readImportQuota", "linuxProjectQuota.forProject", "plannedInstance.checkImportQuota", "plannedInstance.importLimits", "linuxProjectQuota.matchesLimits"},
 			"linuxQuotaState":                  {"type linuxQuotaState", "readImportQuota", "linuxQuotaState.enforced"},
-			"errAbsentProject":                 {"package scope", "readImportQuota"},
+			"errAbsentProject":                 {"package scope", "readImportQuota", "allocatedImport.setImportQuota", "xfsImportWork.importProjectOccupied"},
 			"xfsGetProject":                    {"package scope", "readImportQuota"},
 			"xfsGetQuotaState":                 {"package scope", "readImportQuota"},
 			"transferPlan{}":                   {"planTransfer"},
 			"plannedInstance{}":                {"transferPlan.selectInstance"},
 			"plannedSource":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
 			"plannedLayout":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
-			"instanceScope":                    {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.checkImportQuota"},
-			"instanceVolume":                   {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.checkImportQuota"},
+			"instanceScope":                    {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation", "newImportPreparer"},
+			"instanceVolume":                   {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits"},
 			"ValidateTransfer":                 {"planTransfer"},
 			"selectInstance":                   {"transferPlan.selectInstance"},
 			"planTransfer":                     {"planTransfer"},
 			"InodesPerSKU":                     {"Config.MigrationSizingResolver", "planMigrationVolumes"},
 			"planMigrationVolumes":             {"planMigrationVolumes", "planTransfer"},
-			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace"},
+			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject"},
 			"scanXFSImports":                   {"xfsVolumeManager.loadProjectIDs", "scanXFSImports"},
-			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports"},
+			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports", "xfsImportWork.reserveImportProject"},
 			"xfsImportName{}":                  {"parseXFSImportName"},
-			"importEntry":                      {"type xfsImportName", "parseXFSImportName", "xfsImportName.value"},
-			"importID":                         {"type xfsImportName", "parseXFSImportName", "scanXFSImports"},
-			"attemptHash":                      {"type xfsImportName", "parseXFSImportName", "scanXFSImports"},
-			"importAllocation":                 {"importAllocation", "scanXFSImports"},
-			"importNames":                      {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.RequireNoInterruptedVolumeMutations", "xfsVolumeManager.RequireNoUnheldVolumeMutations"},
+			"importEntry":                      {"type xfsImportName", "parseXFSImportName", "xfsImportName.value", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
+			"importID":                         {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "xfsImportWork.checkAllocation", "allocatedImport.tagImport", "allocatedImport.writeImportMarker", "allocatedImport.pinnedImportMarker"},
+			"attemptHash":                      {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "xfsImportWork.checkAllocation"},
+			"importAllocation":                 {"importAllocation", "scanXFSImports", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
+			"importNames":                      {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.RequireNoInterruptedVolumeMutations", "xfsVolumeManager.RequireNoUnheldVolumeMutations", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
 			"syncRecoveredNamespace":           {"xfsVolumeManager.RecoverInterruptedVolumeMutations", "xfsVolumeManager.syncRecoveredNamespace"},
 			"ProveRetention":                   {"Backend.classifyClosePhysical"},
 			"ProtectedVolumeNames":             {"Backend.retainProtectedVolumes", "storageMutations.requireProtectedRename", "storageMutations.requireProtectedDestroy"},
@@ -320,6 +373,59 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+
+    _=x.importPreparer
+    _=importPreparer{}
+    _=x.preparePrivate
+    _=x.prepareStage
+    _=x.newImportPreparer
+    _=x.StagePermit
+    _=x.StageGuard
+    _=x.WithStage
+    _=x.prepareImport
+    _=x.freshImport
+    _=freshImport{}
+    _=x.freshRoot
+    _=x.freshName
+    _=x.freshMarker
+    _=x.xfsImportWork
+    _=xfsImportWork{}
+    _=x.liveImports
+    _=x.importManager
+    _=x.selectedImport
+    _=x.importRoot
+    _=x.importParent
+    _=x.importDevice
+    _=x.recheckGrant
+    _=x.currentImport
+    _=x.importProjectOccupied
+    _=x.reserveImportProject
+    _=x.makeStage
+    _=x.checkAllocation
+    _=x.allocatedImport
+    _=allocatedImport{}
+    _=x.stageWork
+    _=x.allocatedName
+    _=x.allocatedRoot
+    _=x.allocatedDirectory
+    _=x.allocatedIdentity
+    _=x.importEntryStat
+    _=x.privateImportRoot
+    _=x.checkStageRoot
+    _=x.checkInitialEntries
+    _=x.xfsSetImportLimits
+    _=x.xfsImportMask
+    _=x.importLimits
+    _=x.matchesLimits
+    _=x.setImportQuota
+    _=x.neutralImportDirectory
+    _=x.checkRootProject
+    _=x.tagImport
+    _=x.writeImportMarker
+    _=x.pinnedImportMarker
+    _=x.linuxFSIOCFSSetXAttr
+    _=x.configureImport
+    _=x.checkImportMarker
     _=unix.SYS_QUOTACTL_FD
     _=readImportQuota
     _=v.checkImportQuota
