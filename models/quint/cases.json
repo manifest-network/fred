@@ -3630,7 +3630,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 742
+    "distinct_states": 822
   },
   {
     "model": "migration_verification.qnt",
@@ -3809,6 +3809,24 @@
     "invariant": "excluded",
     "expect_violation": true,
     "step": "abandonReader",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "excluded",
+    "expect_violation": true,
+    "step": "trustWait",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "noDepartingReader",
+    "expect_violation": true,
+    "step": "step",
     "exhaustive": true,
     "sample": false
   },

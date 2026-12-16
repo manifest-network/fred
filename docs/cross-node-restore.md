@@ -445,8 +445,10 @@ timestamps and link count. Require the original device and inode plus
 the unchanged identity and metadata of the project marker. Recheck
 before lending the root. Refuse a substituted stage, wrong epoch,
 wrong loan or invalid description. Keep the reader in the same domain
-through its exit. Require the matching result, a clean wait and an
-empty domain before returning a comparison.
+through its exit. A clean wait can precede the last task leaving the
+group. Require an independent observation of vacancy and the matching
+result before returning a comparison. Any wait for vacancy remains
+inside the original session and the exclusive claim.
 
 The model treats the child and its private result channel as trusted.
 It assumes the kernel keeps creation serialized with drain, and the
