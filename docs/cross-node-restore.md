@@ -1653,9 +1653,23 @@ backend, storage identity and open files. Repeat that check before
 use and on a successful return. Revoke all copies and wait for an
 in-flight recheck before closing either handle or releasing storage.
 
+The [sender return model](../models/quint/migration_export_return.qnt)
+separates the unused borrow from a completed command. Starting the
+worker spends the borrow. Check the signed grant at creation and again
+when submitting the root. It may expire while the admitted relay runs.
+The original session deadline and cancellation still govern the run.
+
+Require both pumps and the child to have joined successfully, the
+sealed description to have been sent and the same worker group to be
+an empty leaf. Let the launch callback finish cleanup before checking
+the result. An empty group after a failed command proves no success.
+Recheck the original lease, borrow, command, session, storage and
+journal after the final storage wait. Never turn this observation into
+a new launch or a refund. Independent drain and reconciliation still
+own the durable claim.
+
 The reader does not invoke the worker yet. Keep both reservations
-until the child has drained. The pre-launch check for an unused
-borrow cannot attest a completed command.
+until the child has drained.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
