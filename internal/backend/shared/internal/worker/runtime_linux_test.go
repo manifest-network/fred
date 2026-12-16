@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestRuntimeClosedLayout(t *testing.T) {
@@ -54,4 +55,21 @@ func TestRuntimeRequiresTargetAndLoader(t *testing.T) {
 	}
 	_, err = bundle.Stat()
 	require.NoError(t, err)
+}
+
+func TestRuntimeAllocation(t *testing.T) {
+	page := int64(os.Getpagesize())
+	for size, want := range map[int64]int64{-1: 0, 0: 0, 1: page, page: page, page + 1: 2 * page, maxRuntimeBytes: maxRuntimeBytes, maxRuntimeBytes + 1: 0} {
+		require.Equal(t, want, runtimeCharge(size))
+	}
+	// Four entries fitting in raw bytes can still need another page.
+	require.Greater(t, runtimeCharge(maxRuntimeBytes-3)+3*runtimeCharge(1), int64(maxRuntimeBytes))
+}
+
+func TestRuntimeRestrictions(t *testing.T) {
+	const good = unix.ST_RDONLY | unix.ST_NODEV | unix.ST_NOSUID
+	require.True(t, runtimeRestricted(unix.Statfs_t{Flags: good}))
+	for _, fs := range []unix.Statfs_t{{Flags: good &^ unix.ST_RDONLY}, {Flags: good &^ unix.ST_NODEV}, {Flags: good &^ unix.ST_NOSUID}, {Flags: good | unix.ST_NOEXEC}} {
+		require.False(t, runtimeRestricted(fs))
+	}
 }
