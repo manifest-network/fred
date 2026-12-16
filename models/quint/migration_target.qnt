@@ -17,14 +17,19 @@ module migrationTarget {
     uploaded: bool,         // a payload was actually accepted
     bound: bool,            // history of migration admission
     excluded: bool,         // durable local target claim
-    duplicate: bool,        // a second creation was allowed to land
+    tx: int,                // durable transaction identity, zero before registration
+    sent: Set[int],         // external broadcasts, independent of local restart
+    landed: Set[int],       // distinct transactions that created a lease
+    lost: bool,             // restart with an unresolved broadcast
+    replayed: bool,         // resubmitted the same signed transaction
   }
   var s: State
   val pending = s.window == Enough or s.window == Tight
 
   action init = s' = {
     phase: Open, sealed: false, create: Unissued, window: Absent, seen: Absent,
-    checked: false, uploaded: false, bound: false, excluded: false, duplicate: false,
+    checked: false, uploaded: false, bound: false, excluded: false,
+    tx: 0, sent: Set(), landed: Set(), lost: false, replayed: false,
   }
 
   action verify = all {
@@ -34,13 +39,18 @@ module migrationTarget {
 
   // An authorization stays actionable after a later cancellation. The client
   // can atomically surrender it only before submitting any transaction.
-  action authorize = all {
-    s.phase == Open, s.create == Unissued, s.sealed or FAULT == "earlyCreate",
-    s' = { ...s, create: Authorized },
+  // Two signed transactions could create two leases. Only the registered
+  // identity can be retried, even when local observations were lost. The
+  // mutant lets a restart forget that authorization already happened.
+  action authorize(id: int): bool = all {
+    s.phase == Open, s.sealed or FAULT == "earlyCreate",
+    s.create == Unissued or (FAULT == "freshRetry" and s.lost and s.create == Created),
+    s' = { ...s, create: Authorized, tx: id, lost: false },
   }
   action submit = all {
-    s.create == Authorized,
-    s' = { ...s, create: InFlight },
+    s.create == Authorized or (s.lost and s.create == InFlight),
+    s' = { ...s, create: InFlight, sent: s.sent.union(Set(s.tx)), lost: false,
+           replayed: s.replayed or s.sent.contains(s.tx) },
   }
   action ruleOut = all {
     // Either a durable surrender, or definitive failure of the submitted
@@ -50,11 +60,8 @@ module migrationTarget {
   }
   action deliver = all {
     s.create == InFlight,
-    s' = { ...s, create: Created, window: Enough },
-  }
-  action retryWithNewTx = all {
-    FAULT == "freshRetry", s.create == Created, s.seen == Absent,
-    s' = { ...s, duplicate: true },
+    s.sent.contains(s.tx),
+    s' = { ...s, create: Created, window: Enough, landed: s.landed.union(Set(s.tx)) },
   }
   action delay = all {
     s.window == Enough,
@@ -68,7 +75,7 @@ module migrationTarget {
   }
   action readTarget = all {
     s.create == Created,
-    s' = { ...s, seen: s.window },
+    s' = { ...s, seen: s.window, lost: false },
   }
 
   // The target carries a meta_hash. Without a payload, ordinary provision
@@ -107,22 +114,25 @@ module migrationTarget {
   }
   action restart = s' = {
     ...s, seen: Absent, checked: false,
+    lost: s.create == InFlight or (s.create == Created and s.seen == Absent),
     excluded: if (FAULT == "volatileClaim") false else s.excluded,
   }
 
   action step = any {
-    verify, authorize, submit, ruleOut, deliver, retryWithNewTx, delay, close,
+    verify, authorize(1), authorize(2), submit, ruleOut, deliver, delay, close,
     readTarget, checkUpload, upload, bind, decide, abort, settle, restart,
   }
 
   val lateCreate = s.create != Unissued implies s.sealed
-  val oneCreation = not(s.duplicate)
+  val oneBroadcast = s.sent.size() <= 1
+  val oneCreation = s.landed.size() <= 1
+  val neverReplayed = not(s.replayed and s.create == Created and s.phase == Committed)
   val exclusive = not(s.bound and s.uploaded)
   val covered = (s.bound and pending) implies s.excluded
   val resolved = s.phase == Canceled implies or {
     s.create == Unissued, s.create == RuledOut, s.window == Terminal,
   }
-  val safe = and { lateCreate, oneCreation, exclusive, covered, resolved }
+  val safe = and { lateCreate, oneBroadcast, oneCreation, exclusive, covered, resolved }
   val neverExpiredCommit = not(s.phase == Committed and s.window == Terminal)
   val neverSettledAfterCreation = not(s.phase == Canceled and s.create == Created)
 }

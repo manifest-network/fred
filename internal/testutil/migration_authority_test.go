@@ -55,12 +55,16 @@ func bypass(){
 			"Fgetxattr":          {"attributeReader.readMetadata"},
 			"metadataHash":       {"attributeReader.readMetadata", "metadataHash"},
 			"supportedAttribute": {"attributeNames", "supportedAttribute"},
+			"attributeNames":     {"attributeReader.readMetadata", "attributeNames"},
 			"fileContents{}":     {"contentReader.readRegular"},
 			"contentReader{}":    {"newContentReader"},
 			"logicalSHA256":      {"type fileContents", "contentReader.readRegular"},
 			"readRegular":        {"contentReader.readRegular"},
 			"Seek":               {"contentReader.readHoles"},
-			"Pread":              {"contentReader.hashData"},
+			"Pread":              {"readContentAt"},
+			"readContentAt":      {"readContentAt", "contentReader.hashData"},
+			"logicalLeft":        {"type contentReader", "newContentReader", "contentReader.readRegular"},
+			"holesLeft":          {"type contentReader", "newContentReader", "contentReader.readRegular", "contentReader.readHoles"},
 			"readHoles":          {"contentReader.readRegular", "contentReader.readHoles"},
 			"hashData":           {"contentReader.hashData", "contentReader.readRegular"},
 			"Domain{}":           {"Open"},
@@ -97,12 +101,16 @@ func bypass(){
     _=unix.Flistxattr
     _=unix.Fgetxattr
     _=metadataHash
+    _=attributeNames
     _=supportedAttribute
     _=fileContents{logicalSHA256:d}
     _=contentReader{}
     _=r.readRegular
     _=r.readHoles
     _=r.hashData
+    _=r.logicalLeft
+    _=r.holesLeft
+    _=readContentAt
     _=unix.Pread
     _=unix.Seek
     _=Domain{assigned:&assignment{}}
