@@ -926,6 +926,12 @@ be released. The model abstracts one role, assumes a nondecreasing
 clock and treats each check as an authorization point. It specifies no
 deployment rates or timeouts.
 
+The [loader context](../internal/backend/shared/internal/stream/lifetime.go)
+inherits the earlier of the caller and session deadlines. Local session
+closure also cancels preparation. Releasing this context cannot close
+the underlying connection or free a worker charge. Its lifetime is an
+upper bound. Each new effect still requires its own authorization check.
+
 The [relay model](../models/quint/migration_relay.qnt) starts after
 pairing. Carry the rsync protocol in both directions, including B's
 requests to A. Charge every payload before forwarding. Each direction
