@@ -13,42 +13,47 @@ import (
 
 // Implemented only by the local owners of the recorded claims. A fresh
 // check has to see the same paired connection, volume, epoch and domain.
-// Neither interface can supply a command, root, launch or loan result.
+// Carry the session deadline through any storage wait on the creating
+// thread. Neither interface can supply a command, root, launch or loan result.
 type exportCustody interface {
-	CheckExportClaim(stream.SenderLink, migration.Transfer, LaunchAttempt) error
+	CheckExportClaim(context.Context, stream.SenderLink, migration.Transfer, LaunchAttempt) error
 }
 type importCustody interface {
-	CheckImportClaim(stream.ReceiverLink, migration.Transfer, LaunchAttempt) error
+	CheckImportClaim(context.Context, stream.ReceiverLink, migration.Transfer, LaunchAttempt) error
 }
 
 // Only the unbound pipe owners can request creation. The bound workers
 // have a separate method for the one-way transfer of the volume handle.
 type pendingLoader interface {
-	holdsClaim(*loaderCommand) bool
+	holdsClaim(context.Context, *loaderCommand) bool
 	beforeCreation(*loaderCommand) error
 }
 type boundLoader interface {
-	holdsClaim(*loaderCommand) bool
+	holdsClaim(context.Context, *loaderCommand) bool
 	beforeSubmission(*loaderCommand) error
 }
 
-func (w senderWiring) holdsClaim(c *loaderCommand) bool {
+func (w senderWiring) holdsClaim(ctx context.Context, c *loaderCommand) bool {
 	l := c.commandLoan.pendingLoan
 	r := w.localInbox.pendingReport
 	return r != nil && l != nil && r == c.commandInbox.pendingReport && r.reportLoan == l &&
 		r.reportCommand == c.privateCommand && !r.reportSpent.Load() && l.loanPacket.Role == stoppedTree &&
-		!util.IsNilInterface(w.sourceOwner) && w.sourceOwner.CheckExportClaim(w.sendingLink, l.loanPacket.Scope, LaunchAttempt{checkingCommand: c}) == nil
+		!util.IsNilInterface(w.sourceOwner) && w.sourceOwner.CheckExportClaim(ctx, w.sendingLink, l.loanPacket.Scope, LaunchAttempt{checkingCommand: c}) == nil
 }
 
-func (w receiverWiring) holdsClaim(c *loaderCommand) bool {
+func (w receiverWiring) holdsClaim(ctx context.Context, c *loaderCommand) bool {
 	l := c.commandLoan.pendingLoan
 	return l != nil && w.receivingLoan == l && w.receivingLoader == c.privateCommand && l.loanPacket.Role == stagedTree &&
-		!util.IsNilInterface(w.stageOwner) && w.stageOwner.CheckImportClaim(w.receivingLink, l.loanPacket.Scope, LaunchAttempt{checkingCommand: c}) == nil
+		!util.IsNilInterface(w.stageOwner) && w.stageOwner.CheckImportClaim(ctx, w.receivingLink, l.loanPacket.Scope, LaunchAttempt{checkingCommand: c}) == nil
 }
 
-func (w sendingWorker) holdsClaim(c *loaderCommand) bool { return w.senderSetup.holdsClaim(c) }
+func (w sendingWorker) holdsClaim(ctx context.Context, c *loaderCommand) bool {
+	return w.senderSetup.holdsClaim(ctx, c)
+}
 
-func (w receivingWorker) holdsClaim(c *loaderCommand) bool { return w.receiverSetup.holdsClaim(c) }
+func (w receivingWorker) holdsClaim(ctx context.Context, c *loaderCommand) bool {
+	return w.receiverSetup.holdsClaim(ctx, c)
+}
 
 // Check the short-lived grant after the local ownership, filesystem
 // and cgroup lookups. Those can block even with a live session.
@@ -113,7 +118,7 @@ type startedLoader struct {
 func (s birthSlot) startLoader(ctx context.Context, c *loaderCommand, pending pendingLoader) (startedLoader, error) {
 	var none startedLoader
 	if !s.spendCreation(c) || util.IsNilInterface(pending) || !liveDeadline(ctx) ||
-		!pending.holdsClaim(c) || !c.commandLoan.pinnedXFS() {
+		!pending.holdsClaim(ctx, c) || !liveDeadline(ctx) || !c.commandLoan.pinnedXFS() {
 		return none, errRootLoan
 	}
 	cmd := c.privateCommand
@@ -153,7 +158,7 @@ func (v startedLoader) lendRoot(ctx context.Context, s birthSlot, bound boundLoa
 	var none submittedRoot
 	c := v.startedPlan
 	if c == nil || c.commandBirth != s.retainedBirth || util.IsNilInterface(bound) || !liveDeadline(ctx) ||
-		!bound.holdsClaim(c) || !c.commandLoan.pinnedXFS() {
+		!bound.holdsClaim(ctx, c) || !liveDeadline(ctx) || !c.commandLoan.pinnedXFS() {
 		return none, errRootLoan
 	}
 	stamp, err := s.occupiedBirth(v.exactChild)

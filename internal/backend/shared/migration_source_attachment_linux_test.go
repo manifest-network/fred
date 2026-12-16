@@ -29,7 +29,7 @@ func TestIncompleteExportCannotReachStorage(t *testing.T) {
 			checked, err := unbound.checkExportReturn(worker.ExportReturn{})
 			require.ErrorIs(t, err, ErrTransferConflict)
 			require.Zero(t, checked)
-			require.ErrorIs(t, unbound.CheckExportClaim(stream.SenderLink{}, migration.Transfer{}, worker.LaunchAttempt{}), ErrTransferConflict)
+			require.ErrorIs(t, unbound.CheckExportClaim(t.Context(), stream.SenderLink{}, migration.Transfer{}, worker.LaunchAttempt{}), ErrTransferConflict)
 		}
 	}
 	var missing *neverReadSource

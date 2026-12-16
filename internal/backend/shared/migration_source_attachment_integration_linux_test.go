@@ -123,7 +123,7 @@ func TestIntegration_WorkerSourceAttachment(t *testing.T) {
 						checked, err := attached.checkExportReturn(worker.ExportReturn{})
 						require.ErrorIs(t, err, ErrTransferBusy)
 						require.Zero(t, checked)
-						require.ErrorIs(t, attached.CheckExportClaim(x.senderLink, p.scope, worker.LaunchAttempt{}), ErrTransferBusy)
+						require.ErrorIs(t, attached.CheckExportClaim(ctx, x.senderLink, p.scope, worker.LaunchAttempt{}), ErrTransferBusy)
 					}
 					_, err = permit.attachSource(pin, f)
 					require.ErrorIs(t, err, ErrTransferBusy)

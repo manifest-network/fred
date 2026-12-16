@@ -83,7 +83,7 @@ func (p ExportPermit) attachSource(pin SourcePin, owner sourceStorage) (attached
 // CheckExportClaim runs before creating the loader and before handing
 // it a directory. No journal lock crosses a storage check. The stream
 // lifetime and original grant are checked by the caller after this.
-func (e attachedExport) CheckExportClaim(link stream.SenderLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
+func (e attachedExport) CheckExportClaim(ctx context.Context, link stream.SenderLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
 	b := e.boundRead.pinnedRead
 	if b == nil || !b.readAttached.Load() || util.IsNilInterface(e.retainedStorage) {
 		return ErrTransferConflict
@@ -92,19 +92,25 @@ func (e attachedExport) CheckExportClaim(link stream.SenderLink, t migration.Tra
 	if err := a.ctx.Err(); err != nil {
 		return err
 	}
-	if err := a.launch.checkExportJournal(link, t, a.borrow, attempt); err != nil {
+	if err := a.launch.checkExportJournal(ctx, link, t, a.borrow, attempt); err != nil {
+		return err
+	}
+	if err := checkClaimContext(ctx); err != nil {
 		return err
 	}
 	if err := b.readTree.CheckSource(attempt, t); err != nil {
 		return ErrTransferConflict
 	}
-	if err := e.retainedStorage.CheckRetainedExport(a.ctx, e.boundRead); err != nil {
+	if err := checkClaimContext(ctx); err != nil {
+		return err
+	}
+	if err := e.retainedStorage.CheckRetainedExport(ctx, e.boundRead); err != nil {
 		return err
 	}
 	if err := a.ctx.Err(); err != nil {
 		return err
 	}
-	return a.launch.checkExportJournal(link, t, a.borrow, attempt)
+	return a.launch.checkExportJournal(ctx, link, t, a.borrow, attempt)
 }
 
 // checkExportReturn is a final observation inside the original source

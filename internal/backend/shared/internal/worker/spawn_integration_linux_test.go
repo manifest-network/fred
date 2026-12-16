@@ -23,7 +23,9 @@ type creationProbe struct {
 	armed, observed, unlocked bool
 }
 
-func (p *creationProbe) holdsClaim(c *loaderCommand) bool { return p.command == c }
+func (p *creationProbe) holdsClaim(ctx context.Context, c *loaderCommand) bool {
+	return liveDeadline(ctx) && p.command == c
+}
 
 func (p *creationProbe) beforeCreation(*loaderCommand) error {
 	p.armed = true

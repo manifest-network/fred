@@ -107,11 +107,11 @@ type receivingStep struct {
 	stepOwner   attachedImport
 }
 
-func (s receivingStep) CheckImportClaim(link stream.ReceiverLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
+func (s receivingStep) CheckImportClaim(ctx context.Context, link stream.ReceiverLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
 	if util.IsNilInterface(s.stepContext) || s.stepContext.Err() != nil {
 		return ErrTransferConflict
 	}
-	if err := s.stepOwner.CheckImportClaim(link, t, attempt); err != nil {
+	if err := s.stepOwner.CheckImportClaim(ctx, link, t, attempt); err != nil {
 		return err
 	}
 	return s.stepContext.Err()
@@ -151,7 +151,7 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 	if err != nil {
 		return none, err
 	}
-	checked, err := i.checkImportReturn(a.receiverBorrow, proof)
+	checked, err := i.checkImportReturn(work, a.receiverBorrow, proof)
 	if err != nil {
 		return none, err
 	}
