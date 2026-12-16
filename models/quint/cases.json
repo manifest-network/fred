@@ -3408,7 +3408,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 188
+    "distinct_states": 1589
   },
   {
     "model": "migration_runtime.qnt",
@@ -3487,7 +3487,7 @@
     "variant": "migrationRuntime",
     "invariant": "noLaunch",
     "expect_violation": true,
-    "step": "step",
+    "step": "uninterrupted",
     "exhaustive": true
   },
   {
@@ -3495,7 +3495,7 @@
     "variant": "migrationRuntime",
     "invariant": "noSwap",
     "expect_violation": true,
-    "step": "step",
+    "step": "uninterrupted",
     "exhaustive": true
   },
   {
@@ -3503,7 +3503,79 @@
     "variant": "migrationRuntime",
     "invariant": "noMixedRefusal",
     "expect_violation": true,
+    "step": "uninterrupted",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "exactBytes",
+    "expect_violation": true,
+    "step": "ignoreLinker",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "exactBytes",
+    "expect_violation": true,
+    "step": "shareDraft",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "safeEntries",
+    "expect_violation": true,
+    "step": "acceptAlias",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "safeEntries",
+    "expect_violation": true,
+    "step": "copyMetadata",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "safeEntries",
+    "expect_violation": true,
+    "step": "unboundedCopy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "closedImage",
+    "expect_violation": true,
+    "step": "weakMount",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "noHost",
+    "expect_violation": true,
+    "step": "hostFallback",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "noRefusal",
+    "expect_violation": true,
     "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_runtime.qnt",
+    "variant": "migrationRuntime",
+    "invariant": "noExecFailure",
+    "expect_violation": true,
+    "step": "failExec",
     "exhaustive": true
   },
   {

@@ -1291,14 +1291,22 @@ can supply the expected digest. The model treats that digest as
 collision free. Provisioning can replace files during an attempt,
 including one library between two otherwise successful reads.
 
-Copy only permitted entries into a fresh private filesystem under a
-fixed size and file count limit. Check the bytes actually copied.
-Leave out every other host object. Keep the copy inaccessible to
-writers from the beginning, close each writer, then make the complete
-image read-only before use. A successful check cannot authorize
-reopening the original directory to execute its current contents.
-Rotation after the copy leaves this attempt on the qualified version.
-A failed build has no fallback to binaries from the host.
+Both roles qualify rsync, its local bridge, the dynamic linker and
+the libraries. Model the libraries by one representative file. Only
+single-link regular files with safe ownership and mode can enter the
+copy. Reject links, unsafe modes and oversized inputs. The digest binds
+each input name, size and the bytes actually copied. Destination paths,
+file types, ownership and modes are fixed by trusted loader code. No
+input can choose them.
+
+Build on a fresh, private filesystem. A read-only mount alone says
+nothing about a previously acquired writer. Close each writer, verify
+the entire image and check the read-only, `nodev` and `nosuid` restrictions
+before execution. Keep the image inaccessible to other writers from
+the beginning. Rotation after freezing leaves this attempt on the
+qualified version. The model exercises a late write after a leaked
+handle or premature exposure, plus refusal during construction, sealing
+or execution. No failure authorizes fallback to host binaries.
 
 The confinement model treats the runtime, loader and host configuration as trusted.
 It tracks device and set-ID restrictions across all mounts and
