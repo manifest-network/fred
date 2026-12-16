@@ -10,7 +10,9 @@ import verify
 
 def running(pid):
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        # A zombie and a dead task have both stopped executing (proc_pid_stat(5)).
+        return state not in {"Z", "X", "x"}
     # The read itself fails with ESRCH when the process is reaped during it.
     except (FileNotFoundError, ProcessLookupError):
         return False
@@ -25,9 +27,11 @@ class RunCheckerTests(unittest.TestCase):
             child = int((Path(directory) / "child").read_text())
             scratch = Path((Path(directory) / "scratch").read_text())
             deadline = time.monotonic() + 5
-            while running(child) and time.monotonic() < deadline:
+            # Stop at the first terminal observation. Re-reading the same
+            # PID can race reaping or observe an unrelated replacement.
+            while running(child):
+                self.assertLess(time.monotonic(), deadline, "the checker's child is still running")
                 time.sleep(0.05)
-            self.assertFalse(running(child), "the checker's child is still running")
             self.assertFalse(scratch.exists(), "the checker's temporary directory was left")
             self.assertNotIn(Path(directory), scratch.parents)
             return output, code
