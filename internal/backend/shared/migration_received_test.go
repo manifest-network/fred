@@ -10,6 +10,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -66,8 +67,8 @@ func (f *receivedFixture) edit(change func(*destinationRecord)) error {
 
 func (f *receivedFixture) admit(t *testing.T, scope migration.Transfer) error {
 	t.Helper()
-	p := linkTestPeers(t, scope.Source.Intent, f.a.stores.retentions.migrationAuthority, f.b.store.migrationAuthority)
-	_, in := p.connect(t, t.Context(), f.a.export(t, scope), f.b.receive(t, scope))
+	p := transfertest.Link(t, scope.Source.Intent, f.a.stores.retentions.migrationAuthority, f.b.store.migrationAuthority)
+	_, in := p.Connect(t, t.Context(), f.a.export(t, scope), f.b.receive(t, scope))
 	_, err := f.b.store.AdmitRetainedImport(f.receipt, in)
 	return err
 }
@@ -258,8 +259,8 @@ func TestTransferReceivedRunningBookingBlocksPartialRefund(t *testing.T) {
 	source, err := stop.Protected()
 	require.NoError(t, err)
 	scope := transferExample(source, waiting.Fence())
-	peers := linkTestPeers(t, source.Intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)
-	_, in := peers.connect(t, t.Context(), a.export(t, scope), b.receive(t, scope))
+	peers := transfertest.Link(t, source.Intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)
+	_, in := peers.Connect(t, t.Context(), a.export(t, scope), b.receive(t, scope))
 	_, err = b.store.AdmitBoundImport(bound, in)
 	require.NoError(t, err)
 	f := receivedFixture{a: a, b: b, scope: scope}

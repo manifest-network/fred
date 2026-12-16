@@ -666,6 +666,11 @@ func newBoundRetentionStoreForTest(
 	cfg shared.RetentionStoreConfig,
 ) (*shared.RetentionStore, error) {
 	t.Helper()
+	return namedRetentionFixture(t, "docker", cfg)
+}
+
+func namedRetentionFixture(t *testing.T, backendName string, cfg shared.RetentionStoreConfig) (*shared.RetentionStore, error) {
+	t.Helper()
 	callbackPath := cfg.DBPath + ".fixture-callbacks"
 	releasePath := cfg.DBPath + ".fixture-releases"
 	callbackBound, err := shared.BindAuthoritativeStorePath(callbackPath)
@@ -692,7 +697,7 @@ func newBoundRetentionStoreForTest(
 	}
 	defer func() { _ = pair.Close() }()
 	storage, err := pair.InitializeWithStores(
-		"docker",
+		backendName,
 		"docker-test-substrate",
 		backendidentity.MarkerPairStoreHooks{
 			Profile: backendidentity.InitializationProfileFresh,

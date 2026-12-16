@@ -15,6 +15,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
 )
@@ -28,7 +29,7 @@ type journalWorker struct {
 	paths        volumetree.Bindings
 }
 
-func newJournalWorker(t *testing.T, local migration.Peer, dir, project string, release *os.File, pins worker.ReleasePins) journalWorker {
+func newJournalWorker(t *testing.T, local migration.Peer, dir, project string, release transfertest.Runtime) journalWorker {
 	t.Helper()
 	require.NoError(t, os.Mkdir(dir, 0700))
 	path := filepath.Join(dir, volumetree.ProjectMarker)
@@ -41,16 +42,7 @@ func newJournalWorker(t *testing.T, local migration.Peer, dir, project string, r
 	t.Cleanup(func() { _ = marker.Close() })
 	var st unix.Stat_t
 	require.NoError(t, unix.Fstat(int(root.Fd()), &st))
-	device := worker.Device{Major: unix.Major(st.Dev), Minor: unix.Minor(st.Dev)}
-	d, err := worker.Open(local, worker.Policy{
-		Group: testutil.NewRsyncTestGroup(t, st.Dev), Device: device,
-		MilliCPU: 1000, MemoryBytes: 256 << 20, Tasks: 48,
-		ReadBytesPerSecond: 16 << 20, WriteBytesPerSecond: 16 << 20,
-		ReadIOPS: 1024, WriteIOPS: 1024,
-	})
-	require.NoError(t, err)
-	d, err = d.BindRelease(release, pins)
-	require.NoError(t, err)
+	d, device := release.OpenWorker(t, local, st.Dev)
 	paths, err := volumetree.Parse([]string{"/data"})
 	require.NoError(t, err)
 	return journalWorker{local: local, group: d, device: device, root: root, marker: marker, dev: st.Dev, paths: paths}
@@ -93,27 +85,20 @@ func (w journalWorker) borrow(ctx context.Context, f func(workerGuard) error) er
 // owner's project and quota checks are replaced by counting fixtures.
 func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
-	release, loader := testutil.NewRsyncTestRelease(t)
-	image := filepath.Join(release.Name(), "runtime")
-	pins := worker.ReleasePins{
-		LoaderSHA256:   loader,
-		SenderSHA256:   testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestSender, ""),
-		ReceiverSHA256: testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestReceiver, ""),
-		ServiceUID:     64731, ServiceGID: 64731,
-	}
+	release := transfertest.Release(t)
 	for _, after := range []string{"accepted", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
 		t.Run(after, func(t *testing.T) {
-			checkJournalTransfer(t, release, pins, from, to, after)
+			checkJournalTransfer(t, release, from, to, after)
 		})
 	}
 }
 
-func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePins, from, to, after string) {
+func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, after string) {
 	t.Helper()
 	p := newAdmissionPair(t)
 	local := p.scope.Source.Intent
-	a := newJournalWorker(t, local.Source, filepath.Join(from, after), "931", release, pins)
-	b := newJournalWorker(t, local.Destination, filepath.Join(to, after), "127", release, pins)
+	a := newJournalWorker(t, local.Source, filepath.Join(from, after), "931", release)
+	b := newJournalWorker(t, local.Destination, filepath.Join(to, after), "127", release)
 	require.NotEqual(t, a.dev, b.dev)
 	require.NoError(t, os.Mkdir(filepath.Join(a.root.Name(), "data"), 0750))
 	require.NoError(t, os.WriteFile(filepath.Join(a.root.Name(), "data", "file"), []byte("retained bytes"), 0640))

@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
 )
 
 // Crash fixtures enter the journal below the kernel boundary. They do
@@ -163,8 +165,8 @@ func TestTransferWorkerBoundImportRemainsChargedAfterReopen(t *testing.T) {
 	src, err := stop.Protected()
 	require.NoError(t, err)
 	scope := transferExample(src, waiting.Fence())
-	peers := linkTestPeers(t, src.Intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)
-	_, in := peers.connect(t, t.Context(), a.export(t, scope), b.receive(t, scope))
+	peers := transfertest.Link(t, src.Intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)
+	_, in := peers.Connect(t, t.Context(), a.export(t, scope), b.receive(t, scope))
 	_, err = b.store.AdmitBoundImport(bound, in)
 	require.NoError(t, err)
 	held := b.pool.destinations.total
