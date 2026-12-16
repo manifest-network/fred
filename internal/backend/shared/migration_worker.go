@@ -34,7 +34,7 @@ func (j epochJournal) validWorker(e epochCheckpoint) bool {
 		if j != exportEpochs {
 			return false
 		}
-	case workerDirty:
+	case workerDirty, workerReceived, workerCleared:
 		if j != importEpochs {
 			return false
 		}
@@ -42,10 +42,10 @@ func (j epochJournal) validWorker(e epochCheckpoint) bool {
 	default:
 		return false
 	}
-	return validDomainDigest(e.DomainSHA256)
+	return validCheckpointDigest(e.DomainSHA256)
 }
 
-func validDomainDigest(stamp string) bool {
+func validCheckpointDigest(stamp string) bool {
 	if len(stamp) != 64 {
 		return false
 	}
@@ -64,6 +64,8 @@ func (j epochJournal) requirePreviousWorker(e epochCheckpoint, previous []byte) 
 	switch e.Phase {
 	case workerClaimed:
 		e.Phase, e.DomainSHA256 = workerAdmitted, ""
+	case workerReceived, workerCleared:
+		e.Phase = workerDirty
 	case workerDirty:
 		e.Phase = workerClaimed
 	case workerDrained:
@@ -87,6 +89,10 @@ func (e epochCheckpoint) importMarker() destinationPhase {
 		return destinationDrained
 	case workerClaimed:
 		return destinationWorking
+	case workerReceived:
+		return destinationReceived
+	case workerCleared:
+		return destinationCleared
 	case workerDirty:
 		return destinationDirty
 	default:
@@ -117,7 +123,7 @@ func (g workerGuard) checkWorker(peer migration.Peer) (string, error) {
 }
 
 func (e epochCheckpoint) spendLaunch(scope migration.Transfer, stamp string) (epochCheckpoint, error) {
-	if !validDomainDigest(stamp) {
+	if !validCheckpointDigest(stamp) {
 		return epochCheckpoint{}, ErrTransferConflict
 	}
 	if err := e.requireWorker(scope); err != nil {
@@ -128,7 +134,7 @@ func (e epochCheckpoint) spendLaunch(scope migration.Transfer, stamp string) (ep
 }
 
 func (j epochJournal) afterWorker(e epochCheckpoint, stamp string) (epochCheckpoint, error) {
-	if e.Phase != workerClaimed || e.DomainSHA256 != stamp || !validDomainDigest(stamp) {
+	if e.Phase != workerClaimed || e.DomainSHA256 != stamp || !validCheckpointDigest(stamp) {
 		return epochCheckpoint{}, ErrTransferBusy
 	}
 	switch j {
@@ -148,7 +154,7 @@ func (j epochJournal) reconcileWorker(e epochCheckpoint, scope migration.Transfe
 		return epochCheckpoint{}, ErrTransferConflict
 	}
 	switch e.Phase {
-	case workerDrained, workerDirty:
+	case workerDrained, workerDirty, workerReceived, workerCleared:
 		return e, nil
 	case workerAdmitted:
 		e.Phase = workerDrained
@@ -237,7 +243,7 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := r.checkImportScope(scope); err != nil {
+		if err := r.checkImportInstance(scope); err != nil {
 			return nil, err
 		}
 		stamp, err := g.checkWorker(scope.Source.Intent.Destination)

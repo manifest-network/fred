@@ -57,9 +57,10 @@ func (o destinationOrigin) matches(other destinationOrigin) bool {
 type destinationRecord struct {
 	importCheckpoint epochCheckpoint
 	destinationOrigin
-	Fence   uint64              `json:"fence"`
-	Phase   destinationPhase    `json:"phase"`
-	Booking *destinationPayload `json:"booking,omitempty"`
+	Fence    uint64              `json:"fence"`
+	Phase    destinationPhase    `json:"phase"`
+	Booking  *destinationPayload `json:"booking,omitempty"`
+	Received *receivedPrefix     `json:"received,omitempty"`
 }
 
 type destinationPayload struct {
@@ -111,6 +112,9 @@ func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge,
 	if journal == nil || identity == nil || string(identity.Get(storeIdentityStorageIDKey)) != intent.Destination.StorageID ||
 		key != intent.Key() || r.Fence == 0 || r.Fence > journal.Sequence() {
 		return none, errors.New("migration destination identity or fence mismatch")
+	}
+	if err := r.validateReceived(); err != nil {
+		return none, err
 	}
 	if r.Phase == destinationCanceled && r.Booking == nil {
 		return none, nil
@@ -181,6 +185,11 @@ func (r destinationRecord) growth() (int, error) {
 		}
 		extra -= len(data) + len(`,"import_set":`)
 	}
+	used, err := r.Received.encodedSize()
+	if err != nil || used > extra {
+		return 0, errors.New("received prefix exceeds destination journal reservation")
+	}
+	extra -= used
 	if r.Phase == destinationWaiting {
 		extra += stoppedExtensionAllowance
 	}
@@ -338,6 +347,9 @@ func (p *ResourcePool) writeDestination(tx *bolt.Tx, record destinationRecord) (
 		return none, err
 	}
 	key := intent.Key()
+	if err := record.preserveReceived(tx, key); err != nil {
+		return none, err
+	}
 	body, err := record.encodeImportEpoch(tx, key)
 	if err != nil {
 		return none, err

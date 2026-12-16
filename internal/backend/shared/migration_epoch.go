@@ -279,7 +279,8 @@ func (r *migrationSourceRecord) decodeExportEpoch(tx *bolt.Tx, key string, raw [
 }
 
 func (r *destinationRecord) decodeImportEpoch(tx *bolt.Tx, key string, raw []byte) error {
-	marked := r.Phase == destinationPulling || r.Phase == destinationDrained || r.Phase == destinationWorking || r.Phase == destinationDirty
+	marked := r.Phase == destinationPulling || r.Phase == destinationDrained || r.Phase == destinationWorking || r.Phase == destinationDirty ||
+		r.Phase == destinationReceived || r.Phase == destinationCleared
 	e, err := importEpochs.readEpoch(tx, key, raw, marked)
 	if err != nil {
 		return err

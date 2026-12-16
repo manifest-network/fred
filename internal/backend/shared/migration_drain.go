@@ -16,7 +16,7 @@ const (
 )
 
 func (e epochCheckpoint) epochSettled() bool {
-	return e.Phase == workerUnused || e.Phase == workerDrained
+	return e.Phase == workerUnused || e.Phase == workerDrained || e.Phase == workerReceived || e.Phase == workerCleared
 }
 
 func (s *CloseSettlement) DrainExport(pin RetainedSourcePin, target migration.Target, command migration.DrainExport) error {

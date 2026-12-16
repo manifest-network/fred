@@ -130,7 +130,7 @@ func (s *RetentionStore) admitImport(record *destinationRecord, channel stream.I
 	if err != nil {
 		return nil, err
 	}
-	if err := record.checkImportScope(scope); err != nil {
+	if err := record.checkImportInstance(scope); err != nil {
 		return nil, err
 	}
 	record.importCheckpoint, err = record.importCheckpoint.admitWorker(scope)
@@ -200,7 +200,7 @@ func (a ImportAttempt) Current() (migration.Transfer, error) {
 		if err != nil {
 			return err
 		}
-		if err := current.checkImportScope(scope); err != nil {
+		if err := current.checkImportInstance(scope); err != nil {
 			return err
 		}
 		return current.importCheckpoint.requireWorker(scope)

@@ -896,6 +896,17 @@ Replaying an old checkpoint from the same epoch fails its owner check.
 The change of phase preserves the epoch total and checks the exact
 previous bytes. No launch claim itself exposes a process entry point.
 
+B [tracks verified instances](../internal/backend/shared/migration_received.go)
+in the booking, independently of the most recent transfer. Admit only
+the next unverified ordinal. Keep the exact project, root and marker
+inodes, original epoch and tree digest for every earlier instance.
+A retirement may fence even an out-of-order grant without advancing
+that list. A verified or reclaimed worker may settle only from its
+exact dirty predecessor. Roll back any refund that would abandon an
+earlier instance, even when the last attempt left no writes. The
+journal validates these states on recovery. Only a future storage
+owner with current verification or cleanup evidence may create them.
+
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,
 policy wiring, source verification, staging, handoff and recovery.
