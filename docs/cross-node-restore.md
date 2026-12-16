@@ -462,18 +462,27 @@ identity and exclusive lock. Wait for every writer to leave the group
 before starting a single local reader. The reader is a separate,
 bounded inspection under the original claim. It has no peer connection,
 rsync role or right to restart a transfer. Closing the data connection
-does not renew local authority. Check the custody record, deadline,
-device and group limits again at creation, loan and result acceptance.
+does not renew local authority. The rsync start grant may already have
+expired when verification begins. Check the original session deadline,
+custody record, device and group limits again at reservation, creation,
+loan and result acceptance.
 
 Pin the stage throughout. Populating it can change the directory's
 timestamps and link count. Require the original device and inode plus
 the unchanged identity and metadata of the project marker. Recheck
-before lending the root. Refuse a substituted stage, wrong epoch,
+before creation, before lending the root and before accepting the
+result. Refuse a substituted stage, wrong epoch, other paired link,
 wrong loan or invalid description. Keep the reader in the same domain
 through its exit. A clean wait can precede the last task leaving the
 group. Require an independent observation of vacancy and the matching
 result before returning a comparison. Any wait for vacancy remains
 inside the original session and the exclusive claim.
+
+This model fixes the child role to a local reader with no peer socket.
+Its input must come from the original receiver's paired connection.
+The [pairing model](../models/quint/migration_pair.qnt) covers admission
+on that connection. The [confinement model](../models/quint/migration_confinement.qnt)
+covers the preceding rsync role and the handoff to its child.
 
 The [comparison input](../internal/backend/shared/internal/worker/verification_linux.go)
 uses the exact receiver command, paired connection and loan. A foreign

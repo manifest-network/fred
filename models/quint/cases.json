@@ -4821,7 +4821,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 822
+    "distinct_states": 3644
   },
   {
     "model": "migration_verification.qnt",
@@ -5052,6 +5052,93 @@
     "model": "migration_verification.qnt",
     "variant": "migrationVerification",
     "invariant": "noRecovery",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "otherLink",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "staleEntry",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "bounded",
+    "expect_violation": true,
+    "step": "changeBeforeStart",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "bounded",
+    "expect_violation": true,
+    "step": "expiredLoan",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "bounded",
+    "expect_violation": true,
+    "step": "wrongDeviceLoan",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "observed",
+    "expect_violation": true,
+    "step": "wrongDeviceReport",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "observed",
+    "expect_violation": true,
+    "step": "replacedRootReport",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "observed",
+    "expect_violation": true,
+    "step": "replacedMarkerReport",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "excluded",
+    "expect_violation": true,
+    "step": "abandonWriter",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "noLateGrantSuccess",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
