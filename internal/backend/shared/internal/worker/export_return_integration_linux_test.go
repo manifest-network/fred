@@ -1,0 +1,151 @@
+//go:build integration && amd64
+
+package worker
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/testutil"
+)
+
+// Keep the source borrow open after a real send. A second launch and a
+// return check have different preconditions on this exact same lock.
+func TestIntegration_WorkerExportReturn(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
+	scope := sampleTransfer(t)
+	p := pairWorkers(t, scope)
+	left := newLaunchFixture(t, scope, p, stoppedTree, from, commandRelease(t, stoppedTree))
+	right := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- right.run(ctx) }()
+	err := left.domain.WithIdle(ctx, left.local, left.dev, func(i Idle) error {
+		claim, stamp, err := i.ReserveLaunch(left.local, left.dev)
+		require.NoError(t, err)
+		left.custody.claim = claim
+		other, same, err := i.ReserveLaunch(left.local, left.dev)
+		require.NoError(t, err)
+		require.Equal(t, stamp, same)
+		call, stop := context.WithCancel(ctx)
+		defer stop()
+		var escaped Exclusive
+		var sent ExportReturn
+		err = i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
+			escaped = x
+			check := func() error {
+				observed, err := claim.CheckExportReturn(x, sent, p.sender, scope, left.dev)
+				if err == nil && observed != stamp {
+					return ErrDomain
+				}
+				return err
+			}
+			require.ErrorIs(t, check(), ErrDomain)
+			sent, err = claim.sendExport(call, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.tree)
+			require.NoError(t, err)
+			require.NoError(t, check())
+			left.plan = sent.returnedExport.exportCommand
+			select {
+			case <-x.activeBorrow.birth.returned:
+			default:
+				t.Fatal("return escaped the birth callback")
+			}
+			// Replay the interval between publication and finishBirth. All
+			// other facts still match, including the now empty cgroup.
+			birth := x.activeBorrow.birth
+			func() {
+				l := x.activeBorrow.slot
+				l.mu.Lock()
+				returned := birth.returned
+				birth.returned = make(chan struct{})
+				l.mu.Unlock()
+				defer func() {
+					l.mu.Lock()
+					birth.returned = returned
+					l.mu.Unlock()
+				}()
+				require.ErrorIs(t, check(), ErrDomain)
+			}()
+			require.NoError(t, check())
+			for _, file := range append([]*os.File{left.plan.childHandle}, left.plan.privateCommand.ExtraFiles...) {
+				_, err := file.Stat()
+				require.ErrorIs(t, err, os.ErrClosed)
+			}
+			_, err = claim.CheckBorrow(x, left.local, left.dev)
+			require.ErrorIs(t, err, ErrOccupied)
+			err = x.withBirth(left.local, left.dev, func(birthSlot) error {
+				t.Fatal("a completed launch allowed a second birth")
+				return nil
+			})
+			require.ErrorIs(t, err, ErrOccupied)
+			_, err = other.CheckExportReturn(x, sent, p.sender, scope, left.dev)
+			require.ErrorIs(t, err, ErrDomain)
+			_, err = claim.CheckExportReturn(x, sent, stream.SenderLink{}, scope, left.dev)
+			require.ErrorIs(t, err, ErrDomain)
+			foreign := scope
+			foreign.Epoch++
+			_, err = claim.CheckExportReturn(x, sent, p.sender, foreign, left.dev)
+			require.ErrorIs(t, err, ErrDomain)
+			_, err = claim.CheckExportReturn(x, sent, p.sender, scope, Device{})
+			require.ErrorIs(t, err, ErrDomain)
+
+			swapped := *sent.returnedExport
+			copied := *left.plan
+			swapped.exportCommand = &copied
+			_, err = claim.CheckExportReturn(x, ExportReturn{&swapped}, p.sender, scope, left.dev)
+			require.ErrorIs(t, err, ErrDomain)
+			missing := *sent.returnedExport
+			missing.exportNotice = stream.Publication{}
+			_, err = claim.CheckExportReturn(x, ExportReturn{&missing}, p.sender, scope, left.dev)
+			require.ErrorIs(t, err, ErrDomain)
+			late := *sent.returnedExport
+			late.exportUntil = time.Now()
+			_, err = claim.CheckExportReturn(x, ExportReturn{&late}, p.sender, scope, left.dev)
+			require.ErrorIs(t, err, ErrDomain)
+
+			dir := filepath.Join(groupRoot, left.domain.assigned.policy.Group, "nested")
+			require.NoError(t, os.Mkdir(dir, 0755))
+			err = check()
+			require.NoError(t, os.Remove(dir))
+			require.ErrorIs(t, err, ErrDomain)
+			child, _ := liveProcessFixture(t, i.idleLease.directory)
+			require.ErrorIs(t, check(), ErrOccupied)
+			require.NoError(t, child.Process.Kill())
+			require.Error(t, child.Wait())
+			requireEmptyAfterWait(t, check)
+			canceled := *sent.returnedExport
+			abandoned, abandon := context.WithCancel(call)
+			abandon()
+			canceled.exportCaller = abandoned
+			_, err = claim.CheckExportReturn(x, ExportReturn{&canceled}, p.sender, scope, left.dev)
+			require.ErrorIs(t, err, ErrDomain)
+			require.NoError(t, check())
+			return nil
+		})
+		require.NoError(t, err)
+		return i.WithExclusive(left.local, left.dev, func(next Exclusive) error {
+			_, err := next.Check(left.local, left.dev)
+			require.NoError(t, err)
+			require.NoError(t, call.Err())
+			require.True(t, time.Now().Before(sent.returnedExport.exportUntil))
+			require.NoError(t, sent.returnedExport.exportNotice.CheckSenderWindow(p.sender, left.plan.privateCommand, scope))
+			for _, stale := range []Exclusive{escaped, next} {
+				_, err := claim.CheckExportReturn(stale, sent, p.sender, scope, left.dev)
+				require.ErrorIs(t, err, ErrDomain)
+			}
+			return nil
+		})
+	})
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	left.checkExit(t, true)
+	right.checkExit(t, true)
+}

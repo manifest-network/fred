@@ -26,9 +26,9 @@ func (i Idle) ReserveLaunch(local migration.Peer, device Device) (LaunchClaim, s
 	return LaunchClaim{claimBinding: &launchBinding{claimLease: i.idleLease}}, stamp, nil
 }
 
-// CheckBorrow is for storage work before or after a birth. The stable
-// domain digest alone cannot distinguish two openings of the same lock.
-// An active loader still requires CheckAttempt and its exact command.
+// CheckBorrow applies to a borrow that has never admitted a birth.
+// Even after the command exits, a spent borrow cannot pass this check.
+// A successful export has its own command-bound CheckExportReturn.
 func (v LaunchClaim) CheckBorrow(x Exclusive, local migration.Peer, device Device) (string, error) {
 	b, a := v.claimBinding, x.activeBorrow
 	if b == nil || a == nil || b.claimLease == nil || a.slot != b.claimLease {

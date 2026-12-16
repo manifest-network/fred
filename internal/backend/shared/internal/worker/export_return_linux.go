@@ -1,0 +1,96 @@
+package worker
+
+import (
+	"context"
+	"time"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/util"
+)
+
+// ExportReturn is a successful return from the original sender. It can
+// be checked only inside that exclusive borrow. It confers no right to
+// launch, settle a claim, release storage or activate a destination.
+type ExportReturn struct{ returnedExport *publishedExport }
+
+// A publication inside the birth callback still owes teardown. Keep the
+// caller's cancellation and the earlier deadline even after releasing
+// the command's derived context.
+type publishedExport struct {
+	exportCommand *loaderCommand
+	exportNotice  stream.Publication
+	exportCaller  context.Context
+	exportUntil   time.Time
+}
+
+// The launch owner alone bridges the birth callback. Neither an empty
+// cgroup nor a successful wait produces an ExportReturn on its own.
+func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device, link stream.SenderLink, session stream.ExportSession,
+	issuer migration.Authority, owner exportCustody, installed loaderInstall, a treeAnchor) (ExportReturn, error) {
+	var none ExportReturn
+	if util.IsNilInterface(ctx) || ctx.Err() != nil || !link.Matches(session) || util.IsNilInterface(owner) {
+		return none, errRootLoan
+	}
+	scope, err := stream.ConfirmExport(session, issuer)
+	if err != nil {
+		return none, errRootLoan
+	}
+	local := scope.Source.Intent.Source
+	if _, err = v.CheckBorrow(x, local, device); err != nil {
+		return none, err
+	}
+	var result *publishedExport
+	err = x.withBirth(local, device, func(s birthSlot) error {
+		var runErr error
+		result, runErr = s.runExport(ctx, link, session, issuer, owner, installed, a)
+		return runErr
+	})
+	if err != nil {
+		return none, err
+	}
+	proof := ExportReturn{returnedExport: result}
+	if _, err = v.CheckExportReturn(x, proof, link, scope, device); err != nil {
+		return none, err
+	}
+	return proof, nil
+}
+
+// CheckExportReturn rechecks the original group and command after any
+// blocking wait. Never reset the spent birth or revalidate a start grant
+// for a completed relay. The session and original caller still have to
+// be live at the end of the check.
+func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, link stream.SenderLink, scope migration.Transfer, device Device) (string, error) {
+	claim, b, r := v.claimBinding, x.activeBorrow, proof.returnedExport
+	if claim == nil || claim.claimLease == nil || b == nil || b.slot != claim.claimLease ||
+		r == nil || r.exportCommand == nil || r.exportCommand.commandBirth == nil || scope.Validate() != nil {
+		return "", ErrDomain
+	}
+	l, c := claim.claimLease, r.exportCommand
+	t, local := c.commandBirth, scope.Source.Intent.Source
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if b.birth != t || t.birthOwner != b || t.birthPeer != local || t.birthDevice != device ||
+		t.issuedCommand != c || t.issuedReader != nil || claim.boundCommand != c || !c.creationSpent {
+		return "", ErrDomain
+	}
+	select {
+	case <-t.returned:
+	default:
+		return "", ErrDomain
+	}
+	if err := l.boundLocked(local, device, b); err != nil {
+		return "", err
+	}
+	if c.commandStamp == "" || c.commandStamp != l.owner.stamp || !leafDomain(readControl(l.directory, "cgroup.stat")) {
+		return "", ErrDomain
+	}
+	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
+		return "", err
+	}
+	if r.exportNotice.CheckSenderWindow(link, c.privateCommand, scope) != nil ||
+		l.ctx.Err() != nil || util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
+		return "", ErrDomain
+	}
+	return c.commandStamp, nil
+}

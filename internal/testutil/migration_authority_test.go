@@ -48,8 +48,17 @@ func bypass(){
 			"sourceReference":     {"type pinnedSource", "CaptureSource", "SourceRoot.CheckSource"},
 			"sourceScope":         {"type pinnedSource", "CaptureSource", "SourceRoot.CheckSource"},
 			"CheckSource":         {"SourceRoot.CheckSource"},
+			"sendExport":          {"LaunchClaim.sendExport"},
+			"CheckExportReturn":   {"LaunchClaim.sendExport", "LaunchClaim.CheckExportReturn"},
+			"ExportReturn{}":      {"LaunchClaim.sendExport"},
+			"publishedExport{}":   {"birthSlot.runExport"},
+			"returnedExport":      {"type ExportReturn", "LaunchClaim.sendExport", "LaunchClaim.CheckExportReturn"},
+			"exportCommand":       {"type publishedExport", "birthSlot.runExport", "LaunchClaim.CheckExportReturn"},
+			"exportNotice":        {"type publishedExport", "birthSlot.runExport", "LaunchClaim.CheckExportReturn"},
+			"exportCaller":        {"type publishedExport", "birthSlot.runExport", "LaunchClaim.CheckExportReturn"},
+			"exportUntil":         {"type publishedExport", "birthSlot.runExport", "LaunchClaim.CheckExportReturn"},
 			"CheckSendingAttempt": {"LaunchClaim.CheckSendingAttempt"},
-			"CheckBorrow":         {"LaunchClaim.CheckBorrow"},
+			"CheckBorrow":         {"LaunchClaim.CheckBorrow", "LaunchClaim.sendExport"},
 			"StageRoot{}":         {"CaptureStage"},
 			"stagedPins":          {"type StageRoot", "CaptureStage", "StageRoot.PhaseAt"},
 			"pinnedStage{}":       {"CaptureStage"},
@@ -63,13 +72,13 @@ func bypass(){
 			"launchBinding{}":     {"Idle.ReserveLaunch"},
 			"ReserveLaunch":       {"Idle.ReserveLaunch"},
 			"LaunchAttempt{}":     {"senderWiring.holdsClaim", "receiverWiring.holdsClaim"},
-			"claimBinding":        {"type LaunchClaim", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow"},
-			"claimLease":          {"type launchBinding", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow"},
-			"boundCommand":        {"type launchBinding", "LaunchClaim.CheckAttempt"},
+			"claimBinding":        {"type LaunchClaim", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow", "LaunchClaim.CheckExportReturn"},
+			"claimLease":          {"type launchBinding", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow", "LaunchClaim.CheckExportReturn"},
+			"boundCommand":        {"type launchBinding", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckExportReturn"},
 			"checkingCommand":     {"type LaunchAttempt", "LaunchClaim.CheckAttempt", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "StageRoot.PhaseAt", "LaunchClaim.CheckSendingAttempt", "SourceRoot.CheckSource"},
 			"CheckAttempt":        {"LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt"},
 
-			"issuedReader":       {"type birthLease", "birthSlot.reserveReader"},
+			"issuedReader":       {"type birthLease", "birthSlot.reserveReader", "LaunchClaim.CheckExportReturn"},
 			"readerCommand{}":    {"birthSlot.reserveReader"},
 			"readerExec":         {"type readerCommand", "birthSlot.prepareReader", "readerCommand.closeReaderFiles", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
 			"readerLoan":         {"type readerCommand", "birthSlot.prepareReader", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
@@ -79,7 +88,7 @@ func bypass(){
 			"readerHandle":       {"type readerCommand", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
 			"inReaderWindow":     {"deliveredStage.inReaderWindow", "birthSlot.prepareReader", "birthSlot.inspectDelivery"},
 			"CheckReaderWindow":  {"deliveredStage.inReaderWindow"},
-			"CheckSenderWindow":  {"birthSlot.runExport"},
+			"CheckSenderWindow":  {"birthSlot.runExport", "LaunchClaim.CheckExportReturn"},
 			"reserveReader":      {"birthSlot.reserveReader", "birthSlot.prepareReader"},
 			"prepareReader":      {"birthSlot.prepareReader", "birthSlot.inspectDelivery"},
 			"closeReaderFiles":   {"readerCommand.closeReaderFiles", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
@@ -119,7 +128,7 @@ func bypass(){
 			"verificationInput{}":       {"deliveredStage.sealVerification"},
 			"verificationExpectation{}": {"readExpectation"},
 
-			"creationSpent":       {"type loaderCommand", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt"},
+			"creationSpent":       {"type loaderCommand", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckExportReturn"},
 			"childHandle":         {"type loaderCommand", "birthSlot.startLoader", "loaderCommand.discardCommand"},
 			"sourceOwner":         {"type senderWiring", "reportInbox.attachSender", "senderWiring.holdsClaim"},
 			"stageOwner":          {"type receiverWiring", "rootDelivery.attachReceiver", "receiverWiring.holdsClaim"},
@@ -141,7 +150,7 @@ func bypass(){
 			"exactChild":          {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
 			"startLoader":         {"birthSlot.startLoader", "birthSlot.runExport", "birthSlot.runImport"},
 			"lendRoot":            {"startedLoader.lendRoot", "birthSlot.runExport", "birthSlot.runImport"},
-			"runExport":           {"birthSlot.runExport"},
+			"runExport":           {"birthSlot.runExport", "LaunchClaim.sendExport"},
 			"runImport":           {"birthSlot.runImport"},
 			"ExportContext":       {"birthSlot.runExport"},
 			"ImportContext":       {"birthSlot.runImport"},
@@ -156,10 +165,10 @@ func bypass(){
 			"qualifiedImage":      {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand"},
 			"serviceUID":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
 			"serviceGID":          {"type loaderInstall", "loaderInstall.installedFor", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
-			"issuedCommand":       {"type birthLease", "birthSlot.reserveCommand", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt"},
-			"commandBirth":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.spendCreation", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.afterChild", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt"},
-			"commandStamp":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.afterChild", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.inspectDelivery", "LaunchClaim.CheckAttempt"},
-			"privateCommand":      {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.runImport", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.reserveReader", "birthSlot.runExport"},
+			"issuedCommand":       {"type birthLease", "birthSlot.reserveCommand", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckExportReturn"},
+			"commandBirth":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.spendCreation", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.afterChild", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt", "LaunchClaim.CheckExportReturn"},
+			"commandStamp":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.afterChild", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.inspectDelivery", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckExportReturn"},
+			"privateCommand":      {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.runImport", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.reserveReader", "birthSlot.runExport", "LaunchClaim.CheckExportReturn"},
 			"parentPIDFD":         {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.startLoader"},
 			"commandLoan":         {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.discardCommand", "birthSlot.runImport", "birthSlot.startLoader", "loaderCommand.confirmScope", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "StageRoot.PhaseAt", "SourceRoot.CheckSource"},
 			"commandInbox":        {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.discardCommand", "birthSlot.runExport", "senderWiring.holdsClaim"},
@@ -205,7 +214,7 @@ func bypass(){
 			"ExtraFiles":          {"reportInbox.attachSender", "rootDelivery.attachReceiver", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.prepareReader", "readerCommand.closeReaderFiles"},
 			"Discard":             {"senderWiring.discardSender", "receiverWiring.discardReceiver"},
 			"Abandon":             {"sendingWorker.publishReport"},
-			"ConfirmExport":       {"reportInbox.attachSender", "birthSlot.runExport"},
+			"ConfirmExport":       {"reportInbox.attachSender", "birthSlot.runExport", "LaunchClaim.sendExport"},
 			"ConfirmImport":       {"rootDelivery.attachReceiver", "birthSlot.runImport"},
 			"attachSender":        {"reportInbox.attachSender", "birthSlot.runExport"},
 			"attachReceiver":      {"rootDelivery.attachReceiver", "birthSlot.runImport"},
@@ -227,18 +236,18 @@ func bypass(){
 			"birthLease{}":        {"Exclusive.withBirth"},
 			"loaderProcess{}":     {"birthSlot.startLoader", "birthSlot.inspectDelivery"},
 			"bornUnder":           {"type loaderProcess", "birthSlot.occupiedBirth", "birthSlot.startLoader", "birthSlot.inspectDelivery"},
-			"birth":               {"type borrow", "lease.checkLocked", "borrow.finish", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
+			"birth":               {"type borrow", "lease.checkLocked", "borrow.finish", "Exclusive.withBirth", "birthLease.currentBirthLocked", "LaunchClaim.CheckExportReturn"},
 			"retiring":            {"type borrow", "borrow.finish", "lease.boundLocked"},
-			"birthOwner":          {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth", "birthSlot.reserveCommand", "birthLease.vacantBirthLocked", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt"},
+			"birthOwner":          {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth", "birthSlot.reserveCommand", "birthLease.vacantBirthLocked", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt", "LaunchClaim.CheckExportReturn"},
 			"retainedBirth":       {"type birthSlot", "Exclusive.withBirth", "birthSlot.vacantBirth", "birthSlot.occupiedBirth", "birthSlot.reserveCommand", "birthSlot.spendCreation", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.inspectDelivery", "birthSlot.afterChild"},
-			"birthPeer":           {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked", "birthSlot.reserveCommand", "LaunchClaim.CheckAttempt"},
-			"birthDevice":         {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked", "birthSlot.reserveCommand", "LaunchClaim.CheckAttempt"},
-			"returned":            {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "borrow.finish"},
-			"withBirth":           {"Exclusive.withBirth"},
+			"birthPeer":           {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked", "birthSlot.reserveCommand", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckExportReturn"},
+			"birthDevice":         {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked", "birthSlot.reserveCommand", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckExportReturn"},
+			"returned":            {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "borrow.finish", "LaunchClaim.CheckExportReturn"},
+			"withBirth":           {"Exclusive.withBirth", "LaunchClaim.sendExport"},
 			"finishBirth":         {"Exclusive.withBirth", "birthLease.finishBirth"},
-			"boundLocked":         {"lease.boundLocked", "lease.checkLocked", "birthLease.currentBirthLocked"},
+			"boundLocked":         {"lease.boundLocked", "lease.checkLocked", "birthLease.currentBirthLocked", "LaunchClaim.CheckExportReturn"},
 			"currentBirthLocked":  {"birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.spendCreation", "LaunchClaim.CheckAttempt"},
-			"leafDomain":          {"leafDomain", "birthLease.currentBirthLocked"},
+			"leafDomain":          {"leafDomain", "birthLease.currentBirthLocked", "LaunchClaim.CheckExportReturn"},
 			"vacantBirth":         {"birthSlot.vacantBirth", "birthSlot.prepareCommand", "birthSlot.afterChild", "birthSlot.startLoader", "birthSlot.inspectDelivery"},
 			"occupiedBirth":       {"birthSlot.occupiedBirth", "startedLoader.lendRoot", "birthSlot.inspectDelivery"},
 			"loaderPID":           {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader", "birthSlot.startLoader", "birthSlot.inspectDelivery"},
@@ -479,7 +488,7 @@ func bypass(){
 			"gaps":                    {"type sparseFile", "comparisonDescription.descriptionCount", "stoppedObservation.encodeDescription", "comparisonDescription.matches", "treeAnchor.observeTree", "treeSummary.stageDigest", "parseDescription"},
 
 			"Exclusive{}":           {"Idle.WithExclusive"},
-			"activeBorrow":          {"type Exclusive", "Idle.WithExclusive", "Exclusive.Check", "Exclusive.withBirth", "LaunchClaim.CheckBorrow", "LaunchClaim.CheckSendingAttempt"},
+			"activeBorrow":          {"type Exclusive", "Idle.WithExclusive", "Exclusive.Check", "Exclusive.withBirth", "LaunchClaim.CheckBorrow", "LaunchClaim.CheckSendingAttempt", "LaunchClaim.CheckExportReturn"},
 			"borrow{}":              {"Idle.WithExclusive"},
 			"borrower":              {"type lease", "lease.release", "lease.boundLocked", "borrow.begin", "borrow.finish"},
 			"closing":               {"type lease", "lease.release", "lease.boundLocked"},
@@ -556,16 +565,16 @@ func bypass(){
 			"lease{}":               {"Domain.WithIdle"},
 			"assigned":              {"type Domain", "Open", "Domain.WithIdle"},
 			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check", "Idle.WithExclusive", "Idle.ReserveLaunch"},
-			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked", "lease.boundLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.reserveCommand", "birthSlot.reserveReader"},
+			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked", "lease.boundLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.reserveCommand", "birthSlot.reserveReader", "LaunchClaim.CheckExportReturn"},
 			"lockGroup":             {"lockGroup", "Domain.WithIdle"},
 			"openGroup":             {"openGroup", "Domain.WithIdle", "Open", "lease.boundLocked"},
 			"checkLocked":           {"lease.checkLocked", "Idle.Check", "borrow.begin", "Exclusive.Check", "Exclusive.withBirth"},
 			"verifyLimits":          {"Open", "lease.boundLocked", "Policy.verifyLimits"},
-			"emptyDomain":           {"lease.checkLocked", "emptyDomain", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth"},
+			"emptyDomain":           {"lease.checkLocked", "emptyDomain", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "LaunchClaim.CheckExportReturn"},
 			"Flock":                 {"lockGroup"},
 			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "treeAnchor.onlyMarker", "loaderInstall.inheritBundle"},
 			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readFrozenDescription", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "birthSlot.reserveCommand", "RunStageReader", "birthSlot.reserveReader"},
-			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
+			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "loaderProcess.liveLoader", "LaunchClaim.CheckExportReturn"},
 		},
 		violation: `package worker
 func bypass(){
@@ -580,6 +589,10 @@ func bypass(){
     _=x.sourceScope
     _=sys.CheckSource
     _=sys.CheckSendingAttempt
+    _=sys.CheckExportReturn
+    _=sys.sendExport
+    _=ExportReturn{returnedExport:nil}
+    _=publishedExport{exportCommand:nil,exportNotice:y,exportCaller:nil,exportUntil:y}
     _=sys.CheckBorrow
     _=StageRoot{}
     _=x.stagedPins
@@ -1878,6 +1891,7 @@ func bypass(v Verifier,a AbortSource) {
 			"CheckRetainedExport":             {"type sourceStorage", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
 			"checkExportJournal":              {"exportLaunch.checkExportJournal", "attachedExport.CheckExportClaim"},
 			"CheckSendingAttempt":             {"exportLaunch.checkExportJournal"},
+			"CheckExportReturn":               {},
 			"CheckSource":                     {"attachedExport.CheckExportClaim"},
 			"CheckReservations":               {"ExportGuard.CheckReservations"},
 			"reservedSourceIDs":               {"reservedSourceIDs", "ExportGuard.CheckReservations"},
@@ -2103,6 +2117,7 @@ func bypass(store *RetentionStore) {
     _=sys.CheckRetainedExport
     _=x.checkExportJournal
     _=sys.CheckSendingAttempt
+    _=sys.CheckExportReturn
     _=sys.CheckSource
     _=sys.CheckReservations
     _=x.reservedSourceIDs
