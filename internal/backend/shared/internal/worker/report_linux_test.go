@@ -153,6 +153,71 @@ func TestReportConcurrentReservation(t *testing.T) {
 	require.Equal(t, body, got)
 }
 
+func TestReportReservationDuringLoanSpend(t *testing.T) {
+	for _, action := range []string{"submit", "abandon"} {
+		t.Run(action, func(t *testing.T) {
+			d, _, want := openLoan(t, stoppedTree)
+			cmd := exec.CommandContext(t.Context(), "/bin/true")
+			ready, start := make(chan struct{}), make(chan struct{})
+			var done sync.WaitGroup
+			var grant submittedRoot
+			var submitErr error
+			done.Go(func() {
+				close(ready)
+				<-start
+				if action == "submit" {
+					grant, submitErr = d.submitLoan(want)
+				} else {
+					d.abandonLoan()
+				}
+			})
+			<-ready
+			close(start)
+			inbox, port, err := d.prepareReport(cmd)
+			done.Wait()
+			require.NoError(t, submitErr)
+			require.True(t, d.pendingLoan.loanSpent.Load())
+			if action == "submit" {
+				require.Same(t, d.pendingLoan, grant.submittedLoan)
+			} else {
+				grant, submitErr = d.submitLoan(want)
+				require.ErrorIs(t, submitErr, errRootLoan)
+				require.Zero(t, grant)
+			}
+
+			// Either operation can win. No reservation can start after both return.
+			late, writer, lateErr := d.prepareReport(cmd)
+			require.ErrorIs(t, lateErr, errRootLoan)
+			require.Zero(t, late)
+			require.Nil(t, writer)
+			if err != nil {
+				require.ErrorIs(t, err, errRootLoan)
+				require.Zero(t, inbox)
+				require.Nil(t, port)
+				return
+			}
+			require.NotNil(t, port)
+			defer port.Close()
+			defer inbox.abandonReport()
+			require.True(t, d.pendingLoan.reportReserved.Load())
+			scope := d.pendingLoan.loanPacket.Scope
+			report := reportFixture(t, scope)
+			require.NoError(t, report.sendReport(port, scope, want))
+			require.NoError(t, cmd.Run())
+			got, err := inbox.collectReport(cmd, grant, scope)
+			if action == "abandon" {
+				require.ErrorIs(t, err, errRootLoan)
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			body, err := report.encodeDescription(scope)
+			require.NoError(t, err)
+			require.Equal(t, body, got)
+		})
+	}
+}
+
 func TestReportBeforeDispatch(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "/bin/true")
 	refuse := func(d rootDelivery, cmd *exec.Cmd) {

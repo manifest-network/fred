@@ -205,8 +205,12 @@ func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, i
 		cmd.Env = append(cmd.Env, "LC_ALL=C")
 	case "missing-report":
 		cmd.ExtraFiles = cmd.ExtraFiles[:3]
-	case "wrong-role":
+	case "wrong-role", "wrong-loan-role":
 		cmd.Args[1] = "import"
+		if f.fault == "wrong-loan-role" {
+			// Admit the import runtime. Only the committed export loan is foreign.
+			cmd.Args[3] = testRuntimeDigest(t, image, stagedTree, "")
+		}
 		cmd.ExtraFiles = cmd.ExtraFiles[:3]
 	case "import-report":
 		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
@@ -523,11 +527,14 @@ func TestIntegration_ConfinedRsyncCommandRefusals(t *testing.T) {
 	binaryPath := testutil.BuildRsyncLoader(t)
 	fs := testutil.SetupXFSLoopback(t)
 	from := comparableFixtureIn(t, filepath.Join(fs, "source"), "933")
-	for _, test := range []string{"bad-commitment", "bad-image", "bad-env", "missing-report", "wrong-role", "wrong-executable", "wrong-report", "extra-fd", "import-report", "no-pid-namespace", "root"} {
+	for _, test := range []string{"bad-commitment", "bad-image", "bad-env", "missing-report", "wrong-role", "wrong-loan-role", "wrong-executable", "wrong-report", "extra-fd", "import-report", "no-pid-namespace", "root"} {
 		t.Run(test, func(t *testing.T) {
 			dir, role := from, stoppedTree
-			if test == "import-report" {
-				dir, role = filepath.Join(fs, "stage"), stagedTree
+			if test == "import-report" || test == "wrong-loan-role" {
+				dir = filepath.Join(fs, test)
+				if test == "import-report" {
+					role = stagedTree
+				}
 				require.NoError(t, os.Mkdir(dir, 0700))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, ".fred-project-id"), []byte("17"), 0600))
 			}
