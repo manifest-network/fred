@@ -16,27 +16,21 @@ func TestRsyncExecRequiresFilteredWorker(t *testing.T) {
 
 func TestRsyncArgumentsBoundToRole(t *testing.T) {
 	require.Nil(t, treeSide(255).rsyncArguments())
-	for _, side := range []treeSide{stoppedTree, stagedTree} {
+	for side, want := range map[treeSide][]string{
+		stoppedTree: {"/rsync", "--server", "--sender", "-lHogtpAXrxSe.iLsfxCIvu",
+			"--numeric-ids", "--protocol=31", "--filter=+x user.*", "--filter=-x *",
+			"--exclude=/.fred-project-id", "--exclude=/_wp", ".", "/volume/"},
+		stagedTree: {"/rsync", "--protocol=31", "--blocking-io", "--quiet",
+			"--recursive", "--links", "--perms", "--times", "--owner", "--group",
+			"--super", "--numeric-ids", "--modify-window=-1", "--acls", "--xattrs",
+			"--filter=+x user.*", "--filter=-x *", "--hard-links", "--sparse", "--one-file-system",
+			"--exclude=/.fred-project-id", "--exclude=/_wp", "--rsh=/bridge", "--", "source:/volume/", "/volume/"},
+	} {
 		args := side.rsyncArguments()
-		require.Equal(t, "/rsync", args[0])
-		require.Equal(t, "/volume/", args[len(args)-1])
-		for _, flag := range []string{"--numeric-ids", "--protocol=31", "--exclude=/.fred-project-id",
-			"--exclude=/_wp", "--filter=+x user.*", "--filter=-x *"} {
-			require.Contains(t, args, flag)
+		require.Equal(t, want, args)
+		for i := range args {
+			args[i] = "/other"
 		}
-		for _, flag := range []string{"--inplace", "--partial", "--delete", "--devices", "--specials", "--daemon"} {
-			require.NotContains(t, args, flag)
-		}
-		require.Equal(t, side == stoppedTree, args[1] == "--server")
-		if side == stagedTree {
-			require.Contains(t, args, "--super")
-			require.Equal(t, []string{"--rsh=/bridge", "--", "source:/volume/", "/volume/"}, args[len(args)-4:])
-		} else {
-			require.NotContains(t, args, "--super")
-			require.NotContains(t, args, "--rsh=/bridge")
-			require.Equal(t, "--sender", args[2])
-		}
-		args[0] = "/other"
-		require.Equal(t, "/rsync", side.rsyncArguments()[0])
+		require.Equal(t, want, side.rsyncArguments())
 	}
 }

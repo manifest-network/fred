@@ -22,6 +22,8 @@ type pipeIdentity struct {
 // Validate both the underlying object and the access mode of the actual
 // descriptor. The loader receives blocking pipes and a write-only null
 // diagnostic sink. A tty, file, named FIFO, socket or log won't do.
+// The private launcher must create and control both byte pipes. A read
+// end cannot reveal O_DIRECT on its peer's open file description.
 func streamMode(slot uintptr, mode int) bool {
 	flags, err := unix.FcntlInt(slot, unix.F_GETFL, 0)
 	if err != nil || flags&(unix.O_PATH|unix.O_NONBLOCK|unix.O_DIRECT|unix.O_ASYNC|unix.O_ACCMODE) != mode {
@@ -77,7 +79,9 @@ func (r reducedView) sealStreams() (sealedView, error) {
 		// The sender speaks directly on stdin and stdout.
 	case stagedTree:
 		// Only the client's fixed helper speaks to the relay. Keep
-		// diagnostics and incidental output out of the protocol.
+		// diagnostics and incidental output out of the protocol. All
+		// three standard streams are write-only sinks. A read on
+		// slot zero must fail, never consume relay input.
 		if unix.Dup3(0, 3, 0) != nil || unix.Dup3(1, 4, 0) != nil ||
 			unix.Dup3(2, 0, 0) != nil || unix.Dup3(2, 1, 0) != nil {
 			return none, errIsolation
