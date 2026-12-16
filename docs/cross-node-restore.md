@@ -393,6 +393,13 @@ fixture verifies the transport and selected file properties on two
 loopback XFS filesystems. Its terminal body is synthetic. It grants no
 production launch, isolation or storage authority.
 
+Before enabling a transfer, enforce the xattr policy independently of
+rsync filters that a peer can change. Inspect the exact stopped tree,
+reject unsupported namespaces, preserve supported POSIX ACLs separately
+and drop `CAP_SYS_ADMIN` before starting the sender. Qualify the actual
+client and server versions together and verify the entire worker group
+has drained, including helpers and receiver descendants.
+
 The [comparison description](../internal/backend/shared/internal/worker/description_linux.go)
 encodes a version tag, the transfer and tree digests, and at most 65,536
 hole ranges. A range gives the one-based ordinal in the sorted path
