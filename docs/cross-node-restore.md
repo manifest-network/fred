@@ -381,12 +381,13 @@ requested command and discards the entire argument list. It has no
 remote execution or path lookup API. Standard streams connect it to
 the client. Slots 3 and 4 must be distinct anonymous pipes in the
 correct direction. Each direction uses a 32 KiB buffer and ordinary
-reads and writes. A independently selects the source and excludes the root
-marker and transient workspace. The test omits the exclusions on B
-to check that a cooperative client can leave them out. The fixture uses
-a quiet client with shared descriptors. Before enabling a transfer,
-hide private entries in the sender's mount view and isolate the client's
-standard streams from the protocol pipes.
+reads and writes. A selects the source
+and excludes the root marker and transient workspace. The tests omit the
+exclusions and xattr filters on B separately to check A’s local rules.
+A missing source must fail both endpoints and reap both processes.
+The fixture uses a quiet client with shared descriptors. Before enabling
+a transfer, hide private entries in the sender's mount view and isolate
+the client's standard streams from the protocol pipes.
 
 The [rsync client waits for its helper](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L1280-L1297).
 The [sender waits for the final protocol message](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L902-L909).

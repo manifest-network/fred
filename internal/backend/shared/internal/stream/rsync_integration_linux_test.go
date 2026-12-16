@@ -44,7 +44,7 @@ func rsyncCommands(t *testing.T, from, to string) (*exec.Cmd, *exec.Cmd) {
 	return server, client
 }
 
-func runRsyncPair(t *testing.T, server, client *exec.Cmd) {
+func startRsyncPair(t *testing.T, server, client *exec.Cmd) pumpPair {
 	t.Helper()
 	f := newPair(t)
 	a, b := f.connect(t, t.Context())
@@ -66,8 +66,7 @@ func runRsyncPair(t *testing.T, server, client *exec.Cmd) {
 	require.NoError(t, client.Start())
 	importer, err := q.bindReceiver(b, f.b, client)
 	require.NoError(t, err)
-	pair := pumpPair{f, a, b, p, q, exporter, importer, left, right}
-	pair.complete(t)
+	return pumpPair{f, a, b, p, q, exporter, importer, left, right}
 }
 
 func rsyncACL() []byte {
@@ -113,7 +112,7 @@ func exerciseRsync(t *testing.T, sourceFS, stageFS string, privileged bool) {
 	stamp := time.Unix(1700000000, 123456789)
 	require.NoError(t, os.Chtimes(original, stamp, stamp))
 	server, client := rsyncCommands(t, from, to)
-	runRsyncPair(t, server, client)
+	startRsyncPair(t, server, client).complete(t)
 	for key, want := range map[string]string{".fred-project-id": "126", "data/.fred-project-id": "tenant", "data/_wp": "nested", name: string(content)} {
 		got, err := os.ReadFile(filepath.Join(to, key))
 		require.NoError(t, err)
@@ -177,7 +176,7 @@ func TestIntegration_RsyncRelayIndependentExclusions(t *testing.T) {
 	// Check omission by a cooperative client. Deliberate changes to
 	// wire filters are outside this fixture.
 	client.Args = slices.DeleteFunc(client.Args, func(arg string) bool { return strings.HasPrefix(arg, "--exclude=") })
-	runRsyncPair(t, server, client)
+	startRsyncPair(t, server, client).complete(t)
 	got, err := os.ReadDir(to)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
@@ -186,4 +185,43 @@ func TestIntegration_RsyncRelayIndependentExclusions(t *testing.T) {
 
 func TestIntegration_RsyncRelayXFS(t *testing.T) {
 	exerciseRsync(t, testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t), true)
+}
+
+func TestIntegration_RsyncRelaySourceFailure(t *testing.T) {
+	to := t.TempDir()
+	server, client := rsyncCommands(t, filepath.Join(t.TempDir(), "absent"), to)
+	pair := startRsyncPair(t, server, client)
+	done := make(chan error, 1)
+	go func() { done <- pair.from.finishSender(t.Context(), pair.left, []byte("unreachable")) }()
+	notice, recvErr := pair.to.finishReceiver(t.Context(), pair.right)
+	require.ErrorIs(t, <-done, errRelay)
+	require.ErrorIs(t, recvErr, errRelay)
+	require.Zero(t, notice)
+	checkReaped(t, pair.left)
+	checkReaped(t, pair.right)
+	require.False(t, server.ProcessState.Success())
+	entries, err := os.ReadDir(to)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestIntegration_RsyncRelayIndependentXattrs(t *testing.T) {
+	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
+	source := filepath.Join(from, "file")
+	target := filepath.Join(to, "file")
+	require.NoError(t, os.WriteFile(source, []byte("data"), 0600))
+	require.NoError(t, unix.Setxattr(source, "user.allowed", []byte("yes"), 0))
+	require.NoError(t, unix.Setxattr(source, "trusted.private", []byte("local"), 0))
+	server, client := rsyncCommands(t, from, to)
+	// The client usually forwards its own filters to the sender.
+	// Check the sender's policy independently of that duplication.
+	client.Args = slices.DeleteFunc(client.Args, func(arg string) bool { return strings.HasPrefix(arg, "--filter=") })
+	startRsyncPair(t, server, client).complete(t)
+	var value [3]byte
+	size, err := unix.Getxattr(target, "user.allowed", value[:])
+	require.NoError(t, err)
+	require.Equal(t, len(value), size)
+	require.Equal(t, "yes", string(value[:]))
+	_, err = unix.Getxattr(target, "trusted.private", nil)
+	require.ErrorIs(t, err, unix.ENODATA)
 }
