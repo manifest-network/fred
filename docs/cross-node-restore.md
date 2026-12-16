@@ -741,6 +741,25 @@ process-local mutex alone cannot bridge that gap. Any uncertainty keeps
 the obligation in place. The model assumes this ordering. The kernel
 adapter must establish it before launch can be enabled.
 
+The [Linux domain check](../internal/backend/shared/internal/worker/domain_linux.go)
+pins a preconfigured group to a local backend, storage ID, boot and
+cgroup device and inode. It opens beneath the cgroup v2 mount with
+[openat2](https://man7.org/linux/man-pages/man2/openat2.2.html), rejects
+symlinks and nested mounts and serializes with a nonblocking
+[flock](https://man7.org/linux/man-pages/man2/flock.2.html). Closing the
+last reference releases the lock. Never explicitly unlock a descriptor
+that a child might still share.
+
+The host administrator must reserve the group for this adapter, prevent
+external task migration and keep the controls under trusted ownership.
+At startup and again under the lock, require a finite CPU ceiling with
+no burst, capped memory with swap disabled, a task limit, and finite
+read and write limits for both bytes and operations on the local data
+device. Check emptiness under the lock before admitting work. A changed
+boot or replacement group cannot prove absence for an old stamp.
+Quarantine unresolved claims. The group check alone does not attest
+which filesystem a volume uses, give write access or start a process.
+
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,
 policy wiring, source verification, staging, handoff and recovery.

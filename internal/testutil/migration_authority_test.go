@@ -23,6 +23,41 @@ type migrationBoundary struct {
 
 var migrationBoundaries = []migrationBoundary{
 	{
+		dir: "internal/backend/shared/internal/worker",
+		allowed: map[string][]string{
+			"Domain{}":     {"Open"},
+			"assignment{}": {"Open"},
+			"Idle{}":       {"Domain.WithIdle"},
+			"lease{}":      {"Domain.WithIdle"},
+			"assigned":     {"type Domain", "Open", "Domain.WithIdle"},
+			"idleLease":    {"type Idle", "Domain.WithIdle", "Idle.Check"},
+			"directory":    {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
+			"lockGroup":    {"lockGroup", "Domain.WithIdle"},
+			"openGroup":    {"openGroup", "Domain.WithIdle", "Open", "lease.checkLocked"},
+			"checkLocked":  {"lease.checkLocked", "Idle.Check"},
+			"verifyLimits": {"Open", "lease.checkLocked", "Policy.verifyLimits"},
+			"emptyDomain":  {"lease.checkLocked", "emptyDomain"},
+			"Flock":        {"lockGroup"},
+			"Openat2":      {"openGroup", "readControl"},
+			"Fd":           {"lockGroup", "identify", "readControl"},
+			"readControl":  {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
+		},
+		violation: `package worker
+func bypass(){
+    _=Domain{assigned:&assignment{}}
+    _=Idle{idleLease:&lease{}}
+    _=l.directory.Fd()
+    _=openGroup
+    _=lockGroup
+    _=l.checkLocked
+    _=p.verifyLimits
+    _=emptyDomain
+    _=unix.Flock
+    _=unix.Openat2
+    _=readControl
+}`,
+	},
+	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
 			"SenderLink{}":         {"PairExport"},
@@ -443,11 +478,13 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 // Exercise the toolchain's access check, independent of identifier names.
 // The normal package tests compile the same import inside backend/shared.
 func TestMigrationTransportRequiresOwner(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "./internal/testutil/testdata/foreignstream")
-	cmd.Dir = repoRoot(t)
-	body, err := cmd.CombinedOutput()
-	require.Error(t, err)
-	require.Contains(t, string(body), "use of internal package github.com/manifest-network/fred/internal/backend/shared/internal/stream not allowed")
+	for _, pkg := range []string{"stream", "worker"} {
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "./internal/testutil/testdata/foreign"+pkg)
+		cmd.Dir = repoRoot(t)
+		body, err := cmd.CombinedOutput()
+		require.Error(t, err)
+		require.Contains(t, string(body), "use of internal package github.com/manifest-network/fred/internal/backend/shared/internal/"+pkg+" not allowed")
+	}
 }
 
 func TestMigrationAuthority(t *testing.T) {
