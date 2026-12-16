@@ -53,7 +53,7 @@ func bypass(){
 			"finishBirth":        {"Exclusive.withBirth", "birthLease.finishBirth"},
 			"boundLocked":        {"lease.boundLocked", "lease.checkLocked", "birthLease.currentBirthLocked"},
 			"currentBirthLocked": {"birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
-			"leafDomain":         {"leafDomain", "birthLease.currentBirthLocked"},
+			"leafDomain":         {"leafDomain", "birthLease.currentBirthLocked", "lease.checkLocked"},
 			"vacantBirth":        {"birthSlot.vacantBirth"},
 			"occupiedBirth":      {"birthSlot.occupiedBirth"},
 			"loaderPID":          {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
