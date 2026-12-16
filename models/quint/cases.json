@@ -4730,5 +4730,148 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 115
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "omitNamespace",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "omitPhysical",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "omitInventory",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "incomplete",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "guessFit",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "staleStart",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "swapRoot",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "swapMarker",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "replaceProject",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "loseStore",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "expirePin",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "escape",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "noLoan",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "noLateLoss",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "noPriorWriter",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "noLastRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
   }
 ]

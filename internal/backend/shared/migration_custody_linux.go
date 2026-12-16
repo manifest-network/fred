@@ -47,14 +47,30 @@ func (s *RetentionStore) importClaimAt(tx *bolt.Tx, t migration.Transfer) (claim
 // checks the live grant and session after these potentially blocking
 // reads. No source lock or transaction crosses process creation.
 func (l exportLaunch) CheckExportClaim(link stream.SenderLink, t migration.Transfer, a worker.LaunchAttempt) error {
+	return l.withExportOwner(link, t, func(domain claimedWorkerDomain) error {
+		return domain.requireDomain(l.executionClaim.CheckAttempt(a, t.Source.Intent.Source, l.launchGuard.volumeDevice))
+	})
+}
+
+// These reads can run inside a storage reservation. Never wait for a
+// lease owner or a journal command that could need the reserved roots.
+// Only the borrow and command checks run under the journal locks.
+func (l exportLaunch) withExportOwner(link stream.SenderLink, t migration.Transfer, check func(claimedWorkerDomain) error) error {
 	p := l.sendingPair
 	v := p.exportAttemptReceipt.sending
-	if v == nil || !v.settlement.valid() || link != p.senderLink || !link.Matches(v.channel) || t != l.transfer || t.Validate() != nil {
+	if check == nil || v == nil || !v.settlement.valid() || link != p.senderLink || !link.Matches(v.channel) || t != l.transfer || t.Validate() != nil {
 		return ErrTransferConflict
 	}
 	s := v.settlement
-	unlock := s.lockMigrationSource(v.pin.sourceClaim.Request.Intent.SourceLease)
+	unlock, ok := s.tryLockLease(v.pin.sourceClaim.Request.Intent.SourceLease)
+	if !ok {
+		return ErrTransferBusy
+	}
 	defer unlock()
+	if !s.retentions.sourceCommands.TryLock() {
+		return ErrTransferBusy
+	}
+	defer s.retentions.sourceCommands.Unlock()
 	source, volumes, err := s.currentExportLocked(v.pin, v.target)
 	if err != nil {
 		return err
@@ -71,7 +87,7 @@ func (l exportLaunch) CheckExportClaim(link stream.SenderLink, t migration.Trans
 		if err != nil {
 			return err
 		}
-		return domain.requireDomain(l.executionClaim.CheckAttempt(a, t.Source.Intent.Source, l.launchGuard.volumeDevice))
+		return check(domain)
 	})
 }
 

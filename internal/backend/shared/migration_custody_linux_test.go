@@ -84,3 +84,15 @@ func TestWorkerClaimRequiresRoleAndPreparation(t *testing.T) {
 	require.Zero(t, none)
 	check()
 }
+
+func TestExportStorageRequiresClaim(t *testing.T) {
+	p := newAdmissionPair(t)
+	for _, permit := range []ExportPermit{{}, (exportLaunch{}).exportPermit(), {claimedExport: &exportLaunch{}}} {
+		err := permit.WithSource(t.Context(), p.a.stores.retentions, p.scope, 1, func(ExportGuard) error {
+			t.Fatal("opened a source without a claim")
+			return nil
+		})
+		require.ErrorIs(t, err, ErrTransferConflict)
+	}
+	require.ErrorIs(t, (ExportGuard{}).Check(p.a.stores.retentions, p.scope, 1), ErrTransferConflict)
+}

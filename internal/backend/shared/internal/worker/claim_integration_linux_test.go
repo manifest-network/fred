@@ -89,6 +89,29 @@ func TestIntegration_WorkerLaunchClaim(t *testing.T) {
 		fresh, stamp, err := i.ReserveLaunch(local, p.Device)
 		require.NoError(t, err)
 		require.Equal(t, recorded, stamp)
+		var previous Exclusive
+		require.NoError(t, i.WithExclusive(local, p.Device, func(x Exclusive) error {
+			previous = x
+			got, err := fresh.CheckBorrow(x, local, p.Device)
+			require.NoError(t, err)
+			require.Equal(t, stamp, got)
+			for _, stale := range []LaunchClaim{{}, unused, spent} {
+				got, err := stale.CheckBorrow(x, local, p.Device)
+				require.ErrorIs(t, err, ErrDomain)
+				require.Empty(t, got)
+			}
+			return x.withBirth(local, p.Device, func(birthSlot) error {
+				_, err := fresh.CheckBorrow(x, local, p.Device)
+				require.ErrorIs(t, err, ErrOccupied)
+				return nil
+			})
+		}))
+		require.NoError(t, i.WithExclusive(local, p.Device, func(x Exclusive) error {
+			_, err := fresh.CheckBorrow(previous, local, p.Device)
+			require.ErrorIs(t, err, ErrDomain)
+			_, err = fresh.CheckBorrow(x, local, p.Device)
+			return err
+		}))
 		try(i, func(s birthSlot, a LaunchAttempt) {
 			require.True(t, s.spendCreation(a.checkingCommand))
 			refuse(unused, a)

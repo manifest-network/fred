@@ -1,0 +1,107 @@
+package shared
+
+import (
+	"context"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/util"
+)
+
+// ExportPermit borrows the claimed worker for one inspection of the
+// stopped source. All copies share a single entry. Neither the permit
+// nor a successful inspection authorizes a transfer or starts a child.
+type ExportPermit struct{ claimedExport *exportLaunch }
+
+// ExportGuard is live only inside WithSource. The storage owner checks
+// it before taking reservations and again after any wait. No source
+// journal lock is carried into the storage callback.
+type ExportGuard struct{ activeSource *sourceOpening }
+
+type sourceOpening struct {
+	ctx    context.Context
+	launch *exportLaunch
+	borrow worker.Exclusive
+}
+
+func (l exportLaunch) exportPermit() ExportPermit {
+	if l.sourceOpenSpent == nil {
+		return ExportPermit{}
+	}
+	return ExportPermit{claimedExport: &l}
+}
+
+func (l *exportLaunch) matchesSource(s *RetentionStore, t migration.Transfer, device uint64) bool {
+	if l == nil || l.sourceOpenSpent == nil || s == nil || t != l.transfer || device == 0 || t.Validate() != nil {
+		return false
+	}
+	p := l.sendingPair
+	v := p.exportAttemptReceipt.sending
+	dev := l.launchGuard.volumeDevice
+	return v != nil && v.settlement.valid() && s == v.settlement.retentions && p.senderLink.Matches(v.channel) &&
+		device == unix.Mkdev(dev.Major, dev.Minor)
+}
+
+// WithSource takes the worker before the lease namespace and physical
+// directory reservations. Contention before exclusive entry is retryable.
+// Once inside, even failure needs reconciliation of the recorded claim.
+func (p ExportPermit) WithSource(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64, action func(ExportGuard) error) error {
+	l := p.claimedExport
+	if util.IsNilInterface(ctx) || action == nil || !l.matchesSource(s, t, device) {
+		return ErrTransferConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if l.sourceOpenSpent.Load() {
+		return ErrTransferBusy
+	}
+	g := l.launchGuard
+	entered := false
+	err := g.idleGroup.WithExclusive(t.Source.Intent.Source, g.volumeDevice, func(x worker.Exclusive) error {
+		entered = true
+		if !l.sourceOpenSpent.CompareAndSwap(false, true) {
+			return ErrTransferBusy
+		}
+		guard := ExportGuard{activeSource: &sourceOpening{ctx: ctx, launch: l, borrow: x}}
+		if err := guard.Check(s, t, device); err != nil {
+			return err
+		}
+		if err := action(guard); err != nil {
+			return err
+		}
+		return guard.Check(s, t, device)
+	})
+	if !entered {
+		return ErrTransferBusy
+	}
+	return err
+}
+
+// Check revalidates the settled close, exact pin, launch checkpoint,
+// original worker lease and grant for this connection. A reconnect
+// with the same transfer cannot extend this borrow.
+func (g ExportGuard) Check(s *RetentionStore, t migration.Transfer, device uint64) error {
+	a := g.activeSource
+	if a == nil || !a.launch.matchesSource(s, t, device) {
+		return ErrTransferConflict
+	}
+	if err := a.ctx.Err(); err != nil {
+		return err
+	}
+	l := a.launch
+	return l.withExportOwner(l.sendingPair.senderLink, t, func(domain claimedWorkerDomain) error {
+		if err := domain.requireDomain(l.executionClaim.CheckBorrow(a.borrow, t.Source.Intent.Source, l.launchGuard.volumeDevice)); err != nil {
+			return err
+		}
+		v := l.sendingPair.exportAttemptReceipt.sending
+		grant, err := stream.ConfirmExport(v.channel, s.migrationAuthority)
+		if err != nil || grant != t {
+			return ErrTransferConflict
+		}
+		return a.ctx.Err()
+	})
+}
