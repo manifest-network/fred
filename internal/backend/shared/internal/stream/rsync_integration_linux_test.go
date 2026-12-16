@@ -20,8 +20,8 @@ import (
 )
 
 // This is a protocol fixture, without a production launcher. Use fixed
-// role arguments. The sender independently excludes private host names.
-// The client cannot supply the source path, command or options to it.
+// role arguments. The local sender chooses the source and exclusion
+// options. Filters alone cannot isolate files from a hostile peer.
 func rsyncCommands(t *testing.T, from, to string) (*exec.Cmd, *exec.Cmd) {
 	t.Helper()
 	path, err := exec.LookPath("rsync")
@@ -55,6 +55,10 @@ func runRsyncPair(t *testing.T, server, client *exec.Cmd) {
 	right, err := q.receiverPipes(b, f.b, client)
 	require.NoError(t, err)
 	t.Cleanup(right.discardPipes)
+	// This fixture aliases stdio for the fixed helper. Keep --quiet.
+	// The confined client needs separate standard streams so incidental
+	// output cannot corrupt the protocol.
+	require.Contains(t, client.Args, "--quiet")
 	client.ExtraFiles = []*os.File{right.childInput, right.childOutput}
 	require.NoError(t, server.Start())
 	exporter, err := p.bindSender(a, f.a, server)
@@ -101,6 +105,7 @@ func exerciseRsync(t *testing.T, sourceFS, stageFS string, privileged bool) {
 		require.NoError(t, os.Chown(original, 12345, 23456))
 		require.NoError(t, unix.Setxattr(original, "system.posix_acl_access", rsyncACL(), 0))
 		require.NoError(t, unix.Setxattr(original, "user.fred_fixture", []byte{0, 255, 1}, 0))
+		require.NoError(t, unix.Setxattr(original, "trusted.fred_fixture", []byte("host"), 0))
 	}
 	sparse := filepath.Join(from, "sparse")
 	require.NoError(t, os.WriteFile(sparse, []byte{1}, 0600))
@@ -150,10 +155,15 @@ func exerciseRsync(t *testing.T, sourceFS, stageFS string, privileged bool) {
 		require.NoError(t, err)
 		require.Equal(t, len(raw), n)
 		require.Equal(t, [3]byte{0, 255, 1}, raw)
+		_, err = unix.Getxattr(copied, "trusted.fred_fixture", nil)
+		require.ErrorIs(t, err, unix.ENODATA)
+		size, err = unix.Getxattr(original, "trusted.fred_fixture", nil)
+		require.NoError(t, err)
+		require.Equal(t, len("host"), size)
 	}
 }
 
-func TestRsyncRelayDuplex(t *testing.T) {
+func TestIntegration_RsyncRelayDuplex(t *testing.T) {
 	exerciseRsync(t, t.TempDir(), t.TempDir(), false)
 }
 
@@ -164,8 +174,8 @@ func TestIntegration_RsyncRelayIndependentExclusions(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(from, "_wp", "secret"), []byte("scratch"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(from, "transfer"), []byte("visible"), 0600))
 	server, client := rsyncCommands(t, from, to)
-	// Even a peer which fails to ask for exclusions must not receive
-	// private names from the independently configured sender.
+	// Check omission by a cooperative client. Deliberate changes to
+	// wire filters are outside this fixture.
 	client.Args = slices.DeleteFunc(client.Args, func(arg string) bool { return strings.HasPrefix(arg, "--exclude=") })
 	runRsyncPair(t, server, client)
 	got, err := os.ReadDir(to)
