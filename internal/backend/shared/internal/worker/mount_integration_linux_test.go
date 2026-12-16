@@ -282,7 +282,7 @@ func TestWorkerMountChild(t *testing.T) {
 			require.NoError(t, err)
 			_, err = space.inspectVolume(t.Context(), image, v, nil)
 			require.ErrorIs(t, err, errIsolation)
-			require.False(t, l.inspectionSpent.Load())
+			require.Nil(t, l.inspectionResult.Load())
 		}
 		reader, writer, err := os.Pipe()
 		require.NoError(t, err)
@@ -293,7 +293,10 @@ func TestWorkerMountChild(t *testing.T) {
 		require.False(t, l.viewSpent.Load())
 		// A stage rejects any report port before admission. A source
 		// spends its inspection and refuses to send over a data pipe.
-		require.Equal(t, expect.loanRole == stoppedTree, l.inspectionSpent.Load())
+		require.Equal(t, expect.loanRole == stoppedTree, l.inspectionResult.Load() != nil)
+		_, err = space.mountVolume(image, inspectedVolume{forMount: v})
+		require.ErrorIs(t, err, errIsolation)
+		require.False(t, l.viewSpent.Load())
 		_, err = writer.Stat()
 		require.ErrorIs(t, err, os.ErrClosed)
 		buf, err := io.ReadAll(reader)
@@ -302,7 +305,7 @@ func TestWorkerMountChild(t *testing.T) {
 		return
 	}
 	// The remaining cases deliberately exercise malformed mount layouts.
-	l.inspectionSpent.Store(true)
+	l.inspectionResult.Store(&inspectedVolume{forMount: v})
 	if scenario == "changed marker" {
 		require.NoError(t, unix.Fchmodat(int(v.loaderAnchor.volume.Fd()), volumetree.ProjectMarker, 0400, 0))
 	}

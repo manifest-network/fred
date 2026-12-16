@@ -51,6 +51,16 @@ func TestIntegration_ConfinedRsyncLoaderRotation(t *testing.T) {
 	require.NoError(t, err)
 	const expected = unix.F_SEAL_SEAL | unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK
 	require.Equal(t, expected, seals&expected)
+	// Probe independently of loaderMemory so dropping F_SEAL_EXEC
+	// there cannot silently downgrade this test on newer kernels.
+	probe, err := unix.MemfdCreate("exec-seal-probe", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING|unix.MFD_EXEC)
+	if err == nil {
+		require.NoError(t, unix.Close(probe))
+		require.NotZero(t, seals&unix.F_SEAL_EXEC)
+		require.ErrorIs(t, unix.Fchmod(int(file.Fd()), 0444), unix.EPERM)
+	} else {
+		require.ErrorIs(t, err, unix.EINVAL)
+	}
 	var info unix.Stat_t
 	require.NoError(t, unix.Fstat(int(file.Fd()), &info))
 	require.Equal(t, uint32(unix.S_IFREG|0555), info.Mode)

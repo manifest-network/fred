@@ -1153,6 +1153,9 @@ bounded domain. Then bind the original command to the paired connection
 and recheck custody, expiry, borrow, domain identity and limits before
 submitting the root. The expected group is now occupied. Require the
 original live child alone, with no prior wait or transfer of ownership.
+Binding checks the command and pipes against the live session. It can
+succeed after the child has exited but before the parent reaps it. The
+loan must still fail in that case.
 
 A [PID list](https://docs.kernel.org/admin-guide/cgroup-v2.html#core-interface-files)
 alone cannot distinguish a reused number. Reject ambiguous membership and
@@ -1252,7 +1255,9 @@ root owned and deny group and other writes. Require a single-link regular
 file of at most 64 MiB, without set-ID bits. Copy to a private memory
 file, seal writes and size, then hash the actual sealed bytes. Parse only
 the qualified copy. Require a static amd64 ELF executable with no interpreter
-or dynamic section and an entry in executable file data.
+or dynamic section and an entry in executable file data. Each loadable
+segment’s file range must fit both the sealed copy and its declared
+memory size.
 
 Enable execution on the verified copy, finish sealing and reopen it
 read-only for inheritance. Use [explicit executable memory files](https://docs.kernel.org/userspace-api/mfd_noexec.html)
@@ -1284,6 +1289,13 @@ before starting a child. Increase it locally if needed, without changing
 host limits. No host path crosses this channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
+The [report reservation model](../models/quint/migration_report_admission.qnt)
+lets two commands race copies of one pending source loan. Only one can
+reserve the report. Check the loan again after reserving and before
+allocating the socket pair. Submission may start while the allocation
+is in progress. A failed allocation consumes the reservation, and
+abandoning the loan cannot produce a submission receipt.
+
 The [inspection report model](../models/quint/migration_report.qnt)
 covers a different direction. Before pivoting, the trusted sender
 inspects its stopped source and produces a bounded comparison
@@ -1294,7 +1306,10 @@ leave both pumps waiting for a child that cannot start.
 
 Use a dedicated local channel for this one child. Queue one sealed
 file descriptor with the original loan commitment in a single
-nonblocking packet. A full queue aborts setup. Close the channel
+nonblocking packet. A full queue aborts setup. The model distinguishes
+a producer that retained write access from an unsealed replacement at
+collection. It also checks for a trailing zero-byte packet that carries
+a file descriptor. Close the channel
 before exec. The supervisor can collect after both pumps and a
 successful wait. Require the original command, loan and epoch. Accept
 exactly one descriptor and an intact packet with no truncation of
