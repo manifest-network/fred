@@ -5,8 +5,8 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/migration"
-	"github.com/manifest-network/fred/internal/migration/stream"
 )
 
 // The store commits a possible worker before minting a process-local

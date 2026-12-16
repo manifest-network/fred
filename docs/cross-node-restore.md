@@ -622,7 +622,7 @@ abort can remove an unused checkpoint only while making its owner
 permanently ineligible in the same transaction. No process can launch
 through a retirement handler.
 
-The [private peer channel](../internal/migration/stream/session.go) has
+The [private peer channel](../internal/backend/shared/internal/stream/session.go) has
 separate source and destination endpoints. The destination opens the
 connection to a configured private IP and port. Neither a command nor an
 HTTP redirect can change the address. The source accepts an existing TCP
@@ -630,7 +630,7 @@ connection on that configured address. Each endpoint needs a grant from
 its own verifier before authenticating the peer. The caller must supply
 connection limits, a handshake deadline and a finite session lifetime.
 
-The [certificate policy](../internal/migration/stream/identity.go) uses
+The [certificate policy](../internal/backend/shared/internal/stream/identity.go) uses
 a dedicated trust bundle, mutual TLS 1.3 and ALPN `fred-migration/1`.
 Issue one leaf per role with exactly one DNS subject alternative name.
 The source uses `<storage-uuid>.export.transfer.fred.internal` and only
@@ -663,6 +663,24 @@ paths. Independent drain and staging cleanup are still required. The two
 hosts could select different connections when the same grant arrives
 twice. Require both admissions on one connection before transferring
 data, and keep the holds if that connection never materializes.
+
+The [pairing model](../models/quint/migration_pair.qnt) checks two
+channels carrying the same transfer. Once B holds the local import
+attempt, B sends a readiness proof bound to that TLS connection. A checks
+the request against its admitted connection and sends a distinct reply
+for the sender. Use a separate TLS exporter label for these proofs so an
+initial handshake or a reflected request cannot be a readiness reply.
+Recheck local validity and allow only one process per admitted role.
+
+A sent reply may never reach B. A can have started even if B never did.
+This exchange establishes matching admissions. Neither side can infer
+simultaneous starts or successful copying. A split selection, timeout or
+lost reply must follow the same drain protocol as an interrupted transfer.
+
+The TLS implementation lives inside the custody owner's Go `internal`
+boundary. Code outside `backend/shared` cannot import the package to
+write a readiness message on its own. The owner must first check the
+appropriate admission receipt.
 
 Replacing the endpoints with a bundle containing both CAs permits a
 staged certificate rotation. Retire the old CA after replacing both leaves.
