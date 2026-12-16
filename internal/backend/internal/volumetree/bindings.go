@@ -71,8 +71,11 @@ func Parse(paths []string) (Bindings, error) {
 	return Bindings{declaredPaths: names}, nil
 }
 
+// The image declaration limit applies only to Parse. A descriptor
+// walk can discover a longer descendant one component at a time.
+// Classifying that name does not promise a transport can reopen it.
 func relative(s string) bool {
-	if s == "" || len(s) >= MaxPathBytes || s[0] == '/' || s == "." || s == ".." || strings.HasPrefix(s, "../") ||
+	if s == "" || s[0] == '/' || s == "." || s == ".." || strings.HasPrefix(s, "../") ||
 		strings.IndexByte(s, 0) >= 0 || path.Clean(s) != s {
 		return false
 	}
