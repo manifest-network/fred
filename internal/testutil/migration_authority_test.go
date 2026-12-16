@@ -41,7 +41,7 @@ func bypass(){
 
 			"inspectedVolume{}": {"loaderSpace.inspectVolume"},
 			"forMount":          {"type inspectedVolume", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
-			"inspectionSpent":   {"type isolatedThread", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
+			"inspectionResult":  {"type isolatedThread", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
 			"inspectVolume":     {"loaderSpace.inspectVolume"},
 			"onlyMarker":        {"loaderSpace.inspectVolume", "treeAnchor.onlyMarker"},
 			"GetsockoptInt":     {"treeAnchor.prepareLoan", "stoppedObservation.sendReport"},
@@ -373,7 +373,7 @@ func bypass(){
     _=inspectedVolume{}
     _=x.forMount
     _=x.loaderCommitment
-    _=x.inspectionSpent
+    _=x.inspectionResult
     _=x.inspectVolume
     _=x.onlyMarker
     _=sys.GetsockoptInt

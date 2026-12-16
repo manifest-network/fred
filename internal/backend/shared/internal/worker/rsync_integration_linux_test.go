@@ -311,28 +311,31 @@ func TestRsyncLoaderChild(t *testing.T) {
 	}
 	var port, retry *os.File
 	if expect.loanRole == stoppedTree {
-		port = os.NewFile(6, "source report")
-		fd, dupErr := unix.FcntlInt(port.Fd(), unix.F_DUPFD_CLOEXEC, 7)
+		fd, dupErr := unix.FcntlInt(6, unix.F_DUPFD_CLOEXEC, 7)
 		if dupErr != nil {
 			os.Exit(107)
 		}
+		port = os.NewFile(6, "source report")
 		retry = os.NewFile(uintptr(fd), "second report attempt")
 	}
 	if _, err = space.mountVolume(image, inspectedVolume{}); err != errIsolation || space.loaderThread.viewSpent.Load() {
 		os.Exit(103)
 	}
 	checked, err := space.inspectVolume(t.Context(), image, v, port)
-	if !space.loaderThread.inspectionSpent.Load() || !reportPortClosed(port) {
+	proof := space.loaderThread.inspectionResult.Load()
+	if proof == nil || *proof != checked || !reportPortClosed(port) {
 		os.Exit(108)
 	}
+	if _, retryErr := space.inspectVolume(t.Context(), image, v, retry); retryErr != errIsolation ||
+		!reportPortClosed(retry) || proof != space.loaderThread.inspectionResult.Load() {
+		os.Exit(106)
+	}
 	if err != nil {
-		if space.loaderThread.viewSpent.Load() || checked.forMount.acceptedRoot != nil {
+		if _, mountErr := space.mountVolume(image, inspectedVolume{forMount: v}); mountErr != errIsolation ||
+			space.loaderThread.viewSpent.Load() || checked.forMount.acceptedRoot != nil {
 			os.Exit(104)
 		}
 		os.Exit(105)
-	}
-	if _, err = space.inspectVolume(t.Context(), image, v, retry); err != errIsolation || !reportPortClosed(retry) {
-		os.Exit(106)
 	}
 	view, err := space.mountVolume(image, checked)
 	if err != nil || image.imageRoot.Close() != nil || v.loaderAnchor.volume.Close() != nil {
@@ -413,9 +416,7 @@ func TestIntegration_ConfinedRsyncInspectionRefusals(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, body)
 			if role == stoppedTree {
-				n, err := unix.Read(int(cmd.report.pendingReport.reportSocket.Fd()), make([]byte, 128))
-				require.NoError(t, err)
-				require.Zero(t, n)
+				require.True(t, reportEnded(int(cmd.report.pendingReport.reportSocket.Fd())))
 			} else {
 				leftover, err := os.ReadFile(filepath.Join(dir, "leftover"))
 				require.NoError(t, err)
