@@ -24,7 +24,7 @@ func exampleCloseBinding(t *testing.T) CloseBinding {
 }
 
 func TestRunningCommandTypesCannotSubstitute(t *testing.T) {
-	commands := []any{ExportGrant{}, ImportGrant{}, RetireExport{}, RetireImport{}, BindDestination{}, ReserveRunningDestination{}, AbortRunningDestination{}, BindStopped{}, PinRunning{}, AbortRunning{}, ArmClose{}, ExcludeClose{}, PinRetained{}, AbortSource{}, ReserveDestination{}, AbortDestination{}}
+	commands := []any{ExportGrant{}, ImportGrant{}, RetireExport{}, RetireImport{}, DrainExport{}, DrainImport{}, BindDestination{}, ReserveRunningDestination{}, AbortRunningDestination{}, BindStopped{}, PinRunning{}, AbortRunning{}, ArmClose{}, ExcludeClose{}, PinRetained{}, AbortSource{}, ReserveDestination{}, AbortDestination{}}
 	for _, a := range commands {
 		for _, b := range commands {
 			if reflect.TypeOf(a) != reflect.TypeOf(b) {
@@ -60,6 +60,13 @@ func TestRunningCommandBoundaries(t *testing.T) {
 	r, body := prepare(source, PinRunningPath)
 	pin, err := v.VerifyPinRunning(r, body)
 	require.NoError(t, err)
+	_, err = (Verifier{}).VerifyPinRunning(r, body)
+	require.Error(t, err)
+	for _, candidate := range []PinRunning{pin, {protectRunning: authenticatedRunning{source: source, expires: time.Now().Add(time.Hour)}}} {
+		got, err := (Authority{}).PinRunning(candidate)
+		require.Error(t, err)
+		require.Zero(t, got)
+	}
 	_, err = v.VerifyAbortRunning(r, body)
 	require.Error(t, err)
 	_, err = v.VerifyPin(r, body)
@@ -90,6 +97,13 @@ func TestRunningCommandBoundaries(t *testing.T) {
 	r, body = prepare(binding, ArmClosePath)
 	arm, err := v.VerifyArmClose(r, body)
 	require.NoError(t, err)
+	_, err = (Verifier{}).VerifyArmClose(r, body)
+	require.Error(t, err)
+	for _, candidate := range []ArmClose{arm, {armClose: authenticatedClose{binding: binding, expires: time.Now().Add(time.Hour)}}} {
+		got, err := (Authority{}).ArmClose(candidate)
+		require.Error(t, err)
+		require.Zero(t, got)
+	}
 	_, err = v.VerifyExcludeClose(r, body)
 	require.Error(t, err)
 	_, err = v.VerifyArmClose(commandRequest(body, path(source.Intent.Destination, ArmClosePath), time.Now()), body)

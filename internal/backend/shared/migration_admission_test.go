@@ -421,6 +421,31 @@ func TestTransferAdmissionBoundAfterDowngrade(t *testing.T) {
 	require.Equal(t, held, b.pool.destinations.total)
 	require.NoError(t, b.store.Healthy())
 	require.NoError(t, a.stores.retentions.Healthy())
+
+	// Reconcile the original stopped pair despite the reduced pool on
+	// restart. Both the current booking and exact stop are required.
+	reserve, refund = b.liveCommands(t, r)
+	restored, err := b.store.ReserveRunningDestination(reserve)
+	require.NoError(t, err)
+	current, err := b.store.BindRunningDestination(restored, b.bind(t, stopped))
+	require.NoError(t, err)
+	fresh, err := a.settlement.BindStoppedSource(a.bindStopped(t, stopped))
+	require.NoError(t, err)
+	send, receive := a.drain(t, scope), b.drain(t, scope)
+	require.Error(t, a.settlement.DrainExport(pin, target, send))
+	require.Error(t, b.store.DrainBoundImport(bound, receive))
+	mismatch := current
+	mismatch.boundCohort.Close.DestinationFence++
+	require.Error(t, b.store.DrainBoundImport(mismatch, receive))
+	require.Equal(t, held, b.pool.destinations.total)
+	require.NoError(t, a.settlement.DrainExport(fresh, target, send))
+	require.NoError(t, b.store.DrainBoundImport(current, receive))
+	require.Equal(t, held, b.pool.destinations.total)
+	require.NoError(t, b.store.AbortRunningDestination(refund))
+	require.NoError(t, a.settlement.AbortRunningSource(a.abort(t, live)))
+	require.Zero(t, b.pool.destinations.total)
+	require.NoError(t, b.store.Healthy())
+	require.NoError(t, a.stores.retentions.Healthy())
 }
 
 func TestTransferAdmissionSerializedWithRetirement(t *testing.T) {

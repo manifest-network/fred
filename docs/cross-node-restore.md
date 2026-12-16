@@ -660,9 +660,9 @@ its receipt.
 Closing the channel, canceling the context or reopening either database
 leaves an admitted epoch busy. An old retirement cannot clear a newer
 admission. Busy epochs block retries and the ordinary abort and refund
-paths. Independent drain and staging cleanup are still required. The two
-hosts could select different connections when the same grant arrives
-twice. Require both admissions on one connection before transferring
+paths. Reconciliation must distinguish a launch that was impossible
+from one that might have dirtied staging. The two hosts could select
+different connections when the same grant arrives twice. Require both admissions on one connection before transferring
 data, and keep the holds if that connection never materializes.
 
 The [pairing model](../models/quint/migration_pair.qnt) checks two
@@ -715,6 +715,19 @@ claim, require independent evidence that the exact worker domain has no
 surviving tasks. A timeout, lost parent, empty replacement domain or exit
 status from the leader cannot provide that evidence. Keep a possibly
 dirty receiver charged through verified cleanup.
+
+The [drain commands](../internal/migration/drain.go) authenticate that
+request independently for each role. Ordinary retirement still refuses
+an admitted attempt. A [local drain](../internal/backend/shared/migration_drain.go)
+can currently revoke only the exact unspent admission. That phase has no
+process entry point. The host rechecks the grant scope, custody and
+checkpoint in one transaction, changes the phase without advancing the
+epoch and invalidates even a copied paired receipt. Redelivery observes
+the same result after restart. Draining leaves the destination charged
+and the source protected. A separate cancellation or handoff controls
+their eventual release. Future launch code must commit a different phase
+under the same locks before any process can start. The current drain
+must never acknowledge such an uncertain launch.
 
 For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
 identity in the launch claim. Place the child into that group at creation
