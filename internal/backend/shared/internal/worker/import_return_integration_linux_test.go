@@ -58,7 +58,7 @@ func TestIntegration_WorkerImportReturn(t *testing.T) {
 				return nil
 			}
 			require.ErrorIs(t, check(), ErrDomain)
-			received, err = claim.receiveImport(ctx, x, right.dev, p.receiver, p.target, p.b, right.custody, right.target)
+			received, err = claim.ReceiveImport(ctx, x, right.dev, p.receiver, p.target, p.b, right.custody, right.target)
 			require.NoError(t, err)
 			require.Same(t, pins, received.returnedStage)
 			right.plan = received.returnedImport.importCommand
@@ -151,7 +151,7 @@ func TestIntegration_WorkerImportChanges(t *testing.T) {
 			go func() { done <- left.run(ctx) }()
 			err := right.withLaunchBorrow(ctx, func(x Exclusive) error {
 				claim := right.custody.claim
-				receipt, err := claim.receiveImport(call, x, right.dev, p.receiver, p.target, p.b, right.custody, right.target)
+				receipt, err := claim.ReceiveImport(call, x, right.dev, p.receiver, p.target, p.b, right.custody, right.target)
 				require.NoError(t, err)
 				require.NoError(t, <-done)
 				check := func() (CheckedImport, error) {

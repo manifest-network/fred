@@ -35,7 +35,7 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 		{t.Context(), p.sender, nil},
 		{t.Context(), p.sender, noCustody{}},
 	} {
-		got, err := c.sendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, source)
+		got, err := c.SendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, source)
 		require.Error(t, err)
 		require.Zero(t, got)
 	}

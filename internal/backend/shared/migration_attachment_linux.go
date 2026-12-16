@@ -121,8 +121,8 @@ func (i attachedImport) CheckImportClaim(link stream.ReceiverLink, t migration.T
 // checkImportReturn stays inside the receiving borrow and the storage
 // reservation. Only the second observation may escape the storage wait.
 // A failed check leaves the claim charged for independent reconciliation.
-func (i attachedImport) checkImportReturn(x worker.Exclusive, received worker.ImportReturn) (worker.Comparison, error) {
-	var none worker.Comparison
+func (i attachedImport) checkImportReturn(x worker.Exclusive, received worker.ImportReturn) (worker.CheckedImport, error) {
+	var none worker.CheckedImport
 	if i.checkStorage == nil {
 		return none, ErrTransferConflict
 	}
@@ -137,18 +137,26 @@ func (i attachedImport) checkImportReturn(x worker.Exclusive, received worker.Im
 	return i.checkReturnedImportOwner(x, received)
 }
 
-func (i attachedImport) checkReturnedImportOwner(x worker.Exclusive, received worker.ImportReturn) (worker.Comparison, error) {
-	var none worker.Comparison
+func (i attachedImport) checkReturnedImportOwner(x worker.Exclusive, received worker.ImportReturn) (worker.CheckedImport, error) {
+	var none worker.CheckedImport
 	l := i.journalOwner.preparedLaunch
 	link := l.pullingPair.receiverLink
 	checked, err := l.executionClaim.CheckImportReturn(x, received, i.attachedTree, link, l.transfer, l.launchGuard.volumeDevice)
 	if err != nil {
 		return none, ErrTransferBusy
 	}
-	// The pool and journal can block after the file observations. Check
-	// the same receiver and session again inside the read transaction.
+	if _, err := i.journalOwner.confirmReader(checked); err != nil {
+		return none, err
+	}
+	return checked, nil
+}
+
+// The pool and journal can block after the file observations. Only
+// the original command can provide a comparison after that wait.
+func (i preparedImport) confirmReader(checked worker.CheckedImport) (worker.Comparison, error) {
+	l := i.preparedLaunch
 	var result worker.Comparison
-	err = i.journalOwner.withImportOwner(link, l.transfer, func(domain claimedWorkerDomain) error {
+	err := i.withImportOwner(l.pullingPair.receiverLink, l.transfer, func(domain claimedWorkerDomain) error {
 		stamp, compared, err := checked.CheckReturnedImportDomain()
 		if err := domain.requireDomain(stamp, err); err != nil {
 			return err
@@ -157,7 +165,7 @@ func (i attachedImport) checkReturnedImportOwner(x worker.Exclusive, received wo
 		return nil
 	})
 	if err != nil {
-		return none, err
+		return worker.Comparison{}, err
 	}
 	return result, nil
 }

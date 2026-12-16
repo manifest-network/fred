@@ -54,7 +54,7 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 				return err
 			}
 			require.ErrorIs(t, check(), ErrDomain)
-			sent, err = claim.sendExport(call, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
+			sent, err = claim.SendExport(call, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 			require.NoError(t, err)
 			require.NoError(t, check())
 			verified, err = claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
@@ -189,7 +189,7 @@ func TestIntegration_WorkerExportSourceChanges(t *testing.T) {
 	go func() { done <- right.run(ctx) }()
 	err := left.withLaunchBorrow(ctx, func(x Exclusive) error {
 		claim := left.custody.claim
-		sent, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
+		sent, err := claim.SendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 		require.NoError(t, err)
 		left.plan = sent.returnedExport.exportCommand
 		check := func() (string, error) {

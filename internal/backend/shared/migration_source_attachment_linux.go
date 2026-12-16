@@ -110,43 +110,53 @@ func (e attachedExport) CheckExportClaim(link stream.SenderLink, t migration.Tra
 // checkExportReturn is a final observation inside the original source
 // reservation. It neither settles the durable claim nor authorizes a
 // retry. In particular, never reacquire a grant to finish an old send.
-func (e attachedExport) checkExportReturn(sent worker.ExportReturn) error {
+func (e attachedExport) checkExportReturn(sent worker.ExportReturn) (worker.CheckedExport, error) {
+	var none worker.CheckedExport
 	b := e.boundRead.pinnedRead
 	if util.IsNilInterface(e.retainedStorage) {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
-	if err := b.checkReturnedOwner(sent); err != nil {
-		return err
+	if _, err := b.checkReturnedOwner(sent); err != nil {
+		return none, err
 	}
 	// Backend readiness and the XFS observation can block. Hold no
 	// journal lock or worker mutex while the owner rechecks the pin.
 	if err := e.retainedStorage.CheckRetainedExport(b.readOrigin.ctx, e.boundRead); err != nil {
-		return err
+		return none, err
 	}
 	return b.checkReturnedOwner(sent)
 }
 
-func (b *sourceBinding) checkReturnedOwner(sent worker.ExportReturn) error {
+func (b *sourceBinding) checkReturnedOwner(sent worker.ExportReturn) (worker.CheckedExport, error) {
+	var none worker.CheckedExport
 	if b == nil || !b.readAttached.Load() || b.readOrigin == nil {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
 	a := b.readOrigin
 	l := a.launch
 	if l == nil || !a.sourcePinSpent.Load() || util.IsNilInterface(a.ctx) ||
 		!l.matchesSource(b.readStore, l.transfer, b.readDevice) || !l.sourceOpenSpent.Load() {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
 	if err := a.ctx.Err(); err != nil {
-		return err
+		return none, err
 	}
 	link := l.sendingPair.senderLink
 	checked, err := l.executionClaim.CheckExportReturn(a.borrow, sent, b.readTree, link, l.transfer, l.launchGuard.volumeDevice)
 	if err != nil {
-		return ErrTransferBusy
+		return none, ErrTransferBusy
 	}
-	// The journal read can also block. Check the same live sender
-	// against its current checkpoint inside that transaction.
-	return l.withExportOwner(link, l.transfer, func(domain claimedWorkerDomain) error {
+	if err := a.confirmSender(checked); err != nil {
+		return none, err
+	}
+	return checked, nil
+}
+
+// The original journal can block after the last file inspection.
+// Repeat only the domain and session checks inside its transaction.
+func (a *sourceOpening) confirmSender(checked worker.CheckedExport) error {
+	l := a.launch
+	return l.withExportOwner(l.sendingPair.senderLink, l.transfer, func(domain claimedWorkerDomain) error {
 		if err := domain.requireDomain(checked.CheckReturnedDomain()); err != nil {
 			return err
 		}

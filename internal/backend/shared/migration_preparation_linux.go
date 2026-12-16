@@ -103,7 +103,14 @@ func (g StageGuard) Check(s *RetentionStore, t migration.Transfer, device uint64
 	if a == nil || !a.launch.matchesStage(s, t, device) {
 		return ErrTransferConflict
 	}
-	if err := a.ctx.Err(); err != nil {
+	return a.launch.checkStageBorrow(a.ctx, a.borrow, s)
+}
+
+// Check the unused slot under the booking before setup or receiving.
+// The caller has already matched the store, scope and local device.
+func (l *importLaunch) checkStageBorrow(ctx context.Context, x worker.Exclusive, s *RetentionStore) error {
+	t := l.transfer
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	p, err := s.destinationPool()
@@ -117,14 +124,14 @@ func (g StageGuard) Check(s *RetentionStore, t migration.Transfer, device uint64
 		if err != nil {
 			return err
 		}
-		if err := domain.requireDomain(a.launch.executionClaim.CheckBorrow(a.borrow, t.Source.Intent.Destination, a.launch.launchGuard.volumeDevice)); err != nil {
+		if err := domain.requireDomain(l.executionClaim.CheckBorrow(x, t.Source.Intent.Destination, l.launchGuard.volumeDevice)); err != nil {
 			return err
 		}
-		v := a.launch.pullingPair.importAttemptReceipt.pulling
+		v := l.pullingPair.importAttemptReceipt.pulling
 		grant, err := stream.ConfirmImport(v.channel, s.migrationAuthority)
 		if err != nil || grant != t {
 			return ErrTransferConflict
 		}
-		return a.ctx.Err()
+		return ctx.Err()
 	})
 }

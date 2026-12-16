@@ -17,7 +17,7 @@ import (
 // nor a successful inspection authorizes a transfer or starts a child.
 type ExportPermit struct{ claimedExport *exportLaunch }
 
-// ExportGuard is live only inside WithSource. The storage owner checks
+// ExportGuard is live only inside the source callback. Its owner checks
 // it before taking reservations and again after any wait. No source
 // journal lock is carried into the storage callback.
 type ExportGuard struct{ activeSource *sourceOpening }
@@ -51,6 +51,20 @@ func (l *exportLaunch) matchesSource(s *RetentionStore, t migration.Transfer, de
 // directory reservations. Contention before exclusive entry is retryable.
 // Once inside, even failure needs reconciliation of the recorded claim.
 func (p ExportPermit) WithSource(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64, action func(ExportGuard) error) error {
+	if action == nil {
+		return ErrTransferConflict
+	}
+	return p.borrowSource(ctx, s, t, device, func(guard ExportGuard) error {
+		if err := action(guard); err != nil {
+			return err
+		}
+		return guard.Check(s, t, device)
+	})
+}
+
+// Inspection and sending spend the same opening. Only inspection can
+// succeed on an unused command slot after returning from storage.
+func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64, action func(ExportGuard) error) error {
 	l := p.claimedExport
 	if util.IsNilInterface(ctx) || action == nil || !l.matchesSource(s, t, device) {
 		return ErrTransferConflict
@@ -72,10 +86,7 @@ func (p ExportPermit) WithSource(ctx context.Context, s *RetentionStore, t migra
 		if err := guard.Check(s, t, device); err != nil {
 			return err
 		}
-		if err := action(guard); err != nil {
-			return err
-		}
-		return guard.Check(s, t, device)
+		return action(guard)
 	})
 	if !entered {
 		return ErrTransferBusy

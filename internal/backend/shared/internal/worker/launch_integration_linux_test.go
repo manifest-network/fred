@@ -156,10 +156,10 @@ func (f *launchFixture) run(ctx context.Context) error {
 		var err error
 		claim := f.custody.claim
 		if f.custody.role == stoppedTree {
-			f.sent, err = claim.sendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.source)
+			f.sent, err = claim.SendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.source)
 			return err
 		}
-		f.imported, err = claim.receiveImport(ctx, x, f.dev, p.receiver, p.target, p.b, f.custody, f.target)
+		f.imported, err = claim.ReceiveImport(ctx, x, f.dev, p.receiver, p.target, p.b, f.custody, f.target)
 		if err != nil {
 			return err
 		}
