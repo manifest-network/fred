@@ -17,10 +17,11 @@ import (
 type birthSlot struct{ retainedBirth *birthLease }
 
 type birthLease struct {
-	birthOwner  *borrow
-	birthPeer   migration.Peer
-	birthDevice Device
-	returned    chan struct{}
+	birthOwner    *borrow
+	birthPeer     migration.Peer
+	birthDevice   Device
+	returned      chan struct{}
+	issuedCommand *loaderCommand
 }
 
 func (x Exclusive) withBirth(local migration.Peer, device Device, run func(birthSlot) error) error {
@@ -91,9 +92,14 @@ func (s birthSlot) vacantBirth() (string, error) {
 	l := t.birthOwner.slot
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return t.vacantBirthLocked()
+}
+
+func (t *birthLease) vacantBirthLocked() (string, error) {
 	if err := t.currentBirthLocked(); err != nil {
 		return "", err
 	}
+	l := t.birthOwner.slot
 	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
 		return "", err
 	}

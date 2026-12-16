@@ -1210,6 +1210,16 @@ The loader allows 15 seconds to receive the loan after building the image.
 Every return terminates the process without a protocol response. Only a
 successful exec reaches rsync.
 
+The [parent command](../internal/backend/shared/internal/worker/command_linux.go)
+reserves a single preparation attempt on the live borrow. Require a finite
+deadline and the exact local peer, XFS device, root and marker. Use the
+pinned release directory for both the static loader and its `runtime`
+subdirectory. Require a dedicated non-root UID and GID. Keep the command
+private, with a fixed child cgroup, PID and network namespaces, a pidfd
+request and a parent-death signal. A preparation failure closes the
+private sockets and all descriptors intended for inheritance. No volume
+descriptor goes into the command.
+
 The checks inside this process cannot establish trust in its own code.
 The parent must qualify and pin the executable before starting it, bind
 the child, enforce a lifetime through exit and keep the volume inaccessible

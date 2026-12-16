@@ -156,6 +156,34 @@ func (d rootDelivery) abandonLoan() {
 // about receipt, exit status, drain, or the imported contents.
 type submittedRoot struct{ submittedLoan *loanState }
 
+// Use the same identity check before starting a child and at submission.
+func (l *loanState) pinOriginal() (treeAnchor, error) {
+	var none treeAnchor
+	a, err := l.loanPacket.pinPacket(l.loanAnchor.volume)
+	if err != nil || !sameObservation(a.root, l.loanAnchor.root) || !sameObservation(a.marker, l.loanAnchor.marker) {
+		return none, errRootLoan
+	}
+	return a, nil
+}
+
+func (d rootDelivery) pinnedXFS() bool {
+	l := d.pendingLoan
+	if l == nil || l.loanSpent.Load() {
+		return false
+	}
+	a, err := l.pinOriginal()
+	if err != nil {
+		return false
+	}
+	fd, err := duplicateMount(a.volume)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var fs unix.Statfs_t
+	return unix.Fstatfs(fd, &fs) == nil && fs.Type == unix.XFS_SUPER_MAGIC
+}
+
 // One nonblocking submission after the launch owner has checked the
 // exact local authority. A foreign expectation cannot consume or close
 // the real owner's loan. The first matching attempt spends it even on
@@ -168,8 +196,8 @@ func (d rootDelivery) submitLoan(want rootExpectation) (submittedRoot, error) {
 	}
 	defer func() { _ = l.loanSocket.Close() }()
 	p := l.loanPacket
-	a, err := p.pinPacket(l.loanAnchor.volume)
-	if err != nil || !sameObservation(a.root, l.loanAnchor.root) || !sameObservation(a.marker, l.loanAnchor.marker) {
+	a, err := l.pinOriginal()
+	if err != nil {
 		return none, errRootLoan
 	}
 	wire, err := json.Marshal(p)
