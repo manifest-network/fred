@@ -86,7 +86,7 @@ func (w journalWorker) borrow(ctx context.Context, f func(workerGuard) error) er
 func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, after := range []string{"accepted", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
+	for _, after := range []string{"accepted", "sync-failed", "sync-canceled", "sync-mismatch", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
 		t.Run(after, func(t *testing.T) {
 			checkJournalTransfer(t, release, from, to, after)
 		})
@@ -188,7 +188,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					}
 					sentOK = true
 					switch after {
-					case "storage-error":
+					case "storage-error", "sync-failed", "sync-canceled", "sync-mismatch":
 						return sent, postcheck
 					case "other-opening":
 						sent.sentOpening = &sourceOpening{}
@@ -203,6 +203,8 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				})
 				done <- err
 			}()
+			var escaped ReceivedStage
+			unexpectedSync := func(StageSync) error { t.Fatal("unexpected repeated sync"); return nil }
 			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
 				bound, releaseStep := context.WithTimeout(recvCtx, 35*time.Second)
 				stage.stepDeadline, _ = bound.Deadline()
@@ -213,6 +215,41 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				if _, err := v.ReceiveStage(bound); !errors.Is(err, ErrTransferBusy) {
 					return ReceivedStage{}, errors.New("repeated receive")
+				}
+				escaped = got
+				switch after {
+				case "accepted", "sync-failed", "sync-canceled", "sync-mismatch":
+					other := StagePin{pinnedSetup: &setupBinding{setupOrigin: stage.want.pinnedSetup.setupOrigin}}
+					require.ErrorIs(t, got.WithStageSync(other, unexpectedSync), ErrTransferConflict)
+					var saved StageSync
+					syncErr := got.WithStageSync(stage.want, func(s StageSync) error {
+						saved = s
+						require.NoError(t, s.CheckStageSync(stage.want))
+						require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferBusy)
+						switch after {
+						case "sync-failed":
+							return postcheck
+						case "sync-canceled":
+							releaseStep()
+						case "sync-mismatch":
+							require.ErrorIs(t, s.CheckStageSync(other), ErrTransferConflict)
+							require.ErrorIs(t, s.CheckStageSync(stage.want), ErrTransferConflict)
+						}
+						return nil
+					})
+					switch after {
+					case "sync-failed":
+						require.ErrorIs(t, syncErr, postcheck)
+					case "sync-canceled":
+						require.ErrorIs(t, syncErr, context.Canceled)
+					case "sync-mismatch":
+						require.ErrorIs(t, syncErr, ErrTransferConflict)
+					default:
+						require.NoError(t, syncErr)
+					}
+					// Suppressing syncErr must still lose the comparison.
+					require.ErrorIs(t, saved.CheckStageSync(stage.want), ErrTransferConflict)
+					require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferBusy)
 				}
 				if err := errors.Join(b.root.Close(), b.marker.Close()); err != nil {
 					return ReceivedStage{}, err
@@ -232,6 +269,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				return got, nil
 			})
+			require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferConflict)
 			sendErr := <-done
 			require.True(t, sentOK && receivedOK, "send %v, receive %v", sendErr, recvErr)
 			again, err := out.WithSender(ctx, p.a.stores.retentions, p.scope, a.dev, func(ExportGuard, SourceSender) (SentSource, error) {
@@ -250,6 +288,9 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.Zero(t, published)
 				require.Error(t, recvErr)
 				require.Zero(t, result)
+				if after == "sync-failed" || after == "sync-canceled" || after == "sync-mismatch" {
+					require.ErrorIs(t, recvErr, ErrTransferConflict)
+				}
 				if after == "storage-error" {
 					require.ErrorIs(t, sendErr, postcheck)
 					require.ErrorIs(t, recvErr, postcheck)

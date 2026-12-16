@@ -2067,6 +2067,25 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
+			"StageSync{}":                     {"ReceivedStage.WithStageSync"},
+			"syncLoan":                        {"type StageSync", "StageSync.CheckStageSync", "ReceivedStage.WithStageSync"},
+			"stageSyncLoan{}":                 {"ReceivedStage.WithStageSync"},
+			"loanLock":                        {"type stageSyncLoan", "StageSync.CheckStageSync", "stageSyncLoan.retireSyncLoan"},
+			"loanClosing":                     {"type stageSyncLoan", "StageSync.CheckStageSync", "stageSyncLoan.retireSyncLoan"},
+			"checkCompared":                   {"type stageSyncLoan", "StageSync.CheckStageSync", "stageSyncLoan.retireSyncLoan", "ReceivedStage.WithStageSync"},
+			"retireSyncLoan":                  {"ReceivedStage.WithStageSync", "stageSyncLoan.retireSyncLoan"},
+			"CheckStageSync":                  {"StageSync.CheckStageSync", "ReceivedStage.WithStageSync"},
+			"WithStageSync":                   {"ReceivedStage.WithStageSync"},
+			"stageSyncWindow{}":               {"ReceivePermit.WithReceiver"},
+			"syncWindow":                      {"type receiveOpening", "ReceivePermit.WithReceiver", "ReceivedStage.WithStageSync"},
+			"windowLock":                      {"type stageSyncWindow", "stageSyncWindow.closeSyncWindow", "ReceivedStage.WithStageSync"},
+			"windowClosing":                   {"type stageSyncWindow", "ReceivedStage.WithStageSync", "stageSyncWindow.closeSyncWindow"},
+			"windowPin":                       {"type stageSyncWindow", "ReceivedStage.WithStageSync", "stageSyncWindow.closeSyncWindow", "ReceivePermit.WithReceiver"},
+			"syncAttempted":                   {"type stageSyncWindow", "ReceivedStage.WithStageSync"},
+			"syncFailure":                     {"type stageSyncWindow", "stageSyncWindow.closeSyncWindow", "ReceivedStage.WithStageSync"},
+			"closeSyncWindow":                 {"ReceivePermit.WithReceiver", "stageSyncWindow.closeSyncWindow"},
+			"checkSyncOwner":                  {"ReceivedStage.WithStageSync", "ReceivedStage.checkSyncOwner"},
+			"receivedStep":                    {"type ReceivedStage", "StageReceiver.ReceiveStage", "ReceivedStage.WithStageSync", "ReceivedStage.checkSyncOwner"},
 			"RunSender":                       {"PairedExport.RunSender"},
 			"RunReceiver":                     {"PairedImport.RunReceiver"},
 			"withinWorkerDomain":              {"withinWorkerDomain", "PairedExport.RunSender", "PairedImport.RunReceiver"},
@@ -2076,11 +2095,11 @@ func bypass(v Verifier,a AbortSource) {
 			"ImportContext":                   {"PairedImport.RunReceiver"},
 			"CheckExportRun":                  {"PairedExport.RunSender"},
 			"CheckImportRun":                  {"PairedImport.RunReceiver"},
-			"checkAdapterReturn":              {"checkAdapterReturn", "PairedExport.RunSender", "PairedImport.RunReceiver"},
+			"checkAdapterReturn":              {"checkAdapterReturn", "PairedExport.RunSender", "PairedImport.RunReceiver", "ReceivedStage.checkSyncOwner"},
 			"PublishedSource{}":               {"SendPermit.WithSender"},
 			"publishedFor":                    {"type PublishedSource", "SendPermit.WithSender", "PairedExport.RunSender"},
 			"publishedUntil":                  {"type PublishedSource", "SendPermit.WithSender", "PairedExport.RunSender"},
-			"receivedUntil":                   {"type ReceivedStage", "StageReceiver.ReceiveStage", "ReceivePermit.WithReceiver"},
+			"receivedUntil":                   {"type ReceivedStage", "StageReceiver.ReceiveStage", "ReceivePermit.WithReceiver", "ReceivedStage.checkSyncOwner"},
 			"comparedSetup":                   {"type ComparedStage", "ReceivePermit.WithReceiver", "PairedImport.RunReceiver"},
 			"comparedUntil":                   {"type ComparedStage", "ReceivePermit.WithReceiver", "PairedImport.RunReceiver"},
 			"Facts":                           {"PairedImport.RunReceiver"},
@@ -2107,21 +2126,21 @@ func bypass(v Verifier,a AbortSource) {
 			"StageReceiver{}":                 {"ReceivePermit.WithReceiver"},
 			"receivingOpening":                {"type StageReceiver", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiveOpening{}":                {"ReceivePermit.WithReceiver"},
-			"receiveContext":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"receiveContext":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "ReceivedStage.checkSyncOwner"},
 			"stopReceive":                     {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiverBorrow":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
-			"receiverOwner":                   {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"receiverOwner":                   {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "ReceivedStage.checkSyncOwner"},
 			"receiverSpent":                   {"type receiveOpening", "StageReceiver.ReceiveStage"},
 			"ReceivedStage{}":                 {"StageReceiver.ReceiveStage"},
-			"receivedOpening":                 {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
-			"receivedDomain":                  {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"receivedOpening":                 {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "ReceivedStage.WithStageSync", "ReceivedStage.checkSyncOwner"},
+			"receivedDomain":                  {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "ReceivedStage.checkSyncOwner"},
 			"ComparedStage{}":                 {"ReceivePermit.WithReceiver"},
 			"localComparison":                 {"type ComparedStage", "ReceivePermit.WithReceiver", "PairedImport.RunReceiver"},
 			"WithReceiver":                    {"ReceivePermit.WithReceiver"},
 			"ReceiveStage":                    {"StageReceiver.ReceiveStage"},
 			"ReceiveImport":                   {"StageReceiver.ReceiveStage"},
 			"checkStageBorrow":                {"StageGuard.Check", "importLaunch.checkStageBorrow", "ReceivePermit.WithReceiver"},
-			"confirmReader":                   {"preparedImport.confirmReader", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver"},
+			"confirmReader":                   {"preparedImport.confirmReader", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver", "ReceivedStage.checkSyncOwner"},
 			"withImportOwner":                 {"preparedImport.checkImportJournal", "preparedImport.withImportOwner", "preparedImport.confirmReader", "PairedImport.RunReceiver"},
 			"checkImportReturn":               {"attachedImport.checkImportReturn", "StageReceiver.ReceiveStage"},
 			"checkReturnedImportOwner":        {"attachedImport.checkImportReturn", "attachedImport.checkReturnedImportOwner"},
@@ -2182,7 +2201,7 @@ func bypass(v Verifier,a AbortSource) {
 			"attachedImport{}":                {"importLaunch.attachStorage"},
 			"attachStorage":                   {"importLaunch.attachStorage", "ReceivePermit.WithReceiver"},
 			"checkImportJournal":              {"preparedImport.checkImportJournal", "attachedImport.CheckImportClaim"},
-			"journalOwner":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"journalOwner":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "ReceivedStage.checkSyncOwner"},
 			"attachedTree":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "StageReceiver.ReceiveStage"},
 			"checkStorage":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkImportReturn"},
 			"PhaseAt":                         {"attachedImport.CheckImportClaim"},
@@ -2363,6 +2382,25 @@ func bypass(v Verifier,a AbortSource) {
 		},
 		violation: `package shared
 func bypass(store *RetentionStore) {
+    _=StageSync{}
+    _=x.syncLoan
+    _=stageSyncLoan{}
+    _=x.loanLock
+    _=x.loanClosing
+    _=x.checkCompared
+    _=x.retireSyncLoan
+    _=x.CheckStageSync
+    _=x.WithStageSync
+    _=stageSyncWindow{}
+    _=x.syncWindow
+    _=x.windowLock
+    _=x.windowClosing
+    _=x.windowPin
+    _=x.syncAttempted
+    _=x.syncFailure
+    _=x.closeSyncWindow
+    _=x.checkSyncOwner
+    _=x.receivedStep
     _=x.RunSender
     _=x.RunReceiver
     _=x.withinWorkerDomain
