@@ -22,9 +22,10 @@ var errRootLoan = errors.New("migration root delivery failed")
 // spawn. The channel is local, one-way and exclusive to that child.
 const (
 	rootProtocol = "fred/root/v1"
-	// Allow the frozen transfer plus JSON escaping of the bounded
-	// volume targets. Refuse an oversized packet before creating a socket.
-	maxRootPacket = 128 << 10
+	// The signed transfer is already canonical JSON. Each byte in a
+	// volume target may expand to six bytes. Reserve 4 KiB for array
+	// punctuation, protocol fields and both fixed-width inode snapshots.
+	maxRootPacket = migration.MaxTransferCommandBytes + 6*volumetree.MaxVolumeBytes + (4 << 10)
 	// Linux routes connected Unix seqpacket sends through the datagram
 	// size check. The observed send buffer must cover this overhead.
 	rootPacketOverhead = 32

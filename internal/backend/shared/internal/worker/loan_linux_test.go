@@ -29,6 +29,42 @@ func openLoan(t *testing.T, side treeSide) (rootDelivery, *os.File, rootExpectat
 	return d, child, d.pendingLoan.loanExpected
 }
 
+func TestRootLoanMaximumEncodedInputs(t *testing.T) {
+	d, _, _ := openLoan(t, stoppedTree)
+	p := d.pendingLoan.loanPacket
+	// Make the transfer as large as the signed envelope permits.
+	encoded, err := json.Marshal(p.Scope)
+	require.NoError(t, err)
+	p.Scope.Source.Intent.Tenant += strings.Repeat("a", migration.MaxTransferCommandBytes-len(encoded))
+	encoded, err = json.Marshal(p.Scope)
+	require.NoError(t, err)
+	require.Len(t, encoded, migration.MaxTransferCommandBytes)
+	// Sixteen sorted paths of four 255-byte components. All bytes
+	// except separators require six-byte JSON escaping.
+	p.Targets = nil
+	total := 0
+	for i := range 16 {
+		var path string
+		for bit := 3; bit >= 0; bit-- {
+			ch := "&"
+			if i&(1<<bit) != 0 {
+				ch = "<"
+			}
+			path += "/" + strings.Repeat(ch, 255)
+		}
+		p.Targets = append(p.Targets, path)
+		total += len(path)
+	}
+	require.Len(t, p.Targets, volumetree.MaxVolumes)
+	require.Equal(t, volumetree.MaxVolumeBytes, total)
+	_, err = p.validatePacket()
+	require.NoError(t, err)
+	wire, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.Greater(t, len(wire), 128<<10)
+	require.LessOrEqual(t, len(wire), maxRootPacket)
+}
+
 func TestRootLoanIdentityAndOneSpend(t *testing.T) {
 	for _, side := range []treeSide{stoppedTree, stagedTree} {
 		d, child, want := openLoan(t, side)
