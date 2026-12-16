@@ -63,6 +63,9 @@ func bypass(){
 			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree"},
+			"newAttributeReader":    {"newAttributeReader", "treeAnchor.observeTree"},
+			"newContentReader":      {"newContentReader", "treeAnchor.observeTree"},
+			"holes":                 {"type fileContents", "contentReader.readRegular", "treeReader.inspectMember", "contentReader.readHoles", "contentReader.hashData"},
 			"attributeReader{}":     {"newAttributeReader"},
 			"inodeMetadata{}":       {"attributeReader.readMetadata"},
 			"metadataSHA256":        {"type inodeMetadata", "attributeReader.readMetadata", "treeReader.inspectMember"},
@@ -125,6 +128,9 @@ func bypass(){
     _=fstree.WalkBeneath
     _=dir.Readdirnames
     _=dir.SyscallConn
+    _=newAttributeReader
+    _=newContentReader
+    _=file.holes
     _=attributeReader{}
     _=inodeMetadata{metadataSHA256:d}
     _=r.readMetadata
