@@ -50,7 +50,7 @@ func TestCredentialRefusalLeavesProcessUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	var l isolatedThread
 	l.loaderTID = -1
-	l.receivedRoot = &acceptedRoot{loaderRole: stagedTree, loaderTransfer: sampleTransfer(t)}
+	l.receivedRoot = &acceptedRoot{loaderCommitment: rootExpectation{loanRole: stagedTree}, loaderTransfer: sampleTransfer(t)}
 	l.viewSpent.Store(true)
 	for _, view := range []mountedView{{}, {viewThread: &l}} {
 		reduced, err := view.reducePrivileges()

@@ -18,7 +18,7 @@ func (v sealedView) restrictSyscalls() (filteredView, error) {
 	if !v.sealedStreams() || !l.filterSpent.CompareAndSwap(false, true) {
 		return none, errIsolation
 	}
-	program := workerProgram(l.receivedRoot.loaderRole)
+	program := workerProgram(l.receivedRoot.loaderCommitment.loanRole)
 	if len(program) == 0 || len(program) > math.MaxUint16 {
 		return none, errIsolation
 	}

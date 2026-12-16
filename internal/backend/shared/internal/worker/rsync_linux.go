@@ -40,7 +40,7 @@ func (v filteredView) execRsync() error {
 	if !l.execSpent.CompareAndSwap(false, true) {
 		return errIsolation
 	}
-	args := l.receivedRoot.loaderRole.rsyncArguments()
+	args := l.receivedRoot.loaderCommitment.loanRole.rsyncArguments()
 	if len(args) == 0 {
 		return errIsolation
 	}

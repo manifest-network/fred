@@ -1175,6 +1175,14 @@ of the sender's seek position. Parse the entire bounded description
 against the exact transfer. The supervisor still owes both successful
 pumps before publishing it. The channel alone cannot certify a relay.
 
+[Inspect the accepted root](../internal/backend/shared/internal/worker/inspection_linux.go)
+on the loader thread before mounting it. Check XFS and the root identity
+again. For the stopped source, require a complete inventory and submission
+on the loan's report channel. For the destination, reopen the directory at
+offset zero. Require a private mode-0700 stage with two directory links
+and exactly the expected marker inode. Admission spends the inspection
+attempt even on failure. Only the inspected loan can enter the mount step.
+
 The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
 requires PID 1 in a fresh PID namespace with the parent’s procfs still
 visible. Compare the child PID with the [PID visible in that procfs](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
@@ -1243,8 +1251,9 @@ not combine a root ID with removal of that lock.
 The [credential check](../internal/backend/shared/internal/worker/credentials_linux.go)
 requires matching real, effective, saved and filesystem IDs and no
 supplementary groups.
-The bootstrap must already hold the data rights and
-`CAP_SYS_ADMIN`. The sender retains only `CAP_DAC_OVERRIDE` on its
+Both roles require exactly the same five capabilities to build the
+private image. The loader checks `CAP_SYS_ADMIN`, `CAP_DAC_OVERRIDE`,
+`CAP_CHOWN`, `CAP_FOWNER` and `CAP_FSETID` before construction. The sender retains only `CAP_DAC_OVERRIDE` on its
 read-only view. The receiver additionally retains `CAP_CHOWN`,
 `CAP_FOWNER` and `CAP_FSETID` for the private stage. This last right
 allows restoring directories with group inheritance. The separate
@@ -1361,14 +1370,16 @@ binaries.
 
 The [runtime builder](../internal/backend/shared/internal/worker/runtime_linux.go)
 uses one detached tmpfs per loader, with at most 64 input files and
-64 MiB of file data. Budget this memory in the transfer cgroup before
-launch. Refuse a bundle that is not a flat, root-owned directory or
+64 MiB of file data, charging each file in whole pages. Budget this
+memory and filesystem overhead in the transfer cgroup before launch. Refuse a bundle that is not a flat, root-owned directory or
 allows group or world writes. Require single-link regular files owned
 by root, without set-ID or group or world write bits. On Linux amd64,
 require `rsync`, `bridge`, `ld-linux-x86-64.so.2` and `libc.so.6`.
 Only additional versioned library names in the permitted alphabet
 can enter the copy. Create directories, masks, ownership and modes
-locally. Inherit no executable metadata from the bundle.
+locally. Set modes after ownership changes even under a restrictive
+service umask. Recheck mount restrictions on the detached root before
+attachment. Inherit no executable metadata from the bundle.
 
 For qualification, hash the following bytes with SHA-256. Numbers
 are unsigned 64-bit big endian. Each field is its byte length as

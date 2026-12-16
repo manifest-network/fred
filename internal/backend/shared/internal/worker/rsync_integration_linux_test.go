@@ -8,6 +8,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -117,10 +118,16 @@ func testRuntimeDigest(t *testing.T, image string, role treeSide, suffix string)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+type testLoaderRun struct {
+	*exec.Cmd
+	report    reportInbox
+	submitted submittedRoot
+}
+
 // The two test loaders live in separate PID, network and mount namespaces.
 // Cross the two pipes directly to isolate the rsync executable boundary.
 // The stream package exercises the independent TLS and accounting paths.
-func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, anchor treeAnchor, scope migration.Transfer, role treeSide, input, output *os.File, spent bool) *exec.Cmd {
+func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, anchor treeAnchor, scope migration.Transfer, role treeSide, input, output *os.File, spent bool) testLoaderRun {
 	t.Helper()
 	loan, endpoint, err := anchor.prepareLoan(scope, role)
 	require.NoError(t, err)
@@ -141,6 +148,15 @@ func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, ancho
 	}
 	cmd.Stdin, cmd.Stdout = input, output
 	cmd.ExtraFiles = []*os.File{endpoint, root, exe}
+	var inbox reportInbox
+	if role == stoppedTree {
+		var port *os.File
+		inbox, port, err = loan.prepareReport(cmd)
+		require.NoError(t, err)
+		defer port.Close()
+		t.Cleanup(inbox.abandonReport)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, port)
+	}
 	cmd.SysProcAttr = testServiceProcess()
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
@@ -151,9 +167,9 @@ func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, ancho
 	})
 	require.NoError(t, input.Close())
 	require.NoError(t, output.Close())
-	_, err = loan.submitLoan(want)
+	sent, err := loan.submitLoan(want)
 	require.NoError(t, err)
-	return cmd
+	return testLoaderRun{cmd, inbox, sent}
 }
 
 func TestIntegration_ConfinedRsync(t *testing.T) {
@@ -192,6 +208,12 @@ func TestIntegration_ConfinedRsync(t *testing.T) {
 	require.NoError(t, sendErr, "receiver %v", receiveErr)
 	require.NoError(t, receiveErr)
 
+	received, err := server.report.collectReport(server.Cmd, server.submitted, scope)
+	require.NoError(t, err)
+	runDescription, err := stopped.encodeDescription(scope)
+	require.NoError(t, err)
+	require.Equal(t, runDescription, received)
+	require.Zero(t, client.report)
 	data, err := os.ReadFile(marker)
 	require.NoError(t, err)
 	require.Equal(t, "127", string(data))
@@ -235,9 +257,19 @@ func checkRefusedExec(t *testing.T, image string, spent bool) {
 	var exit *exec.ExitError
 	require.ErrorAs(t, cmd.Wait(), &exit)
 	require.Equal(t, 98, exit.ExitCode())
+	_, err = cmd.report.collectReport(cmd.Cmd, cmd.submitted, cmd.submitted.submittedLoan.loanPacket.Scope)
+	require.ErrorIs(t, err, errRootLoan)
 	body, err := io.ReadAll(read)
 	require.NoError(t, err)
 	require.Empty(t, body)
+}
+
+func reportPortClosed(port *os.File) bool {
+	if port == nil {
+		return true
+	}
+	_, err := port.Stat()
+	return errors.Is(err, os.ErrClosed)
 }
 
 // No testing output may become protocol data. On a setup error or
@@ -277,7 +309,35 @@ func TestRsyncLoaderChild(t *testing.T) {
 	if err != nil {
 		os.Exit(93)
 	}
-	view, err := space.mountVolume(image, v)
+	var port, retry *os.File
+	if expect.loanRole == stoppedTree {
+		fd, dupErr := unix.FcntlInt(6, unix.F_DUPFD_CLOEXEC, 7)
+		if dupErr != nil {
+			os.Exit(107)
+		}
+		port = os.NewFile(6, "source report")
+		retry = os.NewFile(uintptr(fd), "second report attempt")
+	}
+	if _, err = space.mountVolume(image, inspectedVolume{}); err != errIsolation || space.loaderThread.viewSpent.Load() {
+		os.Exit(103)
+	}
+	checked, err := space.inspectVolume(t.Context(), image, v, port)
+	proof := space.loaderThread.inspectionResult.Load()
+	if proof == nil || *proof != checked || !reportPortClosed(port) {
+		os.Exit(108)
+	}
+	if _, retryErr := space.inspectVolume(t.Context(), image, v, retry); retryErr != errIsolation ||
+		!reportPortClosed(retry) || proof != space.loaderThread.inspectionResult.Load() {
+		os.Exit(106)
+	}
+	if err != nil {
+		if _, mountErr := space.mountVolume(image, inspectedVolume{forMount: v}); mountErr != errIsolation ||
+			space.loaderThread.viewSpent.Load() || checked.forMount.acceptedRoot != nil {
+			os.Exit(104)
+		}
+		os.Exit(105)
+	}
+	view, err := space.mountVolume(image, checked)
 	if err != nil || image.imageRoot.Close() != nil || v.loaderAnchor.volume.Close() != nil {
 		os.Exit(94)
 	}
@@ -308,4 +368,63 @@ func TestRsyncLoaderChild(t *testing.T) {
 		os.Exit(98)
 	}
 	os.Exit(99)
+}
+
+func TestIntegration_ConfinedRsyncInspectionRefusals(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	image := rsyncTestImage(t)
+	for _, scenario := range []string{"foreign-link", "special", "dirty-stage", "non-xfs"} {
+		t.Run(scenario, func(t *testing.T) {
+			role := stoppedTree
+			dir := filepath.Join(fs, scenario)
+			if scenario == "dirty-stage" {
+				role = stagedTree
+				require.NoError(t, os.Mkdir(dir, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".fred-project-id"), []byte("17"), 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "leftover"), []byte("keep"), 0600))
+			} else {
+				if scenario == "non-xfs" {
+					dir = nonXFSFixture(t)
+				}
+				treeFixtureIn(t, dir)
+				switch scenario {
+				case "foreign-link":
+					require.NoError(t, os.Link(filepath.Join(dir, "var/db/x"), filepath.Join(fs, "foreign")))
+				case "special":
+					require.NoError(t, unix.Mkfifo(filepath.Join(dir, "data/fifo"), 0600))
+				}
+			}
+			a := observeAnchor(t, dir)
+			_, err := a.volume.Readdirnames(-1)
+			require.NoError(t, err)
+			input, write, err := os.Pipe()
+			require.NoError(t, err)
+			defer input.Close()
+			defer write.Close()
+			read, output, err := os.Pipe()
+			require.NoError(t, err)
+			defer read.Close()
+			defer output.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			cmd := startRsyncTestLoader(t, ctx, image, a, sampleTransfer(t), role, input, output, false)
+			require.NoError(t, write.Close())
+			var exit *exec.ExitError
+			require.ErrorAs(t, cmd.Wait(), &exit)
+			require.Equal(t, 105, exit.ExitCode())
+			body, err := io.ReadAll(read)
+			require.NoError(t, err)
+			require.Empty(t, body)
+			if role == stoppedTree {
+				require.True(t, reportEnded(int(cmd.report.pendingReport.reportSocket.Fd())))
+			} else {
+				leftover, err := os.ReadFile(filepath.Join(dir, "leftover"))
+				require.NoError(t, err)
+				require.Equal(t, "keep", string(leftover))
+			}
+			after := observeAnchor(t, dir)
+			require.True(t, sameObservation(a.root, after.root))
+			require.True(t, sameObservation(a.marker, after.marker))
+		})
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,23 @@ func mockRuntime(t *testing.T, space loaderSpace, role treeSide) privateRuntime 
 	return privateRuntime{imageRoot: os.NewFile(uintptr(fd), "fixture"), imageOwner: space.loaderThread, imageRole: role}
 }
 
+// Keep refusal coverage independent of the host's test directory.
+func nonXFSFixture(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	var stat unix.Statfs_t
+	require.NoError(t, unix.Statfs(base, &stat))
+	if stat.Type == unix.XFS_SUPER_MAGIC {
+		ram, err := os.MkdirTemp("/dev/shm", "fred-mount-")
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(ram)) })
+		base = ram
+		require.NoError(t, unix.Statfs(base, &stat))
+		require.NotEqualValues(t, unix.XFS_SUPER_MAGIC, stat.Type)
+	}
+	return filepath.Join(base, "volume")
+}
+
 func TestIntegration_WorkerMountBoundary(t *testing.T) {
 	// The parent never changes namespaces or mount propagation. Nested
 	// work happens only in a new PID namespace inside an isolated child.
@@ -62,24 +80,16 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 		side treeSide
 	}{
 		{"read-only", stoppedTree}, {"writable", stagedTree}, {"rejected loan", stoppedTree},
+		{"source pipe", stoppedTree}, {"stage report", stagedTree},
 		{"unexpected workspace", stagedTree}, {"changed marker", stoppedTree},
 		{"bad mask", stoppedTree}, {"missing runtime mountpoint", stagedTree},
-		{"non-xfs", stoppedTree}, {"nonempty workspace mask", stoppedTree},
+		{"non-xfs", stoppedTree}, {"noexec image", stoppedTree}, {"nonempty workspace mask", stoppedTree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			image := testRuntimeRoot(t)
 			dir := filepath.Join(fs, tc.name)
 			if tc.name == "non-xfs" {
-				dir = filepath.Join(t.TempDir(), "volume")
-				var stat unix.Statfs_t
-				require.NoError(t, unix.Statfs(filepath.Dir(dir), &stat))
-				if stat.Type == unix.XFS_SUPER_MAGIC {
-					// Keep the negative fixture independent of the host test filesystem.
-					ram, err := os.MkdirTemp("/dev/shm", "fred-mount-")
-					require.NoError(t, err)
-					t.Cleanup(func() { require.NoError(t, os.RemoveAll(ram)) })
-					dir = filepath.Join(ram, "volume")
-				}
+				dir = nonXFSFixture(t)
 			}
 			require.NoError(t, os.Mkdir(dir, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, volumetree.ProjectMarker), []byte("17"), 0600))
@@ -91,6 +101,8 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, volumetree.WritablePaths, "private"), []byte("hidden"), 0600))
 			}
 			switch tc.name {
+			case "source pipe":
+				comparableFixtureIn(t, dir, "17")
 			case "nonempty workspace mask":
 				require.NoError(t, os.WriteFile(filepath.Join(image, "empty-dir", "secret"), []byte("hidden"), 0400))
 			case "bad mask":
@@ -207,6 +219,20 @@ func TestWorkerMountChild(t *testing.T) {
 	require.NoError(t, err)
 	expect := rootExpectation{loanRole: treeSide(role), loanDigest: [32]byte(encoded)}
 	image := mockRuntime(t, space, expect.loanRole)
+	wrong := image
+	if expect.loanRole == stoppedTree {
+		wrong.imageRole = stagedTree
+	} else {
+		wrong.imageRole = stoppedTree
+	}
+	dup, err := unix.FcntlInt(3, unix.F_DUPFD_CLOEXEC, 5)
+	require.NoError(t, err)
+	rejected, err := space.acceptVolume(wrong, os.NewFile(uintptr(dup), "other role"), expect, time.Now().Add(time.Second))
+	require.ErrorIs(t, err, errIsolation)
+	require.Zero(t, rejected)
+	require.False(t, space.loaderThread.volumeSpent.Load())
+	_, err = unix.FcntlInt(uintptr(dup), unix.F_GETFD, 0)
+	require.ErrorIs(t, err, unix.EBADF)
 	_, err = space.acceptVolume(privateRuntime{}, nil, expect, time.Now().Add(time.Second))
 	require.ErrorIs(t, err, errIsolation)
 	require.False(t, space.loaderThread.volumeSpent.Load())
@@ -245,28 +271,66 @@ func TestWorkerMountChild(t *testing.T) {
 	require.NoError(t, err)
 	_, err = space.acceptVolume(image, nil, expect, time.Now().Add(time.Second))
 	require.ErrorIs(t, err, errIsolation)
+	// A real accepted loan alone still cannot cross the mount boundary.
+	_, err = space.mountVolume(image, inspectedVolume{forMount: v})
+	require.ErrorIs(t, err, errIsolation)
+	require.False(t, l.viewSpent.Load())
+	if scenario == "source pipe" || scenario == "stage report" {
+		if expect.loanRole == stoppedTree {
+			// Make sure the tree itself is eligible before substituting a pipe.
+			_, err = v.loaderAnchor.observeStopped(t.Context(), v.loaderTransfer)
+			require.NoError(t, err)
+			_, err = space.inspectVolume(t.Context(), image, v, nil)
+			require.ErrorIs(t, err, errIsolation)
+			require.Nil(t, l.inspectionResult.Load())
+		}
+		reader, writer, err := os.Pipe()
+		require.NoError(t, err)
+		defer reader.Close()
+		checked, err := space.inspectVolume(t.Context(), image, v, writer)
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, checked)
+		require.False(t, l.viewSpent.Load())
+		// A stage rejects any report port before admission. A source
+		// spends its inspection and refuses to send over a data pipe.
+		require.Equal(t, expect.loanRole == stoppedTree, l.inspectionResult.Load() != nil)
+		_, err = space.mountVolume(image, inspectedVolume{forMount: v})
+		require.ErrorIs(t, err, errIsolation)
+		require.False(t, l.viewSpent.Load())
+		_, err = writer.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+		buf, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.Empty(t, buf)
+		return
+	}
+	// The remaining cases deliberately exercise malformed mount layouts.
+	l.inspectionResult.Store(&inspectedVolume{forMount: v})
 	if scenario == "changed marker" {
 		require.NoError(t, unix.Fchmodat(int(v.loaderAnchor.volume.Fd()), volumetree.ProjectMarker, 0400, 0))
 	}
-	_, err = (loaderSpace{}).mountVolume(image, v)
+	_, err = (loaderSpace{}).mountVolume(image, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
 	other := *v.acceptedRoot
-	other.loaderRole = stagedTree
-	_, err = space.mountVolume(image, loaderVolume{&other})
+	other.loaderCommitment.loanRole = stagedTree
+	_, err = space.mountVolume(image, inspectedVolume{forMount: loaderVolume{&other}})
 	require.ErrorIs(t, err, errIsolation)
 	foreign := image
 	foreign.imageOwner = new(isolatedThread)
-	_, err = space.mountVolume(foreign, v)
+	_, err = space.mountVolume(foreign, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
 	foreign = image
 	foreign.imageRole = 0
-	_, err = space.mountVolume(foreign, v)
+	_, err = space.mountVolume(foreign, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
-	mounted, err := space.mountVolume(image, v)
-	if scenario == "non-xfs" {
+	if scenario == "noexec image" {
+		require.NoError(t, unix.MountSetattr(int(image.imageRoot.Fd()), "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_NOEXEC}))
+	}
+	mounted, err := space.mountVolume(image, inspectedVolume{forMount: v})
+	if scenario == "non-xfs" || scenario == "noexec image" {
 		require.True(t, space.onLoaderThread())
 		require.True(t, space.loaderThread.viewSpent.Load())
-		_, repeat := space.mountVolume(image, v)
+		_, repeat := space.mountVolume(image, inspectedVolume{forMount: v})
 		require.ErrorIs(t, repeat, errIsolation)
 	}
 	require.NoError(t, image.imageRoot.Close())
@@ -281,8 +345,8 @@ func TestWorkerMountChild(t *testing.T) {
 	require.Same(t, space.loaderThread, mounted.viewThread)
 	require.True(t, space.loaderThread.stillMounted())
 	require.Same(t, v.acceptedRoot, mounted.viewThread.receivedRoot)
-	require.Equal(t, expect.loanRole, mounted.viewThread.receivedRoot.loaderRole)
-	_, err = space.mountVolume(image, v)
+	require.Equal(t, expect.loanRole, mounted.viewThread.receivedRoot.loaderCommitment.loanRole)
+	_, err = space.mountVolume(image, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
 	require.NoDirExists(t, "/proc")
 	require.NoDirExists(t, "/tmp")
