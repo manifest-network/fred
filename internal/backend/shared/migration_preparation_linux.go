@@ -65,11 +65,18 @@ func (p StagePermit) WithStage(ctx context.Context, s *RetentionStore, t migrati
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
-	if !l.preparationSpent.CompareAndSwap(false, true) {
+	if l.preparationSpent.Load() {
 		return none, ErrTransferBusy
 	}
 	g := l.launchGuard
+	// A different borrower can temporarily occupy this worker. Only
+	// spend the attempt once we have entered the exclusive section.
+	entered := false
 	err := g.idleGroup.WithExclusive(t.Source.Intent.Destination, g.volumeDevice, func(x worker.Exclusive) error {
+		entered = true
+		if !l.preparationSpent.CompareAndSwap(false, true) {
+			return ErrTransferBusy
+		}
 		guard := StageGuard{activePreparation: &preparationScope{ctx: ctx, launch: l, borrow: x}}
 		if err := guard.Check(s, t, device); err != nil {
 			return err
@@ -79,6 +86,9 @@ func (p StagePermit) WithStage(ctx context.Context, s *RetentionStore, t migrati
 		}
 		return guard.Check(s, t, device)
 	})
+	if !entered {
+		return none, ErrTransferBusy
+	}
 	if err != nil {
 		return none, err
 	}

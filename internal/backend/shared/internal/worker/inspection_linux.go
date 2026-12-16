@@ -17,6 +17,9 @@ type inspectedVolume struct{ forMount loaderVolume }
 // The report socket belongs exclusively to this invocation, even on a
 // refusal. No ordinary data pipe can substitute for it on the sender.
 func (s loaderSpace) inspectVolume(ctx context.Context, image privateRuntime, v loaderVolume, port *os.File) (inspectedVolume, error) {
+	// Reserve the attempt with an empty result. A failed attempt stays
+	// spent and can never authorize a mount. Publish a separate immutable
+	// result only after all the final identity checks have succeeded.
 	var none inspectedVolume
 	defer func() {
 		if port != nil {
@@ -27,7 +30,7 @@ func (s loaderSpace) inspectVolume(ctx context.Context, image privateRuntime, v 
 		s.loaderThread.viewSpent.Load() || v.acceptedRoot == nil || v.acceptedRoot != s.loaderThread.receivedRoot ||
 		!image.belongsTo(s, v.loaderCommitment.loanRole) ||
 		(v.loaderCommitment.loanRole == stoppedTree) != (port != nil) || v.loaderAnchor.volume == nil ||
-		v.loaderTransfer.Validate() != nil || !s.loaderThread.inspectionSpent.CompareAndSwap(false, true) {
+		v.loaderTransfer.Validate() != nil || !s.loaderThread.inspectionResult.CompareAndSwap(nil, &none) {
 		return none, errIsolation
 	}
 	a := v.loaderAnchor
@@ -63,7 +66,9 @@ func (s loaderSpace) inspectVolume(ctx context.Context, image privateRuntime, v 
 	if ctx.Err() != nil || !s.onLoaderThread() || unix.Fstat(root, &st) != nil || !sameObservation(st, a.root) {
 		return none, errIsolation
 	}
-	return inspectedVolume{forMount: v}, nil
+	checked := inspectedVolume{forMount: v}
+	s.loaderThread.inspectionResult.Store(&checked)
+	return checked, nil
 }
 
 // A stale partial tree could contain links, mountpoints or unrelated

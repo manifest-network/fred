@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"io"
 	"os"
+	"strconv"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -28,7 +30,14 @@ func RunRsyncLoader(inv bootstrap.Invocation) {
 		return
 	}
 	space, err := enterLoaderSpace()
-	if err != nil || unix.Close(5) != nil {
+	if err != nil {
+		return
+	}
+	// Register the nonblocking socket while slots 4 and 5 are still
+	// occupied. Lazy Go poller setup must not reclaim a slot that
+	// sealStreams later requires to be vacant.
+	loan := os.NewFile(3, "loan")
+	if loan == nil || unix.Close(5) != nil {
 		return
 	}
 	bundle := os.NewFile(4, "runtime inputs")
@@ -37,7 +46,7 @@ func RunRsyncLoader(inv bootstrap.Invocation) {
 		return
 	}
 	expect := rootExpectation{loanRole: side, loanDigest: inv.Loan()}
-	volume, err := space.acceptVolume(image, os.NewFile(3, "loan"), expect, time.Now().Add(15*time.Second))
+	volume, err := space.acceptVolume(image, loan, expect, time.Now().Add(15*time.Second))
 	if err != nil {
 		return
 	}
@@ -95,9 +104,55 @@ func inheritedLoader(side treeSide) bool {
 	}
 	if side == stoppedTree {
 		report := loaderSocket(6)
-		return report != 0 && report != loan
+		return report != 0 && report != loan && onlyLoaderSlots(6)
 	}
-	return side == stagedTree
+	return side == stagedTree && onlyLoaderSlots(5)
+}
+
+// Only the fixed child slots may have survived exec. Go can open its
+// own poller files at startup, all marked close-on-exec. Inspect the
+// table only after checking the required slots so a missing slot cannot
+// be filled by opening the proc directory itself.
+func onlyLoaderSlots(last uint64) bool {
+	if last != 5 && last != 6 {
+		return false
+	}
+	// Require positive evidence for every fixed descriptor and the
+	// directory itself, even if procfs returns a truncated listing.
+	remaining := uint64(1)<<(last+1) - 1
+	seenDir := false
+	fd, err := openProcDescriptors()
+	if err != nil {
+		return false
+	}
+	dir := os.NewFile(uintptr(fd), "loader descriptors")
+	defer func() { _ = dir.Close() }()
+	for {
+		names, err := dir.Readdirnames(16)
+		if err == io.EOF {
+			return remaining == 0 && seenDir
+		}
+		if err != nil {
+			return false
+		}
+		for _, name := range names {
+			slot, err := strconv.ParseUint(name, 10, 31)
+			if err != nil {
+				return false
+			}
+			flags, err := unix.FcntlInt(uintptr(slot), unix.F_GETFD, 0)
+			inherited := flags&unix.FD_CLOEXEC == 0
+			if err != nil || inherited != (slot <= last) {
+				return false
+			}
+			if slot <= last {
+				remaining &^= 1 << slot
+			}
+			if int(slot) == fd {
+				seenDir = true
+			}
+		}
+	}
 }
 
 func loaderSocket(fd int) uint64 {
