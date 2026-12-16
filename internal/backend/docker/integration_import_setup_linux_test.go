@@ -158,7 +158,8 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 		{"mkdir", false, false, false},
 		{"limits", true, false, false},
 		{"tag", true, true, false},
-		{"marker", true, true, true},
+		{"empty-marker", true, true, true},
+		{"written-marker", true, true, true},
 	} {
 		t.Run(tc.phase, func(t *testing.T) {
 			ctx := t.Context()
@@ -183,6 +184,15 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				if tc.phase == "written-marker" && q.inodeCount >= 2 {
+					info, err := os.Stat(filepath.Join(dir, projectIDFile))
+					if err != nil {
+						return err
+					}
+					if info.Size() == 0 {
+						return nil
+					}
+				}
 				if !tc.tag || (!tc.marker && q.inodeCount >= 1) || q.inodeCount >= 2 {
 					return revoked
 				}
@@ -202,6 +212,13 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 			if tc.marker {
 				require.Len(t, names, 1)
 				require.Equal(t, projectIDFile, names[0].Name())
+				contents, err := os.ReadFile(filepath.Join(dir, projectIDFile))
+				require.NoError(t, err)
+				if tc.phase == "empty-marker" {
+					require.Empty(t, contents)
+				} else {
+					require.Equal(t, strconv.FormatUint(uint64(expected.importID), 10), string(contents))
+				}
 			} else {
 				require.Empty(t, names)
 			}

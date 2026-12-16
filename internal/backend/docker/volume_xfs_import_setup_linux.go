@@ -211,6 +211,9 @@ func (w *xfsImportWork) makeStage(ctx context.Context) (freshImport, error) {
 	if err := w.importRoot.Mkdir(n.value(), 0o700); err != nil {
 		return none, fmt.Errorf("create private import: %w", err)
 	}
+	if err := w.checkAllocation(ctx, n); err != nil {
+		return none, err
+	}
 	if err := w.importParent.Sync(); err != nil {
 		return none, fmt.Errorf("sync private import parent: %w", err)
 	}
