@@ -63,6 +63,7 @@ func (r *recorder) record(path string, dtype uint8, depth int) string {
 
 func (r *recorder) Directory(dir BorrowedDir, depth int) error {
 	path := r.record(dirPath(r.t, dir), unix.DT_DIR, depth)
+	require.Equal(r.t, filepath.Base(path), dir.ListedName())
 	if r.onDirectory != nil {
 		return r.onDirectory(path, depth)
 	}
@@ -70,6 +71,7 @@ func (r *recorder) Directory(dir BorrowedDir, depth int) error {
 }
 
 func (r *recorder) Entry(parent BorrowedDir, name string, dtype uint8, depth int) error {
+	require.Empty(r.t, parent.ListedName())
 	path := r.record(filepath.Join(dirPath(r.t, parent), name), dtype, depth)
 	if r.onEntry != nil {
 		return r.onEntry(path, depth)
@@ -505,6 +507,9 @@ func TestWalkBeneathLendsDirectoriesOnlyForTheCall(t *testing.T) {
 		require.True(t, report.Complete())
 	})
 	require.True(t, staleChecked)
+	require.Equal(t, "anchor", keptTop.ListedName())
+	require.Empty(t, keptParent.ListedName())
+	require.Empty(t, BorrowedDir{}.ListedName())
 	for _, kept := range []BorrowedDir{keptTop, keptParent} {
 		ran := false
 		require.Error(t, kept.Control(func(int) error { ran = true; return nil }))
@@ -520,4 +525,31 @@ func TestWalkBeneathRequiresOffsetsToAdvance(t *testing.T) {
 	require.NoError(t, advanced(0, 7, 1))
 	require.NoError(t, advanced(7, 3, 1))
 	require.ErrorIs(t, advanced(7, 7, 1), ErrTreeChanged)
+}
+
+// Collect only observed components. Siblings can have identically named
+// children, including names that are not valid UTF-8. A saved component
+// is still the original string when the batch buffer is reused.
+func TestWalkBeneathReportsDescentNames(t *testing.T) {
+	parentPath := tempDir(t)
+	parent := openDir(t, parentPath)
+	leaf := "\xff\nempty"
+	want := []string{"anchor"}
+	for i := range 96 {
+		name := fmt.Sprintf("sibling-%d", i)
+		mkdirAll(t, filepath.Join(parentPath, "anchor", name, leaf))
+		want = append(want, "anchor/"+name, "anchor/"+name+"/"+leaf)
+	}
+	var observed, ancestors []string
+	report, err := WalkBeneath(t.Context(), parent, mustName("anchor"), funcVisitor{
+		directory: func(dir BorrowedDir, depth int) error {
+			require.LessOrEqual(t, depth, len(ancestors))
+			ancestors = append(ancestors[:depth], dir.ListedName())
+			observed = append(observed, strings.Join(ancestors, "/"))
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, report.Complete())
+	require.ElementsMatch(t, want, observed)
 }

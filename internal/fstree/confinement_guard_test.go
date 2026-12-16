@@ -383,6 +383,10 @@ func TestConfinementGuardFiresOnViolations(t *testing.T) {
 			src: "package fstree\nfunc f(e interface{ String() string }) { _, _ = ParseName(e.String()) }",
 		},
 		{
+			name: "walk cannot mint a Name from observed components", path: walkFile, check: nameMinting, violations: 1,
+			src: "package fstree\nfunc f(dir BorrowedDir) { _, _ = ParseName(dir.ListedName()) }",
+		},
+		{
 			name: "at.ParseName in the walk", path: walkFile, check: nameMinting, violations: 1,
 			src: "package fstree\nimport \"" + atImport + "\"\nfunc f() { _, _ = at.ParseName(\"x\") }",
 		},

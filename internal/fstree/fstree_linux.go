@@ -73,8 +73,16 @@ const (
 //
 // The zero BorrowedDir is never valid.
 type BorrowedDir struct {
-	lent at.Borrowed
+	lent       at.Borrowed
+	listedName string
 }
+
+// ListedName is the single component observed on descent into a directory.
+// Only Visitor.Directory receives one, including the supplied top name at
+// depth zero. Entry parents, BeforeFirstCut and the zero value return "".
+// A saved string records the listing even after the loan ends or the entry
+// moves. It does not establish a current binding to the directory.
+func (d BorrowedDir) ListedName() string { return d.listedName }
 
 // Control runs fn with the directory's descriptor and returns fn's error, in
 // the manner of syscall.RawConn's Control. It fails without running fn once
