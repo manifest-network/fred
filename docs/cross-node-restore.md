@@ -333,6 +333,13 @@ set-GID files. Compare Linux POSIX access and default directory ACLs
 and `user.*` attributes as exact bytes. Reject `user.rsync.*`,
 `user.overlay.*` and all other namespaces. Do not log tenant values.
 
+[Privileged XFS listings](https://github.com/torvalds/linux/blob/v5.15/fs/xfs/xfs_xattr.c#L136-L175)
+can include `trusted.SGI_ACL_FILE` and `trusted.SGI_ACL_DEFAULT` for
+the [same ACLs](https://github.com/torvalds/linux/blob/v5.15/fs/xfs/xfs_acl.c#L120-L160).
+Recognize each alias only on a verified XFS descriptor with the matching
+POSIX name. Count both names against the budget. Read and compare the
+POSIX representation alone. Refuse all other trusted attributes.
+
 Refuse ambiguous reads, more than 256 attributes on one inode or more
 than 64 MiB of names and values per walk. Full visibility is a separate
 host requirement. For example, [Linux](https://man7.org/linux/man-pages/man7/xattr.7.html)

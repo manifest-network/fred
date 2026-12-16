@@ -114,6 +114,36 @@ func TestMetadataAttributeList(t *testing.T) {
 	}
 }
 
+func TestMetadataPrivateACLNamesRequireAnExactPair(t *testing.T) {
+	var raw strings.Builder
+	raw.WriteString("system.posix_acl_access\x00")
+	for i := range maxAttrNames - 1 {
+		fmt.Fprintf(&raw, "user.%d\x00", i)
+	}
+	raw.WriteString("trusted.SGI_ACL_FILE\x00")
+	over, err := attributeNames([]byte(raw.String()), false)
+	require.ErrorIs(t, err, errMetadata)
+	require.Empty(t, over)
+
+	for _, tc := range []struct {
+		raw string
+		dir bool
+	}{
+		{"trusted.SGI_ACL_FILE\x00", false},
+		{"trusted.SGI_ACL_DEFAULT\x00", true},
+		{"system.posix_acl_default\x00trusted.SGI_ACL_FILE\x00", true},
+		{"trusted.SGI_ACL_DEFAULT\x00system.posix_acl_access\x00", true},
+		{"system.posix_acl_default\x00trusted.SGI_ACL_DEFAULT\x00", false},
+		{"system.posix_acl_access\x00trusted.SGI_ACL_FILE\x00trusted.SGI_ACL_FILE\x00", false},
+		{"system.posix_acl_access\x00trusted.SGI_ACL_FILE.extra\x00", false},
+		{"system.posix_acl_access\x00trusted.sgi_acl_file\x00", false},
+	} {
+		names, err := attributeNames([]byte(tc.raw), tc.dir)
+		require.ErrorIs(t, err, errMetadata)
+		require.Empty(t, names)
+	}
+}
+
 func TestMetadataBudgetAndStaleDescriptors(t *testing.T) {
 	f := openFixture(t, 0)
 	fd := int(f.Fd())
