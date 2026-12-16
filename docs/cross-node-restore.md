@@ -1144,6 +1144,37 @@ other than the protocol pipes and explicitly intended standard streams
 before exec. Drop administrative capabilities and require
 [no new privileges](https://man7.org/linux/man-pages/man2/PR_SET_NO_NEW_PRIVS.2const.html).
 
+The [exec model](../models/quint/migration_exec.qnt) follows the
+calling thread across an ordinary executable and the receiver’s local
+helper. Require a non-root identity, a fixed role, a syscall filter,
+no new privileges and the exact filesystem rights. Reducing only the
+effective set leaves [ambient capabilities](https://man7.org/linux/man-pages/man7/capabilities.7.html)
+that can return at exec. The sender reads a read-only volume. The
+receiver additionally needs to restore numeric owners, change modes
+and preserve directory group inheritance within the private stage.
+
+The loader starts under a dedicated credential. Refuse any discrepancy
+across the real, effective, saved or filesystem IDs and any extra groups.
+The model starts at this readback, after the launcher has installed
+the credential. Check permitted, effective, inheritable and ambient
+sets. The [bounding set](https://man7.org/linux/man-pages/man7/capabilities.7.html)
+may still include administrative rights. Only ordinary, qualified
+executables on a set-ID-disabled mount may run. The loader has no
+`CAP_SETPCAP` to reconfigure the bounding set or securebits. Keep that
+privilege out of the loader. The filter requires [no new privileges
+or administrative authority](https://man7.org/linux/man-pages/man2/seccomp.2.html).
+The model checks both exec boundaries, including entry to the trusted
+helper with the receiver's rights. It makes no claim that the helper
+subsequently drops those rights.
+
+The handles in this model are those inherited from the loader. They
+exclude new pipes between rsync and its local helper. A close-on-exec
+sweep on a shared descriptor table can miss a concurrent open.
+[Unshare the table](https://man7.org/linux/man-pages/man2/close_range.2.html)
+on the locked thread before sweeping it, even within a single syscall. Keep protocol input and output
+as standard streams for the sender or a dedicated pair for the
+receiver’s helper. Other standard streams must be harmless.
+
 The model treats the runtime, loader and host configuration as trusted.
 It tracks device and set-ID restrictions across all mounts and
 execution and symlink restrictions on the data and private masks.
