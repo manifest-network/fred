@@ -1072,13 +1072,17 @@ single pinned XFS root over a private [descriptor channel](https://man7.org/linu
 Never ask the child to reopen a host path by name. Start with no volume
 descriptor. Check the exact child, session and local endpoint before
 admitting a single loan. Require both the short grant and the original
-session to be live at creation, binding and submission.
+session to be live at creation, binding and submission. After making
+detached clones, enter a new mount namespace with `CLONE_NEWNS` before
+changing propagation or attaching mounts. Require
+`MOUNT_ATTR_NOSYMFOLLOW` on the data and mask mounts.
 
 A queued descriptor can reach its recipient after either check expires.
 Even an expired grant can leave the loader holding a volume or running
-under the original session. This model covers possible execution after
-admission. The separate window model bounds success and the drain model
-covers retirement. Refusal after receipt, including loss of an
+under the original session. If the session expires first, the child
+can still receive the queued root and execute before interruption.
+The separate window model bounds success and the drain model covers
+retirement. Refusal after receipt, including loss of an
 acknowledgment, leaves the descriptor outstanding until independent
 drain.
 
@@ -1098,11 +1102,11 @@ Require one descriptor with close-on-exec, the expected role, the
 exact committed message, valid transfer and sorted volume targets.
 Compare the directory and marker again on receipt. Refuse truncated or
 extra rights and close any descriptors installed by the kernel. The
-128 KiB bound covers the local message. Check the private send buffer
-against the [Linux size limit](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2022-L2025)
+132 KiB bound covers the 32 KiB canonical transfer, up to 96 KiB of
+JSON-escaped targets and 4 KiB of framing and local metadata. Check
+the private send buffer against the [Linux size limit](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2022-L2025)
 before starting a child. Increase it locally if needed, without changing
-host limits. No host path crosses this
-channel. A digest alone authorizes nothing. The codec neither creates
+host limits. No host path crosses this channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
 The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
