@@ -147,10 +147,24 @@ func (r BoundReceiver) JoinReceiver(ctx context.Context) (Delivery, error) {
 // session may already be closed. A new link for the same identity
 // cannot substitute for this one.
 func (d Delivery) ReadDelivery(p ReceiverLink, cmd *exec.Cmd, t migration.Transfer) ([]byte, error) {
-	n := d.receivedNotice
-	if n.noticeChannel == nil || n.noticeChannel != p.readyReceiver || cmd == nil || d.receivingCommand != cmd ||
-		n.noticeChannel.scope != t || len(n.noticeBody) == 0 || len(n.noticeBody) > maxNoticeBody {
+	if !d.deliveryFor(p, cmd, t) {
 		return nil, errRelay
 	}
-	return bytes.Clone(n.noticeBody), nil
+	return bytes.Clone(d.receivedNotice.noticeBody), nil
+}
+
+// CheckReaderWindow observes the original local session synchronously.
+// A completed delivery can outlive that deadline, or its cancellation
+// callback may still be queued. No new stream or grant is involved.
+func (d Delivery) CheckReaderWindow(p ReceiverLink, cmd *exec.Cmd, t migration.Transfer) error {
+	if !d.deliveryFor(p, cmd, t) || !d.receivedNotice.noticeChannel.runLive() {
+		return errRelay
+	}
+	return nil
+}
+
+func (d Delivery) deliveryFor(p ReceiverLink, cmd *exec.Cmd, t migration.Transfer) bool {
+	n := d.receivedNotice
+	return n.noticeChannel != nil && n.noticeChannel == p.readyReceiver && cmd != nil && d.receivingCommand == cmd &&
+		n.noticeChannel.scope == t && len(n.noticeBody) != 0 && len(n.noticeBody) <= maxNoticeBody
 }

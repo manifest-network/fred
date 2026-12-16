@@ -200,8 +200,8 @@ func (s birthSlot) runExport(ctx context.Context, link stream.SenderLink, sessio
 }
 
 func (s birthSlot) runImport(ctx context.Context, link stream.ReceiverLink, session stream.ImportSession, issuer migration.Authority,
-	owner importCustody, installed loaderInstall, a treeAnchor) (deliveredStage, error) {
-	var none deliveredStage
+	owner importCustody, installed loaderInstall, a treeAnchor) (Comparison, error) {
+	var none Comparison
 	work, release, err := link.ImportContext(ctx, session, issuer)
 	if err != nil {
 		return none, errRootLoan
@@ -242,15 +242,32 @@ func (s birthSlot) runImport(ctx context.Context, link stream.ReceiverLink, sess
 	if err := s.afterChild(work, c); err != nil {
 		return none, err
 	}
-	return stage, nil
+	return s.inspectDelivery(work, c, installed, stage)
 }
 
-// A local snapshot while retaining the borrow, without authority to
-// release a charge, accept an import or retire a durable launch claim.
+// Wait can precede the last task disappearing from cgroup.events. Only
+// retry that observation after a successful join, under the same borrow.
+// Never retry creation, submission, an identity failure or a lost claim.
 func (s birthSlot) afterChild(ctx context.Context, c *loaderCommand) error {
-	stamp, err := s.vacantBirth()
-	if err != nil || stamp != c.commandStamp || !liveDeadline(ctx) {
+	if !liveDeadline(ctx) || c == nil || s.retainedBirth == nil || c.commandBirth != s.retainedBirth {
 		return ErrDomain
 	}
-	return nil
+	limit := time.Now().Add(time.Second)
+	for {
+		stamp, err := s.vacantBirth()
+		if !liveDeadline(ctx) || !time.Now().Before(limit) {
+			return ErrDomain
+		}
+		if err == nil && stamp == c.commandStamp {
+			return nil
+		}
+		if err != ErrOccupied {
+			return ErrDomain
+		}
+		select {
+		case <-ctx.Done():
+			return ErrDomain
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }

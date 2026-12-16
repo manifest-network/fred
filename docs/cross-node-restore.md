@@ -1233,10 +1233,26 @@ Linux delivers the [parent-death signal](https://man7.org/linux/man-pages/man2/P
 on loss of the creating thread. A crash can precede arming that signal.
 Still require the independent domain drain after a crash or uncertainty.
 
+After a clean join, allow at most one second inside the original
+deadline for a departing task to disappear from the group. Repeat
+only the occupancy check. Revalidate the same domain on every probe.
+A timeout, changed identity or ambiguous observation refuses the
+handoff and leaves the claim charged.
+
+The [inspection supervisor](../internal/backend/shared/internal/worker/handoff_linux.go)
+holds the same exclusive borrow and creating thread across both
+children. Reserve the reader once against the exact joined receiver.
+Check custody before creation, before submitting the populated root
+and again after a successful wait and an exact result. Check the
+original local session synchronously as well as the caller deadline
+at each decision. Detached report bytes can outlive that session.
+They cannot extend the window. Recheck the loaned snapshot and an
+empty group before returning the transfer-bound comparison.
+
 The paired integration fixture exercises both roles over loopback TLS
 using two XFS filesystems and two worker groups. It substitutes a local
-claim checker for the durable journal read. The receiver obtains only
-the authenticated comparison input. No storage adoption follows.
+claim checker for the durable journal read. It compares the reported
+facts with a second independent inspection. No storage adoption follows.
 
 The checks inside this process cannot establish trust in its own code.
 The parent must qualify and pin the executable before starting it, bind
