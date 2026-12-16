@@ -126,6 +126,9 @@ func TestIntegration_WorkerPreparationRevocation(t *testing.T) {
 				}
 				check := p.unchanged(t)
 				require.ErrorIs(t, permit.WithStage(t.Context(), s, p.scope, dev, fn), want)
+				// Refusal after entry must consume the attempt even
+				// before the enclosing worker lease is revoked.
+				require.ErrorIs(t, permit.WithStage(t.Context(), s, p.scope, dev, fn), ErrTransferBusy)
 				check()
 				return drain()
 			}))
