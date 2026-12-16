@@ -38,54 +38,87 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
-			"PrepareSender":      {},
-			"PrepareReceiver":    {},
-			"BindSender":         {},
-			"BindReceiver":       {},
-			"JoinSender":         {},
-			"JoinReceiver":       {},
-			"PublishDescription": {},
-			"ReadDelivery":       {},
-			"birthSlot{}":        {"Exclusive.withBirth"},
-			"birthLease{}":       {"Exclusive.withBirth"},
-			"loaderProcess{}":    {},
-			"bornUnder":          {"type loaderProcess", "birthSlot.occupiedBirth"},
-			"birth":              {"type borrow", "lease.checkLocked", "borrow.finish", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
-			"retiring":           {"type borrow", "borrow.finish", "lease.boundLocked"},
-			"birthOwner":         {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
-			"retainedBirth":      {"type birthSlot", "Exclusive.withBirth", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
-			"birthPeer":          {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
-			"birthDevice":        {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
-			"returned":           {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "borrow.finish"},
-			"withBirth":          {"Exclusive.withBirth"},
-			"finishBirth":        {"Exclusive.withBirth", "birthLease.finishBirth"},
-			"boundLocked":        {"lease.boundLocked", "lease.checkLocked", "birthLease.currentBirthLocked"},
-			"currentBirthLocked": {"birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
-			"leafDomain":         {"leafDomain", "birthLease.currentBirthLocked"},
-			"vacantBirth":        {"birthSlot.vacantBirth"},
-			"occupiedBirth":      {"birthSlot.occupiedBirth"},
-			"loaderPID":          {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
-			"loaderPIDFD":        {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
-			"liveLoader":         {"birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
-			"processNumber":      {"processNumber", "loaderProcess.liveLoader"},
-			"Waitid":             {"loaderProcess.liveLoader"},
-			"Poll":               {"loaderProcess.liveLoader"},
-			"loaderRelease{}":    {},
-			"pinnedLoader{}":     {"loaderRelease.copyLoader"},
-			"loaderSHA256":       {"type loaderRelease", "loaderRelease.pinLoader", "loaderRelease.matchesLoader"},
-			"executableFile":     {"type pinnedLoader", "loaderRelease.copyLoader", "pinnedLoader.closeLoader"},
-			"pinLoader":          {"loaderRelease.pinLoader"},
-			"copyLoader":         {"loaderRelease.pinLoader", "loaderRelease.copyLoader"},
-			"closeLoader":        {"pinnedLoader.closeLoader"},
-			"loaderMemory":       {"loaderMemory", "loaderRelease.copyLoader"},
-			"loaderEntry":        {"loaderEntry", "loaderRelease.pinLoader"},
-			"matchesLoader":      {"loaderRelease.matchesLoader", "loaderRelease.copyLoader"},
-			"MFD_EXEC":           {"loaderMemory"},
-			"F_SEAL_EXEC":        {"loaderMemory"},
-			"loaderByteSeals":    {"declaration loaderByteSeals", "loaderRelease.copyLoader"},
-			"RunRsyncLoader":     {"RunRsyncLoader"},
-			"inheritedLoader":    {"RunRsyncLoader", "inheritedLoader"},
-			"loaderSocket":       {"inheritedLoader", "loaderSocket"},
+			"senderWiring{}":      {"reportInbox.attachSender"},
+			"receiverWiring{}":    {"rootDelivery.attachReceiver"},
+			"sendingWorker{}":     {"senderWiring.bindOutput"},
+			"receivingWorker{}":   {"receiverWiring.bindInput"},
+			"deliveredStage{}":    {"receivingWorker.acceptReport"},
+			"loanEndpoint":        {"type loanState", "treeAnchor.prepareLoan", "reportInbox.attachSender", "rootDelivery.attachReceiver"},
+			"relayReserved":       {"type loanState", "reportInbox.attachSender", "rootDelivery.attachReceiver"},
+			"reportOutlet":        {"type reportState", "rootDelivery.prepareReport", "reportInbox.attachSender"},
+			"outputPipes":         {"type senderWiring", "reportInbox.attachSender", "senderWiring.discardSender", "senderWiring.bindOutput"},
+			"inputPipes":          {"type receiverWiring", "rootDelivery.attachReceiver", "receiverWiring.discardReceiver", "receiverWiring.bindInput"},
+			"localInbox":          {"type senderWiring", "reportInbox.attachSender", "sendingWorker.publishReport"},
+			"receivingLink":       {"type receiverWiring", "rootDelivery.attachReceiver", "receivingWorker.acceptReport"},
+			"receivingLoader":     {"type receiverWiring", "rootDelivery.attachReceiver", "receivingWorker.acceptReport"},
+			"receivingLoan":       {"type receiverWiring", "rootDelivery.attachReceiver", "receivingWorker.acceptReport"},
+			"senderSetup":         {"type sendingWorker", "senderWiring.bindOutput", "sendingWorker.publishReport"},
+			"receiverSetup":       {"type receivingWorker", "receiverWiring.bindInput", "receivingWorker.acceptReport"},
+			"boundOutput":         {"type sendingWorker", "senderWiring.bindOutput", "sendingWorker.publishReport"},
+			"boundInput":          {"type receivingWorker", "receiverWiring.bindInput", "receivingWorker.acceptReport"},
+			"destinationRun":      {"type deliveredStage", "receivingWorker.acceptReport"},
+			"authenticatedReport": {"type deliveredStage", "receivingWorker.acceptReport"},
+			"ExtraFiles":          {"reportInbox.attachSender", "rootDelivery.attachReceiver"},
+			"Discard":             {"senderWiring.discardSender", "receiverWiring.discardReceiver"},
+			"Abandon":             {"sendingWorker.publishReport"},
+			"ConfirmExport":       {"reportInbox.attachSender"},
+			"ConfirmImport":       {"rootDelivery.attachReceiver"},
+			"attachSender":        {"reportInbox.attachSender"},
+			"attachReceiver":      {"rootDelivery.attachReceiver"},
+			"publishReport":       {"sendingWorker.publishReport"},
+			"acceptReport":        {"receivingWorker.acceptReport"},
+			"bindOutput":          {"senderWiring.bindOutput"},
+			"bindInput":           {"receiverWiring.bindInput"},
+			"discardSender":       {"senderWiring.discardSender"},
+			"discardReceiver":     {"receiverWiring.discardReceiver"},
+			"PrepareSender":       {"reportInbox.attachSender"},
+			"PrepareReceiver":     {"rootDelivery.attachReceiver"},
+			"BindSender":          {"senderWiring.bindOutput"},
+			"BindReceiver":        {"receiverWiring.bindInput"},
+			"JoinSender":          {"sendingWorker.publishReport"},
+			"JoinReceiver":        {"receivingWorker.acceptReport"},
+			"PublishDescription":  {"sendingWorker.publishReport"},
+			"ReadDelivery":        {"receivingWorker.acceptReport"},
+			"birthSlot{}":         {"Exclusive.withBirth"},
+			"birthLease{}":        {"Exclusive.withBirth"},
+			"loaderProcess{}":     {},
+			"bornUnder":           {"type loaderProcess", "birthSlot.occupiedBirth"},
+			"birth":               {"type borrow", "lease.checkLocked", "borrow.finish", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
+			"retiring":            {"type borrow", "borrow.finish", "lease.boundLocked"},
+			"birthOwner":          {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
+			"retainedBirth":       {"type birthSlot", "Exclusive.withBirth", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
+			"birthPeer":           {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
+			"birthDevice":         {"type birthLease", "Exclusive.withBirth", "birthLease.currentBirthLocked"},
+			"returned":            {"type birthLease", "Exclusive.withBirth", "birthLease.finishBirth", "birthLease.currentBirthLocked", "borrow.finish"},
+			"withBirth":           {"Exclusive.withBirth"},
+			"finishBirth":         {"Exclusive.withBirth", "birthLease.finishBirth"},
+			"boundLocked":         {"lease.boundLocked", "lease.checkLocked", "birthLease.currentBirthLocked"},
+			"currentBirthLocked":  {"birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth"},
+			"leafDomain":          {"leafDomain", "birthLease.currentBirthLocked"},
+			"vacantBirth":         {"birthSlot.vacantBirth"},
+			"occupiedBirth":       {"birthSlot.occupiedBirth"},
+			"loaderPID":           {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
+			"loaderPIDFD":         {"type loaderProcess", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
+			"liveLoader":          {"birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
+			"processNumber":       {"processNumber", "loaderProcess.liveLoader"},
+			"Waitid":              {"loaderProcess.liveLoader"},
+			"Poll":                {"loaderProcess.liveLoader"},
+			"loaderRelease{}":     {},
+			"pinnedLoader{}":      {"loaderRelease.copyLoader"},
+			"loaderSHA256":        {"type loaderRelease", "loaderRelease.pinLoader", "loaderRelease.matchesLoader"},
+			"executableFile":      {"type pinnedLoader", "loaderRelease.copyLoader", "pinnedLoader.closeLoader"},
+			"pinLoader":           {"loaderRelease.pinLoader"},
+			"copyLoader":          {"loaderRelease.pinLoader", "loaderRelease.copyLoader"},
+			"closeLoader":         {"pinnedLoader.closeLoader"},
+			"loaderMemory":        {"loaderMemory", "loaderRelease.copyLoader"},
+			"loaderEntry":         {"loaderEntry", "loaderRelease.pinLoader"},
+			"matchesLoader":       {"loaderRelease.matchesLoader", "loaderRelease.copyLoader"},
+			"MFD_EXEC":            {"loaderMemory"},
+			"F_SEAL_EXEC":         {"loaderMemory"},
+			"loaderByteSeals":     {"declaration loaderByteSeals", "loaderRelease.copyLoader"},
+			"RunRsyncLoader":      {"RunRsyncLoader"},
+			"inheritedLoader":     {"RunRsyncLoader", "inheritedLoader"},
+			"loaderSocket":        {"inheritedLoader", "loaderSocket"},
 
 			"inspectedVolume{}": {"loaderSpace.inspectVolume"},
 			"forMount":          {"type inspectedVolume", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
@@ -95,18 +128,18 @@ func bypass(){
 			"GetsockoptInt":     {"stoppedObservation.sendReport", "loaderSocket"},
 
 			"submittedRoot{}":  {"rootDelivery.submitLoan"},
-			"submittedLoan":    {"type submittedRoot", "rootDelivery.submitLoan", "reportInbox.collectReport"},
+			"submittedLoan":    {"type submittedRoot", "rootDelivery.submitLoan", "reportInbox.collectReport", "sendingWorker.publishReport", "receivingWorker.acceptReport"},
 			"reportInbox{}":    {"rootDelivery.prepareReport"},
 			"reportState{}":    {"rootDelivery.prepareReport"},
 			"reportReserved":   {"type loanState", "rootDelivery.prepareReport"},
-			"reportCommand":    {"type reportState", "rootDelivery.prepareReport", "reportInbox.collectReport"},
+			"reportCommand":    {"type reportState", "rootDelivery.prepareReport", "reportInbox.collectReport", "reportInbox.attachSender", "sendingWorker.publishReport"},
 			"reportSocket":     {"type reportState", "rootDelivery.prepareReport", "reportState.receiveReport", "reportInbox.abandonReport", "reportInbox.collectReport"},
-			"reportSpent":      {"type reportState", "reportInbox.abandonReport", "reportInbox.collectReport"},
-			"reportLoan":       {"type reportState", "rootDelivery.prepareReport", "reportInbox.collectReport", "reportState.receiveReport"},
-			"pendingReport":    {"type reportInbox", "rootDelivery.prepareReport", "reportInbox.abandonReport", "reportInbox.collectReport"},
+			"reportSpent":      {"type reportState", "reportInbox.abandonReport", "reportInbox.collectReport", "reportInbox.attachSender"},
+			"reportLoan":       {"type reportState", "rootDelivery.prepareReport", "reportInbox.collectReport", "reportState.receiveReport", "reportInbox.attachSender", "sendingWorker.publishReport"},
+			"pendingReport":    {"type reportInbox", "rootDelivery.prepareReport", "reportInbox.abandonReport", "reportInbox.collectReport", "reportInbox.attachSender", "sendingWorker.publishReport"},
 			"prepareReport":    {"rootDelivery.prepareReport"},
 			"abandonReport":    {"reportInbox.abandonReport"},
-			"collectReport":    {"reportInbox.collectReport"},
+			"collectReport":    {"reportInbox.collectReport", "sendingWorker.publishReport"},
 			"receiveReport":    {"reportState.receiveReport", "reportInbox.collectReport"},
 			"sealReport":       {"stoppedObservation.sealReport", "stoppedObservation.sendReport"},
 			"sendReport":       {"stoppedObservation.sendReport", "loaderSpace.inspectVolume"},
@@ -262,12 +295,12 @@ func bypass(){
 			"rootDelivery{}":          {"treeAnchor.prepareLoan"},
 			"loanState{}":             {"treeAnchor.prepareLoan"},
 			"rootExpectation{}":       {"treeAnchor.prepareLoan", "RunRsyncLoader"},
-			"pendingLoan":             {"type rootDelivery", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport"},
+			"pendingLoan":             {"type rootDelivery", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "rootDelivery.attachReceiver"},
 			"loanSocket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
 			"loanAnchor":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
-			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "reportInbox.collectReport"},
+			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "reportInbox.collectReport", "reportInbox.attachSender", "rootDelivery.attachReceiver", "sendingWorker.publishReport", "receivingWorker.acceptReport"},
 			"loanExpected":            {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportState.receiveReport"},
-			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport"},
+			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportInbox.attachSender", "rootDelivery.attachReceiver"},
 			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume", "rootDelivery.prepareReport", "stoppedObservation.sendReport", "loaderSpace.inspectVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "RunRsyncLoader"},
 			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "stoppedObservation.sendReport", "reportState.receiveReport", "RunRsyncLoader"},
 			"prepareLoan":             {"treeAnchor.prepareLoan"},
@@ -292,7 +325,7 @@ func bypass(){
 			"describedTree":           {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"requiredHoles":           {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"encodeDescription":       {"stoppedObservation.encodeDescription", "stoppedObservation.sealReport"},
-			"parseDescription":        {"parseDescription", "readSealedReport"},
+			"parseDescription":        {"parseDescription", "readSealedReport", "receivingWorker.acceptReport"},
 			"describeTree":            {"stoppedObservation.describeTree", "stoppedObservation.encodeDescription", "stoppedObservation.matches"},
 			"descriptionCount":        {"comparisonDescription.descriptionCount", "parseDescription", "stoppedObservation.encodeDescription", "comparisonDescription.matches"},
 			"matches":                 {"stoppedObservation.matches", "comparisonDescription.matches", "treeAnchor.compareReceived"},
@@ -392,6 +425,39 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=senderWiring{}
+    _=receiverWiring{}
+    _=sendingWorker{}
+    _=receivingWorker{}
+    _=deliveredStage{}
+    _=x.loanEndpoint
+    _=x.relayReserved
+    _=x.reportOutlet
+    _=x.outputPipes
+    _=x.inputPipes
+    _=x.localInbox
+    _=x.receivingLink
+    _=x.receivingLoader
+    _=x.receivingLoan
+    _=x.senderSetup
+    _=x.receiverSetup
+    _=x.boundOutput
+    _=x.boundInput
+    _=x.destinationRun
+    _=x.authenticatedReport
+    _=sys.ExtraFiles
+    _=sys.Discard
+    _=sys.Abandon
+    _=sys.ConfirmExport
+    _=sys.ConfirmImport
+    _=x.attachSender
+    _=x.attachReceiver
+    _=x.publishReport
+    _=x.acceptReport
+    _=x.bindOutput
+    _=x.bindInput
+    _=x.discardSender
+    _=x.discardReceiver
     _=sys.PrepareSender
     _=sys.PrepareReceiver
     _=sys.BindSender

@@ -25,6 +25,7 @@ type reportState struct {
 	reportCommand *exec.Cmd
 	reportLoan    *loanState
 	reportSocket  *os.File
+	reportOutlet  *os.File
 	reportSpent   atomic.Bool
 }
 
@@ -45,7 +46,7 @@ func (d rootDelivery) prepareReport(cmd *exec.Cmd) (reportInbox, *os.File, error
 	}
 	reader := os.NewFile(uintptr(pair[0]), "inspection reader")
 	writer := os.NewFile(uintptr(pair[1]), "inspection writer")
-	state := &reportState{reportCommand: cmd, reportLoan: l, reportSocket: reader}
+	state := &reportState{reportCommand: cmd, reportLoan: l, reportSocket: reader, reportOutlet: writer}
 	return reportInbox{pendingReport: state}, writer, nil
 }
 

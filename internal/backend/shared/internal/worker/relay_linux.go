@@ -1,0 +1,153 @@
+package worker
+
+import (
+	"context"
+	"os/exec"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// The launcher builds one private command, then attaches it before
+// Start. Match the original child endpoints by object identity. Neither
+// a reused descriptor number nor another loan of the same inode works.
+// The launcher must defer discard before Start and close its copies of
+// the endpoints immediately afterwards.
+type senderWiring struct {
+	outputPipes stream.SenderPipes
+	localInbox  reportInbox
+}
+
+type receiverWiring struct {
+	inputPipes      stream.ReceiverPipes
+	receivingLink   stream.ReceiverLink
+	receivingLoader *exec.Cmd
+	receivingLoan   *loanState
+}
+
+func (i reportInbox) attachSender(link stream.SenderLink, session stream.ExportSession, a migration.Authority) (senderWiring, error) {
+	var none senderWiring
+	r := i.pendingReport
+	if r == nil || r.reportSpent.Load() || !link.Matches(session) {
+		return none, errRootLoan
+	}
+	scope, err := stream.ConfirmExport(session, a)
+	l, cmd := r.reportLoan, r.reportCommand
+	if err != nil || l == nil || l.loanPacket.Role != stoppedTree || l.loanPacket.Scope != scope ||
+		cmd == nil || len(cmd.ExtraFiles) != 4 || cmd.ExtraFiles[0] != l.loanEndpoint ||
+		cmd.ExtraFiles[3] != r.reportOutlet || l.loanSpent.Load() || !l.relayReserved.CompareAndSwap(false, true) {
+		return none, errRootLoan
+	}
+	p, err := link.PrepareSender(session, a, cmd)
+	if err != nil {
+		return none, errRootLoan
+	}
+	return senderWiring{outputPipes: p, localInbox: i}, nil
+}
+
+func (d rootDelivery) attachReceiver(link stream.ReceiverLink, session stream.ImportSession, a migration.Authority, cmd *exec.Cmd) (receiverWiring, error) {
+	var none receiverWiring
+	l := d.pendingLoan
+	if l == nil || !link.Matches(session) {
+		return none, errRootLoan
+	}
+	scope, err := stream.ConfirmImport(session, a)
+	if err != nil || l.loanPacket.Role != stagedTree || l.loanPacket.Scope != scope ||
+		cmd == nil || len(cmd.ExtraFiles) != 3 || cmd.ExtraFiles[0] != l.loanEndpoint ||
+		l.loanSpent.Load() || !l.relayReserved.CompareAndSwap(false, true) {
+		return none, errRootLoan
+	}
+	p, err := link.PrepareReceiver(session, a, cmd)
+	if err != nil {
+		return none, errRootLoan
+	}
+	return receiverWiring{inputPipes: p, receivingLink: link, receivingLoader: cmd, receivingLoan: l}, nil
+}
+
+func (w senderWiring) discardSender()     { w.outputPipes.Discard() }
+func (w receiverWiring) discardReceiver() { w.inputPipes.Discard() }
+
+// Bind only after Start. A bound run does not permit root submission.
+// The launcher still owes current custody, session and membership checks.
+type sendingWorker struct {
+	senderSetup senderWiring
+	boundOutput stream.BoundSender
+}
+type receivingWorker struct {
+	receiverSetup receiverWiring
+	boundInput    stream.BoundReceiver
+}
+
+func (w senderWiring) bindOutput() (sendingWorker, error) {
+	var none sendingWorker
+	run, err := w.outputPipes.BindSender()
+	if err != nil {
+		return none, errRootLoan
+	}
+	return sendingWorker{senderSetup: w, boundOutput: run}, nil
+}
+
+func (w receiverWiring) bindInput() (receivingWorker, error) {
+	var none receivingWorker
+	run, err := w.inputPipes.BindReceiver()
+	if err != nil {
+		return none, errRootLoan
+	}
+	return receivingWorker{receiverSetup: w, boundInput: run}, nil
+}
+
+// Only the winner of the join can collect the private inspection.
+// Neither a foreign submission nor a losing copy can consume its inbox.
+func (w sendingWorker) publishReport(ctx context.Context, grant submittedRoot) error {
+	i := w.senderSetup.localInbox
+	r := i.pendingReport
+	if r == nil || grant.submittedLoan == nil || grant.submittedLoan != r.reportLoan {
+		return errRootLoan
+	}
+	exit, err := w.boundOutput.JoinSender(ctx)
+	if err != nil {
+		return errRootLoan
+	}
+	defer exit.Abandon()
+	scope := r.reportLoan.loanPacket.Scope
+	raw, err := i.collectReport(r.reportCommand, grant, scope)
+	if err != nil {
+		return errRootLoan
+	}
+	defer clear(raw)
+	if exit.PublishDescription(ctx, r.reportCommand, scope, raw) != nil {
+		return errRootLoan
+	}
+	return nil
+}
+
+// This receipt only associates an authenticated, canonical description
+// with the destination loan. It cannot establish that the domain is
+// empty, that the stage matches, or that storage accepted the transfer.
+// Keep the opaque delivery for the bounded verification worker.
+type deliveredStage struct {
+	destinationRun      receiverWiring
+	authenticatedReport stream.Delivery
+}
+
+func (w receivingWorker) acceptReport(ctx context.Context, grant submittedRoot) (deliveredStage, error) {
+	var none deliveredStage
+	p := w.receiverSetup
+	l := p.receivingLoan
+	if l == nil || grant.submittedLoan != l {
+		return none, errRootLoan
+	}
+	result, err := w.boundInput.JoinReceiver(ctx)
+	if err != nil {
+		return none, errRootLoan
+	}
+	raw, err := result.ReadDelivery(p.receivingLink, p.receivingLoader, l.loanPacket.Scope)
+	if err != nil {
+		return none, errRootLoan
+	}
+	defer clear(raw)
+	if _, err := parseDescription(l.loanPacket.Scope, raw); err != nil || ctx.Err() != nil {
+		return none, errRootLoan
+	}
+	return deliveredStage{destinationRun: p, authenticatedReport: result}, nil
+}

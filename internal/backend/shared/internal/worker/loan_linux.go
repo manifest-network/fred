@@ -89,6 +89,8 @@ func (p rootPacket) pinPacket(f *os.File) (treeAnchor, error) {
 type rootDelivery struct{ pendingLoan *loanState }
 type loanState struct {
 	loanSocket     *os.File
+	loanEndpoint   *os.File
+	relayReserved  atomic.Bool
 	loanAnchor     treeAnchor
 	loanPacket     rootPacket
 	loanExpected   rootExpectation
@@ -120,7 +122,7 @@ func (a treeAnchor) prepareLoan(t migration.Transfer, role treeSide) (rootDelive
 	}
 	caller := os.NewFile(uintptr(pair[0]), "root sender")
 	loader := os.NewFile(uintptr(pair[1]), "root loader")
-	state := &loanState{loanSocket: caller, loanAnchor: a, loanPacket: p,
+	state := &loanState{loanSocket: caller, loanEndpoint: loader, loanAnchor: a, loanPacket: p,
 		loanExpected: rootExpectation{loanRole: role, loanDigest: sha256.Sum256(wire)}}
 	return rootDelivery{pendingLoan: state}, loader, nil
 }
