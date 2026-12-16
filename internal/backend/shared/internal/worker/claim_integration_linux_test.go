@@ -117,7 +117,19 @@ func TestIntegration_WorkerLaunchClaim(t *testing.T) {
 			refuse(unused, a)
 			refuse(spent, a)
 			refuse(fresh, old)
-			got, err := fresh.CheckAttempt(a, local, p.Device)
+			// The old and current borrows refer to the very same open
+			// group. A mismatch must not bind the command to the claim.
+			for _, stale := range []Exclusive{{}, previous} {
+				got, err := fresh.CheckSendingAttempt(stale, a, local, p.Device)
+				require.ErrorIs(t, err, ErrDomain)
+				require.Empty(t, got)
+				require.Nil(t, fresh.claimBinding.boundCommand)
+			}
+			current := Exclusive{activeBorrow: s.retainedBirth.birthOwner}
+			got, err := fresh.CheckSendingAttempt(current, a, local, p.Device)
+			require.NoError(t, err)
+			require.Equal(t, stamp, got)
+			got, err = fresh.CheckAttempt(a, local, p.Device)
 			require.NoError(t, err)
 			require.Equal(t, stamp, got)
 			cancel()

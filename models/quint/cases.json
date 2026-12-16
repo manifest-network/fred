@@ -4970,5 +4970,126 @@
     "expect_violation": true,
     "step": "step",
     "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 38
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "unique",
+    "expect_violation": true,
+    "step": "repin",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "unique",
+    "expect_violation": true,
+    "step": "reattach",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "sameLease",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "sameInode",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "swapMarker",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "swapTargets",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "wrongRole",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "wrongScope",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "trustQuota",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "trustEarlierRead",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "checkOnce",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "noSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "noLateLoss",
+    "expect_violation": true,
+    "step": "duringSubmission",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_source_pin.qnt",
+    "variant": "migrationSourcePin",
+    "invariant": "noReuse",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
   }
 ]

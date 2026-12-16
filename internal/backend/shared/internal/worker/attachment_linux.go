@@ -82,6 +82,19 @@ const (
 	StageDelivered
 )
 
+// Match both the command's loan and its wire commitment. Another
+// open file for the same inode cannot replace the captured handle.
+func (tree treeAnchor) matchesAttachment(l *loanState, t migration.Transfer, role treeSide) bool {
+	if l == nil || tree.volume == nil || l.loanAnchor.volume != tree.volume ||
+		!sameObservation(tree.root, l.loanAnchor.root) || !sameObservation(tree.marker, l.loanAnchor.marker) ||
+		!slices.Equal(tree.bindings.Targets(), l.loanAnchor.bindings.Targets()) {
+		return false
+	}
+	want, packet := tree.packetFor(t, role), l.loanPacket
+	return packet.Version == want.Version && packet.Scope == want.Scope && packet.Role == want.Role &&
+		packet.Directory == want.Directory && packet.Marker == want.Marker && slices.Equal(packet.Targets, want.Targets)
+}
+
 // PhaseAt checks the command's own immutable root commitment. Merely
 // closing the socket also spends a loan. Verification additionally
 // requires the reservation made after reading the authenticated report.
@@ -92,20 +105,7 @@ func (p StageRoot) PhaseAt(a LaunchAttempt, t migration.Transfer) (StagePhase, e
 	}
 	l := c.commandLoan.pendingLoan
 	tree := v.initialTree
-	if l == nil || l.loanAnchor.volume != tree.volume || l.loanPacket.Role != stagedTree ||
-		l.loanPacket.Scope != t || l.loanPacket.Directory != snapshotInode(tree.root) ||
-		l.loanPacket.Marker != snapshotInode(tree.marker) ||
-		!sameObservation(tree.root, l.loanAnchor.root) || !sameObservation(tree.marker, l.loanAnchor.marker) {
-		return 0, errRootLoan
-	}
-	targets := tree.bindings.Targets()
-	if !slices.Equal(targets, l.loanAnchor.bindings.Targets()) {
-		return 0, errRootLoan
-	}
-	for i := range targets {
-		targets[i] = "/" + targets[i]
-	}
-	if !slices.Equal(targets, l.loanPacket.Targets) {
+	if !tree.matchesAttachment(l, t, stagedTree) {
 		return 0, errRootLoan
 	}
 	id, err := readReference(v.markerReference)

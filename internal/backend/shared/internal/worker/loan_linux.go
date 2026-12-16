@@ -101,17 +101,21 @@ type loanState struct {
 	verificationReserved atomic.Bool
 }
 
+func (a treeAnchor) packetFor(t migration.Transfer, role treeSide) rootPacket {
+	targets := a.bindings.Targets()
+	for i := range targets {
+		targets[i] = "/" + targets[i]
+	}
+	return rootPacket{Version: rootProtocol, Role: role, Scope: t,
+		Directory: snapshotInode(a.root), Marker: snapshotInode(a.marker), Targets: targets}
+}
+
 // Return only the peer socket for inheritance. Never pass the volume
 // itself in ExtraFiles. The launcher owns that socket, and must defer
 // abandonLoan on the sender even if Start or binding fails.
 func (a treeAnchor) prepareLoan(t migration.Transfer, role treeSide) (rootDelivery, *os.File, error) {
 	var none rootDelivery
-	targets := a.bindings.Targets()
-	for i := range targets {
-		targets[i] = "/" + targets[i]
-	}
-	p := rootPacket{Version: rootProtocol, Role: role, Scope: t,
-		Directory: snapshotInode(a.root), Marker: snapshotInode(a.marker), Targets: targets}
+	p := a.packetFor(t, role)
 	if _, err := p.validatePacket(); err != nil || a.volume == nil {
 		return none, nil, errRootLoan
 	}

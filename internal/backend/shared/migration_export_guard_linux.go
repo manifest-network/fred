@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 
@@ -22,9 +23,10 @@ type ExportPermit struct{ claimedExport *exportLaunch }
 type ExportGuard struct{ activeSource *sourceOpening }
 
 type sourceOpening struct {
-	ctx    context.Context
-	launch *exportLaunch
-	borrow worker.Exclusive
+	ctx            context.Context
+	launch         *exportLaunch
+	borrow         worker.Exclusive
+	sourcePinSpent atomic.Bool
 }
 
 func (l exportLaunch) exportPermit() ExportPermit {
