@@ -86,10 +86,10 @@ func (l importLaunch) afterSetup(r StageReceipt) (preparedImport, error) {
 	return preparedImport{preparedLaunch: l}, nil
 }
 
-// CheckImportClaim remains required after the data exchange. The reader
+// checkImportJournal remains required after the data exchange. The reader
 // checks the original session window separately. Neither the checkpoint
 // nor a spent preparation can renew a grant or extend the session.
-func (i preparedImport) CheckImportClaim(link stream.ReceiverLink, t migration.Transfer, a worker.LaunchAttempt) error {
+func (i preparedImport) checkImportJournal(link stream.ReceiverLink, t migration.Transfer, a worker.LaunchAttempt) error {
 	l := i.preparedLaunch
 	p := l.pullingPair
 	v := p.importAttemptReceipt.pulling

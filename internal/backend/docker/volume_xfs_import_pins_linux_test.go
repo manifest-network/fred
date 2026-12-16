@@ -115,3 +115,63 @@ func TestImportScanIndependentOffsets(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{projectIDFile, "stray"}, entries)
 }
+
+func TestImportStageRefusesMissingEvidenceBeforeDisk(t *testing.T) {
+	var zero shared.StagePin
+	calls := 0
+	h := heldImport{importInspection: storageInspection{refreshBackend: func(context.Context) error { calls++; return nil }, stillLocal: func(context.Context) error {
+		calls++
+		return nil
+	}}}
+	require.ErrorIs(t, h.CheckEmptyImport(t.Context(), zero), errImportSetup)
+	require.ErrorIs(t, h.CheckDeliveredImport(t.Context(), zero), errImportSetup)
+	require.Zero(t, calls)
+}
+
+func TestReturningImportWaitsForReadback(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, projectIDFile)
+	require.NoError(t, os.WriteFile(marker, []byte("34"), 0o600))
+	root, err := os.Open(dir)
+	require.NoError(t, err)
+	file, err := os.Open(marker)
+	require.NoError(t, err)
+	files := &importFiles{heldDirectory: root, heldMarker: file}
+	defer files.releaseImportFiles()
+	borrowed := make(chan struct{})
+	resume := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		result <- files.whilePinned(func() error {
+			close(borrowed)
+			<-resume
+			if !containsProjectID(file, 34) {
+				return errImportSetup
+			}
+			return checkImportEntries(root, projectIDFile)
+		})
+	}()
+	<-borrowed
+	closing := make(chan struct{})
+	closed := make(chan struct{})
+	go func() { close(closing); files.releaseImportFiles(); close(closed) }()
+	<-closing
+	locked := files.pinLock.TryLock()
+	if locked {
+		files.pinLock.Unlock()
+	}
+	close(resume)
+	require.False(t, locked)
+	require.NoError(t, <-result)
+	<-closed
+	var called bool
+	require.ErrorIs(t, files.whilePinned(func() error { called = true; return nil }), errImportSetup)
+	require.False(t, called)
+	for _, f := range []*os.File{root, file} {
+		_, err := f.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+	}
+	p := new(importFiles)
+	p.releaseImportFiles()
+	require.False(t, p.unusedImportFiles())
+}

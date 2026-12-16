@@ -3,9 +3,11 @@ package docker
 import (
 	"context"
 	"os"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/util"
 )
 
@@ -13,6 +15,8 @@ import (
 // returns. Close them on every path, including a failed postcheck.
 // Holding both inodes excludes reuse of either number in this interval.
 type importFiles struct {
+	pinLock       sync.Mutex
+	pinsReturned  bool
 	heldDirectory *os.File
 	heldMarker    *os.File
 }
@@ -20,15 +24,85 @@ type importFiles struct {
 // Only the outer storage bracket can present these files to a receiver.
 // The independent claim, session and command checks still apply.
 type heldImport struct {
-	setupFacts    freshImport
-	importHandles *importFiles
+	setupFacts       freshImport
+	importHandles    *importFiles
+	holdingScope     plannedInstance
+	importInspection storageInspection
+}
+
+type importContents uint8
+
+const (
+	importEmpty importContents = iota + 1
+	importDelivered
+)
+
+type storageInspection struct {
+	stageManager   *xfsVolumeManager
+	refreshBackend func(context.Context) error
+	stillLocal     func(context.Context) error
+}
+
+// Recheck both the setup token and the storage bracket. No caller
+// supplies a path, project, file handle, target list or quota limit.
+func (h heldImport) CheckEmptyImport(ctx context.Context, pin shared.StagePin) error {
+	return h.inspectStorage(ctx, pin, importEmpty)
+}
+
+func (h heldImport) CheckDeliveredImport(ctx context.Context, pin shared.StagePin) error {
+	return h.inspectStorage(ctx, pin, importDelivered)
+}
+
+func (h heldImport) inspectStorage(ctx context.Context, pin shared.StagePin, phase importContents) error {
+	var zero shared.StagePin
+	v := h.importInspection
+	if util.IsNilInterface(ctx) || v.stillLocal == nil || v.refreshBackend == nil || pin == zero || pin != h.setupFacts.stageBinding {
+		return errImportSetup
+	}
+	return h.importHandles.whilePinned(func() error {
+		if err := v.stillLocal(ctx); err != nil {
+			return err
+		}
+		if err := v.refreshBackend(ctx); err != nil {
+			return err
+		}
+		if err := v.stageManager.inspectPinnedImport(ctx, h.holdingScope, h.setupFacts, h.importHandles, phase); err != nil {
+			return err
+		}
+		return v.stillLocal(ctx)
+	})
+}
+
+// A copy may outlive the receiving callback. Serialize its raw XFS
+// descriptor checks against close so fd reuse cannot change the target.
+func (p *importFiles) whilePinned(check func() error) error {
+	if p == nil || check == nil {
+		return errImportSetup
+	}
+	p.pinLock.Lock()
+	defer p.pinLock.Unlock()
+	if p.pinsReturned || p.heldDirectory == nil || p.heldMarker == nil {
+		return errImportSetup
+	}
+	return check()
 }
 
 func (p *importFiles) unusedImportFiles() bool {
-	return p != nil && p.heldDirectory == nil && p.heldMarker == nil
+	if p == nil {
+		return false
+	}
+	p.pinLock.Lock()
+	defer p.pinLock.Unlock()
+	return !p.pinsReturned && p.heldDirectory == nil && p.heldMarker == nil
 }
 
 func (p *importFiles) releaseImportFiles() {
+	p.pinLock.Lock()
+	defer p.pinLock.Unlock()
+	if p.pinsReturned {
+		return
+	}
+	p.pinsReturned = true
 	if p.heldMarker != nil {
 		_ = p.heldMarker.Close()
 	}
@@ -76,6 +150,10 @@ func (a *allocatedImport) holdCreatedImport(writer *os.File) error {
 // attestation. A bind mount can preserve device and inode, so use
 // mount-confined lookups even with continuous pins.
 func (x *xfsVolumeManager) confirmFreshImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles) error {
+	return x.inspectPinnedImport(ctx, selected, stage, files, importEmpty)
+}
+
+func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, phase importContents) error {
 	if x == nil || util.IsNilInterface(ctx) || files == nil || files.heldDirectory == nil || files.heldMarker == nil ||
 		!stage.freshRoot.Valid() || stage.freshMarker == 0 {
 		return errImportSetup
@@ -106,7 +184,7 @@ func (x *xfsVolumeManager) confirmFreshImport(ctx context.Context, selected plan
 	defer func() { _ = dir.Close() }()
 	st, err := importEntryStat(dir, n.importEntry)
 	var pinned unix.Stat_t
-	if err != nil || !privateImportRoot(st, parent.Identity().Device) ||
+	if err != nil || !ownedImportRoot(st, parent.Identity().Device) ||
 		st.Dev != stage.freshRoot.Device || st.Ino != stage.freshRoot.Inode ||
 		unix.Fstat(int(files.heldDirectory.Fd()), &pinned) != nil || pinned.Dev != st.Dev || pinned.Ino != st.Ino {
 		return errImportSetup
@@ -126,11 +204,22 @@ func (x *xfsVolumeManager) confirmFreshImport(ctx context.Context, selected plan
 	if err := selected.checkImportQuota(n.importID, row); err != nil {
 		return err
 	}
-	if row.inodeCount != 2 {
-		return errImportQuota
-	}
-	if err := checkImportEntries(files.heldDirectory, projectIDFile); err != nil {
-		return err
+	switch phase {
+	case importEmpty:
+		if st.Nlink != 2 || row.inodeCount != 2 {
+			return errImportQuota
+		}
+		if err := checkImportEntries(files.heldDirectory, projectIDFile); err != nil {
+			return err
+		}
+	case importDelivered:
+		// Every durable instance has at least one top-level directory.
+		// The independent reader still checks every name and digest.
+		if st.Nlink < 3 || row.inodeCount < 3 {
+			return errImportQuota
+		}
+	default:
+		return errImportSetup
 	}
 	if parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil || x.checkLiveImport(selected, n) != nil {
 		return errImportSetup

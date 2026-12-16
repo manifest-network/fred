@@ -12,7 +12,8 @@ import (
 // and XFS manager. A caller supplies the selected instance and single-use
 // permit. There is no caller-selected path, project, size or operation.
 type importPreparer struct {
-	preparePrivate func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
+	importInspection storageInspection
+	preparePrivate   func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
 }
 
 // Keep both original inodes open across the storage postcheck. Neither
@@ -36,7 +37,7 @@ func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstan
 	if files.heldDirectory == nil || files.heldMarker == nil {
 		return errImportSetup
 	}
-	return use(heldImport{setupFacts: stage, importHandles: files})
+	return use(heldImport{setupFacts: stage, importHandles: files, holdingScope: selected, importInspection: p.importInspection})
 }
 
 func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
@@ -47,7 +48,17 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		return importPreparer{}, errImportSetup
 	}
 	storage, store := b.storageAuthority, b.retentionStore
-	return importPreparer{preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
+	importInspection := storageInspection{stageManager: x, refreshBackend: b.requireStorageIdentity, stillLocal: func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if b.retentionStore != store || b.storageAuthority != storage || storage.ID() != b.StorageIdentity() ||
+			(b.stopCtx != nil && b.stopCtx.Err() != nil) || b.terminalStorageAuthorityError() != nil {
+			return shared.ErrTransferConflict
+		}
+		return nil
+	}}
+	return importPreparer{importInspection: importInspection, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 		var none, stage freshImport
 		destination := selected.instanceScope.Source.Intent.Destination
 		if selected.instanceScope.Validate() != nil || destination.Backend != storage.BackendName() ||
