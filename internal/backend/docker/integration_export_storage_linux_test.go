@@ -283,18 +283,21 @@ func TestIntegration_XFS_ExportQuotaCeiling(t *testing.T) {
 					require.NoError(t, err)
 					return q
 				}
-				if counter == "blocks" {
-					require.NoError(t, os.Truncate(file, 0))
-				} else {
-					require.NoError(t, os.Remove(file))
-					// XFS can defer uncharging an unlinked inode past syncfs.
-					// Wait for the kernel observation before testing the reader.
-					require.NoError(t, unix.Syncfs(int(directory.Fd())))
-					require.Eventually(t, func() bool {
-						q, err := readImportQuota(ctx, directory, initial.id)
-						return err == nil && q.inodeCount < initial.inodeCount
-					}, 10*time.Second, 20*time.Millisecond)
+				reclaim := func() {
+					if counter == "blocks" {
+						require.NoError(t, os.Truncate(file, 0))
+					} else {
+						require.NoError(t, os.Remove(file))
+						// XFS can defer uncharging an unlinked inode past syncfs.
+						// Wait for the kernel observation before testing the reader.
+						require.NoError(t, unix.Syncfs(int(directory.Fd())))
+						require.Eventually(t, func() bool {
+							q, err := readImportQuota(ctx, directory, initial.id)
+							return err == nil && q.inodeCount < initial.inodeCount
+						}, 10*time.Second, 20*time.Millisecond)
+					}
 				}
+				reclaim()
 				smaller := read()
 				if counter == "blocks" {
 					require.Less(t, smaller.blockCount, initial.blockCount)
@@ -310,7 +313,16 @@ func TestIntegration_XFS_ExportQuotaCeiling(t *testing.T) {
 				require.Equal(t, initial.inodeCount, restored.inodeCount)
 				require.ErrorIs(t, old.recheckSourceFiles(ctx), errExportStorage)
 				require.ErrorIs(t, h.recheckSourceFiles(ctx), errExportStorage)
+				// Returning to the last accepted counts cannot repair the
+				// failed observation. A new reservation starts a fresh read.
+				reclaim()
+				require.Equal(t, smaller, read())
+				require.ErrorIs(t, h.recheckSourceFiles(ctx), errExportStorage)
+				require.ErrorIs(t, old.recheckSourceFiles(ctx), errExportStorage)
 				return nil
+			}))
+			require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+				return h.recheckSourceFiles(ctx)
 			}))
 		})
 	}
