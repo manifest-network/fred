@@ -698,6 +698,12 @@ surviving tasks. A timeout, lost parent, empty replacement domain or exit
 status from the leader cannot provide that evidence. Keep a possibly
 dirty receiver charged through verified cleanup.
 
+The fault case `unlockAfterInspect` retains an empty observation but
+drops the lock before drain. A new launch can then race the old drain.
+Separate witnesses exercise release after a rejected fork and restart
+during preparation, creation or inspection. An abort before claim is
+insufficient evidence for any of those paths.
+
 For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
 identity in the launch claim. Place the child into that group at creation
 with [CLONE_INTO_CGROUP](https://man7.org/linux/man-pages/man2/clone.2.html).

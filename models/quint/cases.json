@@ -1833,7 +1833,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 32
+    "distinct_states": 82
   },
   {
     "model": "migration_launch.qnt",
@@ -1923,6 +1923,51 @@
     "model": "migration_launch.qnt",
     "variant": "migrationLaunch",
     "invariant": "noHelper",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "unlockAfterInspect",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noFailedFork",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noPreparingCrash",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noCreatingCrash",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noInspectingCrash",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
