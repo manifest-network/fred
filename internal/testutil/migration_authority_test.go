@@ -226,6 +226,8 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"InodesPerSKU":                     {"Config.MigrationSizingResolver", "planMigrationVolumes"},
+			"planMigrationVolumes":             {"planMigrationVolumes"},
 			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace"},
 			"scanXFSImports":                   {"xfsVolumeManager.loadProjectIDs", "scanXFSImports"},
 			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports"},
@@ -245,6 +247,8 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+    _=planMigrationVolumes
+    _=sizing.InodesPerSKU
     _=x.scannedVolumeRoot
     _=scanXFSImports
     _=parseXFSImportName

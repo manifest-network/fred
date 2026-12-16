@@ -64,9 +64,17 @@ func migrationFitCase(t *testing.T) fitCase {
 	}
 }
 
+func (f fitCase) sizing() shared.DestinationSizing {
+	limits := make([]int64, len(f.profiles))
+	for i := range limits {
+		limits[i] = inodeHardFloor + int64(i)
+	}
+	return shared.DestinationSizing{Profiles: f.profiles, InodesPerSKU: limits}
+}
+
 func (f fitCase) plan(t *testing.T) migrationLayout {
 	t.Helper()
-	layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+	layout, err := planMigrationVolumes(f.source, f.images, f.target, f.sizing())
 	require.NoError(t, err)
 	return layout
 }
@@ -168,7 +176,7 @@ func TestMigrationFitRejectsAmbiguousLayout(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := migrationFitCase(t)
 			change(&f)
-			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.sizing())
 			require.Error(t, err)
 			if name == "durable to scratch" {
 				require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
@@ -328,7 +336,7 @@ func TestMigrationFitCarriesOnlyDeclaredDurableBindings(t *testing.T) {
 			img, err := cli.AdmitImage(t.Context(), "db:1")
 			require.NoError(t, err)
 			f.images.services["db"] = admittedImageSetup{image: img}
-			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.sizing())
 			if strings.HasPrefix(path, "/.fred-project-id") {
 				require.ErrorIs(t, err, backend.ErrInvalidState)
 				require.Zero(t, layout)
@@ -346,5 +354,49 @@ func TestMigrationFitCarriesOnlyDeclaredDurableBindings(t *testing.T) {
 				require.Equal(t, []string{path[1:]}, v.durableBindings.Targets())
 			}
 		})
+	}
+}
+
+func TestMigrationFitUsesBookedInodeLimitsBySKU(t *testing.T) {
+	f := migrationFitCase(t)
+	f.target[0].SKU = "aux"
+	f.profiles = append([]shared.SKUResourceSnapshot{{SKU: "aux", DiskMB: 64, MemoryMB: 128, CPUCores: 0.25}}, f.profiles...)
+	booked := f.sizing()
+	booked.InodesPerSKU = []int64{inodeHardFloor, 987654}
+	plan, err := planMigrationVolumes(f.source, f.images, f.target, booked)
+	require.NoError(t, err)
+	require.Len(t, plan.volumes, 2)
+	for _, v := range plan.volumes {
+		require.Equal(t, "db", v.service)
+		require.Equal(t, int64(987654), v.inodes)
+		require.Equal(t, int64(30*migrationGiB), v.bytes)
+	}
+	stopped, err := plan.measureStopped(t.Context(), func(context.Context, string) (int64, error) { return 12 * migrationGiB, nil })
+	require.NoError(t, err)
+	readings := fitReadings(t, plan)
+	_, err = readings.measure(t, plan, stopped)
+	require.NoError(t, err)
+	// Changing the source slice after planning cannot change an issued
+	// measurement or the limits on an already selected instance.
+	booked.InodesPerSKU[1]++
+	require.Equal(t, int64(987654), plan.volumes[0].inodes)
+	changed, err := planMigrationVolumes(f.source, f.images, f.target, booked)
+	require.NoError(t, err)
+	require.NotEqual(t, plan.layoutDigest, changed.layoutDigest)
+	_, err = fitReadings(t, changed).measure(t, changed, stopped)
+	require.Error(t, err)
+	_, err = fitReadings(t, changed).measure(t, plan, stopped)
+	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+	// The disk-only service with no declared volume remains in the
+	// booking, so even its changed inode limit must change the digest.
+	booked.InodesPerSKU = []int64{inodeHardFloor + 1, 987654}
+	changed, err = planMigrationVolumes(f.source, f.images, f.target, booked)
+	require.NoError(t, err)
+	require.NotEqual(t, plan.layoutDigest, changed.layoutDigest)
+	for _, invalid := range [][]int64{nil, {1}, {1, 2, 3}, {1, -1}, {0, 1234}} {
+		booked.InodesPerSKU = invalid
+		bad, err := planMigrationVolumes(f.source, f.images, f.target, booked)
+		require.ErrorIs(t, err, backend.ErrValidation)
+		require.Zero(t, bad)
 	}
 }
