@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -22,11 +23,12 @@ var errIsolation = errors.New("cannot isolate migration worker")
 // process must either exec after dropping privilege or terminate.
 type loaderSpace struct{ loaderThread *isolatedThread }
 type isolatedThread struct {
-	loaderTID    int
-	loaderMount  uint64
-	receivedRoot *acceptedRoot
-	volumeSpent  atomic.Bool
-	viewSpent    atomic.Bool
+	loaderTID      int
+	loaderMount    uint64
+	receivedRoot   *acceptedRoot
+	volumeSpent    atomic.Bool
+	viewSpent      atomic.Bool
+	reductionSpent atomic.Bool
 }
 
 // No namespace fallback. In particular, never change propagation before
@@ -37,9 +39,17 @@ func enterLoaderSpace() (loaderSpace, error) {
 		return none, errIsolation
 	}
 	runtime.LockOSThread()
-	var self, initPID, before, after, mounts unix.Stat_t
-	if unix.Stat("/proc/self/ns/pid", &self) != nil || unix.Stat("/proc/1/ns/pid", &initPID) != nil ||
-		self.Ino == 0 || self.Dev != initPID.Dev || self.Ino == initPID.Ino ||
+	// /proc/self uses the PID namespace of the procfs mount. A child
+	// which is PID 1 here must have a distinct PID there. Do not require
+	// access to another process's /proc/1/ns/pid or CAP_SYS_PTRACE.
+	var fs unix.Statfs_t
+	outer, err := os.Readlink("/proc/self")
+	if err != nil || unix.Statfs("/proc", &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
+		return none, errIsolation
+	}
+	pid, err := strconv.ParseUint(outer, 10, 31)
+	var before, after, mounts unix.Stat_t
+	if err != nil || pid <= 1 || strconv.FormatUint(pid, 10) != outer ||
 		unix.Stat("/proc/thread-self/ns/mnt", &mounts) != nil || mounts.Ino == 0 ||
 		unix.Stat("/proc/thread-self/ns/net", &before) != nil || before.Ino == 0 ||
 		unix.Unshare(unix.CLONE_NEWNET|unix.CLONE_NEWIPC|unix.CLONE_NEWUTS) != nil ||

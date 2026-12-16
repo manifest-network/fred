@@ -1,0 +1,162 @@
+//go:build integration
+
+package worker
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/testutil"
+)
+
+func testServiceProcess() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		Cloneflags:  unix.CLONE_NEWPID | unix.CLONE_NEWNET,
+		Credential:  &syscall.Credential{Uid: 64731, Gid: 64731},
+		AmbientCaps: []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_DAC_OVERRIDE, unix.CAP_CHOWN, unix.CAP_FOWNER, unix.CAP_FSETID},
+	}
+}
+
+func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	// A Go test binary may live under a root-only build directory.
+	exe, err := os.Open("/proc/self/exe")
+	require.NoError(t, err)
+	defer exe.Close()
+	for _, tc := range []struct {
+		name string
+		side treeSide
+	}{
+		{"sender", stoppedTree}, {"receiver", stagedTree}, {"root", stagedTree},
+		{"extra group", stoppedTree}, {"extra capability", stoppedTree}, {"incomplete", stagedTree},
+		{"lost ambient right", stoppedTree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(fs, tc.name)
+			require.NoError(t, os.Mkdir(dir, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, volumetree.ProjectMarker), []byte("62"), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "object"), []byte("original"), 0600))
+			a := observeAnchor(t, dir)
+			loan, endpoint, err := a.prepareLoan(sampleTransfer(t), tc.side)
+			require.NoError(t, err)
+			defer loan.abandonLoan()
+			defer endpoint.Close()
+			want := loan.pendingLoan.loanExpected
+			image, err := os.Open(testRuntimeRoot(t))
+			require.NoError(t, err)
+			defer image.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "/proc/self/fd/5", "-test.run=^TestWorkerCredentialChild$", "-test.v")
+			cmd.ExtraFiles = []*os.File{endpoint, image, exe}
+			cmd.SysProcAttr = testServiceProcess()
+			switch tc.name {
+			case "root":
+				cmd.SysProcAttr.Credential = nil
+				cmd.SysProcAttr.AmbientCaps = nil
+			case "extra group":
+				cmd.SysProcAttr.Credential.Groups = []uint32{0}
+			case "extra capability":
+				cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_KILL)
+			case "incomplete":
+				cmd.SysProcAttr.AmbientCaps = []uintptr{unix.CAP_DAC_OVERRIDE, unix.CAP_SYS_ADMIN}
+			}
+			cmd.Env = []string{"FRED_CREDENTIAL_TEST=" + tc.name,
+				"FRED_CREDENTIAL_ROLE=" + strconv.Itoa(int(want.loanRole)),
+				"FRED_CREDENTIAL_EXPECT=" + hex.EncodeToString(want.loanDigest[:]), "GORACE=atexit_sleep_ms=0"}
+			var output bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &output, &output
+			require.NoError(t, cmd.Start())
+			require.NoError(t, endpoint.Close())
+			if err := loan.submitLoan(want); err != nil {
+				cancel()
+				_ = cmd.Wait()
+				t.Fatalf("failed to deliver root: %v, %s", err, output.String())
+			}
+			err = cmd.Wait()
+			require.NoError(t, err, "%s", output.String())
+			require.Contains(t, output.String(), "--- PASS: TestWorkerCredentialChild ")
+			body, err := os.ReadFile(filepath.Join(dir, "object"))
+			require.NoError(t, err)
+			require.Equal(t, "original", string(body))
+			var st unix.Stat_t
+			require.NoError(t, unix.Stat(filepath.Join(dir, "object"), &st))
+			if tc.name == "receiver" {
+				require.EqualValues(t, 5213, st.Uid)
+				require.EqualValues(t, 5214, st.Gid)
+			} else {
+				require.Zero(t, st.Uid)
+				require.Zero(t, st.Gid)
+			}
+		})
+	}
+}
+
+func TestWorkerCredentialChild(t *testing.T) {
+	scenario := os.Getenv("FRED_CREDENTIAL_TEST")
+	if scenario == "" {
+		return
+	}
+	require.NoError(t, unix.Close(5))
+	space, err := enterLoaderSpace()
+	require.NoError(t, err)
+	digest, err := hex.DecodeString(os.Getenv("FRED_CREDENTIAL_EXPECT"))
+	require.NoError(t, err)
+	role, err := strconv.ParseUint(os.Getenv("FRED_CREDENTIAL_ROLE"), 10, 8)
+	require.NoError(t, err)
+	expect := rootExpectation{loanRole: treeSide(role), loanDigest: [32]byte(digest)}
+	v, err := space.acceptVolume(os.NewFile(3, "loan"), expect, time.Now().Add(10*time.Second))
+	require.NoError(t, err)
+	image := os.NewFile(4, "runtime")
+	view, err := space.mountVolume(image, v)
+	require.NoError(t, err)
+	require.NoError(t, image.Close())
+	require.NoError(t, v.loaderAnchor.volume.Close())
+	if scenario == "lost ambient right" {
+		require.NoError(t, unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_LOWER, unix.CAP_DAC_OVERRIDE, 0, 0))
+	}
+	before, err := callingRights()
+	require.NoError(t, err)
+	reduced, err := view.reducePrivileges()
+	_, replay := view.reducePrivileges()
+	require.ErrorIs(t, replay, errIsolation)
+	after, readErr := callingRights()
+	require.NoError(t, readErr)
+	if scenario != "sender" && scenario != "receiver" {
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, reduced)
+		require.Equal(t, before, after)
+		return
+	}
+	require.NoError(t, err)
+	require.Same(t, space.loaderThread, reduced.reducedThread)
+	require.True(t, reduced.reducedThread.restrictedRights())
+	body, err := os.ReadFile("/volume/object")
+	require.NoError(t, err)
+	require.Equal(t, "original", string(body))
+	var want uint32 = 1 << unix.CAP_DAC_OVERRIDE
+	if scenario == "receiver" {
+		want |= 1<<unix.CAP_CHOWN | 1<<unix.CAP_FOWNER | 1<<unix.CAP_FSETID
+		require.NoError(t, os.Chown("/volume/object", 5213, 5214))
+		require.NoError(t, os.Chmod("/volume/object", 0640))
+	} else {
+		require.ErrorIs(t, os.WriteFile("/volume/object", nil, 0600), unix.EROFS)
+	}
+	require.Equal(t, capabilitySets{{Effective: want, Permitted: want, Inheritable: want}}, after)
+	admin, err := unix.PrctlRetInt(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_IS_SET, unix.CAP_SYS_ADMIN, 0, 0)
+	require.NoError(t, err)
+	require.Zero(t, admin)
+	require.ErrorIs(t, unix.Unshare(unix.CLONE_NEWNS), unix.EPERM)
+}
