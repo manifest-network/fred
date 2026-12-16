@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,12 @@ func buildRsyncCommand(t *testing.T, name, pkg string) string {
 	cmd := exec.CommandContext(t.Context(), "go", "build", // #nosec G204 -- fixed test package and output beneath t.TempDir
 		"-mod=readonly", "-buildvcs=false", "-trimpath",
 		"-o", path, pkg)
+	// Remain in this module even if a test changes working directory.
+	// With -trimpath the source path may be relative. In that case retain
+	// the normal go test package working directory.
+	if _, file, _, ok := runtime.Caller(0); ok && filepath.IsAbs(file) {
+		cmd.Dir = filepath.Join(filepath.Dir(file), "..", "..")
+	}
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	body, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", body)
