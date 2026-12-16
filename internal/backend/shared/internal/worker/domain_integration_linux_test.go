@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -103,6 +104,49 @@ func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
 	require.Eventually(t, func() bool { return emptyDomain(readControl(other, "cgroup.events")) == nil }, time.Second, time.Millisecond)
 }
 
+// tmpfs and overlayfs use a synthetic device number. Prefer a real
+// whole disk on such builders. The test sets a ceiling on an empty
+// cgroup and never opens, reads or writes any block device.
+func workerTestDevice(t *testing.T, dev Device) Device {
+	t.Helper()
+	var path string
+	if dev.Major == 0 {
+		disks, err := os.ReadDir("/sys/block")
+		require.NoError(t, err)
+		for _, disk := range disks {
+			p := filepath.Join("/sys/block", disk.Name())
+			size, err := os.ReadFile(filepath.Join(p, "size"))
+			if err != nil {
+				continue
+			}
+			sectors, err := strconv.ParseUint(strings.TrimSpace(string(size)), 10, 64)
+			if err == nil && sectors != 0 {
+				path = p
+				if _, err := os.Stat(filepath.Join(p, "device")); err == nil {
+					break
+				}
+			}
+		}
+		require.NotEmpty(t, path, "a whole disk is needed for io.max")
+	} else {
+		var err error
+		path, err = filepath.EvalSymlinks(filepath.Join("/sys/dev/block", dev.name()))
+		require.NoError(t, err)
+		if _, err := os.Stat(filepath.Join(path, "partition")); err == nil {
+			path = filepath.Dir(path)
+		} else {
+			require.ErrorIs(t, err, os.ErrNotExist)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(path, "dev"))
+	require.NoError(t, err)
+	var result Device
+	_, err = fmt.Sscanf(string(data), "%d:%d", &result.Major, &result.Minor)
+	require.NoError(t, err)
+	require.NotZero(t, result.Major)
+	return result
+}
+
 // Exercise a fully configured domain. Only write cgroup controls in
 // this test's fresh private directory. Never change an ancestor, move
 // a task or touch the backing device. The privileged CI runner must
@@ -124,17 +168,8 @@ func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
 	var st unix.Stat_t
 	require.NoError(t, unix.Stat(t.TempDir(), &st))
 	dev := Device{Major: unix.Major(st.Dev), Minor: unix.Minor(st.Dev)}
-	sysPath, err := filepath.EvalSymlinks(filepath.Join("/sys/dev/block", dev.name()))
-	require.NoError(t, err)
-	if _, err := os.Stat(filepath.Join(sysPath, "partition")); err == nil {
-		sysPath = filepath.Dir(sysPath)
-	} else {
-		require.ErrorIs(t, err, os.ErrNotExist)
-	}
-	data, err := os.ReadFile(filepath.Join(sysPath, "dev"))
-	require.NoError(t, err)
-	_, err = fmt.Sscanf(string(data), "%d:%d", &p.Device.Major, &p.Device.Minor)
-	require.NoError(t, err)
+	p.Device = workerTestDevice(t, dev)
+	_ = workerTestDevice(t, Device{}) // exercise the synthetic-device path too
 	set := func(control, setting string) {
 		t.Helper()
 		f, err := os.OpenFile(filepath.Join(root, control), os.O_WRONLY, 0)
@@ -189,12 +224,23 @@ func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
 	require.ErrorIs(t, err, ErrDomain)
 
 	require.NoError(t, d.WithIdle(t.Context(), local, p.Device, func(idle Idle) error {
+		// Linux disallows renaming a v2 group. Model a live, distinct
+		// path while the real held directory still passes every check.
+		// Keep the actual assignment immutable.
+		differentPath, err := filepath.Rel(groupRoot, privateWorkerGroup(t))
+		require.NoError(t, err)
+		a := *d.assigned
+		a.policy.Group = differentPath
+		probe := &lease{directory: idle.idleLease.directory, owner: &a, ctx: t.Context()}
+		require.NoError(t, idle.idleLease.checkLocked(local, p.Device))
+		require.ErrorIs(t, probe.checkLocked(local, p.Device), ErrDomain)
+
 		// cgroup v2 permits removing this empty group while an observer
 		// still holds its directory FD. Recreate the same path and policy.
 		require.NoError(t, os.Remove(root))
 		require.NoError(t, os.Mkdir(root, 0755))
 		configure()
-		_, err := idle.Check(local, p.Device)
+		_, err = idle.Check(local, p.Device)
 		require.ErrorIs(t, err, ErrDomain, "a live FD is insufficient after replacement")
 		return nil
 	}))
@@ -205,6 +251,8 @@ func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
 		got, err := idle.Check(local, p.Device)
 		require.NoError(t, err)
 		require.NotEqual(t, identity, got)
+		require.ErrorIs(t, d.WithIdle(t.Context(), local, p.Device, refuse), ErrDomain,
+			"stale assignment should fail identity before competing for the new lock")
 		return nil
 	}))
 }

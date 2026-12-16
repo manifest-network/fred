@@ -76,6 +76,11 @@ func (d Domain) WithIdle(ctx context.Context, local migration.Peer, device Devic
 	}
 	l := &lease{directory: f, owner: a, ctx: ctx}
 	defer l.release()
+	// A stale assignment must not contend for the replacement's lock.
+	// Recheck both the FD and the path under the lock as well.
+	if stamp, err := identify(f, local); err != nil || stamp != a.stamp {
+		return ErrDomain
+	}
 	if err := lockGroup(f); err != nil {
 		return err
 	}
