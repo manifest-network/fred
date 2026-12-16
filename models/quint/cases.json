@@ -760,7 +760,25 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 224
+    "distinct_states": 292
+  },
+  {
+    "model": "migration_stage.qnt",
+    "variant": "migrationStage",
+    "invariant": "chargedWhenPresent",
+    "expect_violation": true,
+    "step": "forgetCharge",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stage.qnt",
+    "variant": "migrationStage",
+    "invariant": "supervised",
+    "expect_violation": true,
+    "step": "acceptCrash",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_stage.qnt",

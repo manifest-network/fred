@@ -308,9 +308,12 @@ tenant data. A name by itself can only block reuse.
 After a process restart, rebuild all project ID exclusions and sync the
 parent **even when the private name is gone**. An earlier removal may
 still be volatile. Also check for residual kernel usage or limits before
-allocating the ID. Reconcile both possible outcomes of a lost rename
-under the committed decision. Reconcile a lost removal only with a
-drained, aborted import. The model assumes exclusive namespace ownership
+allocating the ID. Reconcile both possible outcomes of an ambiguous
+rename under the committed decision. Reconcile a lost removal only
+with a drained, aborted import. A revived project needs another kernel
+usage check after removal, even if usage drained before the crash.
+A power cut during receipt cannot supply the successful process exit
+needed for verification. The model assumes exclusive namespace ownership
 and exact identity observations. It does not prove a filesystem's crash
 semantics or the correctness of the readbacks.
 
