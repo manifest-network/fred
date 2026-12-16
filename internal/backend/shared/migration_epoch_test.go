@@ -200,9 +200,16 @@ func TestTransferRetireImportFreezesBothFences(t *testing.T) {
 	}
 	require.Equal(t, after, b.snapshot(t))
 	require.Equal(t, rows, epochRows(t, b.store, importEpochs))
+	// An unseen second grant can be retired to fence it, but cannot
+	// start until volume one is independently verified.
 	in, err := b.store.InspectRetainedImport(current, b.receive(t, other))
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, in)
+	next := other
+	next.Volume = 1
+	in, err = b.store.InspectRetainedImport(current, b.receive(t, next))
 	require.NoError(t, err)
-	require.Equal(t, other, in)
+	require.Equal(t, next, in)
 	require.NoError(t, b.store.RetireRetainedImport(current, b.retire(t, other)))
 	require.Error(t, b.store.RetireRetainedImport(current, b.retire(t, scope)))
 	require.Len(t, epochRows(t, b.store, importEpochs), 1)

@@ -188,7 +188,7 @@ func (s *RetentionStore) inspectImport(record *destinationRecord, grant migratio
 	if err != nil {
 		return none, err
 	}
-	if err := record.checkImportScope(scope); err != nil {
+	if err := record.checkImportInstance(scope); err != nil {
 		return none, err
 	}
 	if err := record.importCheckpoint.next(scope); err != nil {
