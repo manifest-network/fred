@@ -1082,9 +1082,10 @@ Even an expired grant can leave the loader holding a volume or running
 under the original session. If the session expires first, the child
 can still receive the queued root and execute before interruption.
 The separate window model bounds success and the drain model covers
-retirement. Refusal after receipt, including loss of an
-acknowledgment, leaves the descriptor outstanding until independent
-drain.
+retirement. A parent abort after submission cannot retract a queued
+descriptor. The loader can still receive it. In this model a refusal
+ends the loader's attempt. Even a refusal or a lost acknowledgment
+leaves custody outstanding until an independent drain.
 
 The private [root channel](../internal/backend/shared/internal/worker/loan_linux.go)
 uses a connected Unix sequence-packet pair with no listener. Prepare
@@ -1109,17 +1110,36 @@ before starting a child. Increase it locally if needed, without changing
 host limits. No host path crosses this channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
-[Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) the
-pinned trees without submounts in the original namespace. While the
-copies are detached, [restrict the data mount](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
-to prevent device use, privilege changes and code execution. Make the
-source read-only. Only the destination stage can be writable. Enter and
-verify a new mount namespace, make propagation private there, then attach
-the copies. A later refusal cannot undo a host mount change. Hide the
-actual project marker and any source workspace under read-only masks.
-Leave only a trusted, read-only runtime and the one data view. Remove
-access to the [old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html)
-and close [inherited descriptors](https://man7.org/linux/man-pages/man2/close_range.2.html)
+The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
+requires PID 1 in a fresh PID namespace with the parent’s procfs still
+visible. Reserve entry once across the process, including failed attempts.
+Check namespace devices as well as inode numbers. The loader
+[locks the OS thread](https://pkg.go.dev/runtime#LockOSThread)
+for the rest of the process and isolates networking, IPC and UTS. The
+accepted loan belongs to that thread. A copy cannot substitute another
+role or root. Even failure spends the mount attempt after admission.
+
+[Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) just
+the runtime and the pinned XFS root without submounts. Make detached
+copies while the descriptors still refer to mounts in the current
+namespace, as required by [Linux 5.15](https://github.com/torvalds/linux/blob/v5.15/fs/namespace.c#L2216-L2237).
+[Restrict](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
+the data mount against symlink traversal, device use, privilege changes
+and code execution. Check the detached mount flags, including the
+[Linux symlink restriction](https://github.com/torvalds/linux/blob/v5.15/include/linux/statfs.h#L42),
+before attachment. Make the source read-only. Only the destination
+stage can be writable. [Unshare](https://man7.org/linux/man-pages/man2/unshare.2.html)
+the mount namespace and verify the new identity. Make propagation
+private recursively with `MS_REC | MS_PRIVATE` on `/` before attaching
+anything, including beneath an existing submount. Cover the project marker
+and any source workspace with empty read-only mounts. Reject a
+workspace on the stage. Pivot into the read-only runtime with its one
+data view and [detach the old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html).
+
+The resulting view is still privileged. The trusted launcher must
+supply an immutable runtime without secrets or host controls and
+the loader must terminate on any error. No launch path is enabled.
+Close [inherited descriptors](https://man7.org/linux/man-pages/man2/close_range.2.html)
 other than the protocol pipes and explicitly intended standard streams
 before exec. Drop administrative capabilities and require
 [no new privileges](https://man7.org/linux/man-pages/man2/PR_SET_NO_NEW_PRIVS.2const.html).

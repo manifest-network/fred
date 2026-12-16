@@ -1,0 +1,269 @@
+//go:build integration
+
+package worker
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/testutil"
+)
+
+func testRuntimeRoot(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"volume", "empty-dir"} {
+		require.NoError(t, os.Mkdir(filepath.Join(dir, name), 0755))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "empty-file"), nil, 0444))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "runtime"), []byte("trusted"), 0444))
+	return dir
+}
+
+func TestIntegration_WorkerMountBoundary(t *testing.T) {
+	// The parent never changes namespaces or mount propagation. Nested
+	// work happens only in a new PID namespace inside an isolated child.
+	if unix.Getpid() == 1 {
+		t.Skip("test parent must run outside the loader's PID namespace")
+	}
+	_, err := enterLoaderSpace()
+	require.ErrorIs(t, err, errIsolation)
+	fs := testutil.SetupXFSLoopback(t)
+	for _, tc := range []struct {
+		name string
+		side treeSide
+	}{
+		{"read-only", stoppedTree}, {"writable", stagedTree},
+		{"unexpected workspace", stagedTree}, {"changed marker", stoppedTree},
+		{"bad mask", stoppedTree}, {"missing runtime mountpoint", stagedTree},
+		{"non-xfs", stoppedTree}, {"nonempty workspace mask", stoppedTree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image := testRuntimeRoot(t)
+			dir := filepath.Join(fs, tc.name)
+			if tc.name == "non-xfs" {
+				dir = filepath.Join(t.TempDir(), "volume")
+				var stat unix.Statfs_t
+				require.NoError(t, unix.Statfs(filepath.Dir(dir), &stat))
+				if stat.Type == unix.XFS_SUPER_MAGIC {
+					// Keep the negative fixture independent of the host test filesystem.
+					ram, err := os.MkdirTemp("/dev/shm", "fred-mount-")
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, os.RemoveAll(ram)) })
+					dir = filepath.Join(ram, "volume")
+				}
+			}
+			require.NoError(t, os.Mkdir(dir, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, volumetree.ProjectMarker), []byte("17"), 0600))
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "data"), 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "data", "object"), []byte("tenant"), 0600))
+			require.NoError(t, os.Symlink("/runtime", filepath.Join(dir, "data", "escape")))
+			if tc.side == stoppedTree || tc.name == "unexpected workspace" {
+				require.NoError(t, os.Mkdir(filepath.Join(dir, volumetree.WritablePaths), 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, volumetree.WritablePaths, "private"), []byte("hidden"), 0600))
+			}
+			switch tc.name {
+			case "nonempty workspace mask":
+				require.NoError(t, os.WriteFile(filepath.Join(image, "empty-dir", "secret"), []byte("hidden"), 0400))
+			case "bad mask":
+				require.NoError(t, os.WriteFile(filepath.Join(image, "empty-file"), []byte("bad"), 0600))
+			case "missing runtime mountpoint":
+				require.NoError(t, os.Remove(filepath.Join(image, "volume")))
+				require.NoError(t, os.Symlink("/tmp", filepath.Join(image, "volume")))
+			}
+			a := observeAnchor(t, dir)
+			sender, endpoint, err := a.prepareLoan(sampleTransfer(t), tc.side)
+			require.NoError(t, err)
+			defer sender.abandonLoan()
+			defer endpoint.Close()
+			want := sender.pendingLoan.loanExpected
+			runtimeRoot, err := os.Open(image)
+			require.NoError(t, err)
+			defer runtimeRoot.Close()
+			exe, err := os.Executable()
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestWorkerMountChild$", "-test.v")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWPID | unix.CLONE_NEWNET}
+			cmd.ExtraFiles = []*os.File{endpoint, runtimeRoot}
+			cmd.Env = []string{"FRED_TEST_MOUNT=" + tc.name,
+				"FRED_TEST_MOUNT_ROLE=" + strconv.Itoa(int(want.loanRole)),
+				"FRED_TEST_MOUNT_EXPECT=" + hex.EncodeToString(want.loanDigest[:]), "GORACE=atexit_sleep_ms=0"}
+			var output bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &output, &output
+			require.NoError(t, cmd.Start())
+			require.NoError(t, endpoint.Close())
+			if submitErr := sender.submitLoan(want); submitErr != nil {
+				cancel()
+				_ = cmd.Wait()
+				t.Fatalf("loan failed: %v, %s", submitErr, output.String())
+			}
+			err = cmd.Wait()
+			require.NoError(t, err, "%s", output.String())
+			require.Contains(t, output.String(), "--- PASS: TestWorkerMountChild ")
+			body, err := os.ReadFile(filepath.Join(dir, volumetree.ProjectMarker))
+			require.NoError(t, err)
+			require.Equal(t, "17", string(body))
+			if tc.side == stoppedTree {
+				data, err := os.ReadFile(filepath.Join(dir, volumetree.WritablePaths, "private"))
+				require.NoError(t, err)
+				require.Equal(t, "hidden", string(data))
+			}
+			body, err = os.ReadFile(filepath.Join(dir, "data", "object"))
+			require.NoError(t, err)
+			if tc.name == "writable" {
+				require.Equal(t, "updated", string(body))
+			} else {
+				require.Equal(t, "tenant", string(body))
+			}
+			require.NoFileExists(t, filepath.Join(image, "volume", "data", "object"))
+		})
+	}
+}
+
+// This child is the only process under test that can acquire a loader
+// thread. Always exit on setup failure. Never resume ordinary tests here.
+func TestWorkerMountChild(t *testing.T) {
+	scenario := os.Getenv("FRED_TEST_MOUNT")
+	if scenario == "" {
+		return
+	}
+	space, err := enterLoaderSpace()
+	require.NoError(t, err)
+	second, err := enterLoaderSpace()
+	require.ErrorIs(t, err, errIsolation)
+	require.Zero(t, second)
+	encoded, err := hex.DecodeString(os.Getenv("FRED_TEST_MOUNT_EXPECT"))
+	require.NoError(t, err)
+	role, err := strconv.ParseUint(os.Getenv("FRED_TEST_MOUNT_ROLE"), 10, 8)
+	require.NoError(t, err)
+	expect := rootExpectation{loanRole: treeSide(role), loanDigest: [32]byte(encoded)}
+	v, err := space.acceptVolume(os.NewFile(3, "received"), expect, time.Now().Add(10*time.Second))
+	require.NoError(t, err)
+	_, err = space.acceptVolume(nil, expect, time.Now().Add(time.Second))
+	require.ErrorIs(t, err, errIsolation)
+	image := os.NewFile(4, "runtime")
+	if scenario == "changed marker" {
+		require.NoError(t, unix.Fchmodat(int(v.loaderAnchor.volume.Fd()), volumetree.ProjectMarker, 0400, 0))
+	}
+	_, err = (loaderSpace{}).mountVolume(image, v)
+	require.ErrorIs(t, err, errIsolation)
+	other := *v.acceptedRoot
+	other.loaderRole = stagedTree
+	_, err = space.mountVolume(image, loaderVolume{&other})
+	require.ErrorIs(t, err, errIsolation)
+	mounted, err := space.mountVolume(image, v)
+	if scenario == "non-xfs" {
+		require.True(t, space.onLoaderThread())
+		require.True(t, space.loaderThread.viewSpent.Load())
+		_, repeat := space.mountVolume(image, v)
+		require.ErrorIs(t, repeat, errIsolation)
+	}
+	require.NoError(t, image.Close())
+	require.NoError(t, v.loaderAnchor.volume.Close())
+	if scenario != "read-only" && scenario != "writable" {
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, mounted)
+		return
+	}
+	require.NoError(t, err)
+	require.Same(t, space.loaderThread, mounted.viewThread)
+	require.Same(t, v.acceptedRoot, mounted.viewThread.receivedRoot)
+	require.Equal(t, expect.loanRole, mounted.viewThread.receivedRoot.loaderRole)
+	_, err = space.mountVolume(image, v)
+	require.ErrorIs(t, err, errIsolation)
+	require.NoDirExists(t, "/proc")
+	require.NoDirExists(t, "/tmp")
+	pwd, err := os.Getwd()
+	require.NoError(t, err)
+	require.Equal(t, "/", pwd)
+	require.ErrorIs(t, os.WriteFile("/tamper", nil, 0600), unix.EROFS)
+	body, err := os.ReadFile("/volume/data/object")
+	require.NoError(t, err)
+	require.Equal(t, "tenant", string(body))
+	_, err = os.ReadFile("/volume/data/escape")
+	require.ErrorIs(t, err, unix.ELOOP)
+	const marker = "/volume/.fred-project-id"
+	content, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	require.Empty(t, content)
+	require.ErrorIs(t, os.WriteFile(marker, nil, 0600), unix.EROFS)
+	err = os.Remove(marker)
+	require.True(t, errors.Is(err, unix.EBUSY) || errors.Is(err, unix.EROFS), "%v", err)
+	var stat unix.Statfs_t
+	require.NoError(t, unix.Statfs("/volume", &stat))
+	require.EqualValues(t, unix.XFS_SUPER_MAGIC, stat.Type)
+	require.EqualValues(t, unix.ST_NODEV|unix.ST_NOSUID|unix.ST_NOEXEC, stat.Flags&(unix.ST_NODEV|unix.ST_NOSUID|unix.ST_NOEXEC))
+	err = os.WriteFile("/volume/data/object", []byte("updated"), 0600)
+	if scenario == "writable" {
+		require.NoError(t, err)
+		require.NoDirExists(t, "/volume/_wp")
+	} else {
+		require.ErrorIs(t, err, unix.EROFS)
+		names, err := os.ReadDir("/volume/_wp")
+		require.NoError(t, err)
+		require.Empty(t, names)
+	}
+}
+
+// A separate disposable process covers a directory with tmpfs before
+// cloning. A recursive clone would import the cover and hide the XFS
+// object. No mount or propagation change occurs in the test parent.
+func TestIntegration_WorkerMountOmitsNested(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	require.NoError(t, os.Mkdir(filepath.Join(fs, "covered"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(fs, "covered", "object"), []byte("xfs"), 0600))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, exe, "-test.run=^TestWorkerNestedMountChild$", "-test.v")
+	child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWNS}
+	child.Dir = fs
+	child.Env = []string{"FRED_TEST_NESTED=1"}
+	output, err := child.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, string(output), "--- PASS: TestWorkerNestedMountChild ")
+}
+
+func TestWorkerNestedMountChild(t *testing.T) {
+	if os.Getenv("FRED_TEST_NESTED") != "1" {
+		return
+	}
+	_, err := enterLoaderSpace()
+	require.NoError(t, err)
+	require.NoError(t, unix.Unshare(unix.CLONE_NEWNS))
+	require.NoError(t, unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""))
+	require.NoError(t, unix.Mount("tmpfs", "covered", "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "size=1m"))
+	defer unix.Unmount("covered", 0)
+	_, err = os.Stat("covered/object")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	root, err := os.Open(".")
+	require.NoError(t, err)
+	defer root.Close()
+	fd, err := cloneRestricted(int(root.Fd()), mountMask)
+	require.NoError(t, err)
+	defer unix.Close(fd)
+	obj, err := unix.Openat(fd, "covered/object", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	require.NoError(t, err)
+	defer unix.Close(obj)
+	var body [3]byte
+	n, err := unix.Read(obj, body[:])
+	require.NoError(t, err)
+	require.Equal(t, len(body), n)
+	require.Equal(t, "xfs", string(body[:]))
+}

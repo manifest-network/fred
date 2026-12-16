@@ -38,6 +38,58 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"loaderEntered":           {"declaration loaderEntered", "enterLoaderSpace"},
+			"loaderNSDevice":          {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
+			"loaderSpace{}":           {"enterLoaderSpace"},
+			"isolatedThread{}":        {"enterLoaderSpace"},
+			"loaderVolume{}":          {"loaderSpace.acceptVolume"},
+			"acceptedRoot{}":          {"loaderSpace.acceptVolume"},
+			"mountedView{}":           {"loaderSpace.mountVolume"},
+			"privateMounts{}":         {"loaderSpace.unshareMounts"},
+			"loaderThread":            {"type loaderSpace", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts"},
+			"loaderTID":               {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "privateMounts.attachClone"},
+			"loaderMount":             {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
+			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
+			"volumeSpent":             {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
+			"viewSpent":               {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
+			"loaderAnchor":            {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate"},
+			"loaderTransfer":          {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
+			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate"},
+			"acceptedRoot":            {"type acceptedRoot", "type loaderVolume", "type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
+			"viewThread":              {"type mountedView", "loaderSpace.mountVolume"},
+			"mountThread":             {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
+			"privateMount":            {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
+			"enterLoaderSpace":        {"enterLoaderSpace"},
+			"acceptVolume":            {"loaderSpace.acceptVolume"},
+			"mountVolume":             {"loaderSpace.mountVolume"},
+			"onLoaderThread":          {"loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.unshareMounts", "loaderSpace.mountVolume"},
+			"unshareMounts":           {"loaderSpace.unshareMounts", "loaderSpace.mountVolume"},
+			"attachClone":             {"privateMounts.attachClone", "privateMounts.attachMask", "loaderSpace.mountVolume"},
+			"attachMask":              {"privateMounts.attachMask", "privateMounts.hidePrivate"},
+			"hidePrivate":             {"privateMounts.hidePrivate", "loaderSpace.mountVolume"},
+			"cloneRestricted":         {"cloneRestricted", "privateMounts.attachMask", "loaderSpace.mountVolume"},
+			"blankDirectory":          {"blankDirectory", "privateMounts.hidePrivate"},
+			"duplicateMount":          {"duplicateMount", "loaderSpace.mountVolume"},
+			"mountEntry":              {"mountEntry", "privateMounts.hidePrivate", "loaderSpace.mountVolume"},
+			"LockOSThread":            {"enterLoaderSpace"},
+			"UnlockOSThread":          {},
+			"Unshare":                 {"enterLoaderSpace", "loaderSpace.unshareMounts"},
+			"Mount":                   {"loaderSpace.unshareMounts"},
+			"OpenTree":                {"cloneRestricted"},
+			"MountSetattr":            {"cloneRestricted"},
+			"MoveMount":               {"privateMounts.attachClone"},
+			"Fchdir":                  {"loaderSpace.mountVolume"},
+			"PivotRoot":               {"loaderSpace.mountVolume"},
+			"Unmount":                 {"loaderSpace.mountVolume"},
+			"Chdir":                   {"loaderSpace.mountVolume"},
+			"Setns":                   {},
+			"Chroot":                  {},
+			"Exec":                    {},
+			"Start":                   {},
+			"StartProcess":            {},
+			"Command":                 {},
+			"CommandContext":          {},
+			"Run":                     {},
 			"treeAnchor{}":            {"rootPacket.pinPacket"},
 			"rootPacket{}":            {"treeAnchor.prepareLoan"},
 			"rootDelivery{}":          {"treeAnchor.prepareLoan"},
@@ -49,7 +101,7 @@ func bypass(){
 			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
 			"loanExpected":            {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
 			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
-			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan"},
+			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume"},
 			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan"},
 			"prepareLoan":             {"treeAnchor.prepareLoan"},
 			"pinPacket":               {"rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan"},
@@ -57,7 +109,7 @@ func bypass(){
 			"abandonLoan":             {"rootDelivery.abandonLoan"},
 			"validatePacket":          {"rootPacket.validatePacket", "treeAnchor.prepareLoan", "rootPacket.pinPacket"},
 			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan"},
-			"receiveLoan":             {"receiveLoan"},
+			"receiveLoan":             {"receiveLoan", "loaderSpace.acceptVolume"},
 			"SO_SNDBUF":               {"treeAnchor.prepareLoan"},
 			"SetsockoptInt":           {"treeAnchor.prepareLoan"},
 			"Socketpair":              {"treeAnchor.prepareLoan"},
@@ -66,9 +118,9 @@ func bypass(){
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
-			"FcntlInt":                {"takeLoanDescriptor"},
-			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot"},
-			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry"},
+			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory"},
+			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
 			"describedTransfer":       {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
@@ -128,8 +180,8 @@ func bypass(){
 			"rootNamesMatch":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
 			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
-			"Readdirnames":          {"treeAnchor.rootNamesMatch"},
-			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan"},
+			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory"},
+			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"newAttributeReader":    {"newAttributeReader", "treeAnchor.observeTree"},
@@ -170,12 +222,64 @@ func bypass(){
 			"verifyLimits":          {"Open", "lease.checkLocked", "Policy.verifyLimits"},
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
 			"Flock":                 {"lockGroup"},
-			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember"},
+			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory"},
 			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
 func bypass(){
+    _=loaderSpace{}
+    _=isolatedThread{}
+    _=loaderVolume{}
+    _=acceptedRoot{}
+    _=mountedView{}
+    _=privateMounts{}
+    _=x.loaderThread
+    _=loaderEntered
+    _=x.loaderNSDevice
+    _=x.loaderTID
+    _=x.loaderMount
+    _=x.receivedRoot
+    _=x.volumeSpent
+    _=x.viewSpent
+    _=x.loaderAnchor
+    _=x.loaderTransfer
+    _=x.loaderRole
+    _=x.acceptedRoot
+    _=x.viewThread
+    _=x.mountThread
+    _=x.privateMount
+    _=x.enterLoaderSpace
+    _=x.acceptVolume
+    _=x.mountVolume
+    _=x.onLoaderThread
+    _=x.unshareMounts
+    _=x.attachClone
+    _=x.attachMask
+    _=x.hidePrivate
+    _=x.cloneRestricted
+    _=x.blankDirectory
+    _=x.duplicateMount
+    _=x.mountEntry
+    _=sys.LockOSThread
+    _=sys.UnlockOSThread
+    _=sys.Unshare
+    _=sys.Mount
+    _=sys.OpenTree
+    _=sys.MountSetattr
+    _=sys.MoveMount
+    _=sys.Fchdir
+    _=sys.PivotRoot
+    _=sys.Unmount
+    _=sys.Chdir
+    _=sys.Setns
+    _=sys.Chroot
+    _=sys.Exec
+    _=sys.Start
+    _=sys.StartProcess
+    _=sys.Command
+    _=sys.CommandContext
+    _=sys.Run
     _=treeAnchor{}
     _=rootPacket{}
     _=rootDelivery{pendingLoan:fake}
