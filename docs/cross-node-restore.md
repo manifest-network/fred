@@ -539,7 +539,11 @@ issuer yet. A normal installation creates no migration records.
 - [Volume fit](../internal/backend/docker/migration_fit.go) derives durable
   instances from the admitted images and frozen profiles. It checks every
   stopped volume and requires independent XFS block and inode reports for
-  each receiving project. Fit alone grants no file access.
+  each receiving project. The version 2 layout digest includes B's
+  complete booked sizing, with the exact inode limit paired to each SKU.
+  Both hosts use those limits even when A has a different policy or B's
+  configuration has changed since reservation. Fit alone grants no file
+  access.
 - [Source commands](../internal/migration/command.go) use the existing
   storage-bound paths and request keys. The signed body covers the
   migration identity and observed retention row. Pin and abort have

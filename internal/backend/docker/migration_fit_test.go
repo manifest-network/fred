@@ -64,9 +64,17 @@ func migrationFitCase(t *testing.T) fitCase {
 	}
 }
 
+func (f fitCase) sizing() shared.DestinationSizing {
+	limits := make([]int64, len(f.profiles))
+	for i := range limits {
+		limits[i] = inodeHardFloor + int64(i)
+	}
+	return shared.DestinationSizing{Profiles: f.profiles, InodesPerSKU: limits}
+}
+
 func (f fitCase) plan(t *testing.T) migrationLayout {
 	t.Helper()
-	layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+	layout, err := planMigrationVolumes(f.source, f.images, f.target, f.sizing())
 	require.NoError(t, err)
 	return layout
 }
@@ -168,7 +176,7 @@ func TestMigrationFitRejectsAmbiguousLayout(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := migrationFitCase(t)
 			change(&f)
-			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.sizing())
 			require.Error(t, err)
 			if name == "durable to scratch" {
 				require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
@@ -345,7 +353,7 @@ func TestMigrationFitCarriesOnlyDeclaredDurableBindings(t *testing.T) {
 			img, err := cli.AdmitImage(t.Context(), "db:1")
 			require.NoError(t, err)
 			f.images.services["db"] = admittedImageSetup{image: img}
-			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.sizing())
 			if strings.HasPrefix(path, "/.fred-project-id") {
 				require.ErrorIs(t, err, backend.ErrInvalidState)
 				require.Zero(t, layout)
@@ -363,6 +371,87 @@ func TestMigrationFitCarriesOnlyDeclaredDurableBindings(t *testing.T) {
 				require.Equal(t, []string{path[1:]}, v.durableBindings.Targets())
 			}
 		})
+	}
+}
+
+func TestMigrationFitResolverUsesCanonicalSKUsAcrossServiceOrder(t *testing.T) {
+	f := migrationFitCase(t)
+	f.target[0].SKU = "web-tier"
+	cfg := validConfig()
+	cfg.MinAvgFileBytes = 4096
+	cfg.SKUProfiles["web-tier"] = SKUProfile{CPUCores: 0.25, MemoryMB: 128, DiskMB: 64}
+	cfg.SKUProfiles["new"] = SKUProfile{CPUCores: 1, MemoryMB: 1024, DiskMB: 30 * 1024}
+	resolve := cfg.MigrationSizingResolver()
+	for range 2 {
+		// With web first, target item zero has the last canonical profile.
+		// Reversing the items must not change either database project's limits.
+		booked, err := resolve(f.target)
+		require.NoError(t, err)
+		require.Len(t, booked.Profiles, 2)
+		require.Equal(t, "new", booked.Profiles[0].SKU)
+		require.Equal(t, "web-tier", booked.Profiles[1].SKU)
+		require.NotEqual(t, booked.InodesPerSKU[0], booked.InodesPerSKU[1])
+		plan, err := planMigrationVolumes(f.source, f.images, f.target, booked)
+		require.NoError(t, err)
+		require.Len(t, plan.volumes(), 2)
+		readings := fitReadings(t, plan)
+		require.Len(t, readings, 2)
+		for _, name := range f.source.RetainedVolumeNames {
+			n, err := parseManagedVolumeName(name)
+			require.NoError(t, err)
+			require.Contains(t, readings, n)
+			require.Equal(t, int64(30*migrationGiB/xfsBlockBytes), readings[n].blocks.hard)
+			require.Equal(t, int64(30*migrationGiB/4096), readings[n].inodes.hard)
+		}
+		_, err = readings.measure(t, plan)
+		require.NoError(t, err)
+		slices.Reverse(f.target)
+	}
+}
+
+func TestMigrationFitUsesBookedInodeLimitsBySKU(t *testing.T) {
+	f := migrationFitCase(t)
+	f.target[0].SKU = "aux"
+	f.profiles = append([]shared.SKUResourceSnapshot{{SKU: "aux", DiskMB: 64, MemoryMB: 128, CPUCores: 0.25}}, f.profiles...)
+	booked := f.sizing()
+	booked.InodesPerSKU = []int64{inodeHardFloor, 987654}
+	plan, err := planMigrationVolumes(f.source, f.images, f.target, booked)
+	require.NoError(t, err)
+	require.Len(t, plan.volumes(), 2)
+	for _, v := range plan.volumes() {
+		require.Equal(t, "db", v.service)
+		require.Equal(t, int64(987654), v.inodes)
+		require.Equal(t, int64(30*migrationGiB), v.bytes)
+	}
+	stopped, err := plan.measureStopped(t.Context(), func(context.Context, string) (int64, error) { return 12 * migrationGiB, nil })
+	require.NoError(t, err)
+	readings := fitReadings(t, plan)
+	received, err := readings.measure(t, plan)
+	require.NoError(t, err)
+	require.Equal(t, stopped.stoppedLayout, received.receivedLayout)
+	// Changing the source slice after planning cannot change an issued
+	// measurement or the limits on an already selected instance.
+	booked.InodesPerSKU[1]++
+	require.Equal(t, int64(987654), plan.volumes()[0].inodes)
+	changed, err := planMigrationVolumes(f.source, f.images, f.target, booked)
+	require.NoError(t, err)
+	require.NotEqual(t, plan.layoutDigest, changed.layoutDigest)
+	received, err = fitReadings(t, changed).measure(t, changed)
+	require.NoError(t, err)
+	require.NotEqual(t, stopped.stoppedLayout, received.receivedLayout)
+	_, err = fitReadings(t, changed).measure(t, plan)
+	require.ErrorIs(t, err, backend.ErrInvalidState)
+	// The disk-only service with no declared volume remains in the
+	// booking, so even its changed inode limit must change the digest.
+	booked.InodesPerSKU = []int64{inodeHardFloor + 1, 987654}
+	changed, err = planMigrationVolumes(f.source, f.images, f.target, booked)
+	require.NoError(t, err)
+	require.NotEqual(t, plan.layoutDigest, changed.layoutDigest)
+	for _, invalid := range [][]int64{nil, {1}, {1, 2, 3}, {1, -1}, {0, 1234}} {
+		booked.InodesPerSKU = invalid
+		bad, err := planMigrationVolumes(f.source, f.images, f.target, booked)
+		require.ErrorIs(t, err, backend.ErrValidation)
+		require.Zero(t, bad)
 	}
 }
 
@@ -392,24 +481,9 @@ func TestMigrationFitVolumesCannotChangeThePlan(t *testing.T) {
 	require.Equal(t, 2, calls)
 }
 
-func TestMigrationFitDigestIncludesImageAndEffectiveInodeLimit(t *testing.T) {
+func TestMigrationFitDigestIncludesImage(t *testing.T) {
 	f := migrationFitCase(t)
 	initial := f.plan(t)
-	for _, size := range []int64{0, defaultMinAvgFileBytes, 512, 2048, -1, 511} {
-		layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, size)
-		switch size {
-		case -1, 511:
-			require.ErrorIs(t, err, backend.ErrValidation)
-			require.Zero(t, layout)
-		case 0, defaultMinAvgFileBytes:
-			require.NoError(t, err)
-			require.Equal(t, initial.layoutDigest, layout.layoutDigest)
-		default:
-			require.NoError(t, err)
-			require.NotEqual(t, initial.layoutDigest, layout.layoutDigest)
-			require.NotEqual(t, initial.volumes()[0].inodes, layout.volumes()[0].inodes)
-		}
-	}
 	for _, info := range []ImageInfo{
 		{ID: fixtureImageID("db:2"), Volumes: map[string]struct{}{"/data": {}, "/config": {}}},
 		{ID: fixtureImageID("db:1"), Volumes: map[string]struct{}{"/data": {}}},

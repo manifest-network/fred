@@ -60,15 +60,9 @@ func (layout migrationLayout) volumes() []migrationVolume {
 // including their immutable IDs. A tag that moved must change the digest.
 func planMigrationVolumes(
 	source shared.RetentionEntry, images admittedLaunchImages,
-	items []backend.LeaseItem, targets []shared.SKUResourceSnapshot, minAvgFileBytes int64,
+	items []backend.LeaseItem, sizing shared.DestinationSizing,
 ) (migrationLayout, error) {
 	var none migrationLayout
-	if minAvgFileBytes == 0 {
-		minAvgFileBytes = defaultMinAvgFileBytes
-	}
-	if minAvgFileBytes < 512 {
-		return none, fmt.Errorf("%w: invalid XFS minimum average file size", backend.ErrValidation)
-	}
 	if !backend.IsCanonicalLeaseUUID(source.OriginalLeaseUUID) ||
 		source.Tenant == "" || !backend.IsCanonicalLeaseUUID(source.ProviderUUID) || source.Generation < 0 ||
 		!source.HoldsRetainedDisk() || source.StackManifest == nil {
@@ -96,9 +90,22 @@ func planMigrationVolumes(
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", backend.ErrInvalidState, err)
 	}
-	newProfiles, err := resourceSnapshotMap(items, targets)
+	newProfiles, err := resourceSnapshotMap(items, sizing.Profiles)
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", backend.ErrValidation, err)
+	}
+	// The destination priced and persisted both dimensions together.
+	// A's inode policy may differ, and B's may change after booking.
+	// Repricing here could authorize more inodes than B charged for.
+	if len(sizing.Profiles) != len(sizing.InodesPerSKU) {
+		return none, fmt.Errorf("%w: missing frozen project limits", backend.ErrValidation)
+	}
+	inodes := make(map[string]int64, len(sizing.Profiles))
+	for i, profile := range sizing.Profiles {
+		if sizing.InodesPerSKU[i] <= 0 {
+			return none, fmt.Errorf("%w: nonpositive frozen project limit", backend.ErrValidation)
+		}
+		inodes[profile.SKU] = sizing.InodesPerSKU[i]
 	}
 	if len(images.services) != len(source.Items) || len(source.RetainedVolumeNames) == 0 ||
 		len(source.RetainedVolumeNames) > backend.MaxOperationQuantity {
@@ -149,10 +156,6 @@ func planMigrationVolumes(
 		if !ok {
 			return none, fmt.Errorf("%w: service %q: disk_mb cap overflows byte accounting", backend.ErrValidation, svc)
 		}
-		inodes := inodeHardLimit(diskMB, minAvgFileBytes)
-		if inodes <= 0 {
-			return none, fmt.Errorf("%w: invalid XFS inode limit", backend.ErrValidation)
-		}
 		for index := range item.Quantity {
 			name := retainedName(canonicalVolumeName(source.OriginalLeaseUUID, svc, index))
 			parsed, err := parseManagedVolumeName(name)
@@ -165,7 +168,7 @@ func planMigrationVolumes(
 			delete(remaining, name)
 			volumes = append(volumes, migrationVolume{
 				source: parsed, durableBindings: bindingsForService, service: svc, index: index, bytes: limit,
-				inodes: inodes, demotion: diskMB < old.DiskMB,
+				inodes: inodes[byService[svc].SKU], demotion: diskMB < old.DiskMB,
 			})
 		}
 	}
@@ -183,13 +186,13 @@ func planMigrationVolumes(
 		Manifest                           *manifest.StackManifest
 		Images                             []imageLayout
 		Source, Target                     []backend.LeaseItem
-		Old, New                           []shared.SKUResourceSnapshot
-		MinAvgFileBytes                    int64
+		Old                                []shared.SKUResourceSnapshot
+		New                                shared.DestinationSizing
 	}{
-		Version: 1, Lease: source.OriginalLeaseUUID, Tenant: source.Tenant,
+		Version: 2, Lease: source.OriginalLeaseUUID, Tenant: source.Tenant,
 		Provider: source.ProviderUUID, Partition: source.Partition, Generation: source.Generation,
 		Manifest: source.StackManifest, Images: bindings, Source: source.Items, Target: items,
-		Old: oldProfiles, New: targets, MinAvgFileBytes: minAvgFileBytes,
+		Old: oldProfiles, New: sizing,
 	})
 	if err != nil {
 		return none, fmt.Errorf("%w: encode migration layout: %w", backend.ErrInvalidState, err)
