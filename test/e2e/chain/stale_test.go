@@ -140,21 +140,25 @@ func TestRestart_AfterABackendRestart(t *testing.T) {
 	require.Equal(t, LeaseActive, p.Chain.Lease(t, lease).State)
 }
 
-// If providerd observes an outage, it quarantines the placement. The
-// backend being ready again is insufficient until the provider can
-// establish ownership. Exercise that ordering explicitly without retrying
-// any tenant request or weakening the connection check.
-func TestRestart_AfterObservedBackendOutage(t *testing.T) {
-	p := StartProvider(t, 1)
-	backend, tenant := p.Backends[0], p.NewTenant(t)
+// A restart between the two inventory reads can leave a positive
+// provision without a matching retention inventory. Reproduce that
+// partial observation even on a fast machine. A fully silent backend
+// has different semantics and need not cause quarantine.
+func TestRestart_AfterPartialBackendInventory(t *testing.T) {
+	p, backend, link, tenant := lossy(t)
 	lease := deployActive(t, p, tenant, p.SKUs.Stateless, sleeper("3600"))
 	first := running(t, backend, lease)
-	backend.Stop()
+	partial := link.LoseRetentionInventory()
 	p.AwaitSweeps(t, 2, SweepDegraded)
+	require.True(t, partial.Lost())
 	require.Equal(t, http.StatusServiceUnavailable, tenant.Read(t, lease, "connection", nil))
+
+	backend.Stop()
 	backend.Start()
 	requireStatus(t, backend, lease, "ready")
 	requireUntouched(t, backend, lease, first)
+	require.Equal(t, http.StatusServiceUnavailable, tenant.Read(t, lease, "connection", nil))
+	partial.Deliver()
 	p.AwaitSweeps(t, 2, SweepComplete)
 	requireUntouched(t, backend, lease, first)
 	requireReachable(t, tenant, backend, lease)
