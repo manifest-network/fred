@@ -4,7 +4,8 @@ import "golang.org/x/sys/unix"
 
 // Build fresh arguments for the one role accepted with the pinned root.
 // Neither side accepts a path, option, remote command or environment
-// from the caller. Enforce the exclusions independently on both sides.
+// from the caller. Apply protocol exclusions on both sides. hidePrivate masks the
+// private roots even if a peer ignores these exclusions.
 func (side treeSide) rsyncArguments() []string {
 	switch side {
 	case stoppedTree:
@@ -13,7 +14,7 @@ func (side treeSide) rsyncArguments() []string {
 			"--filter=+x user.*", "--filter=-x *",
 			"--exclude=/.fred-project-id", "--exclude=/_wp", ".", "/volume/"}
 	case stagedTree:
-		// The receiver has filesystem capabilities and a nonzero uid.
+		// The receiver has ambient capabilities and a nonzero uid.
 		// --super makes it attempt numeric ownership restoration. No
 		// --devices, --specials, --inplace or partial-data fallback.
 		return []string{"/rsync", "--protocol=31", "--blocking-io", "--quiet",
