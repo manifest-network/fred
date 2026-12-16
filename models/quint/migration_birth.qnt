@@ -43,11 +43,12 @@ module migrationBirth {
     s' = { ...s, group: if (s.group == Empty) Other else Both },
   }
   action start(fault: str): bool = all {
-    s.phase == Pinned, s.valid == Live or fault == "stale",
+    s.phase == Pinned, s.valid == Live or (s.valid == Replaced and fault == "group") or
+      (s.valid != Replaced and fault == "stale"),
     s.group == Empty or fault == "busy",
-    s' = { ...s, phase: Started, stale: s.valid != Live,
+    s' = { ...s, phase: Started, stale: s.valid != Live and s.valid != Replaced,
            fromCopy: s.sourceChanged, untrusted: s.writer or (s.sourceChanged and fault == "path"),
-           outside: fault == "move", crowded: s.group != Empty,
+           outside: fault == "move" or s.valid == Replaced, crowded: s.group != Empty,
            group: if (s.group == Empty) Child else Both },
   }
 
@@ -115,6 +116,7 @@ module migrationBirth {
 
   action executePath = any { step, start("path") }
   action keepWriter = any { step, pin(false) }
+  action replacedStart = any { step, start("group") }
   action staleStart = any { step, start("stale") }
   action busyStart = any { step, start("busy") }
   action moveLater = any { step, start("move") }
