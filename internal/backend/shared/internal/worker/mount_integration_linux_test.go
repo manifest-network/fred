@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +45,6 @@ func mockRuntime(t *testing.T, space loaderSpace, role treeSide) privateRuntime 
 	require.NoError(t, raw.Close())
 	require.NoError(t, unix.MountSetattr(fd, "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: mountRuntime, Propagation: unix.MS_PRIVATE}))
 	space.loaderThread.imageSpent.Store(true)
-	space.loaderThread.inspectionSpent.Store(true)
 	return privateRuntime{imageRoot: os.NewFile(uintptr(fd), "fixture"), imageOwner: space.loaderThread, imageRole: role}
 }
 
@@ -80,6 +80,7 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 		side treeSide
 	}{
 		{"read-only", stoppedTree}, {"writable", stagedTree}, {"rejected loan", stoppedTree},
+		{"source pipe", stoppedTree}, {"stage report", stagedTree},
 		{"unexpected workspace", stagedTree}, {"changed marker", stoppedTree},
 		{"bad mask", stoppedTree}, {"missing runtime mountpoint", stagedTree},
 		{"non-xfs", stoppedTree}, {"noexec image", stoppedTree}, {"nonempty workspace mask", stoppedTree},
@@ -100,6 +101,8 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, volumetree.WritablePaths, "private"), []byte("hidden"), 0600))
 			}
 			switch tc.name {
+			case "source pipe":
+				comparableFixtureIn(t, dir, "17")
 			case "nonempty workspace mask":
 				require.NoError(t, os.WriteFile(filepath.Join(image, "empty-dir", "secret"), []byte("hidden"), 0400))
 			case "bad mask":
@@ -268,6 +271,38 @@ func TestWorkerMountChild(t *testing.T) {
 	require.NoError(t, err)
 	_, err = space.acceptVolume(image, nil, expect, time.Now().Add(time.Second))
 	require.ErrorIs(t, err, errIsolation)
+	// A real accepted loan alone still cannot cross the mount boundary.
+	_, err = space.mountVolume(image, inspectedVolume{forMount: v})
+	require.ErrorIs(t, err, errIsolation)
+	require.False(t, l.viewSpent.Load())
+	if scenario == "source pipe" || scenario == "stage report" {
+		if expect.loanRole == stoppedTree {
+			// Make sure the tree itself is eligible before substituting a pipe.
+			_, err = v.loaderAnchor.observeStopped(t.Context(), v.loaderTransfer)
+			require.NoError(t, err)
+			_, err = space.inspectVolume(t.Context(), image, v, nil)
+			require.ErrorIs(t, err, errIsolation)
+			require.False(t, l.inspectionSpent.Load())
+		}
+		reader, writer, err := os.Pipe()
+		require.NoError(t, err)
+		defer reader.Close()
+		checked, err := space.inspectVolume(t.Context(), image, v, writer)
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, checked)
+		require.False(t, l.viewSpent.Load())
+		// A stage rejects any report port before admission. A source
+		// spends its inspection and refuses to send over a data pipe.
+		require.Equal(t, expect.loanRole == stoppedTree, l.inspectionSpent.Load())
+		_, err = writer.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+		buf, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.Empty(t, buf)
+		return
+	}
+	// The remaining cases deliberately exercise malformed mount layouts.
+	l.inspectionSpent.Store(true)
 	if scenario == "changed marker" {
 		require.NoError(t, unix.Fchmodat(int(v.loaderAnchor.volume.Fd()), volumetree.ProjectMarker, 0400, 0))
 	}
