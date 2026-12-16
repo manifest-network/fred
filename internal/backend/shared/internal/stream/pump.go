@@ -138,15 +138,16 @@ func (p *processPipes) discardPipes() {
 //
 // During the pumps, an abort must discard queued output. Otherwise a
 // full peer receive window could hide our FIN behind unsent data. Join
-// the watcher and restore normal close before sending a terminal record.
-func (s *session) monitorPipes(ctx context.Context, cancel context.CancelFunc) (func() bool, error) {
+// the watcher first. Keep abortive close until the Wait owner accepts
+// both pumps and retires its cancellation callback.
+func (s *session) monitorPipes(ctx context.Context, cancel context.CancelFunc) (join func(), restore func() error, err error) {
 	conn, ok := s.link.NetConn().(*net.TCPConn)
 	if !ok {
-		return nil, errRelay
+		return nil, nil, errRelay
 	}
 	raw, err := conn.SyscallConn()
 	if err != nil || conn.SetLinger(0) != nil {
-		return nil, errRelay
+		return nil, nil, errRelay
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -178,11 +179,12 @@ func (s *session) monitorPipes(ctx context.Context, cancel context.CancelFunc) (
 			}
 		}
 	}()
-	return func() bool {
-		close(stop)
-		<-done
-		return ctx.Err() == nil && conn.SetLinger(-1) == nil
-	}, nil
+	return func() {
+			close(stop)
+			<-done
+		}, func() error {
+			return conn.SetLinger(-1)
+		}, nil
 }
 
 // A foreign or copied caller cannot interrupt an operation it does not
@@ -203,7 +205,7 @@ func (p *processPipes) supervise(ctx context.Context, s *session, cmd *exec.Cmd,
 	defer cancel()
 	detach := context.AfterFunc(s.lease.ctx, cancel)
 	defer detach()
-	restore, err := s.monitorPipes(work, cancel)
+	join, restore, err := s.monitorPipes(work, cancel)
 	if err != nil {
 		p.abortLaunch()
 		return none, errRelay
@@ -240,14 +242,12 @@ func (p *processPipes) supervise(ctx context.Context, s *session, cmd *exec.Cmd,
 		cancel()
 	}
 	pumps.Wait()
-	if !restore() {
-		cancel()
-	}
+	join()
 	if !stopAbort() {
 		<-stopped
 		return none, errRelay
 	}
-	if waitErr != nil || work.Err() != nil || !s.runLive() {
+	if waitErr != nil || work.Err() != nil || !s.runLive() || restore() != nil {
 		_ = s.close()
 		return none, errRelay
 	}
