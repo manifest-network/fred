@@ -30,11 +30,17 @@ module migrationFidelity {
   type Case = Complete | MoreSparse | Rewired | ExternalA | ExternalB
     | MissingNested | Extra | BadBytes | BadMeta | Followed | Dense
     | ForeignMarker | Unsupported | WrongInstance | OldGeneration | OldEpoch
+    | ForeignSource | UnsupportedSource
   pure val cases = Set(Complete, MoreSparse, Rewired, ExternalA, ExternalB,
     MissingNested, Extra, BadBytes, BadMeta, Followed, Dense, ForeignMarker,
-    Unsupported, WrongInstance, OldGeneration, OldEpoch)
+    Unsupported, WrongInstance, OldGeneration, OldEpoch, ForeignSource, UnsupportedSource)
   pure def outside(t: Tree): Tree = { ...t, nlink: Map(1 -> 3, 2 -> 3, 3 -> 2, 4 -> 2) }
-  pure def source(c: Case): Tree = if (c == ExternalA) outside(original) else original
+  pure def source(c: Case): Tree = match c {
+    | ExternalA => outside(original)
+    | ForeignSource => { ...original, project: restored.project }
+    | UnsupportedSource => { ...original, supported: false }
+    | _ => original
+  }
   pure def received(c: Case): Tree = match c {
     | MoreSparse => { ...restored, holes: Set(2, 3) }
     | Rewired => { ...restored, inodes: Map(1 -> 1, 2 -> 2, 3 -> 1, 4 -> 2) }
@@ -74,8 +80,8 @@ module migrationFidelity {
     all {
       scenario' = scenario,
       accepted' = and {
-        a.project == 10, b.project == 20 or fault == "marker",
-        (a.supported and b.supported) or fault == "allow",
+        a.project == 10 or fault == "sourceMarker", b.project == 20 or fault == "marker",
+        a.supported or fault == "sourcePolicy", b.supported or fault == "allow",
         contained(a) or fault == "externalA",
         contained(b) or fault == "externalB",
         files.forall(p => group(a, p) == group(b, p)) or fault == "countOnly",
@@ -97,6 +103,8 @@ module migrationFidelity {
   val safe = exact
   val noCopy = not(accepted and scenario == Complete)
   val noSparseCopy = not(accepted and scenario == MoreSparse)
+  action trustSourceProject = compare("sourceMarker")
+  action skipSourcePolicy = compare("sourcePolicy")
   action trustProject = compare("marker")
   action skipPolicy = compare("allow")
   action skipSourceCount = compare("externalA")

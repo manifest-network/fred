@@ -3,11 +3,15 @@ package shared
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/migration"
@@ -151,4 +155,174 @@ func TestTransferPairReceiptsAreOpaqueAndCannotBeReused(t *testing.T) {
 	_, err = y.Current()
 	require.Error(t, err)
 	require.ErrorIs(t, p.b.store.RetireRetainedImport(p.reservation, p.b.retire(t, p.scope)), ErrTransferBusy)
+}
+
+// startPair reads the context deadline after admission and before waiting
+// for the other end. Hold the peer until the checkpoint has changed.
+type pairingContext struct {
+	context.Context
+	once    sync.Once
+	entered chan struct{}
+}
+
+func (c *pairingContext) Deadline() (time.Time, bool) {
+	c.once.Do(func() { close(c.entered) })
+	return c.Context.Deadline()
+}
+
+func TestTransferPairRejectsCustodyLossDuringExchange(t *testing.T) {
+	for _, from := range []bool{true, false} {
+		name := "destination"
+		if from {
+			name = "source"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := newAdmissionPair(t)
+			out, in := p.connect(t, p.scope)
+			a, b := p.admit(t, out, in)
+			store, j := p.b.store, importEpochs
+			if from {
+				store, j = p.a.stores.retentions, exportEpochs
+			}
+			beforeA, beforeB := p.signer().stoppedBytes(t), p.b.snapshot(t)
+			held := p.b.pool.destinations.total
+			ctx := &pairingContext{Context: t.Context(), entered: make(chan struct{})}
+			type answer struct {
+				sender   PairedExport
+				receiver PairedImport
+				err      error
+			}
+			ch := make(chan answer, 1)
+			go func() {
+				if from {
+					x, err := a.Pair(ctx)
+					ch <- answer{sender: x, err: err}
+				} else {
+					y, err := b.Pair(ctx)
+					ch <- answer{receiver: y, err: err}
+				}
+			}()
+			select {
+			case <-ctx.entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("never reached exchange")
+			}
+			key := p.scope.Source.Intent.Key()
+			var altered epochCheckpoint
+			require.NoError(t, json.Unmarshal([]byte(epochRows(t, store, j)[key]), &altered))
+			altered.Epoch++
+			corrupt, err := json.Marshal(altered)
+			require.NoError(t, err)
+			require.NoError(t, store.update(func(tx *bolt.Tx) error {
+				return tx.Bucket([]byte(j)).Put([]byte(key), corrupt)
+			}))
+			if from {
+				_, err := b.Pair(t.Context())
+				require.NoError(t, err)
+			} else {
+				_, err := a.Pair(t.Context())
+				require.NoError(t, err)
+			}
+			result := <-ch
+			require.ErrorIs(t, result.err, errInvalidCheckpoint)
+			require.Zero(t, result.sender)
+			require.Zero(t, result.receiver)
+			if from {
+				_, err = stream.ConfirmExport(out, p.a.stores.retentions.migrationAuthority)
+			} else {
+				_, err = stream.ConfirmImport(in, p.b.store.migrationAuthority)
+			}
+			require.ErrorIs(t, err, stream.ErrPeer)
+			require.Equal(t, string(corrupt), epochRows(t, store, j)[key])
+			require.Equal(t, beforeA, p.signer().stoppedBytes(t))
+			require.Equal(t, beforeB, p.b.snapshot(t))
+			require.Equal(t, held, p.b.pool.destinations.total)
+		})
+	}
+}
+
+// A transparent loopback relay drops the next encrypted server write
+// after the initial exchange. Both endpoints still verify the real peer
+// and the same transfer. No test hook can construct a paired receipt.
+type replyRelay struct {
+	dst  *net.TCPConn
+	drop <-chan struct{}
+}
+
+func (r replyRelay) Write(data []byte) (int, error) {
+	select {
+	case <-r.drop:
+		return 0, io.ErrClosedPipe
+	default:
+		return r.dst.Write(data)
+	}
+}
+
+func TestTransferPairLostReplyKeepsBothHolds(t *testing.T) {
+	p := newAdmissionPair(t)
+	upstream := p.peers.ln.Addr().(*net.TCPAddr)
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	defer ln.Close()
+	intent := p.scope.Source.Intent
+	route := stream.Route{Source: intent.Source, Destination: intent.Destination, SourceAddress: upstream.AddrPort()}
+	cert, certB := epochTestCredentials(t, route)
+	limits := stream.Limits{Concurrent: 1, Handshake: 5 * time.Second, Lifetime: time.Minute}
+	p.peers.a, err = stream.NewSource(p.a.stores.retentions.migrationAuthority, route, cert, limits)
+	require.NoError(t, err)
+	route.SourceAddress = ln.Addr().(*net.TCPAddr).AddrPort()
+	p.peers.b, err = stream.NewDestination(p.b.store.migrationAuthority, route, certB, limits)
+	require.NoError(t, err)
+	drop := make(chan struct{})
+	relayed := make(chan error, 1)
+	go func() {
+		front, err := ln.AcceptTCP()
+		if err != nil {
+			relayed <- err
+			return
+		}
+		defer front.Close()
+		back, err := net.DialTCP("tcp4", nil, upstream)
+		if err != nil {
+			relayed <- err
+			return
+		}
+		defer back.Close()
+		done := make(chan struct{})
+		go func() { _, _ = io.Copy(back, front); close(done) }()
+		_, err = io.Copy(replyRelay{front, drop}, back)
+		_ = front.Close()
+		_ = back.Close()
+		<-done
+		relayed <- err
+	}()
+	out, in := p.connect(t, p.scope)
+	a, b := p.admit(t, out, in)
+	beforeA, beforeB := p.signer().stoppedBytes(t), p.b.snapshot(t)
+	aRows, bRows := epochRows(t, p.a.stores.retentions, exportEpochs), epochRows(t, p.b.store, importEpochs)
+	held := p.b.pool.destinations.total
+	close(drop)
+	type answer struct {
+		sender PairedExport
+		err    error
+	}
+	ch := make(chan answer, 1)
+	go func() { x, err := a.Pair(t.Context()); ch <- answer{x, err} }()
+	y, err := b.Pair(t.Context())
+	require.ErrorIs(t, err, stream.ErrPair)
+	require.Zero(t, y)
+	result := <-ch
+	require.NoError(t, result.err)
+	got, err := result.sender.Current()
+	require.NoError(t, err)
+	require.Equal(t, p.scope, got)
+	require.ErrorIs(t, <-relayed, io.ErrClosedPipe)
+	_, refund := p.b.commands(t, p.booking)
+	require.ErrorIs(t, p.a.settlement.AbortRetainedSource(p.a.abort(t, p.a.snapshot)), ErrTransferBusy)
+	require.ErrorIs(t, p.b.store.AbortDestination(refund), ErrTransferBusy)
+	require.Equal(t, beforeA, p.signer().stoppedBytes(t))
+	require.Equal(t, beforeB, p.b.snapshot(t))
+	require.Equal(t, aRows, epochRows(t, p.a.stores.retentions, exportEpochs))
+	require.Equal(t, bRows, epochRows(t, p.b.store, importEpochs))
+	require.Equal(t, held, p.b.pool.destinations.total)
 }

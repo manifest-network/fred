@@ -184,6 +184,58 @@ func TestMigrationSourcePinExcludesCleanupAndRestore(t *testing.T) {
 	require.NoError(t, store.Healthy())
 }
 
+func TestMigrationSourceCleanupCannotDisplacePermanentReceipt(t *testing.T) {
+	f := sourceFixtureForTest(t, true)
+	snapshot := f.snapshot
+	lease := snapshot.Intent.SourceLease
+	before := rawRetentionRow(t, f.stores.retentions, lease)
+	request, err := f.settlement.NewCleanupCloseRequest(lease)
+	require.NoError(t, err)
+	// The retention row is still Active. The release was retired
+	// on settlement. Cleanup has no authority to replace the closed head.
+	_, err = f.settlement.BeginCleanupClose(request)
+	require.ErrorIs(t, err, ErrCloseAuthorityMissing)
+	receipts, err := f.stores.callbacks.LookupClosedLeaseReceipts([]string{lease})
+	require.NoError(t, err)
+	require.Len(t, receipts, 1)
+	require.False(t, receipts[0].CleanupOnly())
+	require.Equal(t, before, rawRetentionRow(t, f.stores.retentions, lease))
+	pin, err := f.settlement.PinRetainedSource(f.pin(t, snapshot))
+	require.NoError(t, err)
+	_, err = f.settlement.BeginCleanupClose(request)
+	require.ErrorIs(t, err, ErrCloseIntentConflict)
+	_, err = f.stores.retentions.PinnedSource(pin)
+	require.NoError(t, err)
+}
+
+func TestMigrationSourceFullJournalPreservesProtectedOwnership(t *testing.T) {
+	f := sourceFixtureForTest(t, true)
+	store := f.stores.retentions
+	lease := f.snapshot.Intent.SourceLease
+	cmd := f.pin(t, f.snapshot)
+	first, err := f.settlement.PinRetainedSource(cmd)
+	require.NoError(t, err)
+	require.NoError(t, store.update(func(tx *bolt.Tx) error {
+		return tx.Bucket(migrationSourcesBucket).SetSequence(maxAuthoritativeInspectionRows)
+	}))
+	again, err := f.settlement.PinRetainedSource(cmd)
+	require.NoError(t, err)
+	require.Equal(t, first.Fence(), again.Fence())
+	require.NoError(t, f.settlement.AbortRetainedSource(f.abort(t, f.snapshot)))
+	before := rawRetentionRow(t, store, lease)
+	next, err := store.ObserveRetainedSource(nextSourceRequest(t, f.snapshot.Intent))
+	require.NoError(t, err)
+	pin, err := f.settlement.PinRetainedSource(f.pin(t, next))
+	require.ErrorContains(t, err, "journal is full")
+	require.Zero(t, pin)
+	require.ErrorContains(t, f.settlement.AbortRetainedSource(f.abort(t, next)), "journal is full")
+	require.Equal(t, before, rawRetentionRow(t, store, lease))
+	// The attempted handoff must roll back the old fence as well.
+	after, err := store.ObserveRetainedSource(next.Intent)
+	require.NoError(t, err)
+	require.Equal(t, next, after)
+}
+
 func TestMigrationSourceRequiresSettledExactRow(t *testing.T) {
 	f := sourceFixtureForTest(t, false)
 	store := f.stores.retentions
