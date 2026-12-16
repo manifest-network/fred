@@ -1,0 +1,273 @@
+//go:build integration && amd64
+
+package worker
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/testutil"
+)
+
+// Replace only the local journal read. Both paired sessions, grant
+// signatures, cgroups, XFS mounts and disposable processes are real.
+type testClaim struct {
+	scope   migration.Transfer
+	stamp   string
+	pair    relayPair
+	role    treeSide
+	checks  int
+	atCheck func(int) error
+}
+
+func (c *testClaim) CheckExportClaim(link stream.SenderLink, scope migration.Transfer, stamp string) error {
+	if c.role != stoppedTree || !link.Matches(c.pair.source) {
+		return ErrDomain
+	}
+	return c.current(scope, stamp)
+}
+
+func (c *testClaim) CheckImportClaim(link stream.ReceiverLink, scope migration.Transfer, stamp string) error {
+	if c.role != stagedTree || !link.Matches(c.pair.target) {
+		return ErrDomain
+	}
+	return c.current(scope, stamp)
+}
+
+func (c *testClaim) current(scope migration.Transfer, stamp string) error {
+	if scope != c.scope || stamp == "" || stamp != c.stamp {
+		return ErrDomain
+	}
+	c.checks++
+	if c.atCheck != nil {
+		return c.atCheck(c.checks)
+	}
+	return nil
+}
+
+type launchFixture struct {
+	custody *testClaim
+	local   migration.Peer
+	domain  Domain
+	dev     Device
+	install loaderInstall
+	tree    treeAnchor
+	plan    *loaderCommand
+	stage   deliveredStage
+}
+
+func newLaunchFixture(t *testing.T, scope migration.Transfer, pair relayPair, role treeSide, root string, installed loaderInstall) *launchFixture {
+	t.Helper()
+	a := observeAnchor(t, root)
+	local := scope.Source.Intent.Source
+	if role == stagedTree {
+		local = scope.Source.Intent.Destination
+	}
+	d, dev := commandDomain(t, local, a)
+	return &launchFixture{
+		custody: &testClaim{scope: scope, pair: pair, role: role, stamp: d.assigned.stamp},
+		local:   local, domain: d, dev: dev, install: installed, tree: a,
+	}
+}
+
+func (f *launchFixture) run(ctx context.Context) error {
+	return f.domain.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
+		return i.WithExclusive(f.local, f.dev, func(x Exclusive) error {
+			return x.withBirth(f.local, f.dev, func(s birthSlot) error {
+				defer func() { f.plan = s.retainedBirth.issuedCommand }()
+				p := f.custody.pair
+				if f.custody.role == stoppedTree {
+					return s.runExport(ctx, p.sender, p.source, p.a, f.custody, f.install, f.tree)
+				}
+				var err error
+				f.stage, err = s.runImport(ctx, p.receiver, p.target, p.b, f.custody, f.install, f.tree)
+				return err
+			})
+		})
+	})
+}
+
+func (f *launchFixture) checkExit(t *testing.T, success bool) {
+	t.Helper()
+	require.NotNil(t, f.plan)
+	c := f.plan
+	require.NotNil(t, c.privateCommand.ProcessState)
+	require.Equal(t, success, c.privateCommand.ProcessState.Success(), c.privateCommand.ProcessState.String())
+	require.NotNil(t, c.childHandle)
+	for _, file := range append([]*os.File{c.childHandle, c.commandLoan.pendingLoan.loanSocket}, c.privateCommand.ExtraFiles...) {
+		_, err := file.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+	}
+	require.NoError(t, f.domain.WithIdle(t.Context(), f.local, f.dev, func(Idle) error { return nil }))
+}
+
+func freshTestStage(t *testing.T, fs string) string {
+	t.Helper()
+	dir := filepath.Join(fs, "stage")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, volumetree.ProjectMarker), []byte("127"), 0600))
+	return dir
+}
+
+func TestIntegration_WorkerPairedLaunch(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
+	scope := sampleTransfer(t)
+	p := pairWorkers(t, scope)
+	left := newLaunchFixture(t, scope, p, stoppedTree, from, commandRelease(t, stoppedTree))
+	right := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
+	stopped, err := left.tree.observeStopped(t.Context(), scope)
+	require.NoError(t, err)
+	want, err := stopped.encodeDescription(scope)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- left.run(ctx) }()
+	recvErr := right.run(ctx)
+	sendErr := <-done
+	require.NoError(t, ctx.Err())
+	require.NoError(t, sendErr, "receiver error %v", recvErr)
+	require.NoError(t, recvErr)
+	for _, f := range []*launchFixture{left, right} {
+		require.Equal(t, 2, f.custody.checks)
+		f.checkExit(t, true)
+	}
+	got, err := right.stage.authenticatedReport.ReadDelivery(p.receiver, right.plan.privateCommand, scope)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	data, err := os.ReadFile(filepath.Join(to, volumetree.ProjectMarker))
+	require.NoError(t, err)
+	require.Equal(t, "127", string(data))
+	// Independent test oracle. The worker's receipt by itself is
+	// insufficient to verify or accept the destination.
+	compared, err := observeAnchor(t, to).compareReceived(t.Context(), scope, stopped)
+	require.NoError(t, err)
+	_, err = compared.Facts(scope)
+	require.NoError(t, err)
+}
+
+func TestIntegration_WorkerPairedRefusals(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	for _, role := range []treeSide{stoppedTree, stagedTree} {
+		action := "export"
+		if role == stagedTree {
+			action = "import"
+		}
+		cfg := commandRelease(t, role)
+		for _, tc := range []struct {
+			name string
+			edge int
+		}{
+			{"foreign-claim", 1}, {"retired", 1}, {"closed-session", 1},
+			{"changed-marker", 1}, {"canceled", 1}, {"retired", 2},
+			{"closed-session", 2}, {"changed-marker", 2}, {"canceled", 2},
+		} {
+			name := action + "-" + tc.name + "-before-start"
+			if tc.edge == 2 {
+				name = action + "-" + tc.name + "-before-loan"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				p := pairWorkers(t, scope)
+				dir := filepath.Join(fs, name)
+				require.NoError(t, os.Mkdir(dir, 0700))
+				path := filepath.Join(dir, volumetree.ProjectMarker)
+				require.NoError(t, os.WriteFile(path, []byte("127"), 0600))
+				f := newLaunchFixture(t, scope, p, role, dir, cfg)
+				if tc.name == "foreign-claim" {
+					f.custody.scope.Epoch++
+				}
+				want := "127"
+				f.custody.atCheck = func(turn int) error {
+					if turn != tc.edge {
+						return nil
+					}
+					switch tc.name {
+					case "closed-session":
+						if role == stoppedTree {
+							return p.source.Close()
+						}
+						return p.target.Close()
+					case "changed-marker":
+						want = "replacement"
+						return os.WriteFile(path, []byte(want), 0600)
+					case "canceled":
+						cancel()
+						return nil
+					default:
+						return ErrDomain
+					}
+				}
+				require.Error(t, f.run(ctx))
+				require.Zero(t, f.stage)
+				require.NotNil(t, f.plan)
+				if tc.name == "foreign-claim" {
+					require.Zero(t, f.custody.checks)
+				} else {
+					require.Equal(t, tc.edge, f.custody.checks)
+				}
+				if tc.name == "canceled" {
+					require.ErrorIs(t, ctx.Err(), context.Canceled)
+				} else {
+					require.NoError(t, ctx.Err(), "teardown waited for process timeout")
+				}
+				if tc.edge == 1 {
+					requireDiscarded(t, f.plan)
+					require.Nil(t, f.plan.childHandle)
+				} else {
+					f.checkExit(t, false)
+				}
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				require.Len(t, entries, 1)
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, want, string(data))
+			})
+		}
+	}
+}
+
+func TestIntegration_WorkerPairedExecFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	scope := sampleTransfer(t)
+	p := pairWorkers(t, scope)
+	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
+	f := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
+	require.NoError(t, f.domain.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
+		return i.WithExclusive(f.local, f.dev, func(x Exclusive) error {
+			return x.withBirth(f.local, f.dev, func(s birthSlot) error {
+				f.custody.atCheck = func(turn int) error {
+					// Simulate an exec failure after the command was
+					// prepared. Never redirect execution to another file.
+					c := s.retainedBirth.issuedCommand
+					require.Equal(t, 1, turn)
+					require.False(t, s.spendCreation(c), "a second start lost")
+					return c.privateCommand.ExtraFiles[2].Close()
+				}
+				got, err := s.runImport(ctx, p.receiver, p.target, p.b, f.custody, f.install, f.tree)
+				require.ErrorIs(t, err, errIsolation)
+				require.Zero(t, got)
+				c := s.retainedBirth.issuedCommand
+				requireDiscarded(t, c)
+				require.False(t, s.spendCreation(c))
+				_, err = s.vacantBirth()
+				return err
+			})
+		})
+	}))
+	require.Equal(t, 1, f.custody.checks)
+	require.NoError(t, ctx.Err())
+}
