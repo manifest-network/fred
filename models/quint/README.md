@@ -129,6 +129,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_launch](migration_launch.qnt) | One admitted role. Process creation, supervisor crash, surviving descendants, group identity and durable drain. A dirty receiver stays charged. Witnesses distinguish release after failed creation and crashes in preparation, creation or inspection. | 82 |
 | [migration_preparation](migration_preparation.qnt) | One claimed import, copied Go handles and a closing worker guard. Check the booking after taking exclusive access, keep the guard through kernel effects and reject a detached helper that could run after cleanup. | 120 |
 | [migration_pair](migration_pair.qnt) | Two channels, one grant per role. Local admission can split across connections. A worker requires the peer’s admission on this connection, a current local session and single use. | 108 |
+| [migration_relay](migration_relay.qnt) | One paired stream with two data units per direction. Distinguish a short pipe write, output EOF, process exit, loss of the sender’s terminal notice and an observation from another channel. | 3,310 |
 | [migration_stream](migration_stream.qnt) | One volume and two attempts, with independent exporter and importer. Launch consumes the current grant once, even across restart. A missing handle cannot prove a surviving process has drained. | 288 |
 | [migration_epoch](migration_epoch.qnt) | Two hosts, two issued transfers and independently delayed grants. Retire even an unused epoch on both hosts before retry. A worker exit alone leaves the staging charge in place. | 381 |
 | [migration_fidelity](migration_fidelity.qnt) | One quiet instance, four identical files in two link groups, a nested marker name, a symlink and 18 copy scenarios. Check project and metadata policy on each host, preserve holes, reject external links and bind the comparison to this attempt. | 20 |
@@ -151,6 +152,15 @@ and collision-free comparisons. Its rewiring case preserves every file’s
 link count and bytes while changing which paths refer to the same inode.
 It checks an exact copy and a copy that also sparsifies an allocated
 zero range. It does not model kernel extent reporting or rsync’s encoder.
+The relay model assumes ordered, authenticated frames on one connection.
+Process exit can precede the delivery of buffered output. An end frame
+can precede process failure. A successful transport observation requires
+both directions to finish, a clean local exit and a terminal message
+from the sender on this channel. The model checks cumulative payload
+limits, disconnect before an end, and ordering at both emission and
+receipt of the notice. It does not check a rate in wall-clock time,
+framing bytes, cryptography, eventual progress or process isolation.
+
 The target model deliberately
 allows the chain to expire a lease between observation and commit. The
 ownership model must keep the data even then.

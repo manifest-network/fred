@@ -1030,6 +1030,151 @@
     "exhaustive": true
   },
   {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 3310
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "bounded",
+    "expect_violation": true,
+    "step": "resetBudget",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "final",
+    "expect_violation": true,
+    "step": "dataAfterEnd",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "flushed",
+    "expect_violation": true,
+    "step": "shortWrite",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "flushed",
+    "expect_violation": true,
+    "step": "disconnectAsEnd",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "ordered",
+    "expect_violation": true,
+    "step": "earlyNotice",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "ordered",
+    "expect_violation": true,
+    "step": "earlyReceipt",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "complete",
+    "expect_violation": true,
+    "step": "oneWay",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "complete",
+    "expect_violation": true,
+    "step": "eofOnly",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "otherChannel",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "complete",
+    "expect_violation": true,
+    "step": "skipLocalExit",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "complete",
+    "expect_violation": true,
+    "step": "trustDisconnect",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "complete",
+    "expect_violation": true,
+    "step": "lateReport",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "noSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "noLostNotice",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "noLateFailure",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_relay.qnt",
+    "variant": "migrationRelay",
+    "invariant": "noEarlyWait",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
     "model": "migration_preparation.qnt",
     "variant": "migrationPreparation",
     "invariant": "safe",
