@@ -1,7 +1,11 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
 	"os"
 	"testing"
 
@@ -33,4 +37,54 @@ func TestOnlyBoundedReleaseInputs(t *testing.T) {
 	pin, err = release.pinLoader(t.Context(), nil)
 	require.ErrorIs(t, err, errIsolation)
 	require.Zero(t, pin)
+}
+
+// A tiny header with two program entries is sufficient. No fixture
+// bytes are executed. Recompute the release digest for every case so
+// the ELF checks cannot be masked by an unrelated digest rejection.
+func TestLoaderELFProgramBounds(t *testing.T) {
+	const base = 0x400000
+	const size = 64 + 2*56
+	header := elf.Header64{
+		Ident: [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)},
+		Type:  uint16(elf.ET_EXEC), Machine: uint16(elf.EM_X86_64), Version: uint32(elf.EV_CURRENT),
+		Entry: base + size - 1, Ehsize: 64, Phoff: 64, Phentsize: 56, Phnum: 2,
+	}
+	load := elf.Prog64{Type: uint32(elf.PT_LOAD), Flags: uint32(elf.PF_R | elf.PF_X), Vaddr: base, Filesz: size, Memsz: size}
+	for _, name := range []string{"final byte", "no execute", "below segment", "zero fill", "outside file", "past memory", "extra segment", "interpreter", "dynamic"} {
+		t.Run(name, func(t *testing.T) {
+			h, p := header, load
+			var other elf.Prog64
+			switch name {
+			case "no execute":
+				p.Flags = uint32(elf.PF_R)
+			case "below segment":
+				h.Entry = base - 1
+			case "zero fill":
+				p.Filesz--
+			case "outside file":
+				p.Off++
+			case "past memory":
+				p.Memsz--
+			case "extra segment":
+				other = elf.Prog64{Type: uint32(elf.PT_LOAD), Off: size + 1}
+			case "interpreter":
+				other.Type = uint32(elf.PT_INTERP)
+			case "dynamic":
+				other.Type = uint32(elf.PT_DYNAMIC)
+			}
+			var body bytes.Buffer
+			for _, part := range []any{h, p, other} {
+				require.NoError(t, binary.Write(&body, binary.LittleEndian, part))
+			}
+			require.Equal(t, size, body.Len())
+			release := loaderRelease{loaderSHA256: sha256.Sum256(body.Bytes())}
+			file, err := os.CreateTemp(t.TempDir(), "headers")
+			require.NoError(t, err)
+			defer file.Close()
+			_, err = file.Write(body.Bytes())
+			require.NoError(t, err)
+			require.Equal(t, name == "final byte", release.matchesLoader(file, size))
+		})
+	}
 }
