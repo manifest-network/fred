@@ -90,7 +90,7 @@ func bypass(){
 
 			"inspectedVolume{}": {"loaderSpace.inspectVolume"},
 			"forMount":          {"type inspectedVolume", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
-			"inspectionSpent":   {"type isolatedThread", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
+			"inspectionResult":  {"type isolatedThread", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
 			"inspectVolume":     {"loaderSpace.inspectVolume", "RunRsyncLoader"},
 			"onlyMarker":        {"loaderSpace.inspectVolume", "treeAnchor.onlyMarker"},
 			"GetsockoptInt":     {"treeAnchor.prepareLoan", "stoppedObservation.sendReport", "loaderSocket"},
@@ -309,8 +309,9 @@ func bypass(){
 			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
 			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "stoppedObservation.sealReport", "readSealedReport", "loaderSocket", "loaderRelease.copyLoader", "onlyLoaderSlots"},
-			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderRelease.matchesLoader", "loaderProcess.liveLoader", "onlyLoaderSlots"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "onlyLoaderSlots"},
 			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader"},
+			"debug/elf.NewFile":       {"loaderRelease.matchesLoader"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
 			"describedTransfer":       {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
@@ -417,6 +418,7 @@ func bypass(){
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked", "birthLease.currentBirthLocked", "birthSlot.vacantBirth", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
 		},
 		violation: `package worker
+import "debug/elf"
 func bypass(){
     _=sys.PrepareSender
     _=sys.PrepareReceiver
@@ -471,7 +473,7 @@ func bypass(){
     _=inspectedVolume{}
     _=x.forMount
     _=x.loaderCommitment
-    _=x.inspectionSpent
+    _=x.inspectionResult
     _=x.inspectVolume
     _=x.onlyMarker
     _=sys.GetsockoptInt
@@ -683,6 +685,7 @@ func bypass(){
     _=unix.ParseUnixRights
     _=unix.FcntlInt
     _=os.NewFile
+    _=elf.NewFile
     _=s.Control
     _=comparisonDescription{describedTransfer:id,describedTree:hash,requiredHoles:files}
     _=o.describeTree
@@ -1616,7 +1619,77 @@ func bypass(store *RetentionStore) {
 
 const importNamespaceLiteral = ".fred-xfs-import-"
 
+// debug/elf.NewFile parses an existing reader. os.NewFile takes
+// ownership of a descriptor. Only an explicit debug/elf selector may
+// use the narrower parser permission, including through an import alias.
+func loaderParserReferences(file *ast.File) map[*ast.Ident]bool {
+	names := map[string]bool{}
+	for _, spec := range file.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || path != "debug/elf" {
+			continue
+		}
+		name := "elf"
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		names[name] = true
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	refs := map[*ast.Ident]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if ok && sel.Sel.Name == "NewFile" {
+			if pkg, ok := sel.X.(*ast.Ident); ok && names[pkg.Name] {
+				refs[sel.Sel] = true
+			}
+		}
+		return true
+	})
+	return refs
+}
+
+func TestMigrationLoaderFileAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want bool
+	}{
+		{`import "debug/elf"
+func (r loaderRelease) matchesLoader(){ _ = elf.NewFile }`, true},
+		{`import parser "debug/elf"
+func (r loaderRelease) matchesLoader(){ _ = parser.NewFile }`, true},
+		{`import "os"
+func (r loaderRelease) matchesLoader(){ _ = os.NewFile }`, false},
+		{`import elf "os"
+func (r loaderRelease) matchesLoader(){ _ = elf.NewFile }`, false},
+		{`import . "os"
+func (r loaderRelease) matchesLoader(){ _ = NewFile }`, false},
+		{`import "debug/elf"
+func (r loaderRelease) copyLoader(){ _ = elf.NewFile }`, false},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "file.go", "package worker\n"+tc.code, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		var got []bool
+		for _, b := range migrationBoundaries {
+			if b.dir == "internal/backend/shared/internal/worker" {
+				b.scan(file, func(_ string, name string, allowed bool) {
+					if name == "NewFile" || name == "debug/elf.NewFile" {
+						got = append(got, allowed)
+					}
+				})
+			}
+		}
+		require.Equal(t, []bool{tc.want}, got, tc.code)
+	}
+}
+
 func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)) {
+	var parsers map[*ast.Ident]bool
+	if _, guard := b.allowed["debug/elf.NewFile"]; guard {
+		parsers = loaderParserReferences(file)
+	}
 	for _, decl := range file.Decls {
 		inspect := func(site string, node ast.Node) {
 			ast.Inspect(node, func(n ast.Node) bool {
@@ -1639,8 +1712,12 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 					}
 				}
 				if ident, ok := n.(*ast.Ident); ok {
-					if allowed, guarded := b.allowed[ident.Name]; guarded {
-						visit(site, ident.Name, slices.Contains(allowed, site))
+					name := ident.Name
+					if parsers[ident] {
+						name = "debug/elf.NewFile"
+					}
+					if allowed, guarded := b.allowed[name]; guarded {
+						visit(site, name, slices.Contains(allowed, site))
 					}
 				}
 				return true
