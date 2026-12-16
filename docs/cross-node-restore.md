@@ -456,6 +456,30 @@ the local root and marker inodes and the complete digest before
 sealing. Re-establish the filesystem identity independently after
 restart. A comparison grants no right to publish or clean up.
 
+The [durable receipt model](../models/quint/migration_durable_receipt.qnt)
+separates a successful comparison from permission to report a locally
+durable volume. Require the [receiver's own file syncs](https://download.samba.org/pub/rsync/rsync.1)
+as well as the independent reader's flush. Keep the same private
+directory and project marker open across the storage step. Match the
+exact attempt, setup, project and layout before changing any metadata.
+
+The planned XFS barrier makes a fresh metadata update to the private
+staging root, outside all tenant directories, then syncs that root.
+Also sync the original marker and the directory containing the stage. The ordering
+assumption is specific to [XFS checkpoint sequencing](https://docs.kernel.org/filesystems/xfs/xfs-delayed-logging-design.html).
+Directory sync forces the inode log on
+[Linux 5.15](https://github.com/gregkh/linux/blob/linux-5.15.y/fs/xfs/xfs_file.c#L102-L112)
+and [Linux 6.18](https://github.com/torvalds/linux/blob/v6.18/fs/xfs/xfs_file.c#L62-L72).
+The model checks the order of successful operations. It assumes the
+filesystem and device honor their persistence contracts.
+
+Recheck custody, quota, file identities and storage authority after
+the barrier. A successful callback still owes the outer worker and
+journal checks with the original deadline. Abandon that result on
+failure or restart. Preserve the private trees and the full booking.
+Only the separate drain and progress transactions can advance the
+verified prefix. A local receipt grants no permission to activate.
+
 The [verification model](../models/quint/migration_verification.qnt)
 starts when the receiver has joined. Keep the same claimed epoch, group
 identity and exclusive lock. Wait for every writer to leave the group
