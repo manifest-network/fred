@@ -581,6 +581,37 @@ Consume each attempt once per role before launching. An uncertain launch
 counts as a possible surviving process. Regaining an empty in-memory
 worker table after restart cannot justify a refund or a new attempt.
 
+The [private peer channel](../internal/migration/stream/session.go) has
+separate source and destination endpoints. The destination opens the
+connection to a configured private IP and port. Neither a command nor an
+HTTP redirect can change the address. The source accepts an existing TCP
+connection on that configured address. Each endpoint needs a grant from
+its own verifier before authenticating the peer. The caller must supply
+connection limits, a handshake deadline and a finite session lifetime.
+
+The [certificate policy](../internal/migration/stream/identity.go) uses
+a dedicated trust bundle, mutual TLS 1.3 and ALPN `fred-migration/1`.
+Issue one leaf per role with exactly one DNS subject alternative name.
+The source uses `<storage-uuid>.export.transfer.fred.internal` and only
+the server authentication extended key usage. The destination uses
+`<storage-uuid>.import.transfer.fred.internal` and only client authentication.
+These are certificate identities. No DNS lookup is needed. Both endpoints
+use [Go's certificate verification](https://pkg.go.dev/crypto/tls#Config)
+and check the exact role and identity. They disable session resumption.
+
+After TLS, each endpoint confirms the same transfer digest with a
+direction-specific MAC derived from the connection's
+[TLS exporter](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.5).
+A confirmation from another connection cannot be replayed here. The
+stream does not carry the original control-plane signature. The session
+type exposes only close to consumers. Channel success grants no file
+access, epoch consumption or proof that a worker exited.
+
+Replacing the endpoints with a bundle containing both CAs permits a
+staged certificate rotation. Retire the old CA after replacing both leaves.
+Revoke old admissions and drain prior sessions separately. Production
+listener wiring, trust distribution and firewall changes remain disabled.
+
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,
 policy wiring, source verification, staging, handoff and recovery.

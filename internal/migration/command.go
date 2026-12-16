@@ -59,6 +59,11 @@ type Peer struct {
 	StorageID string `json:"storage_id"`
 }
 
+func (p Peer) Validate() error {
+	_, err := p.identity()
+	return err
+}
+
 func (p Peer) identity() (backendidentity.ID, error) {
 	if err := backendname.Validate(p.Backend); err != nil {
 		return backendidentity.ID{}, err
@@ -146,6 +151,8 @@ type Verifier struct {
 	keys   hmacauth.VerifyKeys
 }
 type Authority struct{ issuer *issuer }
+
+func (a Authority) Valid() bool { return a.issuer != nil }
 
 func NewBoundary(keys hmacauth.VerifyKeys) (Verifier, Authority, error) {
 	if !keys.Valid() {
