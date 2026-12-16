@@ -298,6 +298,25 @@ dropping or applying them. Validate the received tree independently against
 the stopped set. Recheck actual block and inode usage on B. A successful
 rsync exit alone cannot issue the seal.
 
+The [XFS staging model](../models/quint/migration_stage.qnt) follows one
+destination allocation. Put the exact transfer commitment and reserved
+project ID in a private name outside managed volumes, create stages and
+deletion tombstones. Sync the parent before setup. Require the local
+marker, project inheritance and both exact hard quotas before writing
+tenant data. A name by itself can only block reuse.
+
+After a process restart, rebuild all project ID exclusions and sync the
+parent **even when the private name is gone**. An earlier removal may
+still be volatile. Also check for residual kernel usage or limits before
+allocating the ID. Reconcile both possible outcomes of an ambiguous
+rename under the committed decision. Reconcile a lost removal only
+with a drained, aborted import. A revived project needs another kernel
+usage check after removal, even if usage drained before the crash.
+A power cut during receipt cannot supply the successful process exit
+needed for verification. The model assumes exclusive namespace ownership
+and exact identity observations. It does not prove a filesystem's crash
+semantics or the correctness of the readbacks.
+
 Use the [declared image bindings](../internal/backend/internal/volumetree/bindings.go)
 on each host to identify durable trees. Two disjoint targets under
 `/var` share one top-level directory. Require each intermediate and
