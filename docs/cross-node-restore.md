@@ -926,6 +926,12 @@ be released. The model abstracts one role, assumes a nondecreasing
 clock and treats each check as an authorization point. It specifies no
 deployment rates or timeouts.
 
+The [command checks](../internal/backend/shared/internal/stream/admission.go)
+use the pipe owner before process creation and the bound run before
+root submission. Both require the exact command, unchanged pipe ends,
+the original channel and the original live grant. A check cannot start
+a process, submit a root or take over waiting for a child.
+
 The [loader context](../internal/backend/shared/internal/stream/lifetime.go)
 inherits the earlier of the caller and session deadlines. Local session
 closure also cancels preparation. Releasing this context cannot close
