@@ -4,46 +4,24 @@ package worker
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/testutil"
 )
-
-func privateWorkerGroup(t *testing.T) string {
-	t.Helper()
-	parentPath := groupRoot
-	if uid := os.Geteuid(); uid != 0 {
-		// Non-root developer runs may use their own systemd delegation.
-		delegated := fmt.Sprintf("user.slice/user-%d.slice/user@%d.service", uid, uid)
-		current, err := os.ReadFile("/proc/self/cgroup")
-		require.NoError(t, err)
-		if !strings.HasPrefix(string(current), "0::/"+delegated+"/") {
-			t.Skip("requires cgroup delegation or the root integration runner")
-		}
-		parentPath = filepath.Join(groupRoot, delegated)
-	}
-	root, err := os.MkdirTemp(parentPath, "fred-test-")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.Remove(root)) })
-	return root
-}
 
 // Use an inert child in a fresh group. This fixture does not write
 // controller settings or move existing processes.
 func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
-	root := privateWorkerGroup(t)
+	root := testutil.PrivateWorkerGroup(t)
 	child := filepath.Join(root, "child")
 	require.NoError(t, os.Mkdir(child, 0755))
 	defer func() { require.NoError(t, os.Remove(child)) }()
@@ -104,88 +82,12 @@ func TestIntegration_WorkerDomainSurvivingDescendant(t *testing.T) {
 	require.Eventually(t, func() bool { return emptyDomain(readControl(other, "cgroup.events")) == nil }, time.Second, time.Millisecond)
 }
 
-// tmpfs and overlayfs use a synthetic device number. Prefer a real
-// whole disk on such builders. The test sets a ceiling on an empty
-// cgroup and never opens, reads or writes any block device.
-func workerTestDevice(t *testing.T, dev Device) Device {
-	t.Helper()
-	var path string
-	if dev.Major == 0 {
-		disks, err := os.ReadDir("/sys/block")
-		require.NoError(t, err)
-		for _, disk := range disks {
-			p := filepath.Join("/sys/block", disk.Name())
-			size, err := os.ReadFile(filepath.Join(p, "size"))
-			if err != nil {
-				continue
-			}
-			sectors, err := strconv.ParseUint(strings.TrimSpace(string(size)), 10, 64)
-			if err == nil && sectors != 0 {
-				path = p
-				if _, err := os.Stat(filepath.Join(p, "device")); err == nil {
-					break
-				}
-			}
-		}
-		require.NotEmpty(t, path, "a whole disk is needed for io.max")
-	} else {
-		var err error
-		path, err = filepath.EvalSymlinks(filepath.Join("/sys/dev/block", dev.name()))
-		require.NoError(t, err)
-		if _, err := os.Stat(filepath.Join(path, "partition")); err == nil {
-			path = filepath.Dir(path)
-		} else {
-			require.ErrorIs(t, err, os.ErrNotExist)
-		}
-	}
-	data, err := os.ReadFile(filepath.Join(path, "dev"))
-	require.NoError(t, err)
-	var result Device
-	_, err = fmt.Sscanf(string(data), "%d:%d", &result.Major, &result.Minor)
-	require.NoError(t, err)
-	require.NotZero(t, result.Major)
-	return result
-}
-
-// Exercise a fully configured domain. Only write cgroup controls in
-// this test's fresh private directory. Never change an ancestor, move
-// a task or touch the backing device. The privileged CI runner must
-// support every required controller.
 func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
-	root := privateWorkerGroup(t)
-	if os.Geteuid() != 0 {
-		if _, err := os.Stat(filepath.Join(root, "io.max")); os.IsNotExist(err) {
-			t.Skip("local user needs a delegation with the io controller")
-		}
-	}
-	name, err := filepath.Rel(groupRoot, root)
-	require.NoError(t, err)
+	fixture := testutil.ConfigureWorkerGroup(t)
+	root := filepath.Join(groupRoot, fixture.Name)
 	local := migration.Peer{Backend: "test", StorageID: uuid.NewString()}
 	p := testPolicy()
-	p.Group = name
-	// io.max requires a whole block device. Resolve the filesystem
-	// carrying the temporary test files, including a partitioned runner.
-	var st unix.Stat_t
-	require.NoError(t, unix.Stat(t.TempDir(), &st))
-	dev := Device{Major: unix.Major(st.Dev), Minor: unix.Minor(st.Dev)}
-	p.Device = workerTestDevice(t, dev)
-	_ = workerTestDevice(t, Device{}) // exercise the synthetic-device path too
-	set := func(control, setting string) {
-		t.Helper()
-		f, err := os.OpenFile(filepath.Join(root, control), os.O_WRONLY, 0)
-		require.NoError(t, err)
-		_, writeErr := f.WriteString(setting + "\n")
-		require.NoError(t, f.Close())
-		require.NoError(t, writeErr)
-	}
-	configure := func() {
-		set("cpu.max", "25000 100000")
-		set("memory.max", "134217728")
-		set("memory.swap.max", "0")
-		set("pids.max", "12")
-		set("io.max", p.Device.name()+" rbps=500 wbps=400 riops=300 wiops=200")
-	}
-	configure()
+	p.Group, p.Device = fixture.Name, Device{Major: fixture.Major, Minor: fixture.Minor}
 	d, err := Open(local, p)
 	require.NoError(t, err)
 	another, err := Open(local, p)
@@ -201,10 +103,10 @@ func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
 		require.NotEmpty(t, before)
 		identity = before
 		require.ErrorIs(t, another.WithIdle(ctx, local, p.Device, refuse), ErrOccupied)
-		set("pids.max", "13")
+		fixture.ChangePIDs("13")
 		_, err = idle.Check(local, p.Device)
 		require.ErrorIs(t, err, ErrDomain)
-		set("pids.max", "12")
+		fixture.ChangePIDs("12")
 		_, err = idle.Check(local, p.Device)
 		require.NoError(t, err)
 		cancel()
@@ -227,7 +129,7 @@ func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
 		// Linux disallows renaming a v2 group. Model a live, distinct
 		// path while the real held directory still passes every check.
 		// Keep the actual assignment immutable.
-		differentPath, err := filepath.Rel(groupRoot, privateWorkerGroup(t))
+		differentPath, err := filepath.Rel(groupRoot, testutil.PrivateWorkerGroup(t))
 		require.NoError(t, err)
 		a := *d.assigned
 		a.policy.Group = differentPath
@@ -239,7 +141,7 @@ func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
 		// still holds its directory FD. Recreate the same path and policy.
 		require.NoError(t, os.Remove(root))
 		require.NoError(t, os.Mkdir(root, 0755))
-		configure()
+		fixture.Restore()
 		_, err = idle.Check(local, p.Device)
 		require.ErrorIs(t, err, ErrDomain, "a live FD is insufficient after replacement")
 		return nil

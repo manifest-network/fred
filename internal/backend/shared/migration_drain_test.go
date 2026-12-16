@@ -223,9 +223,9 @@ func TestTransferDrainRejectsInvalidInputs(t *testing.T) {
 	require.Error(t, (*CloseSettlement)(nil).DrainExport(p.pin, p.booking.Target, a))
 	require.Error(t, (*RetentionStore)(nil).DrainRetainedImport(p.reservation, b))
 	require.Error(t, (*RetentionStore)(nil).DrainBoundImport(BoundDestination{}, b))
-	require.Error(t, (epochCheckpoint{}).requireUnspent(nil))
-	require.Error(t, (epochCheckpoint{Phase: workerDrained}).requireUnspent(nil))
-	require.Error(t, (epochCheckpoint{Phase: workerDrained, Checksum: "changed"}).requireUnspent([]byte("{}")))
+	require.Error(t, exportEpochs.requirePreviousWorker(epochCheckpoint{}, nil))
+	require.Error(t, exportEpochs.requirePreviousWorker(epochCheckpoint{Phase: workerDrained}, nil))
+	require.Error(t, exportEpochs.requirePreviousWorker(epochCheckpoint{Phase: workerDrained, Checksum: "changed"}, []byte("{}")))
 	// Ordinary unused retirement has no admission to revoke.
 	require.NoError(t, p.a.settlement.RetireExport(p.pin, p.booking.Target, p.signer().retire(t, p.scope)))
 	require.NoError(t, p.b.store.RetireRetainedImport(p.reservation, p.b.retire(t, p.scope)))
