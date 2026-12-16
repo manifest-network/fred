@@ -392,7 +392,19 @@ The [rsync client waits for its helper](https://github.com/RsyncProject/rsync/bl
 The [sender waits for the final protocol message](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L902-L909).
 Once the sender stream ends, the helper must finish forwarding that
 stream and exit without waiting for the client's pipe to close. The
-fixture verifies the transport and selected file properties on two
+[shutdown model](../models/quint/migration_bridge.qnt) checks that every
+unfinished healthy state permits another event. Waiting for reverse EOF
+would leave the helper waiting for a client that is waiting for the
+helper. A final buffered write must also complete even if the same read
+reported EOF. Only the supervisors can establish success after both
+commands and the authenticated exchange finish. A stream can end
+before its owner exits. The reverse stream can outlive the helper
+while the client holds a descriptor. Neither EOF proves command
+success. The progress check assumes healthy commands, pipes and links
+and makes no scheduling guarantee. After a client failure the helper
+can exit separately. Cleanup still has to establish group emptiness.
+
+The fixture verifies the transport and selected file properties on two
 loopback XFS filesystems. Its terminal body is synthetic. It grants no
 production launch, isolation or storage authority.
 
