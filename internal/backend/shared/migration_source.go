@@ -141,8 +141,11 @@ func (s *CloseSettlement) PinRetainedSource(command migration.PinRetained) (Reta
 		return RetainedSourcePin{}, ErrNotRestorable
 	}
 	lease := request.Intent.SourceLease
-	unlock := s.lockLease(lease)
+	unlock := s.lockMigrationSource(lease)
 	defer unlock()
+	if err := s.rejectRunningKey(request.Intent); err != nil {
+		return RetainedSourcePin{}, err
+	}
 	receipts, err := s.callbacks.LookupClosedLeaseReceipts([]string{lease})
 	if err != nil {
 		return RetainedSourcePin{}, err
@@ -280,8 +283,11 @@ func (s *CloseSettlement) AbortRetainedSource(command migration.AbortSource) err
 	if !store.ownsMigrationSource(request.Intent) {
 		return ErrNotRestorable
 	}
-	unlock := s.lockLease(request.Intent.SourceLease)
+	unlock := s.lockMigrationSource(request.Intent.SourceLease)
 	defer unlock()
+	if err := s.rejectRunningKey(request.Intent); err != nil {
+		return err
+	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	return store.update(func(tx *bolt.Tx) error {

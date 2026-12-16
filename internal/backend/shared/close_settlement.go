@@ -75,11 +75,15 @@ func NewCloseSettlement(
 			"close settlement requires the exact identity-bound retention journal",
 		)
 	}
-	return &CloseSettlement{
+	settlement := &CloseSettlement{
 		journalPair: pair,
 		retentions:  retentions,
 		mutation:    substratemutation.NewProtocol[ClosePhysicalSubject](),
-	}, nil
+	}
+	if err := settlement.verifyRunningSources(); err != nil {
+		return nil, fmt.Errorf("verify running migration holds: %w", err)
+	}
+	return settlement, nil
 }
 
 func (s *CloseSettlement) valid() bool {

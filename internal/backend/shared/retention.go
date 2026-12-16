@@ -367,7 +367,8 @@ type RetentionStoreConfig struct {
 	MigrationAuthority migration.Authority
 	// An opt-in destination shares the ordinary resource owner. A journal
 	// with active bookings cannot reopen without rebuilding that projection.
-	Destination DestinationConfig
+	Destination   DestinationConfig
+	RunningSource RunningSourceConfig
 	// The ordinary retention age policy also applies at first admission.
 	RetentionMaxAge time.Duration
 	// OnReindex (nil-safe) fires after each index build with record count, duration, and
@@ -411,6 +412,8 @@ type RetentionStore struct {
 	*boltStore
 	migrationAuthority migration.Authority
 	destinationConfig  DestinationConfig
+	runningConfig      RunningSourceConfig
+	sourceCommands     sync.Mutex
 	retentionMaxAge    time.Duration
 	mu                 sync.RWMutex
 	byTenant           map[string]map[string]struct{} // tenant -> set of bbolt bucket keys (the authoritative lease UUID; see scanIndex/indexApply)
@@ -459,7 +462,7 @@ func newRetentionStore(
 	s := &RetentionStore{
 		boltStore: base, onReindex: cfg.OnReindex,
 		migrationAuthority: cfg.MigrationAuthority, retentionMaxAge: cfg.RetentionMaxAge,
-		destinationConfig: cfg.Destination,
+		destinationConfig: cfg.Destination, runningConfig: cfg.RunningSource,
 	}
 	if err := s.view(validateRetentionRootBuckets); err != nil {
 		_ = base.Close()
