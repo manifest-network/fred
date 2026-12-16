@@ -122,7 +122,7 @@ func bypass(){
 
 			"issuedReader":       {"type birthLease", "birthSlot.reserveReader", "launchBinding.completedLocked", "birthSlot.runImport", "birthLease.checkCreationLocked"},
 			"readerCommand{}":    {"birthSlot.reserveReader"},
-			"readerExec":         {"type readerCommand", "birthSlot.prepareReader", "readerCommand.closeReaderFiles", "readerCommand.discardReader", "birthSlot.inspectDelivery", "birthLease.checkCreationLocked"},
+			"readerExec":         {"type readerCommand", "birthSlot.prepareReader", "readerCommand.closeReaderFiles", "birthSlot.inspectDelivery", "birthLease.checkCreationLocked"},
 			"readerLoan":         {"type readerCommand", "birthSlot.prepareReader", "readerCommand.discardReader", "birthSlot.inspectDelivery", "comparedImport.checkComparedStage"},
 			"readerOutput":       {"type readerCommand", "birthSlot.prepareReader", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
 			"readerInput":        {"type readerCommand", "birthSlot.prepareReader", "birthSlot.inspectDelivery"},
@@ -148,6 +148,7 @@ func bypass(){
 			"resultLength":       {"measuredTree.publishMeasurement", "resultPipe.collectResult", "declaration resultLength"},
 			"newResultPipe":      {"newResultPipe", "birthSlot.prepareReader"},
 			"Pipe2":              {"newResultPipe"},
+			"Pipe":               {},
 			"resultRead":         {"type resultPipe", "newResultPipe", "resultPipe.closeResult", "resultPipe.collectResult"},
 			"closeResult":        {"resultPipe.closeResult", "resultPipe.collectResult", "readerCommand.discardReader"},
 			"collectResult":      {"resultPipe.collectResult", "birthSlot.inspectDelivery"},
@@ -751,6 +752,7 @@ func bypass(){
     _=x.resultLength
     _=x.newResultPipe
     _=sys.Pipe2
+    _=sys.Pipe
     _=x.resultRead
     _=x.closeResult
     _=x.collectResult

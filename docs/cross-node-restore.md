@@ -489,8 +489,9 @@ uses the exact receiver command, paired connection and loan. A foreign
 receipt cannot consume it. Reserve once across copies and freeze the
 authenticated bytes in a sealed file for the reader. An unavailable
 volume after reservation spends that attempt. Check the original packet
-commitment, directory identity and full marker snapshot before using
-the new directory snapshot. The input alone cannot start a reader or
+commitment, directory identity, ownership, permissions and full marker
+snapshot before using the populated directory's new size, link count
+and timestamps. The input alone cannot start a reader or
 certify the received tree.
 
 The model treats the child and its private result channel as trusted.
@@ -503,9 +504,11 @@ unaccepted stage remains charged until the storage owner settles it.
 The model gives no time bound for a stuck syscall.
 
 The [result model](../models/quint/migration_result.qnt) checks the
-reader's local handoff separately. Use a new pipe per reader. Give the
-reader the only write end and close the parent's duplicate after
-creation. Return one fixed-size message containing a version, the
+reader's local handoff separately. Create a new pipe per reader with
+`O_CLOEXEC`. Pass only the write end to this reader and close the
+parent's duplicate after creation. Keep the whole record within
+`PIPE_BUF` for a single atomic write. The [wire test](../internal/backend/shared/internal/worker/result_linux_test.go)
+caps it at 512 bytes. Return one fixed-size message containing a version, the
 stage loan and source description commitments, and the measured stage
 digest. A nonblocking write must succeed in full before a clean exit.
 Reading only after the child exits would deadlock with a blocking
@@ -516,8 +519,11 @@ nonblocking reads. Short successful reads are allowed. Require the
 exact message followed immediately by EOF. An extra byte or an open
 writer with no more data invalidates the result. The model abstracts
 the message into two units and tests both a single read and a split.
-It assumes a trusted inspector and leaves final custody and deadline
-checks to the verification model.
+Rejecting a valid split read violates the model's integrity check.
+The [verification model](../models/quint/migration_verification.qnt)
+covers final custody, group vacancy and recovery. The
+[session model](../models/quint/migration_window.qnt) covers expiry.
+Neither bounds the duration of an outstanding kernel operation.
 
 The static [stage reader](../internal/backend/shared/internal/worker/reader_linux.go)
 is a trusted, disposable process with its own invocation. It runs as a

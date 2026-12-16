@@ -299,6 +299,7 @@ func TestPublicationUsesOriginalSessionDeadline(t *testing.T) {
 		a, b := f.pairPipe(t, "export")
 		pair := noticePair(t, f, a, b, left, right)
 		link := SenderLink{readySender: a.outbound}
+		receiver := ReceiverLink{readyReceiver: b.inbound}
 		exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
 		by, ok := a.outbound.lease.ctx.Deadline()
 		require.True(t, ok)
@@ -309,17 +310,36 @@ func TestPublicationUsesOriginalSessionDeadline(t *testing.T) {
 		_, err := ConfirmExport(a, f.a)
 		require.ErrorIs(t, err, ErrPeer)
 		received := make(chan error, 1)
+		var notice terminalNotice
 		go func() {
-			_, err := pair.recv.receiveNotice(t.Context(), pair.right)
+			var err error
+			notice, err = pair.recv.receiveNotice(t.Context(), pair.right)
 			received <- err
 		}()
 		pub, err := exit.PublishDescription(t.Context(), left, f.transfer, []byte("active"))
 		require.NoError(t, err)
 		require.NoError(t, <-received)
 		require.NoError(t, pub.CheckSenderWindow(link, left, f.transfer))
+		delivery := Delivery{receivedNotice: notice, receivingCommand: right}
+		require.NoError(t, delivery.CheckReaderWindow(receiver, right, f.transfer))
+		other := *f
+		other.offer, err = NewSource(f.a, f.route, f.server, f.limits)
+		require.NoError(t, err)
+		other.pull, err = NewDestination(f.b, f.route, f.client, f.limits)
+		require.NoError(t, err)
+		otherA, otherB := other.pairPipe(t, "")
+		_, replacement := readyLinks(t, &other, otherA, otherB)
+		require.ErrorIs(t, delivery.CheckReaderWindow(replacement, right, f.transfer), errRelay)
+		readerEnd, ok := b.inbound.lease.ctx.Deadline()
+		require.True(t, ok)
+		require.Equal(t, by, readerEnd)
 
 		time.Sleep(time.Until(by))
 		require.ErrorIs(t, pub.CheckSenderWindow(link, left, f.transfer), errRelay)
+		require.ErrorIs(t, delivery.CheckReaderWindow(receiver, right, f.transfer), errRelay)
+		body, err := delivery.ReadDelivery(receiver, right, f.transfer)
+		require.NoError(t, err)
+		require.Equal(t, "active", string(body))
 	})
 }
 

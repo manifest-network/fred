@@ -6,10 +6,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -19,6 +21,39 @@ import (
 
 	"github.com/manifest-network/fred/internal/testutil"
 )
+
+// Keep the exact same static binary and vary a single property of
+// the descriptor passed to the reader. Close the writer before exec.
+func alteredReaderImage(t *testing.T, src *os.File, mode string) *os.File {
+	t.Helper()
+	fd := int(src.Fd())
+	flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK | unix.O_NOATIME
+	if mode == "image-flags" {
+		flags &^= unix.O_NOATIME
+	} else {
+		image, seals, err := loaderMemory()
+		require.NoError(t, err)
+		defer image.Close()
+		size := fileStat(t, src).Size
+		_, err = io.CopyN(image, io.NewSectionReader(src, 0, size), size)
+		require.NoError(t, err)
+		permissions := os.FileMode(0555)
+		if mode == "image-mode" {
+			permissions = 0511
+		}
+		require.NoError(t, image.Chmod(permissions))
+		if mode != "image-seals" {
+			_, err = unix.FcntlInt(image.Fd(), unix.F_ADD_SEALS, loaderByteSeals|seals)
+			require.NoError(t, err)
+		}
+		fd = int(image.Fd())
+	}
+	read, err := unix.Open("/proc/self/fd/"+strconv.Itoa(fd), flags, 0)
+	require.NoError(t, err)
+	f := os.NewFile(uintptr(read), "test reader image")
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
 
 // Characterize the standalone reader in a bounded test domain. Only
 // this fixture supplies its own expected description and launch. It
@@ -30,22 +65,44 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 	from := comparableFixtureIn(t, filepath.Join(fs, "source"), "930")
 	observation, err := observeAnchor(t, from).observeStopped(t.Context(), scope)
 	require.NoError(t, err)
-	body, err := observation.encodeDescription(scope)
+	original, err := observation.encodeDescription(scope)
 	require.NoError(t, err)
 	image := commandRelease(t, stagedTree)
 	pin, err := image.staticRelease.pinLoader(t.Context(), image.releaseDir)
 	require.NoError(t, err)
 	defer pin.closeLoader()
 	domain, dev := commandDomain(t, local, observeAnchor(t, from))
-	for _, mode := range []string{"valid", "wrong-input", "wrong-stage", "corrupt-tree", "full", "unsealed", "missing-cap", "extra-cap", "wrong-pipe", "extra-fd"} {
+	for _, mode := range []string{
+		"valid", "wrong-input", "wrong-stage", "corrupt-tree", "full", "unsealed", "missing-cap", "extra-cap", "wrong-pipe", "extra-fd",
+		"other-fs", "source-loan", "writable-stdin", "image-flags", "image-inode", "image-mode", "image-seals",
+	} {
 		t.Run(mode, func(t *testing.T) {
-			dir := comparableFixtureIn(t, filepath.Join(fs, mode), "127")
+			body := original
+			var dir string
+			if mode == "other-fs" {
+				// Old tmpfs kernels can lack user.* attributes. Describe a
+				// matching simpler tree so the filesystem is the only mismatch.
+				mount := t.TempDir()
+				require.NoError(t, unix.Mount("tmpfs", mount, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=1m"))
+				t.Cleanup(func() { require.NoError(t, unix.Unmount(mount, 0)) })
+				dir = treeFixtureIn(t, filepath.Join(mount, "tree"))
+				obs, err := observeAnchor(t, dir).observeStopped(t.Context(), scope)
+				require.NoError(t, err)
+				body, err = obs.encodeDescription(scope)
+				require.NoError(t, err)
+			} else {
+				dir = comparableFixtureIn(t, filepath.Join(fs, mode), "127")
+			}
 			if mode == "corrupt-tree" {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "var/db/x"), []byte("384"), 0600))
 				normalizeTimes(t, dir)
 			}
 			a := observeAnchor(t, dir)
-			delivery, endpoint, err := a.prepareLoan(scope, stagedTree)
+			role := stagedTree
+			if mode == "source-loan" {
+				role = stoppedTree
+			}
+			delivery, endpoint, err := a.prepareLoan(scope, role)
 			require.NoError(t, err)
 			defer delivery.abandonLoan()
 			defer endpoint.Close()
@@ -56,6 +113,8 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 				file, err = os.CreateTemp(t.TempDir(), "unsealed")
 				require.NoError(t, err)
 				_, err = file.Write(body)
+				require.NoError(t, err)
+				_, err = file.Seek(0, io.SeekStart)
 			} else {
 				file, err = freezeDescription(body)
 			}
@@ -97,6 +156,21 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 				// parent submits the loan. Both orders must fail without a result.
 				early := true
 				switch mode {
+				case "writable-stdin":
+					in, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+					require.NoError(t, err)
+					defer in.Close()
+					cmd.Stdin = in
+				case "image-flags", "image-mode", "image-seals", "image-inode":
+					cmd.ExtraFiles[2] = alteredReaderImage(t, pin.executableFile, mode)
+					if mode == "image-inode" {
+						// Execute the original via a close-on-exec reference.
+						// Leave argv[0] unchanged and a valid second pin in slot 5.
+						fd, err := unix.FcntlInt(pin.executableFile.Fd(), unix.F_DUPFD_CLOEXEC, 32)
+						require.NoError(t, err)
+						defer unix.Close(fd)
+						cmd.Path = "/proc/self/fd/" + strconv.Itoa(fd)
+					}
 				case "missing-cap":
 					cmd.SysProcAttr.AmbientCaps = []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_DAC_OVERRIDE}
 				case "extra-cap":
