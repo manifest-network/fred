@@ -39,6 +39,8 @@ type lease struct {
 	owner     *assignment
 	directory *os.File
 	ctx       context.Context
+	borrower  *borrow
+	closing   bool
 }
 
 func Open(local migration.Peer, policy Policy) (Domain, error) {
@@ -94,6 +96,14 @@ func (d Domain) WithIdle(ctx context.Context, local migration.Peer, device Devic
 func (l *lease) release() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.closing = true
+	// Revoke new checks, then wait without holding the mutex needed
+	// by an outstanding borrower to finish and report its outcome.
+	if b := l.borrower; b != nil {
+		l.mu.Unlock()
+		<-b.finished
+		l.mu.Lock()
+	}
 	_ = l.directory.Close()
 	l.directory = nil
 }
@@ -118,19 +128,27 @@ func (i Idle) Check(local migration.Peer, device Device) (string, error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err := l.checkLocked(local, device); err != nil {
+	if err := l.checkLocked(local, device, nil); err != nil {
 		return "", err
 	}
 	return l.owner.stamp, nil
 }
 
-func (l *lease) checkLocked(local migration.Peer, device Device) error {
+// Check the binding before exposing contention to the caller. A nil
+// borrower requires an idle slot, a live borrower requires its own slot.
+func (l *lease) checkLocked(local migration.Peer, device Device, holder *borrow) error {
 	f, a := l.directory, l.owner
-	if f == nil || a == nil || a.local != local || a.policy.Device != device {
+	if l.closing || f == nil || a == nil || l.ctx == nil || a.local != local || a.policy.Device != device {
+		return ErrDomain
+	}
+	if holder != nil && holder != l.borrower {
 		return ErrDomain
 	}
 	if err := l.ctx.Err(); err != nil {
 		return err
+	}
+	if holder == nil && l.borrower != nil {
+		return ErrOccupied
 	}
 	stamp, err := identify(f, local)
 	if err != nil || stamp != a.stamp || !a.policy.verifyLimits(f) {
