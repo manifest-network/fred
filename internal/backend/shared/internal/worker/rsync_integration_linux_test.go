@@ -133,6 +133,25 @@ type loaderFixture struct {
 	spent  bool
 }
 
+// The service cannot traverse the root-only test build directory. Give
+// it a separate executable path for the wrong-inode case without adding
+// a seventh descriptor that would also fail the inherited-slot check.
+func accessibleTestLoader(t *testing.T, exe *os.File) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "fred-loader-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	path := filepath.Join(dir, "loader")
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	require.NoError(t, err)
+	_, copied := io.Copy(out, exe)
+	require.NoError(t, out.Close())
+	require.NoError(t, copied)
+	require.NoError(t, os.Chmod(path, 0555))
+	require.NoError(t, os.Chmod(dir, 0711))
+	return path
+}
+
 func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, image string, anchor treeAnchor, scope migration.Transfer, role treeSide, input, output *os.File) testLoaderRun {
 	t.Helper()
 	loan, endpoint, err := anchor.prepareLoan(scope, role)
@@ -188,15 +207,22 @@ func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, i
 		cmd.ExtraFiles = cmd.ExtraFiles[:3]
 	case "wrong-role":
 		cmd.Args[1] = "import"
-	case "extra-fd", "import-report":
+		cmd.ExtraFiles = cmd.ExtraFiles[:3]
+	case "import-report":
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+		require.NoError(t, err)
+		defer unix.Close(fds[0])
+		port := os.NewFile(uintptr(fds[1]), "unexpected report")
+		defer port.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, port)
+	case "extra-fd":
 		cmd.ExtraFiles = append(cmd.ExtraFiles, root)
 	case "wrong-executable":
 		other, err := os.Open("/proc/self/exe")
 		require.NoError(t, err)
 		defer other.Close()
 		cmd.ExtraFiles[2] = other
-		cmd.ExtraFiles = append(cmd.ExtraFiles, exe)
-		cmd.Path = "/proc/self/fd/7"
+		cmd.Path = accessibleTestLoader(t, exe)
 	case "wrong-report":
 		cmd.ExtraFiles[3] = endpoint
 	case "no-pid-namespace":
