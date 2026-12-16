@@ -8,6 +8,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -62,9 +63,10 @@ type destinationRecord struct {
 }
 
 type destinationPayload struct {
-	Target  migration.Target  `json:"target"`
-	Quote   DestinationQuote  `json:"quote"`
-	Stopped *stoppedExtension `json:"stopped,omitempty"`
+	Target    migration.Target  `json:"target"`
+	Quote     DestinationQuote  `json:"quote"`
+	Stopped   *stoppedExtension `json:"stopped,omitempty"`
+	ImportSet *importSetBinding `json:"import_set,omitempty"`
 }
 
 // Only the suffix is new. Derive the signed prefix and B's fence from
@@ -133,6 +135,9 @@ func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge,
 	if err != nil {
 		return none, err
 	}
+	if err := r.validateImportSet(); err != nil {
+		return none, err
+	}
 	q := r.Booking.Quote
 	hash, err := q.Digest()
 	if err != nil || hash != target.DestinationQuoteSHA256 || q.PolicyRevision != target.PolicyRevision {
@@ -146,17 +151,49 @@ func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge,
 // encodes the maximum values to keep this bound live across schema changes.
 const stoppedExtensionAllowance = 512
 
-func (r destinationRecord) growth() int {
-	if r.Phase == destinationWaiting {
-		return stoppedExtensionAllowance
+// An accepted instance must still fit the owner journal even when a
+// different booking consumes the last unreserved byte during the copy.
+// Prepay one protected source and layout description, then one short
+// epoch, project, inode and comparison record per possible volume. The
+// layout can have fewer volumes than the requested instance count.
+const (
+	importSetAllowance    = 384
+	importMemberAllowance = 320
+)
+
+func (r destinationRecord) growth() (int, error) {
+	if r.Phase == destinationCanceled && r.Booking == nil {
+		return 0, nil
 	}
-	return 0
+	if !r.active() || r.Booking == nil {
+		return 0, errors.New("invalid destination journal reservation")
+	}
+	count, err := backend.ValidateOperationQuantities(r.Booking.Target.Items)
+	if err != nil {
+		return 0, err
+	}
+	// count is in [1, MaxOperationQuantity].
+	extra := importSetAllowance + count*importMemberAllowance
+	if set := r.Booking.ImportSet; set != nil {
+		data, err := json.Marshal(set)
+		if err != nil || len(data)+len(`,"import_set":`) > extra {
+			return 0, errors.New("destination import record exceeds reservation")
+		}
+		extra -= len(data) + len(`,"import_set":`)
+	}
+	if r.Phase == destinationWaiting {
+		extra += stoppedExtensionAllowance
+	}
+	return extra, nil
 }
 
 func (r destinationRecord) chargeGrowth(budget *authoritativeInspectionBudget, size int) error {
-	extra := r.growth()
+	extra, err := r.growth()
+	if err != nil {
+		return err
+	}
 	if extra > budget.limits.maxRecordBytes-size || int64(extra) > budget.limits.maxTotalBytes-budget.bytes {
-		return errors.New("insufficient destination journal space for stopped binding")
+		return errors.New("insufficient destination journal space for migration progress")
 	}
 	budget.bytes += int64(extra)
 	return nil
@@ -197,7 +234,11 @@ func readDestination(tx *bolt.Tx, key string) (*destinationRecord, heldBooking, 
 	if err != nil {
 		return nil, none, err
 	}
-	return &record, heldBooking{growth: record.growth(), sourceLease: intent.SourceLease, tenant: intent.Tenant, charge: cost, digest: sourceDigest(raw), epochChecksum: record.importCheckpoint.Checksum}, nil
+	extra, err := record.growth()
+	if err != nil {
+		return nil, none, err
+	}
+	return &record, heldBooking{growth: extra, sourceLease: intent.SourceLease, tenant: intent.Tenant, charge: cost, digest: sourceDigest(raw), epochChecksum: record.importCheckpoint.Checksum}, nil
 }
 
 // Every sequence number is permanent, including abort-before-reserve.

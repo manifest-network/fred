@@ -114,5 +114,5 @@ func (s *RetentionStore) retireImport(record *destinationRecord, command migrati
 		return nil, err
 	}
 	record.importCheckpoint = next
-	return record, nil
+	return record.bindImportSet(scope)
 }

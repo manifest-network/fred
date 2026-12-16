@@ -387,6 +387,10 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
+			"ImportSet":                       {"type destinationPayload", "destinationRecord.growth", "destinationRecord.bindImportSet", "destinationRecord.describedImport", "destinationRecord.validateImportSet"},
+			"importSetBinding{}":              {"destinationRecord.bindImportSet"},
+			"bindImportSet":                   {"destinationRecord.bindImportSet", "RetentionStore.retireImport", "RetentionStore.admitImport"},
+			"describedImport":                 {"destinationRecord.describedImport", "destinationRecord.validateImportSet"},
 			"WithIdle":                        {"withinWorkerDomain"},
 			"validWorker":                     {"epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochJournal.writeEpoch", "epochJournal.readEpoch"},
 			"importMarker":                    {"epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch", "destinationRecord.encodeImportEpoch"},
@@ -445,13 +449,13 @@ func bypass(v Verifier,a AbortSource) {
 			"encodeExportEpoch":               {"migrationSourceRecord.encodeExportEpoch", "writeMigrationSource"},
 			"encodeImportEpoch":               {"destinationRecord.encodeImportEpoch", "ResourcePool.writeDestination"},
 			"exportCheckpoint":                {"type migrationSourceRecord", "migrationSourceRecord.pinIdentity", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "CloseSettlement.InspectExport", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.drainExport", "workerGuard.claimExport"},
-			"importCheckpoint":                {"type destinationRecord", "destinationRecord.decodeImportEpoch", "destinationRecord.encodeImportEpoch", "RetentionStore.inspectImport", "RetentionStore.retireImport", "readDestination", "RetentionStore.admitImport", "ImportAttempt.Current", "RetentionStore.drainImport", "workerGuard.claimImport"},
+			"importCheckpoint":                {"type destinationRecord", "destinationRecord.decodeImportEpoch", "destinationRecord.encodeImportEpoch", "RetentionStore.inspectImport", "RetentionStore.retireImport", "readDestination", "RetentionStore.admitImport", "ImportAttempt.Current", "RetentionStore.drainImport", "workerGuard.claimImport", "destinationRecord.validateImportSet", "destinationRecord.describedImport"},
 			"retireUnused":                    {"epochCheckpoint.retireUnused", "CloseSettlement.RetireExport", "RetentionStore.retireImport"},
 			"retireImport":                    {"RetentionStore.RetireBoundImport", "RetentionStore.RetireRetainedImport", "RetentionStore.retireImport"},
 			"exportOwner":                     {"RetainedSourcePin.exportOwner", "CloseSettlement.RetireExport", "CloseSettlement.InspectExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.drainExport", "workerGuard.claimExport"},
 			"importOwner":                     {"RetentionStore.importOwner", "RetentionStore.RetireBoundImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "ImportAttempt.Current", "workerGuard.drainBoundImport", "workerGuard.drainRetainedImport", "workerGuard.claimImport"},
 			"checkExportScope":                {"RetainedSourcePin.checkExportScope", "CloseSettlement.InspectExport", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.drainExport", "workerGuard.claimExport"},
-			"checkImportScope":                {"RetentionStore.inspectImport", "destinationRecord.checkImportScope", "RetentionStore.retireImport", "RetentionStore.admitImport", "ImportAttempt.Current", "RetentionStore.drainImport", "workerGuard.claimImport"},
+			"checkImportScope":                {"RetentionStore.inspectImport", "destinationRecord.checkImportScope", "RetentionStore.retireImport", "RetentionStore.admitImport", "ImportAttempt.Current", "RetentionStore.drainImport", "workerGuard.claimImport", "destinationRecord.describedImport"},
 			"RetainedSourcePin{}":             {"RetentionStore.pinRetainedSource", "CloseSettlement.PinRetainedSource", "CloseSettlement.BindStoppedSource"},
 			"stopBinding":                     {"type RetainedSourcePin", "CloseSettlement.BindStoppedSource", "CloseSettlement.currentExportLocked", "RetainedSourcePin.checkExportScope"},
 			"currentExportLocked":             {"CloseSettlement.currentExportLocked", "CloseSettlement.ObserveExportSource", "CloseSettlement.InspectExport", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.drainExport", "workerGuard.claimExport"},
@@ -520,6 +524,10 @@ func bypass(v Verifier,a AbortSource) {
 		},
 		violation: `package shared
 func bypass(store *RetentionStore) {
+    _=importSetBinding{}
+    _=r.Booking.ImportSet
+    _=r.bindImportSet
+    _=r.describedImport
     _=d.WithIdle
     _=j.validWorker
     _=e.importMarker
