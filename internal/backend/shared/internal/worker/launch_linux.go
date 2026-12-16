@@ -116,17 +116,28 @@ func (s birthSlot) startLoader(ctx context.Context, c *loaderCommand, pending pe
 		!pending.holdsClaim(c) || !c.commandLoan.pinnedXFS() {
 		return none, errRootLoan
 	}
-	stamp, err := s.vacantBirth()
-	if err != nil || stamp != c.commandStamp || !liveDeadline(ctx) {
-		return none, ErrDomain
-	}
-	if pending.beforeCreation(c) != nil || !liveDeadline(ctx) {
-		return none, errRootLoan
-	}
 	cmd := c.privateCommand
-	err = cmd.Start()
+	err := func() error {
+		t := s.retainedBirth
+		l := t.birthOwner.slot
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if t.checkCreationLocked(c, nil) != nil || !liveDeadline(ctx) {
+			return ErrDomain
+		}
+		if pending.beforeCreation(c) != nil || !liveDeadline(ctx) {
+			return errRootLoan
+		}
+		if err := cmd.Start(); err != nil {
+			return errIsolation
+		}
+		return nil
+	}()
 	c.closeInheritance()
-	if err != nil || c.parentPIDFD < 0 {
+	if err != nil {
+		return none, err
+	}
+	if c.parentPIDFD < 0 {
 		return none, errIsolation
 	}
 	c.childHandle = os.NewFile(uintptr(c.parentPIDFD), "loader pidfd")

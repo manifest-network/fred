@@ -140,15 +140,23 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 	if !w.holdsClaim(c) || !r.readerLoan.pinnedXFS() {
 		return none, errRootLoan
 	}
-	stamp, err := s.vacantBirth()
-	if err != nil || stamp != c.commandStamp || !d.inReaderWindow(ctx, c) {
-		return none, ErrDomain
-	}
 	cmd := r.readerExec
-	err = cmd.Start()
+	err = func() error {
+		t := s.retainedBirth
+		l := t.birthOwner.slot
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if t.checkCreationLocked(c, r) != nil || !d.inReaderWindow(ctx, c) {
+			return ErrDomain
+		}
+		if err := cmd.Start(); err != nil {
+			return errIsolation
+		}
+		return nil
+	}()
 	r.closeReaderFiles()
 	if err != nil {
-		return none, errIsolation
+		return none, err
 	}
 	// Exactly one Wait owner, including a post-Start refusal or a
 	// failing Wait that cannot return a process state.
@@ -170,7 +178,7 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 	if !w.holdsClaim(c) || !r.readerLoan.pinnedXFS() {
 		return none, errRootLoan
 	}
-	stamp, err = s.occupiedBirth(child)
+	stamp, err := s.occupiedBirth(child)
 	if err != nil || stamp != c.commandStamp || !d.inReaderWindow(ctx, c) {
 		return none, ErrDomain
 	}

@@ -85,6 +85,32 @@ func leafDomain(report string) bool {
 	return found
 }
 
+// Hold the lease mutex from this check through Start. It serializes
+// finishBirth and descriptor close with the kernel's use of CgroupFD.
+// A saved number can otherwise name a different group by creation time.
+func (t *birthLease) checkCreationLocked(c *loaderCommand, r *readerCommand) error {
+	if c == nil || c.commandBirth != t || t.issuedCommand != c || !c.creationSpent || t.issuedReader != r {
+		return ErrDomain
+	}
+	stamp, err := t.vacantBirthLocked()
+	if err != nil || stamp == "" || stamp != c.commandStamp {
+		return ErrDomain
+	}
+	cmd, pidfd := c.privateCommand, &c.parentPIDFD
+	if r != nil {
+		cmd, pidfd = r.readerExec, &r.readerPIDFD
+	}
+	if cmd == nil || cmd.SysProcAttr == nil || cmd.Process != nil || cmd.ProcessState != nil {
+		return ErrDomain
+	}
+	attr := cmd.SysProcAttr
+	if !attr.UseCgroupFD || attr.CgroupFD < 3 || uintptr(attr.CgroupFD) != t.birthOwner.slot.directory.Fd() ||
+		attr.PidFD != pidfd || *pidfd != -1 {
+		return ErrDomain
+	}
+	return nil
+}
+
 func (s birthSlot) vacantBirth() (string, error) {
 	t := s.retainedBirth
 	if t == nil {

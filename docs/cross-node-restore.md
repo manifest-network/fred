@@ -1337,12 +1337,25 @@ covers two successive borrows, including a new opening of the same
 group with an identical journal stamp. Checking custody alone proves
 neither group emptiness nor the identity of a running child.
 
+The [creation model](../models/quint/migration_spawn.qnt) follows the
+numeric cgroup descriptor from preparation to kernel use. For both
+the loader and verification reader, match the recorded command, the
+cgroup placement option, the current lock descriptor and the pidfd
+output slot. Hold the lease mutex from the final vacancy check through
+the return from process creation. A copied callback cannot close the
+descriptor and reuse its number for a different group during that
+interval. No journal or storage lookup runs under this mutex. Release
+it before submission, relay or wait.
+
 The [launch sequence](../internal/backend/shared/internal/worker/launch_linux.go)
 keeps a private command with its own unbound pipe receipt. Recheck the
 role-specific claim, XFS anchors, cgroup limits and original signed
-grant before creation. Close the parent's inherited endpoints immediately
-after starting. Only a bound worker can submit a root. Repeat those
-checks with the observed sole child and its pidfd before submission.
+grant before creation. Close the parent's copies of the inherited
+extra files as soon as the start attempt returns. The stream owner
+keeps the standard input and output handles until supervision or
+discard closes the child ends. Only a bound worker can submit a root.
+Repeat those checks with the observed sole child and its pidfd before
+submission.
 Keep the creating thread locked until the stream has reaped the child.
 Linux delivers the [parent-death signal](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html)
 on loss of the creating thread. A crash can precede arming that signal.
