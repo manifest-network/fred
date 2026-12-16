@@ -49,15 +49,19 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 				}
 				return freshImport{freshMarker: 123}, nil
 			}}
+			p.importInspection = storageInspection{
+				stillLocal:     func(context.Context) error { return stop },
+				refreshBackend: func(context.Context) error { t.Fatal("reached storage after refusal"); return nil },
+			}
 			calls := 0
 			run := func() error {
 				return p.prepareStage(ctx, plannedInstance{}, permit, func(h heldImport) error {
 					calls++
 					copyOfLoan = h
-					require.Same(t, escaped, h.importHandles)
+					require.ErrorIs(t, h.observeImport(ctx, importEmpty), stop)
 					require.Equal(t, uint64(123), h.setupFacts.freshMarker)
-					require.True(t, containsProjectID(h.importHandles.heldMarker, 123))
-					require.NoError(t, checkImportEntries(h.importHandles.heldDirectory, projectIDFile))
+					require.True(t, containsProjectID(escaped.heldMarker, 123))
+					require.NoError(t, checkImportEntries(escaped.heldDirectory, projectIDFile))
 					switch mode {
 					case "callback error":
 						return stop
@@ -82,7 +86,7 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 			switch mode {
 			case "success", "callback error", "callback panic":
 				require.Equal(t, 1, calls)
-				require.Same(t, escaped, copyOfLoan.importHandles)
+				require.ErrorIs(t, copyOfLoan.observeImport(t.Context(), importEmpty), errImportSetup)
 			default:
 				require.Zero(t, calls)
 			}
@@ -96,6 +100,18 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImportScanClosed(t *testing.T) {
+	var files *importFiles
+	files.releaseImportFiles()
+	require.ErrorIs(t, checkImportEntries(nil), errImportSetup)
+	f, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.ErrorIs(t, checkImportEntries(f), errImportSetup)
+	require.Zero(t, pinnedMountID(f))
+	require.Zero(t, pinnedMountID(nil))
 }
 
 func TestImportScanIndependentOffsets(t *testing.T) {
@@ -119,10 +135,10 @@ func TestImportScanIndependentOffsets(t *testing.T) {
 func TestImportStageRefusesMissingEvidenceBeforeDisk(t *testing.T) {
 	var zero shared.StagePin
 	calls := 0
-	h := heldImport{importInspection: storageInspection{refreshBackend: func(context.Context) error { calls++; return nil }, stillLocal: func(context.Context) error {
+	h := heldImport{observeImport: func(context.Context, importContents) error {
 		calls++
 		return nil
-	}}}
+	}}
 	require.ErrorIs(t, h.CheckEmptyImport(t.Context(), zero), errImportSetup)
 	require.ErrorIs(t, h.CheckDeliveredImport(t.Context(), zero), errImportSetup)
 	require.Zero(t, calls)

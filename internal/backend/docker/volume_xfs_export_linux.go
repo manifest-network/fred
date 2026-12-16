@@ -208,7 +208,8 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name manag
 		return none, errExportStorage
 	}
 	current, err := x.sourceProject(name, parent.Identity())
-	if err != nil || current != id || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
+	if err != nil || current != id || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil ||
+		!x.sameTransferMount(device, dir, marker) {
 		return none, errExportStorage
 	}
 	return retainedObservation{retainedIdentity: identity, sourceMarker: ino, sourceQuota: q}, ctx.Err()

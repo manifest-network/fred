@@ -6,7 +6,8 @@
 module migrationExportRoot {
   type Phase = Idle | Reserved | Quiescent | Selected | Complete | Loader | Lent | Refused | Returned
   type Writer = None | Managed | Alias
-  type Damage = Sound | Directory | Marker | Project | Store | Expired
+  // A parent bind can preserve the identities of both selected files.
+  type Damage = Sound | Directory | Marker | Project | Store | Expired | ParentMounted
   type State = {
     phase: Phase, writer: Writer, damage: Damage,
     namespace: bool, physical: bool, checked: int,
@@ -44,7 +45,7 @@ module migrationExportRoot {
       pinned: true, unsafeRead: s.unsafeRead or s.writer != None },
   }
   action change = {
-    nondet loss = Set(Directory, Marker, Project, Store, Expired).oneOf()
+    nondet loss = Set(Directory, Marker, Project, Store, Expired, ParentMounted).oneOf()
     all {
       s.pinned, s.damage == Sound,
       s' = { ...s, damage: loss },
@@ -62,6 +63,7 @@ module migrationExportRoot {
   action lend(fault: str): bool = all {
     s.phase == Loader or (fault == "escape" and s.phase == Returned and s.authorized),
     clean or (fault == "directory" and s.damage == Directory)
+          or (fault == "parent" and s.damage == ParentMounted)
           or (fault == "marker" and s.damage == Marker)
           or (fault == "project" and s.damage == Project)
           or (fault == "store" and s.damage == Store)
@@ -87,6 +89,7 @@ module migrationExportRoot {
   action incomplete = any { step, start("early") }
   action guessFit = any { step, measure(false, true) }
   action staleStart = any { step, start("unchecked") }
+  action bindParent = any { step, lend("parent") }
   action swapRoot = any { step, lend("directory") }
   action swapMarker = any { step, lend("marker") }
   action replaceProject = any { step, lend("project") }

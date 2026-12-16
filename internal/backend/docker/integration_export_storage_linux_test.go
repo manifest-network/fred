@@ -150,7 +150,7 @@ func TestIntegration_XFS_ExportChanged(t *testing.T) {
 	marker := filepath.Join(root, projectIDFile)
 	data, err := os.ReadFile(marker)
 	require.NoError(t, err)
-	for _, damage := range []string{"marker", "hard link", "symlink", "mode", "wrong id", "allocation", "alias", "import collision", "deleting", "quota", "mount root", "mount marker", "replace root"} {
+	for _, damage := range []string{"marker", "hard link", "symlink", "mode", "wrong id", "allocation", "alias", "import collision", "deleting", "quota", "mount root", "mount marker", "mount parent", "replace root"} {
 		t.Run(damage, func(t *testing.T) {
 			entered := false
 			require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
@@ -201,10 +201,12 @@ func TestIntegration_XFS_ExportChanged(t *testing.T) {
 					}
 					set("33m")
 					defer set("32m")
-				case "mount root", "mount marker":
+				case "mount root", "mount marker", "mount parent":
 					path := root
 					if damage == "mount marker" {
 						path = marker
+					} else if damage == "mount parent" {
+						path = x.dataPath
 					}
 					require.NoError(t, unix.Mount(path, path, "", unix.MS_BIND, ""))
 					defer func() { require.NoError(t, unix.Unmount(path, 0)) }()

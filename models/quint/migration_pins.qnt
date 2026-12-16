@@ -6,7 +6,8 @@ module migrationPins {
   type Phase = Setup | Pending | Attested | Using | Closed
   // A replacement with a recycled number fools a device/inode comparison.
   // A bind mount can retain both numbers even with the files pinned.
-  type Identity = Original | Different | Recycled | Mounted
+  // Mount-confined child resolution alone misses a bind of the parent.
+  type Identity = Original | Different | Recycled | Mounted | ParentMounted
   type State = {
     phase: Phase, held: Set[Object], identity: Identity, ready: bool,
     calls: int, unauthorized: bool, wrong: bool,
@@ -34,7 +35,7 @@ module migrationPins {
   // the independent checks at actual worker creation and submission.
   action swap = {
     nondet file = both.oneOf()
-    nondet outcome = Set(Different, Recycled, Mounted).oneOf()
+    nondet outcome = Set(Different, Recycled, Mounted, ParentMounted).oneOf()
     all {
       s.phase == Pending or s.phase == Attested,
       s.identity == Original,
@@ -54,6 +55,7 @@ module migrationPins {
     s.ready or fault == "expired",
     s.identity == Original or s.identity == Recycled
       or (fault == "bind" and s.identity == Mounted)
+      or (fault == "parent" and s.identity == ParentMounted)
       or (fault == "changed" and s.identity == Different),
     s.calls < 2,
     s' = { ...s, phase: Using, calls: s.calls+1,
@@ -82,6 +84,7 @@ module migrationPins {
 
   action reuseRoot = any { step, pin("root") }
   action reuseMarker = any { step, pin("marker") }
+  action bindParent = any { step, handoff("parent") }
   action mountOver = any { step, handoff("bind") }
   action staleName = any { step, handoff("changed") }
   action beforeAttestation = any { step, handoff("early") }
