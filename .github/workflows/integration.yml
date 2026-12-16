@@ -154,7 +154,7 @@ jobs:
           sudo apt-get update
           docker_package_version="5:${DOCKER_ENGINE_VERSION}-1~ubuntu.24.04~noble"
           sudo apt-get install -y --allow-downgrades --no-install-recommends \
-            "docker-ce=$docker_package_version" "docker-ce-cli=$docker_package_version" containerd.io
+            "docker-ce=$docker_package_version" "docker-ce-cli=$docker_package_version" containerd.io rsync
           # sudo resets the environment, so pass the leg's store through explicitly.
           sudo env "FRED_TEST_IMAGE_STORE=$FRED_TEST_IMAGE_STORE" python3 - <<'PY'
           import json

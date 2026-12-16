@@ -132,8 +132,8 @@ test-volume:
 	$(GOTEST) -v ./internal/backend/docker/ -run "TestDoProvision_Stateful|TestDoProvision_Volume|TestDoProvision_Cleanup|TestProvision_ReProvisionKeeps|TestDeprovision_Destroys|TestDeprovision_Volume|TestCleanupOrphaned"
 
 # Run Docker integration tests, plus fstree's mount boundary tests, so CI's
-# SKIP guard covers both. Requires root, Docker, xfsprogs
-# and capsh, plus FRED_TEST_IMAGE_STORE (see CONTRIBUTING.md).
+# SKIP guard covers both. Requires root, Docker, xfsprogs,
+# rsync and capsh, plus FRED_TEST_IMAGE_STORE (see CONTRIBUTING.md).
 # Usage: sudo -E env "PATH=$PATH" make test-integration INTEGRATION_TIMEOUT=30m
 # INTEGRATION_COVERPROFILE, when set, names a statement coverage profile of
 # every internal and cmd package, written when the run ends.

@@ -12,7 +12,7 @@ For an overview of what Fred does and how it's structured, start with [README.md
 - **Docker Engine 28.1+ (API 1.49+)** with iptables enabled — required for `make test-integration` and the docker-backend's immutable image admission.
 - **(Optional) `manifestd`** — only needed if you want to run end-to-end against a local chain via `scripts/dev-init.sh`.
 - **`golangci-lint`**, at the version pinned in `.golangci-lint-version` — required by `make lint`, which now fails rather than skipping when it's absent or mismatched. See [Linting](#linting) for the install command.
-- **(Optional) root, `xfsprogs` and `capsh` (`libcap2-bin`)** — for the privileged integration tests, which exercise filesystem quotas. `make test-integration` needs all of them.
+- **(Optional) root, `xfsprogs`, `rsync` and `capsh` (`libcap2-bin`)** — for the privileged integration tests, including filesystem quotas and local transfer fidelity. `make test-integration` needs all of them.
 
 ---
 
