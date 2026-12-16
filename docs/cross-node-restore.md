@@ -297,6 +297,17 @@ through the ordinary launch path. A nested tenant directory named
 `_wp` remains durable. Refuse any binding that overlaps either the root
 marker or Fred's writable-path directory.
 
+Before reading file contents or attributes, take a complete
+[local inventory](../internal/backend/shared/internal/worker/inventory_linux.go)
+of the durable trees. The local volume and marker must still match the
+storage owner's observations. Require every declared target and every
+name in each hard-link group, even when one of the links is in an
+ephemeral directory. A link leaving the durable set blocks inspection.
+Check mount boundaries on individual files as well as directories.
+The inventory accepts up to 262,144 entries and 32 MiB of relative
+names in one instance. These are implementation bounds. The caller
+must hold the source stopped or staging private throughout both passes.
+
 The [fidelity model](../models/quint/migration_fidelity.qnt) makes one
 instance comparison precise. Match the exact set of relative names,
 including a tenant's nested `.fred-project-id`. Authenticate the local

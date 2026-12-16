@@ -36,6 +36,17 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"treeInventory{}":    {"treeAnchor.inventory"},
+			"inventoryWalk{}":    {"treeAnchor.inventory"},
+			"inventory":          {"treeAnchor.inventory"},
+			"checkRoot":          {"treeAnchor.inventory", "treeAnchor.checkRoot"},
+			"rootNamesMatch":     {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
+			"listedIdentity":     {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry"},
+			"WalkBeneath":        {"treeAnchor.inventory"},
+			"Readdirnames":       {"treeAnchor.rootNamesMatch"},
+			"SyscallConn":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
+			"entries":            {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete"},
+			"groups":             {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete"},
 			"attributeReader{}":  {"newAttributeReader"},
 			"inodeMetadata{}":    {"attributeReader.readMetadata"},
 			"metadataSHA256":     {"type inodeMetadata", "attributeReader.readMetadata"},
@@ -65,12 +76,21 @@ func bypass(){
 			"verifyLimits":       {"Open", "lease.checkLocked", "Policy.verifyLimits"},
 			"emptyDomain":        {"lease.checkLocked", "emptyDomain"},
 			"Flock":              {"lockGroup"},
-			"Openat2":            {"openGroup", "readControl"},
+			"Openat2":            {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity"},
 			"Fd":                 {"lockGroup", "identify", "readControl"},
 			"readControl":        {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
 func bypass(){
+    _=treeInventory{entries:paths,groups:links}
+    _=inventoryWalk{}
+    _=a.inventory
+    _=a.checkRoot
+    _=a.rootNamesMatch
+    _=listedIdentity
+    _=fstree.WalkBeneath
+    _=dir.Readdirnames
+    _=dir.SyscallConn
     _=attributeReader{}
     _=inodeMetadata{metadataSHA256:d}
     _=r.readMetadata
