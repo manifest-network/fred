@@ -1819,6 +1819,7 @@ func bypass(v Verifier,a AbortSource) {
 		allowed: map[string][]string{
 			"withExportOwner":                 {"exportLaunch.withExportOwner", "exportLaunch.CheckExportClaim", "ExportGuard.Check"},
 			"CheckBorrow":                     {"ExportGuard.Check", "StageGuard.Check"},
+			"errExportLockBusy":               {"declaration errExportLockBusy", "exportLaunch.withExportOwner", "ExportPermit.WithSource"},
 			"sourceOpenSpent":                 {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.exportPermit", "exportLaunch.matchesSource", "ExportPermit.WithSource"},
 			"ExportPermit{}":                  {"exportLaunch.exportPermit"},
 			"exportPermit":                    {"exportLaunch.exportPermit"},
@@ -2023,6 +2024,7 @@ func bypass(v Verifier,a AbortSource) {
 func bypass(store *RetentionStore) {
     _=x.withExportOwner
     _=sys.CheckBorrow
+    _=errExportLockBusy
     _=x.sourceOpenSpent
     _=ExportPermit{}
     _=x.exportPermit

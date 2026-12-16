@@ -1734,8 +1734,10 @@ revokes that borrower permanently, even on a panic. No Go mutex spans
 the operation.
 
 The [source permit](../internal/backend/shared/migration_export_guard_linux.go)
-spends one inspection attempt when it acquires the exclusive borrow.
-A contended worker leaves the attempt available. Every copy checks the
+can retry if the worker is busy or either journal lock is unavailable
+before the initial custody check. A failed custody check, including a
+stale worker claim, spends the opening. So does entering storage, even
+if a later recheck encounters contention. Every copy checks the
 exact source store, transfer, device, settled close, active pin, journal
 epoch and authenticated session. A conflicting lease or source command
 returns busy immediately so a holder of physical reservations never
