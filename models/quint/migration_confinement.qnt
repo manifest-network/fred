@@ -4,10 +4,14 @@
 // A cancellation may race a delivery already admitted by the kernel.
 module migrationConfinement {
   type Role = Send | Receive
-  type Phase = Claimed | Waiting | Assigned | Mounted | Restricted | Running | Refused
-  type Object = Origin | Stage | Other | Host | Project | Scratch | Submount | Runtime
+  type Phase = Claimed | Waiting | Bound | Queued | Assigned | Mounted | Restricted | Running | Refused
+  type Object = Origin | Stage | Other | Host | Project | Scratch | Submount | Runtime | Mask
+  type Binding = Unbound | Exact | OtherChild | OtherSession | OtherSocket
+  type Flag = NoDev | NoSuid | NoExec | NoFollow
   type State = {
-    role: Role, phase: Phase, live: bool, invalid: bool,
+    role: Role, phase: Phase, grant: bool, session: bool, invalid: bool,
+    binding: Binding, loans: int, lateReceipt: bool,
+    flags: Set[Flag], noNewPrivs: bool,
     view: Set[Object], writable: Set[Object], openFds: Set[Object],
     admin: bool, independentNet: bool, propagated: bool, bounded: bool,
   }
@@ -18,28 +22,53 @@ module migrationConfinement {
   action init = {
     nondet role = Set(Send, Receive).oneOf()
     s' = {
-      role: role, phase: Claimed, live: true, invalid: false,
+      role: role, phase: Claimed, grant: true, session: true, invalid: false,
+      binding: Unbound, loans: 0, lateReceipt: false, flags: Set(), noNewPrivs: false,
       view: Set(Host), writable: Set(Host), openFds: Set(),
       admin: true, independentNet: false, propagated: false, bounded: false,
     }
   }
 
+  val live = s.grant and s.session
+
   // The child is born inside the domain. Only the trusted loader can
   // run here. A missing namespace or cgroup is a refusal, never a
   // reason to start an ordinary process on the host.
   action spawn(fault: str): bool = all {
-    s.phase == Claimed, s.live,
+    s.phase == Claimed, live,
     s' = { ...s, phase: Waiting, independentNet: fault != "network",
-           bounded: fault != "moveLater" },
+           bounded: fault != "moveLater",
+           openFds: if (fault == "earlyRoot") Set(volume(s.role)) else Set() },
   }
-  // The check and the decision to submit a single descriptor are the
-  // authorization point. Expiry cannot revoke a queued descriptor.
+  // Compare the child, the paired transport and the local endpoint
+  // independently. A refused binding cannot admit a descriptor.
+  action bind(fault: str): bool = {
+    nondet who = Set(Exact, OtherChild, OtherSession, OtherSocket).oneOf()
+    val allow = who == Exact or (who == OtherChild and fault == "child")
+      or (who == OtherSession and fault == "session")
+      or (who == OtherSocket and fault == "socket")
+    all {
+      s.phase == Waiting, live,
+      s' = { ...s, phase: if (allow) Bound else Refused, binding: who },
+    }
+  }
+  // Check the short grant and the original session deadline at
+  // submission. Expiry cannot revoke an already queued descriptor.
   action lendRoot(fault: str): bool = all {
-    s.phase == Waiting, s.live or fault == "late",
-    s' = { ...s, phase: Assigned, invalid: not(s.live),
+    s.phase == Bound or (s.phase == Waiting and fault == "skip")
+      or (s.phase == Queued and fault == "again"),
+    s.grant or fault == "late", s.session or fault == "closed",
+    s' = { ...s, phase: Queued, invalid: not(live), loans: s.loans + 1 },
+  }
+  action receive(fault: str): bool = all {
+    s.phase == Queued,
+    s' = { ...s, phase: Assigned, lateReceipt: not(live),
            openFds: Set(if (fault == "path") Other else volume(s.role)) },
   }
-  action expire = s' = { ...s, live: false }
+  action expire = any {
+    s' = { ...s, grant: false },
+    s' = { ...s, session: false },
+  }
   action refuse = all {
     s.phase != Running, s' = { ...s, phase: Refused },
   }
@@ -48,6 +77,14 @@ module migrationConfinement {
   // must precede attachment. Only the receiver's one stage is writable.
   // The trusted runtime contains no credentials or host control files.
   action attach(fault: str): bool = {
+    // Each flag represents its presence on every applicable mount.
+    // Runtime needs nodev and nosuid. Data and masks need all four.
+    val omitted = if (fault == "devices") Set(NoDev)
+                  else if (fault == "setid") Set(NoSuid)
+                  else if (fault == "exec") Set(NoExec)
+                  else if (fault == "links") Set(NoFollow) else Set()
+    val otherWrites = if (fault == "runtime") Set(Runtime)
+                      else if (fault == "mask") Set(Mask) else Set()
     val extra = if (fault == "recursive") Set(Submount) else Set()
     val objects = s.openFds.union(Set(Project, Runtime)).union(extra)
     val data = if (s.role == Send) objects.union(Set(Scratch)) else objects
@@ -55,7 +92,8 @@ module migrationConfinement {
       s.phase == Assigned,
       s' = { ...s, phase: Mounted, view: data.union(Set(Host)),
              openFds: s.openFds.union(Set(Host)), propagated: fault == "shared",
-             writable: if (s.role == Receive or fault == "write") s.openFds else Set() },
+             flags: Set(NoDev, NoSuid, NoExec, NoFollow).exclude(omitted),
+             writable: otherWrites.union(if (s.role == Receive or fault == "write") s.openFds else Set()) },
     }
   }
   // Changing the root alone neither revokes old descriptors nor drops
@@ -70,7 +108,7 @@ module migrationConfinement {
       s.phase == Mounted,
       s' = { ...s, phase: Restricted, view: s.view.exclude(removed.exclude(keep)),
              openFds: if (fault == "inherit") s.openFds else Set(),
-             admin: fault == "privileged" },
+             admin: fault == "privileged", noNewPrivs: fault != "newPrivs" },
     }
   }
   // Only the restricted process may parse the tenant protocol. Actual
@@ -80,27 +118,46 @@ module migrationConfinement {
     s' = { ...s, phase: Running },
   }
   action step = any {
-    spawn("ok"), lendRoot("ok"), attach("ok"), isolate("ok"), execute(true),
+    spawn("ok"), bind("ok"), lendRoot("ok"), receive("ok"), attach("ok"), isolate("ok"), execute(true),
     expire, refuse, s' = s,
   }
 
   val contained = not(s.propagated) and
     ((s.phase != Claimed and s.phase != Refused) implies (s.bounded and s.independentNet))
-  val granted = not(s.invalid) and
-    (s.phase == Assigned implies s.openFds == Set(volume(s.role)))
+  val granted = and {
+    not(s.invalid), s.loans <= 1,
+    s.loans > 0 implies s.binding == Exact,
+    (s.phase == Waiting or s.phase == Bound or s.phase == Queued) implies s.openFds == Set(),
+    s.phase == Assigned implies s.openFds == Set(volume(s.role)),
+  }
   val confined = s.phase == Running implies and {
     not(s.admin), s.openFds == Set(), s.view == Set(Runtime, volume(s.role)),
-    s.writable == writes(s.role),
+    s.writable == writes(s.role), s.noNewPrivs,
+    s.flags == Set(NoDev, NoSuid, NoExec, NoFollow),
   }
   val safe = and { contained, granted, confined }
 
   action moveLater = any { step, spawn("moveLater") }
   action hostNetwork = any { step, spawn("network") }
+  action inheritedRoot = any { step, spawn("earlyRoot") }
+  action otherChild = any { step, bind("child") }
+  action otherSession = any { step, bind("session") }
+  action otherSocket = any { step, bind("socket") }
+  action unbound = any { step, lendRoot("skip") }
+  action repeatLoan = any { step, lendRoot("again") }
+  action closedLoan = any { step, lendRoot("closed") }
   action lateLoan = any { step, lendRoot("late") }
-  action reopenPath = any { step, lendRoot("path") }
+  action reopenPath = any { step, receive("path") }
   action sharedMount = any { step, attach("shared") }
   action recursive = any { step, attach("recursive") }
   action writableSender = any { step, attach("write") }
+  action writableRuntime = any { step, attach("runtime") }
+  action writableMask = any { step, attach("mask") }
+  action useDevices = any { step, attach("devices") }
+  action allowSetID = any { step, attach("setid") }
+  action execData = any { step, attach("exec") }
+  action followLinks = any { step, attach("links") }
+  action gainPrivileges = any { step, isolate("newPrivs") }
   action exposeMarker = any { step, isolate("marker") }
   action exposeScratch = any { step, isolate("scratch") }
   action oldRoot = any { step, isolate("root") }
@@ -108,7 +165,10 @@ module migrationConfinement {
   action keepAdmin = any { step, isolate("privileged") }
   action earlyExec = any { step, execute(false) }
 
-  val noSender = not(s.phase == Running and s.role == Send and s.live)
-  val noReceiver = not(s.phase == Running and s.role == Receive and s.live)
-  val noStranded = not(s.phase == Assigned and not(s.live) and s.openFds == Set(Stage))
+  val noSender = not(s.phase == Running and s.role == Send and live)
+  val noReceiver = not(s.phase == Running and s.role == Receive and live)
+  val noStranded = not(s.phase == Assigned and s.lateReceipt and s.openFds == Set(Stage))
+  val noStrandedSource = not(s.phase == Assigned and s.lateReceipt and s.openFds == Set(Origin))
+  val noExpiredRun = not(s.phase == Running and not(s.grant) and s.session and s.lateReceipt)
+  val noLostAck = not(s.phase == Refused and s.loans == 1 and s.openFds == Set(volume(s.role)))
 }
