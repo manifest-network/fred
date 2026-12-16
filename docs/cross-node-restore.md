@@ -369,8 +369,25 @@ so the receiver can check coverage per file without sending inode numbers.
 A synthetic rsync test between two loopback XFS filesystems uses
 `--acls` for POSIX ACLs and filters `--xattrs` to `user.*` so the
 private XFS names stay local. It exercises these rules, including corruption
-after a successful copy. It does not exercise remote transport or grant
-permission to launch a worker.
+after a successful copy.
+
+A separate [protocol fixture](../internal/backend/shared/internal/stream/rsync_integration_linux_test.go)
+runs two real rsync processes over one authenticated, metered loopback
+connection. Following the [Incus split between rsync and transport](https://github.com/lxc/incus/blob/main/internal/rsync/rsync.go),
+use a direct sender on A and a client on B. Pin protocol 31. Instead
+of contacting a host, B's client starts the test executable with two
+inherited pipes. The helper ignores the requested remote command and
+never runs it. A independently selects the source and excludes the root
+marker and transient workspace. The test also omits those exclusions
+on B to check the boundary.
+
+The [rsync client waits for its helper](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L1280-L1297).
+The [sender waits for the final protocol message](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L902-L909).
+Once the sender stream ends, the helper must finish forwarding that
+stream and exit without waiting for the client's pipe to close. The
+fixture verifies the transport and selected file properties on two
+loopback XFS filesystems. Its terminal body is synthetic. It grants no
+production launch, isolation or storage authority.
 
 The [comparison description](../internal/backend/shared/internal/worker/description_linux.go)
 encodes a version tag, the transfer and tree digests, and at most 65,536
