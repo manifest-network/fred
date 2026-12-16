@@ -1442,6 +1442,27 @@ func TestMigrationTransportRequiresOwner(t *testing.T) {
 	}
 }
 
+// Package discovery must still work for developer tools on macOS.
+// Neither a worker launcher nor a storage writer may be selected there.
+// This checks build constraints, without requiring a macOS toolchain.
+func TestMigrationPlatformBoundaries(t *testing.T) {
+	for _, target := range []string{"linux", "darwin"} {
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-f", "{{join .GoFiles \" \"}}",
+			"./internal/backend/docker", "./internal/backend/shared", "./internal/backend/shared/internal/stream")
+		cmd.Dir = repoRoot(t)
+		cmd.Env = append(cmd.Environ(), "GOOS="+target, "GOARCH=arm64", "CGO_ENABLED=0")
+		body, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", body)
+		picked := strings.Fields(string(body))
+		for _, name := range []string{"storage_mutation_guard_import_linux.go", "migration_worker_linux.go", "migration_preparation_linux.go", "monitor_linux.go"} {
+			require.Equal(t, target == "linux", slices.Contains(picked, name), "%s %s", target, name)
+		}
+		for _, name := range []string{"migration_worker_nonlinux.go", "monitor_nonlinux.go"} {
+			require.Equal(t, target != "linux", slices.Contains(picked, name), "%s %s", target, name)
+		}
+	}
+}
+
 func TestMigrationAuthority(t *testing.T) {
 	root := repoRoot(t)
 	for _, boundary := range migrationBoundaries {

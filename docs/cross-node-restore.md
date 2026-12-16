@@ -1298,7 +1298,7 @@ boot or replacement group cannot prove absence for an old stamp.
 Quarantine unresolved claims. The group check alone does not attest
 which filesystem a volume uses, give write access or start a process.
 
-The [launch claim](../internal/backend/shared/migration_worker.go) spends
+The [launch claim](../internal/backend/shared/migration_worker_linux.go) spends
 a paired receipt before a process could start. Bind it to the exact
 locked domain and refuse retries even if the supervisor dies before
 fork. Reconciliation of a claim requires a fresh inspection under the
@@ -1326,7 +1326,7 @@ borrower before closing the lock descriptor. Ending the inner callback
 revokes that borrower permanently, even on a panic. No Go mutex spans
 the operation.
 
-The [destination permit](../internal/backend/shared/migration_preparation.go)
+The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch.
 Inside the exclusive section the storage owner must present its own
 store, transfer and filesystem device. Recheck the paired session,
@@ -1351,7 +1351,7 @@ no soft limits or realtime allocations, and enough charged inodes for
 the stage and marker. Check the actual identities separately. This
 observation alone grants no mutation or publication rights.
 
-The [storage bracket](../internal/backend/docker/storage_mutation_guard.go)
+The [storage bracket](../internal/backend/docker/storage_mutation_guard_import_linux.go)
 binds one destination store, backend identity and XFS manager. It supplies
 a [private allocator](../internal/backend/docker/volume_xfs_import_setup_linux.go)
 with the exact selected instance and the single-use permit. Reject an

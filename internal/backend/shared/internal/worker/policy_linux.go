@@ -1,6 +1,3 @@
-// Package worker validates the private cgroup used by the transfer
-// adapter. It has no interface for selecting a program, applying settings,
-// killing tasks, moving a process or accessing tenant data.
 package worker
 
 import (
