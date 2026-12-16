@@ -1999,8 +1999,25 @@ use separate XFS devices, workers and stores. They count the storage
 callbacks in place of Docker project and quota checks. They close the
 files before the final checks, withhold results on missing or swapped
 receipts, storage failure and cancellation, and verify the original
-charges on both sides. The Docker adapters do not invoke these workers
-yet. Keep both reservations until the child has drained.
+charges on both sides.
+
+The [Docker sender](../internal/backend/docker/storage_mutation_guard_export_linux.go)
+keeps all retained instances reserved until the selected worker and
+the final file check return. It also follows backend shutdown. An
+inspection permit can still only inspect. The
+[Docker receiver](../internal/backend/docker/storage_mutation_guard_import_linux.go)
+uses the local plan to choose the signed instance. It prepares and
+receives under separate storage mutation checks. Require successful
+attestation of each change. After delivery, check the still-open files,
+project, quota and storage identity again before returning the receipt.
+These callbacks have no external request path.
+
+The [adapter model](../models/quint/migration_adapters.qnt) exercises
+both directions of local failure after the terminal notice. The source
+can reject its final check while the destination completes comparison.
+The destination can also fail its mutation postcheck after a successful
+send. Neither observation can settle the other host or refund storage.
+Keep both reservations until the child has drained.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
@@ -2097,7 +2114,9 @@ second owner, even if an earlier attachment failed.
 At each process start, each root submission and the final comparison,
 check the journal before and after storage I/O. The [worker](../internal/backend/shared/internal/worker/attachment_linux.go)
 checks the exact command, original directory handle, still-open marker,
-matching target list and setup snapshot. Before rsync, require only
+matching target list and setup snapshot. Check the presence of data
+independently of delivery authentication and quota changes. Before
+rsync, require only
 the private marker. A spent socket alone cannot select the populated
 check. The original receiver must have reserved verification after
 authenticating its report. Allow changed directory timestamps and

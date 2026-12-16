@@ -8,10 +8,11 @@ import (
 	"github.com/manifest-network/fred/internal/util"
 )
 
-// The read side accepts one claimed source and a locally admitted
-// layout. It has no mutation runner or authority to stop a writer.
+// Inspection and sending use separate permits on one reserved source.
+// Neither operation has a mutation runner or authority to stop a writer.
 type exportReader struct {
 	inspectRetained func(context.Context, transferPlan, migration.Transfer, shared.ExportPermit, func(pinnedExport) error) error
+	senderFor       func(transferPlan) shared.SendRetained
 }
 
 // The reservation owner must recheck this exact guard. A storage
@@ -65,24 +66,63 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 		}
 		return nil
 	}
-	return exportReader{inspectRetained: func(ctx context.Context, plan transferPlan, scope migration.Transfer, permit shared.ExportPermit, use func(pinnedExport) error) error {
-		if util.IsNilInterface(ctx) || use == nil || scope.Source.Intent.Source != local {
+	check := func(ctx context.Context, plan transferPlan, scope migration.Transfer) error {
+		if util.IsNilInterface(ctx) || scope.Source.Intent.Source != local {
 			return shared.ErrTransferConflict
 		}
 		if err := live(ctx); err != nil {
 			return err
 		}
-		if _, err := plan.selectInstance(scope); err != nil {
+		_, err := plan.selectInstance(scope)
+		return err
+	}
+	open := func(ctx context.Context, plan transferPlan, scope migration.Transfer, guard shared.ExportGuard, use func(pinnedExport) error) error {
+		q := sourceSurvey{sourceGuard: guard, sourceStore: store, sourceDevice: scanned.Device, surveyTransfer: scope, surveyBackend: live}
+		if err := b.requireStorageIdentity(ctx); err != nil {
 			return err
 		}
-		return permit.WithSource(ctx, store, scope, scanned.Device, func(guard shared.ExportGuard) error {
-			q := sourceSurvey{sourceGuard: guard, sourceStore: store, sourceDevice: scanned.Device, surveyTransfer: scope, surveyBackend: live}
-			if err := b.requireStorageIdentity(ctx); err != nil {
+		return b.withStoppedExport(ctx, x, plan, q, use)
+	}
+	return exportReader{
+		inspectRetained: func(ctx context.Context, plan transferPlan, scope migration.Transfer, permit shared.ExportPermit, use func(pinnedExport) error) error {
+			if use == nil {
+				return shared.ErrTransferConflict
+			}
+			if err := check(ctx, plan, scope); err != nil {
 				return err
 			}
-			return b.withStoppedExport(ctx, x, plan, q, use)
-		})
-	}}, nil
+			return permit.WithSource(ctx, store, scope, scanned.Device, func(guard shared.ExportGuard) error {
+				return open(ctx, plan, scope, guard, use)
+			})
+		},
+		senderFor: func(plan transferPlan) shared.SendRetained {
+			return func(ctx context.Context, scope migration.Transfer, permit shared.SendPermit) (shared.PublishedSource, error) {
+				if err := check(ctx, plan, scope); err != nil {
+					return shared.PublishedSource{}, err
+				}
+				// Keep the session deadline and also stop an active read
+				// on local shutdown. The file checks observe stopCtx directly.
+				work, cancel := context.WithCancel(ctx)
+				defer cancel()
+				if b.stopCtx != nil {
+					stop := context.AfterFunc(b.stopCtx, cancel)
+					defer stop()
+				}
+				return permit.WithSender(work, store, scope, scanned.Device, func(g shared.ExportGuard, sender shared.SourceSender) (shared.SentSource, error) {
+					var sent shared.SentSource
+					err := open(work, plan, scope, g, func(v pinnedExport) error {
+						var err error
+						sent, err = sender.SendSource(v.exportCheck.exportBinding, v)
+						return err
+					})
+					if err != nil {
+						return shared.SentSource{}, err
+					}
+					return sent, nil
+				})
+			}
+		},
+	}, nil
 }
 
 // Enter only while holding the exclusive worker borrow. Reserve every

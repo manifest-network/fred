@@ -60,6 +60,7 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 	} {
 		writer, err := newImportPreparer(ops)
 		require.ErrorIs(t, err, errImportSetup)
+		require.Nil(t, writer.receiverFor(transferPlan{}))
 		err = writer.prepareStage(ctx, p, permit, take)
 		require.ErrorIs(t, err, errImportSetup)
 		require.Zero(t, delivered)
@@ -86,6 +87,41 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 	require.Error(t, err)
 	require.Zero(t, delivered)
 	require.Equal(t, 2, checks, "the substrate bracket must also postcheck a failed setup")
+
+	f := planCase(t)
+	plan, err := f.layout()
+	require.NoError(t, err)
+	scope := f.scope(t)
+	scope.Source.Intent.Source = scope.Source.Intent.Destination
+	scope.Source.Intent.Destination = target
+	plan.plannedSource = scope.Source
+	_, err = plan.selectInstance(scope)
+	require.NoError(t, err)
+	receive := writer.receiverFor(plan)
+	require.NotNil(t, receive)
+	var permission shared.ReceivePermit
+	other := scope
+	other.Volume = len(plan.plannedLayout.volumes()) + 1
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	for _, call := range []struct {
+		ctx   context.Context
+		scope migration.Transfer
+		want  error
+	}{
+		{nil, scope, errImportSetup},
+		{ctx, other, shared.ErrTransferConflict},
+		{stopped, scope, context.Canceled},
+	} {
+		got, err := receive(call.ctx, call.scope, permission)
+		require.ErrorIs(t, err, call.want)
+		require.Zero(t, got)
+	}
+	require.Equal(t, 2, checks)
+	got, err := receive(ctx, scope, permission)
+	require.Error(t, err)
+	require.Zero(t, got)
+	require.Equal(t, 4, checks, "a refused setup must not enter the delivery step")
 	require.Empty(t, x.activeIDs)
 	entries, err := os.ReadDir(x.dataPath)
 	require.NoError(t, err)

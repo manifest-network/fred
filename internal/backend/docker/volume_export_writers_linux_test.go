@@ -22,6 +22,7 @@ func TestExportReaderRequiresScannedLocalAuthority(t *testing.T) {
 		reader, err := newExportReader(ops)
 		require.ErrorIs(t, err, errExportStorage)
 		require.Nil(t, reader.inspectRetained)
+		require.Nil(t, reader.senderFor)
 	}
 	for _, r := range []*retainedReservation{nil, {}, {retainedManager: x}} {
 		_, err := r.writerInventory("lease")
@@ -59,7 +60,30 @@ func TestExportReaderRequiresScannedLocalAuthority(t *testing.T) {
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
 	require.ErrorIs(t, reader.inspectRetained(stopped, plan, scope, permit, reject), context.Canceled)
+	var permission shared.SendPermit
+	send := reader.senderFor(plan)
+	require.NotNil(t, send)
+	for _, call := range []struct {
+		ctx   context.Context
+		scope migration.Transfer
+		want  error
+	}{
+		{nil, scope, shared.ErrTransferConflict},
+		{ctx, other, shared.ErrTransferConflict},
+		{stopped, scope, context.Canceled},
+		{ctx, scope, shared.ErrTransferConflict},
+	} {
+		got, err := send(call.ctx, call.scope, permission)
+		require.ErrorIs(t, err, call.want)
+		require.Zero(t, got)
+	}
+	got, err := reader.senderFor(transferPlan{})(ctx, scope, permission)
+	require.ErrorIs(t, err, shared.ErrTransferConflict)
+	require.Zero(t, got)
 	b.retentionStore = nil
+	got, err = send(ctx, scope, permission)
+	require.ErrorIs(t, err, shared.ErrTransferConflict)
+	require.Zero(t, got)
 	require.ErrorIs(t, reader.inspectRetained(ctx, plan, scope, permit, reject), shared.ErrTransferConflict)
 	require.Zero(t, checks)
 	require.Empty(t, x.activeIDs)
