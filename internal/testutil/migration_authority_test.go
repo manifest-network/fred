@@ -63,6 +63,9 @@ func bypass(){
 			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree"},
+			"newAttributeReader":    {"newAttributeReader", "treeAnchor.observeTree"},
+			"newContentReader":      {"newContentReader", "treeAnchor.observeTree"},
+			"holes":                 {"type fileContents", "contentReader.readRegular", "treeReader.inspectMember", "contentReader.readHoles", "contentReader.hashData"},
 			"attributeReader{}":     {"newAttributeReader"},
 			"inodeMetadata{}":       {"attributeReader.readMetadata"},
 			"metadataSHA256":        {"type inodeMetadata", "attributeReader.readMetadata", "treeReader.inspectMember"},
@@ -76,7 +79,13 @@ func bypass(){
 			"logicalSHA256":         {"type fileContents", "contentReader.readRegular", "treeReader.inspectMember"},
 			"readRegular":           {"contentReader.readRegular", "treeReader.inspectMember"},
 			"Seek":                  {"contentReader.readHoles"},
-			"Pread":                 {"contentReader.hashData"},
+			"attributeNames":        {"attributeReader.readMetadata", "attributeNames"},
+			"Pread":                 {"readContentAt"},
+			"readContentAt":         {"readContentAt", "contentReader.hashData"},
+			"logicalLeft":           {"type contentReader", "newContentReader", "contentReader.readRegular"},
+			"holesLeft":             {"type contentReader", "newContentReader", "contentReader.readRegular", "contentReader.readHoles"},
+			"attrBytesLeft":         {"type attributeReader", "newAttributeReader", "attributeReader.readMetadata"},
+			"nameBytesLeft":         {"type inventoryWalk", "treeAnchor.inventory", "inventoryWalk.add"},
 			"readHoles":             {"contentReader.readRegular", "contentReader.readHoles"},
 			"hashData":              {"contentReader.hashData", "contentReader.readRegular"},
 			"Domain{}":              {"Open"},
@@ -87,7 +96,7 @@ func bypass(){
 			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check"},
 			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
 			"lockGroup":             {"lockGroup", "Domain.WithIdle"},
-			"openGroup":             {"openGroup", "Domain.WithIdle", "Open"},
+			"openGroup":             {"openGroup", "Domain.WithIdle", "Open", "lease.checkLocked"},
 			"checkLocked":           {"lease.checkLocked", "Idle.Check"},
 			"verifyLimits":          {"Open", "lease.checkLocked", "Policy.verifyLimits"},
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
@@ -121,18 +130,27 @@ func bypass(){
     _=fstree.WalkBeneath
     _=dir.Readdirnames
     _=dir.SyscallConn
+    _=newAttributeReader
+    _=newContentReader
+    _=file.holes
     _=attributeReader{}
     _=inodeMetadata{metadataSHA256:d}
     _=r.readMetadata
     _=unix.Flistxattr
     _=unix.Fgetxattr
     _=metadataHash
+    _=attributeNames
     _=supportedAttribute
     _=fileContents{logicalSHA256:d}
     _=contentReader{}
     _=r.readRegular
     _=r.readHoles
     _=r.hashData
+    _=r.logicalLeft
+    _=r.holesLeft
+    _=r.attrBytesLeft
+    _=w.nameBytesLeft
+    _=readContentAt
     _=unix.Pread
     _=unix.Seek
     _=Domain{assigned:&assignment{}}
