@@ -1215,7 +1215,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 142
+    "distinct_states": 710
   },
   {
     "model": "migration_target.qnt",
@@ -1231,7 +1231,26 @@
     "invariant": "oneCreation",
     "expect_violation": true,
     "step": "step",
-    "exhaustive": true
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_target.qnt",
+    "variant": "freshRetry",
+    "invariant": "oneBroadcast",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_target.qnt",
+    "variant": "target",
+    "invariant": "neverReplayed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_target.qnt",
@@ -2022,7 +2041,23 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 18
+    "distinct_states": 20
+  },
+  {
+    "model": "migration_fidelity.qnt",
+    "variant": "migrationFidelity",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "trustSourceProject",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_fidelity.qnt",
+    "variant": "migrationFidelity",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "skipSourcePolicy",
+    "exhaustive": true
   },
   {
     "model": "migration_fidelity.qnt",
@@ -2159,7 +2194,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 32
+    "distinct_states": 82
   },
   {
     "model": "migration_launch.qnt",
@@ -2249,6 +2284,60 @@
     "model": "migration_launch.qnt",
     "variant": "migrationLaunch",
     "invariant": "noHelper",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "unlockAfterInspect",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noFailedFork",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noPreparingCrash",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noCreatingCrash",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noSurvivingFork",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_launch.qnt",
+    "variant": "migrationLaunch",
+    "invariant": "noInspectingCrash",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,

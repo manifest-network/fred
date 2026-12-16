@@ -110,13 +110,14 @@ test-models-exhaustive:
 
 # Veil needs a newer CLI than the simulation and TLC runners. See models/quint/README.md.
 LEAN_DIR := $(CURDIR)/models/quint/results/lean-cli
-QUINT_LEAN ?= $(LEAN_DIR)/node_modules/.bin/quint
+QUINT_LEAN_DIR := $(CURDIR)/models/quint/lean-cli
+QUINT_LEAN ?= $(QUINT_LEAN_DIR)/node_modules/.bin/quint
 QUINT_LEAN_VERSION := 0.35.0
 .PHONY: setup-models-lean test-models-lean
 setup-models-lean test-models-lean: export QUINT_HOME ?= $(LEAN_DIR)/quint-home
 setup-models-lean test-models-lean: export ELAN_HOME ?= $(LEAN_DIR)/elan-home
 setup-models-lean:
-	npm install --prefix "$(LEAN_DIR)" --ignore-scripts --no-audit --no-fund --save-exact @informalsystems/quint@$(QUINT_LEAN_VERSION)
+	npm ci --prefix "$(QUINT_LEAN_DIR)" --ignore-scripts --no-audit --no-fund
 	"$(QUINT_LEAN)" veil install
 
 test-models-lean:
@@ -141,7 +142,7 @@ INTEGRATION_COVERPROFILE ?=
 comma := ,
 test-integration:
 	@echo "Running Docker integration tests..."
-	$(GOTEST) -tags integration -v ./internal/backend/docker/ ./internal/fstree/ ./internal/backend/shared/internal/worker/ -run Integration -timeout $(INTEGRATION_TIMEOUT) $(if $(INTEGRATION_COVERPROFILE),-coverpkg=./internal/...$(comma)./cmd/... -coverprofile=$(INTEGRATION_COVERPROFILE))
+	$(GOTEST) -tags integration -v ./internal/backend/docker/ ./internal/fstree/ ./internal/backend/shared/internal/worker/ ./internal/backend/shared/ -run Integration -timeout $(INTEGRATION_TIMEOUT) $(if $(INTEGRATION_COVERPROFILE),-coverpkg=./internal/...$(comma)./cmd/... -coverprofile=$(INTEGRATION_COVERPROFILE))
 
 # Black-box suite (test/e2e): the real binaries run as separate processes.
 E2E_DIR=$(BUILD_DIR)/e2e
