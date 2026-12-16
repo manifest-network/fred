@@ -1070,6 +1070,7 @@ func TestMigrationNamespaceRejectsPackageAliases(t *testing.T) {
 		{"var parse = parseXFSImportName", "parseXFSImportName"},
 		{"const linuxFSIOCFSSetXAttr = 1\nconst move = linuxFSIOCFSSetXAttr", "linuxFSIOCFSSetXAttr"},
 		{"var call = func() uintptr { return linuxFSIOCFSSetXAttr }", "linuxFSIOCFSSetXAttr"},
+		{"var a,b = true,linuxFSIOCFSSetXAttr", "linuxFSIOCFSSetXAttr"},
 		{"const literal = `tmp/.fred-xfs-import-45`", importNamespaceLiteral},
 		{"const escaped = \"\\x2efred-xfs-import-\"", importNamespaceLiteral},
 	} {
