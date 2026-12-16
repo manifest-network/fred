@@ -3034,6 +3034,176 @@
     "exhaustive": true
   },
   {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 423
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "qualified",
+    "expect_violation": true,
+    "step": "executePath",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "qualified",
+    "expect_violation": true,
+    "step": "keepWriter",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "staleStart",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "busyStart",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "moveLater",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "attached",
+    "expect_violation": true,
+    "step": "unboundLoan",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "attached",
+    "expect_violation": true,
+    "step": "substitutePair",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "expiredLoan",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "changedOwner",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "loosenedLimits",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "closingBorrow",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "confined",
+    "expect_violation": true,
+    "step": "replacedGroup",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "shareGroup",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "onlyPopulation",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "attached",
+    "expect_violation": true,
+    "step": "numericPID",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "secondLoan",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "sameChild",
+    "expect_violation": true,
+    "step": "swapSocket",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "noLateDelivery",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "noReplacement",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_birth.qnt",
+    "variant": "migrationBirth",
+    "invariant": "noDeadBeforeLoan",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
     "model": "migration_report.qnt",
     "variant": "migrationReport",
     "invariant": "safe",

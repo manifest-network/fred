@@ -1047,6 +1047,29 @@ process-local mutex alone cannot bridge that gap. Any uncertainty keeps
 the obligation in place. The model assumes this ordering. The kernel
 adapter must establish it before launch can be enabled.
 
+The [loader admission model](../models/quint/migration_birth.qnt)
+separates two decisions under the same exclusive borrow. Start the child
+with a sealed copy of the locally qualified executable in the exact empty,
+bounded domain. Then bind the original command to the paired connection
+and recheck custody, expiry, borrow, domain identity and limits before
+submitting the root. The expected group is now occupied. Require the
+original live child alone, with no prior wait or transfer of ownership.
+
+A [PID list](https://docs.kernel.org/admin-guide/cgroup-v2.html#core-interface-files)
+alone cannot distinguish a reused number. Reject ambiguous membership and
+check the [process descriptor](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)
+as well. The private socket still fixes the recipient if the child dies
+after the last check. Only the supervisor can wait for that child. Keep
+the lock across both decisions, even on failure. Subsequent drain still
+requires the entire subtree to be empty.
+
+The model explores one invalidation per attempt. It includes execution
+after replacement of the input file, delivery after grant expiry and a
+stale numeric PID before submission. It assumes a trusted administrator,
+a dedicated domain with no outside movers or controller changes during
+an admitted effect, effective file seals and private channel endpoints.
+The checks cannot make independent kernel observations atomic.
+
 The [confinement model](../models/quint/migration_confinement.qnt)
 covers the interval between a claim and rsync. Start only a trusted
 loader, already in its exact bounded domain with isolated networking.
