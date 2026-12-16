@@ -378,8 +378,11 @@ use a direct sender on A and a client on B. Pin protocol 31. Instead
 of contacting a host, B's client starts the test executable with two
 inherited pipes. The helper ignores the requested remote command and
 never runs it. A independently selects the source and excludes the root
-marker and transient workspace. The test also omits those exclusions
-on B to check the boundary.
+marker and transient workspace. The test omits the exclusions on B
+to check that a cooperative client can leave them out. The fixture uses
+a quiet client with shared descriptors. Before enabling a transfer,
+hide private entries in the sender's mount view and isolate the client's
+standard streams from the protocol pipes.
 
 The [rsync client waits for its helper](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L1280-L1297).
 The [sender waits for the final protocol message](https://github.com/RsyncProject/rsync/blob/v3.2.7/main.c#L902-L909).
