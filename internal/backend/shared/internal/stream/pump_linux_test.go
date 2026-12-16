@@ -21,7 +21,7 @@ func (r senderRun) finishSender(ctx context.Context, pipes *processPipes, descri
 	if err != nil {
 		return err
 	}
-	defer exit.Abandon()
+	defer exit.AbandonPublication()
 	_, err = exit.PublishDescription(ctx, r.senderCommand, r.senderSession.scope, description)
 	return err
 }

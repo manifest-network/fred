@@ -250,8 +250,9 @@ func bypass(){
 			"destinationRun":      {"type deliveredStage", "receivingWorker.acceptReport", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.inspectDelivery"},
 			"authenticatedReport": {"type deliveredStage", "receivingWorker.acceptReport", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.runImport"},
 			"ExtraFiles":          {"reportInbox.attachSender", "rootDelivery.attachReceiver", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.prepareReader", "readerCommand.closeReaderFiles"},
-			"Discard":             {"senderWiring.discardSender", "receiverWiring.discardReceiver"},
-			"Abandon":             {"sendingWorker.publishReport"},
+			"DiscardSender":       {"senderWiring.discardSender"},
+			"DiscardReceiver":     {"receiverWiring.discardReceiver"},
+			"AbandonPublication":  {"sendingWorker.publishReport"},
 			"ConfirmExport":       {"reportInbox.attachSender", "birthSlot.runExport", "LaunchClaim.sendExport"},
 			"ConfirmImport":       {"rootDelivery.attachReceiver", "birthSlot.runImport", "LaunchClaim.receiveImport"},
 			"attachSender":        {"reportInbox.attachSender", "birthSlot.runExport"},
@@ -846,8 +847,9 @@ func bypass(){
     _=x.destinationRun
     _=x.authenticatedReport
     _=sys.ExtraFiles
-    _=sys.Discard
-    _=sys.Abandon
+    _=sys.DiscardSender
+    _=sys.DiscardReceiver
+    _=sys.AbandonPublication
     _=sys.ConfirmExport
     _=sys.ConfirmImport
     _=x.attachSender
@@ -1233,16 +1235,16 @@ func bypass(){
 			"CheckSenderWindow":    {"Publication.CheckSenderWindow"},
 			"senderCompletion{}":   {"BoundSender.JoinSender"},
 			"Delivery{}":           {"BoundReceiver.JoinReceiver"},
-			"wiredExport":          {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender", "SenderPipes.Discard", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan", "BoundSender.JoinSender"},
-			"wiredImport":          {"type ReceiverPipes", "ReceiverLink.PrepareReceiver", "ReceiverPipes.BindReceiver", "ReceiverPipes.Discard", "ReceiverPipes.CheckReceiverStart", "BoundReceiver.CheckReceiverLoan", "BoundReceiver.JoinReceiver"},
+			"wiredExport":          {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender", "SenderPipes.DiscardSender", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan", "BoundSender.JoinSender"},
+			"wiredImport":          {"type ReceiverPipes", "ReceiverLink.PrepareReceiver", "ReceiverPipes.BindReceiver", "ReceiverPipes.DiscardReceiver", "ReceiverPipes.CheckReceiverStart", "BoundReceiver.CheckReceiverLoan", "BoundReceiver.JoinReceiver"},
 			"sendingRun":           {"type BoundSender", "SenderPipes.BindSender", "BoundSender.JoinSender", "BoundSender.CheckSenderLoan"},
 			"pullingRun":           {"type BoundReceiver", "ReceiverPipes.BindReceiver", "BoundReceiver.JoinReceiver", "BoundReceiver.CheckReceiverLoan"},
 			"sendingPipes":         {"type BoundSender", "SenderPipes.BindSender", "BoundSender.JoinSender", "BoundSender.CheckSenderLoan"},
 			"pullingPipes":         {"type BoundReceiver", "ReceiverPipes.BindReceiver", "BoundReceiver.JoinReceiver", "BoundReceiver.CheckReceiverLoan"},
-			"pendingNotice":        {"type SenderExit", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.Abandon"},
-			"joinedSender":         {"type senderCompletion", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.Abandon", "Publication.CheckSenderWindow"},
+			"pendingNotice":        {"type SenderExit", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.AbandonPublication"},
+			"joinedSender":         {"type senderCompletion", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.AbandonPublication", "Publication.CheckSenderWindow"},
 			"joinedExit":           {"type senderCompletion", "BoundSender.JoinSender", "SenderExit.PublishDescription", "Publication.CheckSenderWindow"},
-			"publicationSpent":     {"type senderCompletion", "SenderExit.PublishDescription", "SenderExit.Abandon"},
+			"publicationSpent":     {"type senderCompletion", "SenderExit.PublishDescription", "SenderExit.AbandonPublication"},
 			"receivedNotice":       {"type Delivery", "Delivery.deliveryFor", "BoundReceiver.JoinReceiver", "Delivery.ReadDelivery", "Delivery.CheckReaderWindow"},
 			"receivingCommand":     {"type Delivery", "Delivery.deliveryFor", "BoundReceiver.JoinReceiver"},
 			"PrepareSender":        {"SenderLink.PrepareSender"},
@@ -1252,6 +1254,9 @@ func bypass(){
 			"JoinSender":           {"BoundSender.JoinSender"},
 			"JoinReceiver":         {"BoundReceiver.JoinReceiver"},
 			"PublishDescription":   {"SenderExit.PublishDescription"},
+			"DiscardSender":        {"SenderPipes.DiscardSender"},
+			"DiscardReceiver":      {"ReceiverPipes.DiscardReceiver"},
+			"AbandonPublication":   {"SenderExit.AbandonPublication"},
 			"ReadDelivery":         {"Delivery.ReadDelivery"},
 			"exportLink":           {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan"},
 			"importLink":           {"type ReceiverPipes", "ReceiverLink.PrepareReceiver", "ReceiverPipes.BindReceiver", "ReceiverPipes.CheckReceiverStart", "BoundReceiver.CheckReceiverLoan"},
@@ -1287,7 +1292,7 @@ func bypass(){
 			"closeLocalEnds":       {"processPipes.closeLocalEnds", "processPipes.supervise", "processPipes.interruptPumps"},
 			"interruptPumps":       {"processPipes.interruptPumps", "processPipes.supervise", "processPipes.abortLaunch"},
 			"abortLaunch":          {"processPipes.abortLaunch", "processPipes.discardPipes", "processPipes.supervise"},
-			"discardPipes":         {"processPipes.discardPipes", "SenderPipes.Discard", "ReceiverPipes.Discard"},
+			"discardPipes":         {"processPipes.discardPipes", "SenderPipes.DiscardSender", "ReceiverPipes.DiscardReceiver"},
 			"supervise":            {"processPipes.supervise", "receiverRun.finishReceiver", "BoundSender.JoinSender"},
 			"finishSender":         {},
 			"finishReceiver":       {"receiverRun.finishReceiver", "BoundReceiver.JoinReceiver"},
@@ -1310,7 +1315,7 @@ func bypass(){
 			"bindSender":           {"SenderLink.bindSender", "SenderPipes.BindSender"},
 			"bindReceiver":         {"ReceiverLink.bindReceiver", "ReceiverPipes.BindReceiver"},
 			"startedProcess":       {"startedProcess", "session.bindProcess", "processPipes.supervise", "processPipes.attachedCommand"},
-			"senderSession":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.Abandon", "BoundSender.CheckSenderLoan", "Publication.CheckSenderWindow"},
+			"senderSession":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.AbandonPublication", "BoundSender.CheckSenderLoan", "Publication.CheckSenderWindow"},
 			"senderCommand":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "BoundSender.JoinSender", "SenderExit.PublishDescription", "BoundSender.CheckSenderLoan", "Publication.CheckSenderWindow"},
 			"receiverSession":      {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice", "receiverRun.finishReceiver", "BoundReceiver.CheckReceiverLoan"},
 			"receiverCommand":      {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice", "receiverRun.finishReceiver", "BoundReceiver.JoinReceiver", "BoundReceiver.CheckReceiverLoan"},
@@ -1429,6 +1434,9 @@ func bypass() {
     _=sys.JoinSender
     _=sys.JoinReceiver
     _=sys.PublishDescription
+    _=sys.DiscardSender
+    _=sys.DiscardReceiver
+    _=sys.AbandonPublication
     _=sys.ReadDelivery
     _=x.exportLink
     _=x.importLink
@@ -2627,7 +2635,7 @@ func TestMigrationTransportRequiresOwner(t *testing.T) {
 func TestMigrationRelayNeedsWorker(t *testing.T) {
 	const stream = "internal/backend/shared/internal/stream"
 	const worker = "internal/backend/shared/internal/worker"
-	names := []string{"PrepareSender", "PrepareReceiver", "BindSender", "BindReceiver", "JoinSender", "JoinReceiver", "PublishDescription", "ReadDelivery", "CheckReaderWindow", "CheckSenderWindow"}
+	names := []string{"PrepareSender", "PrepareReceiver", "DiscardSender", "DiscardReceiver", "AbandonPublication", "BindSender", "BindReceiver", "JoinSender", "JoinReceiver", "PublishDescription", "ReadDelivery", "CheckReaderWindow", "CheckSenderWindow"}
 	b := migrationBoundary{allowed: map[string][]string{}}
 	for _, name := range names {
 		b.allowed[name] = nil

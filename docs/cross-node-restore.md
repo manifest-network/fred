@@ -1073,6 +1073,12 @@ successful wait and keeps all three observations private. A competing
 caller cannot reap the child or interrupt a different operation.
 This layer cannot start a worker or open volume data.
 
+The [teardown model](../models/quint/migration_teardown.qnt) distinguishes
+ownership of the pipes from ownership of the final report. Discarding a
+started command before binding must still reap it. Once a sender starts
+writing the report, a competing copy can neither interrupt the write nor
+retry it after failure.
+
 The [relay adapter](../internal/backend/shared/internal/stream/adapter.go)
 keeps separate sender and receiver handles. Preparation fixes the
 command, original channel and verifier. Bind the same command once after

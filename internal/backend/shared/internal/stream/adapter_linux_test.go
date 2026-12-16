@@ -2,9 +2,12 @@ package stream
 
 import (
 	"bytes"
+	"context"
 	"os/exec"
 	"reflect"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,9 +18,9 @@ func TestRelayAdapterZeroAndForeignInputs(t *testing.T) {
 	require.False(t, reflect.TypeOf(SenderPipes{}).ConvertibleTo(reflect.TypeOf(ReceiverPipes{})))
 	require.False(t, reflect.TypeOf(BoundSender{}).ConvertibleTo(reflect.TypeOf(BoundReceiver{})))
 	require.False(t, reflect.TypeOf(SenderExit{}).ConvertibleTo(reflect.TypeOf(Delivery{})))
-	SenderPipes{}.Discard()
-	ReceiverPipes{}.Discard()
-	SenderExit{}.Abandon()
+	SenderPipes{}.DiscardSender()
+	ReceiverPipes{}.DiscardReceiver()
+	SenderExit{}.AbandonPublication()
 	_, err := (SenderPipes{}).BindSender()
 	require.ErrorIs(t, err, errRelay)
 	_, err = (ReceiverPipes{}).BindReceiver()
@@ -54,16 +57,16 @@ func TestRelayAdapterZeroAndForeignInputs(t *testing.T) {
 	}
 	send, err := p.PrepareSender(a, f.a, left)
 	require.NoError(t, err)
-	defer send.Discard()
+	defer send.DiscardSender()
 	recv, err := q.PrepareReceiver(b, f.b, right)
 	require.NoError(t, err)
-	defer recv.Discard()
+	defer recv.DiscardReceiver()
 	_, err = send.BindSender()
 	require.ErrorIs(t, err, errRelay)
 	_, err = recv.BindReceiver()
 	require.ErrorIs(t, err, errRelay)
-	send.Discard()
-	recv.Discard()
+	send.DiscardSender()
+	recv.DiscardReceiver()
 	checkClosedPipes(t, send.wiredExport)
 	checkClosedPipes(t, recv.wiredImport)
 	require.Nil(t, left.Process)
@@ -71,7 +74,7 @@ func TestRelayAdapterZeroAndForeignInputs(t *testing.T) {
 }
 
 func TestRelayAdapterAfterProcessExit(t *testing.T) {
-	for _, scenario := range []string{"joined", "missing", "invalid", "failed"} {
+	for _, scenario := range []string{"joined", "missing", "invalid", "oversize", "canceled", "failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newPair(t)
 			a, b := f.connect(t, t.Context())
@@ -83,10 +86,10 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 			left, right := pipeHelper(t, mode), pipeHelper(t, "receiver")
 			send, err := p.PrepareSender(a, f.a, left)
 			require.NoError(t, err)
-			defer send.Discard()
+			defer send.DiscardSender()
 			recv, err := q.PrepareReceiver(b, f.b, right)
 			require.NoError(t, err)
-			defer recv.Discard()
+			defer recv.DiscardReceiver()
 			require.NoError(t, left.Start())
 			sender, err := send.BindSender()
 			require.NoError(t, err)
@@ -108,7 +111,7 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 				got <- result{receipt, err}
 			}()
 			exit, err := sender.JoinSender(ctx)
-			defer exit.Abandon()
+			defer exit.AbandonPublication()
 			checkReaped(t, send.wiredExport)
 			if scenario == "failed" {
 				require.ErrorIs(t, err, errRelay)
@@ -128,9 +131,17 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 			var published Publication
 			switch scenario {
 			case "missing":
-				exit.Abandon()
+				exit.AbandonPublication()
 			case "invalid":
 				refuse(left, f.transfer, nil)
+			case "oversize":
+				refuse(left, f.transfer, make([]byte, maxNoticeBody+1))
+			case "canceled":
+				stopped, stop := context.WithCancel(ctx)
+				stop()
+				got, err := exit.PublishDescription(stopped, left, f.transfer, desc)
+				require.ErrorIs(t, err, errRelay)
+				require.Zero(t, got)
 			case "joined":
 				refuse(right, f.transfer, desc)
 				refuse(left, migration.Transfer{}, desc)
@@ -153,7 +164,7 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 				require.ErrorIs(t, second.err, errRelay)
 				require.Zero(t, second.proof)
 				published = first.proof
-				exit.Abandon()
+				exit.AbandonPublication()
 			}
 			resultB := <-got
 			checkReaped(t, recv.wiredImport)
@@ -210,10 +221,10 @@ func TestRelayAdapterChecksBeforeStartAndLoan(t *testing.T) {
 	left, right := pipeHelper(t, "stuck"), pipeHelper(t, "stuck")
 	send, err := p.PrepareSender(a, f.a, left)
 	require.NoError(t, err)
-	defer send.Discard()
+	defer send.DiscardSender()
 	recv, err := q.PrepareReceiver(b, f.b, right)
 	require.NoError(t, err)
-	defer recv.Discard()
+	defer recv.DiscardReceiver()
 	refuse := func(scope migration.Transfer, err error) {
 		t.Helper()
 		require.Error(t, err)
@@ -256,8 +267,8 @@ func TestRelayAdapterChecksBeforeStartAndLoan(t *testing.T) {
 	require.NoError(t, b.Close())
 	refuse(sender.CheckSenderLoan(left))
 	refuse(receiver.CheckReceiverLoan(right))
-	send.Discard()
-	recv.Discard()
+	send.DiscardSender()
+	recv.DiscardReceiver()
 	checkReaped(t, send.wiredExport)
 	checkReaped(t, recv.wiredImport)
 }
@@ -269,10 +280,10 @@ func TestRelayAdapterChecksRaceWithDiscard(t *testing.T) {
 	left, right := pipeHelper(t, "stuck"), pipeHelper(t, "stuck")
 	send, err := p.PrepareSender(a, f.a, left)
 	require.NoError(t, err)
-	defer send.Discard()
+	defer send.DiscardSender()
 	recv, err := q.PrepareReceiver(b, f.b, right)
 	require.NoError(t, err)
-	defer recv.Discard()
+	defer recv.DiscardReceiver()
 	require.NoError(t, left.Start())
 	require.NoError(t, right.Start())
 	sender, err := send.BindSender()
@@ -282,8 +293,8 @@ func TestRelayAdapterChecksRaceWithDiscard(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		send.Discard()
-		recv.Discard()
+		send.DiscardSender()
+		recv.DiscardReceiver()
 	}()
 	for range 10 {
 		_, _ = sender.CheckSenderLoan(left)
@@ -305,10 +316,10 @@ func TestRelayAdapterCloseBeforeStart(t *testing.T) {
 	left, right := pipeHelper(t, "stuck"), pipeHelper(t, "stuck")
 	send, err := p.PrepareSender(a, f.a, left)
 	require.NoError(t, err)
-	defer send.Discard()
+	defer send.DiscardSender()
 	recv, err := q.PrepareReceiver(b, f.b, right)
 	require.NoError(t, err)
-	defer recv.Discard()
+	defer recv.DiscardReceiver()
 	require.NoError(t, a.Close())
 	require.NoError(t, b.Close())
 	scope, err := send.CheckSenderStart(left)
@@ -321,4 +332,75 @@ func TestRelayAdapterCloseBeforeStart(t *testing.T) {
 	require.Nil(t, right.Process)
 	require.False(t, a.outbound.runBound.Load())
 	require.False(t, b.inbound.runBound.Load())
+}
+
+func TestRelayAdapterDiscardBeforeBinding(t *testing.T) {
+	f := newPair(t)
+	a, b := f.connect(t, t.Context())
+	p, q := readyLinks(t, f, a, b)
+	left, right := pipeHelper(t, "stuck"), pipeHelper(t, "stuck")
+	send, err := p.PrepareSender(a, f.a, left)
+	require.NoError(t, err)
+	defer send.DiscardSender()
+	recv, err := q.PrepareReceiver(b, f.b, right)
+	require.NoError(t, err)
+	defer recv.DiscardReceiver()
+	require.NoError(t, left.Start())
+	require.NoError(t, right.Start())
+	send.DiscardSender()
+	recv.DiscardReceiver()
+	checkReaped(t, send.wiredExport)
+	checkReaped(t, recv.wiredImport)
+	sender, err := send.BindSender()
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, sender)
+	receiver, err := recv.BindReceiver()
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, receiver)
+}
+
+// Hold the terminal write on an empty traffic budget. A losing copy
+// must leave the session open until the winning publication completes.
+func TestRelayAdapterAbandonDuringPublication(t *testing.T) {
+	left, right := testChild(t, true), testChild(t, true)
+	synctest.Test(t, func(t *testing.T) {
+		f := newPair(t)
+		budget, err := NewTrafficBudget(1024)
+		require.NoError(t, err)
+		require.True(t, budget.relayMeter.AllowN(time.Now(), relayBurst))
+		f.offer.exporter.limits.Traffic = budget
+		a, b := f.pairPipe(t, "")
+		pair := noticePair(t, f, a, b, left, right)
+		exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
+		copyExit := exit
+		body := []byte("verified description")
+		ctx := t.Context()
+		sent, received := make(chan error, 1), make(chan error, 1)
+		var publication Publication
+		var notice terminalNotice
+		go func() {
+			var err error
+			publication, err = exit.PublishDescription(ctx, left, f.transfer, body)
+			sent <- err
+		}()
+		go func() {
+			var err error
+			notice, err = pair.recv.receiveNotice(ctx, pair.right)
+			received <- err
+		}()
+		synctest.Wait()
+		require.True(t, exit.pendingNotice.publicationSpent.Load())
+		require.True(t, a.outbound.terminalSpent.Load())
+		select {
+		case err := <-sent:
+			t.Fatalf("publication finished before the budget refilled: %v", err)
+		default:
+		}
+		copyExit.AbandonPublication()
+		require.True(t, a.outbound.runLive())
+		require.NoError(t, <-sent)
+		require.NoError(t, <-received)
+		require.Equal(t, body, notice.noticeBody)
+		require.NoError(t, publication.CheckSenderWindow(SenderLink{readySender: a.outbound}, left, f.transfer))
+	})
 }

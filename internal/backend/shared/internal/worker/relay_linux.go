@@ -68,8 +68,8 @@ func (d rootDelivery) attachReceiver(link stream.ReceiverLink, session stream.Im
 	return receiverWiring{stageOwner: owner, inputPipes: p, receivingLink: link, receivingLoader: cmd, receivingLoan: l}, nil
 }
 
-func (w senderWiring) discardSender()     { w.outputPipes.Discard() }
-func (w receiverWiring) discardReceiver() { w.inputPipes.Discard() }
+func (w senderWiring) discardSender()     { w.outputPipes.DiscardSender() }
+func (w receiverWiring) discardReceiver() { w.inputPipes.DiscardReceiver() }
 
 // Bind only after Start. A bound run does not permit root submission.
 // The launcher still owes current custody, session and membership checks.
@@ -113,7 +113,7 @@ func (w sendingWorker) publishReport(ctx context.Context, grant submittedRoot) (
 	if err != nil {
 		return none, errRootLoan
 	}
-	defer exit.Abandon()
+	defer exit.AbandonPublication()
 	scope := r.reportLoan.loanPacket.Scope
 	raw, err := i.collectReport(r.reportCommand, grant, scope)
 	if err != nil {

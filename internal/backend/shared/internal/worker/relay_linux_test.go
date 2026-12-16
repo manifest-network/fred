@@ -222,7 +222,7 @@ func TestCompleteWorkerRelay(t *testing.T) {
 				}()
 				joined, err := sender.boundOutput.JoinSender(ctx)
 				require.NoError(t, err)
-				defer joined.Abandon()
+				defer joined.AbandonPublication()
 				published, err := joined.PublishDescription(ctx, a.cmd, scope, expected)
 				require.NoError(t, err)
 				require.NoError(t, published.CheckSenderWindow(pair.sender, a.cmd, scope))

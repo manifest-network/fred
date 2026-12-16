@@ -6371,5 +6371,122 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 16
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "noLateBind",
+    "expect_violation": true,
+    "step": "bindAfterTake",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "oneOwner",
+    "expect_violation": true,
+    "step": "sharedWait",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "oneWait",
+    "expect_violation": true,
+    "step": "sharedWait",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "reaped",
+    "expect_violation": true,
+    "step": "loseChild",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "oneWrite",
+    "expect_violation": true,
+    "step": "raceWrite",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "oneWrite",
+    "expect_violation": true,
+    "step": "retryFailed",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "afterJoin",
+    "expect_violation": true,
+    "step": "writeBeforeWait",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "uninterrupted",
+    "expect_violation": true,
+    "step": "writeAfterClose",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "uninterrupted",
+    "expect_violation": true,
+    "step": "closeDuringWrite",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "noCleanupBeforeBind",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "noAbandon",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "noFailedWrite",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "noPublication",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   }
 ]
