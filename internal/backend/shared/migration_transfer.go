@@ -220,3 +220,32 @@ func (record *destinationRecord) checkImportScope(scope migration.Transfer) erro
 	}
 	return nil
 }
+
+// ValidateTransfer checks descriptions only. The exact source and
+// destination owners must independently confirm their live claims at
+// admission. The row hash covers the same versioned representation A
+// recorded, including metadata outside the Docker layout.
+func (q DestinationQuote) ValidateTransfer(source migration.ProtectedSource, row RetentionEntry, target migration.Target) error {
+	i := source.Intent
+	if source.Validate() != nil || row.Status != RetentionStatusMigrating || row.MigrationKey != i.Key() ||
+		row.ProviderUUID != i.ProviderUUID || row.Tenant != i.Tenant || row.Generation != source.Generation ||
+		row.NewLeaseUUID != "" || !row.RestoringSince.IsZero() || !row.ReapingSince.IsZero() ||
+		len(row.RetainedVolumeNames) == 0 || len(row.RetainedVolumeNames) > backend.MaxOperationQuantity ||
+		validateAuthoritativeRetentionIdentity([]byte(i.SourceLease), &row) != nil ||
+		validateRetentionSourceAuthorityForBinding(&row) != nil || validateRetentionEntryResourceProfiles(&row) != nil ||
+		checkTransferTarget(i, row, target) != nil {
+		return ErrTransferConflict
+	}
+	encoded, err := marshalRetentionEntry(row)
+	if err != nil || len(encoded) > maxAuthoritativeRecordBytes || sourceDigest(encoded) != source.RowSHA256 {
+		return ErrTransferConflict
+	}
+	hash, err := q.Digest()
+	if err != nil || hash != target.DestinationQuoteSHA256 || q.PolicyRevision != target.PolicyRevision {
+		return ErrTransferConflict
+	}
+	if _, err := q.charge(target.Items); err != nil {
+		return ErrTransferConflict
+	}
+	return nil
+}

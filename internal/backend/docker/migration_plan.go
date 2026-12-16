@@ -1,0 +1,48 @@
+package docker
+
+import (
+	"encoding/hex"
+
+	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// A transfer plan describes one protected generation and an ordered
+// volume set. It carries no journal, session or storage authority.
+type transferPlan struct {
+	plannedSource migration.ProtectedSource
+	plannedLayout migrationLayout
+}
+
+// Each host independently admits the immutable images. Bind the protected
+// row, destination quote and signed service order before deriving a plan.
+// Discard the input slices, manifests and callbacks after planning.
+func planTransfer(source migration.ProtectedSource, row shared.RetentionEntry, images admittedLaunchImages, target migration.Target, quote shared.DestinationQuote) (transferPlan, error) {
+	var none transferPlan
+	if err := quote.ValidateTransfer(source, row, target); err != nil {
+		return none, err
+	}
+	layout, err := planMigrationVolumes(row, images, target.Items, quote.Sizing)
+	if err != nil {
+		return none, err
+	}
+	return transferPlan{plannedSource: source, plannedLayout: layout}, nil
+}
+
+// An ordinal in the target item list can denote a service without a
+// durable VOLUME. Select only from the independently derived durable set,
+// never from a path or from the order of retained names on disk.
+type plannedInstance struct {
+	instanceScope  migration.Transfer
+	instanceVolume migrationVolume
+}
+
+func (p transferPlan) selectInstance(t migration.Transfer) (plannedInstance, error) {
+	layout := p.plannedLayout
+	volumes := layout.volumes()
+	if t.Validate() != nil || t.Source != p.plannedSource ||
+		t.LayoutSHA256 != hex.EncodeToString(layout.layoutDigest[:]) || t.Volume > len(volumes) {
+		return plannedInstance{}, shared.ErrTransferConflict
+	}
+	return plannedInstance{instanceScope: t, instanceVolume: volumes[t.Volume-1]}, nil
+}

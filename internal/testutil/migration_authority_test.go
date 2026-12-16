@@ -244,8 +244,17 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"transferPlan{}":                   {"planTransfer"},
+			"plannedInstance{}":                {"transferPlan.selectInstance"},
+			"plannedSource":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
+			"plannedLayout":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
+			"instanceScope":                    {"type plannedInstance", "transferPlan.selectInstance"},
+			"instanceVolume":                   {"type plannedInstance", "transferPlan.selectInstance"},
+			"ValidateTransfer":                 {"planTransfer"},
+			"selectInstance":                   {"transferPlan.selectInstance"},
+			"planTransfer":                     {"planTransfer"},
 			"InodesPerSKU":                     {"Config.MigrationSizingResolver", "planMigrationVolumes"},
-			"planMigrationVolumes":             {"planMigrationVolumes"},
+			"planMigrationVolumes":             {"planMigrationVolumes", "planTransfer"},
 			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace"},
 			"scanXFSImports":                   {"xfsVolumeManager.loadProjectIDs", "scanXFSImports"},
 			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports"},
@@ -265,6 +274,15 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+    _=transferPlan{}
+    _=plannedInstance{}
+    _=p.plannedSource
+    _=p.plannedLayout
+    _=p.instanceScope
+    _=p.instanceVolume
+    _=q.ValidateTransfer
+    _=p.selectInstance
+    _=planTransfer
     _=planMigrationVolumes
     _=sizing.InodesPerSKU
     _=x.scannedVolumeRoot
