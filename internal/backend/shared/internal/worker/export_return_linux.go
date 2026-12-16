@@ -105,37 +105,22 @@ func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, source S
 }
 
 func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source SourceRoot, link stream.SenderLink, scope migration.Transfer, device Device) (string, error) {
-	claim, b, r := v.claimBinding, x.activeBorrow, proof.returnedExport
-	if claim == nil || claim.claimLease == nil || b == nil || b.slot != claim.claimLease ||
+	claim, r := v.claimBinding, proof.returnedExport
+	if claim == nil || claim.claimLease == nil || r == nil ||
 		proof.returnedSource == nil || proof.returnedSource != source.sourcePins || proof.returnedSource.sourceScope != scope ||
-		r == nil || r.exportCommand == nil || r.exportCommand.commandBirth == nil || scope.Validate() != nil {
+		scope.Validate() != nil {
 		return "", ErrDomain
 	}
 	l, c := claim.claimLease, r.exportCommand
-	t, local := c.commandBirth, scope.Source.Intent.Source
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if b.birth != t || t.birthOwner != b || t.birthPeer != local || t.birthDevice != device ||
-		t.issuedCommand != c || t.issuedReader != nil || claim.boundCommand != c || !c.creationSpent {
-		return "", ErrDomain
-	}
-	select {
-	case <-t.returned:
-	default:
-		return "", ErrDomain
-	}
-	if err := l.boundLocked(local, device, b); err != nil {
-		return "", err
-	}
-	if c.commandStamp == "" || c.commandStamp != l.owner.stamp || !leafDomain(readControl(l.directory, "cgroup.stat")) {
-		return "", ErrDomain
-	}
-	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
+	stamp, err := claim.completedLocked(x, c, nil, scope.Source.Intent.Source, device)
+	if err != nil {
 		return "", err
 	}
 	if r.exportNotice.CheckSenderWindow(link, c.privateCommand, scope) != nil ||
 		l.ctx.Err() != nil || util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
 		return "", ErrDomain
 	}
-	return c.commandStamp, nil
+	return stamp, nil
 }

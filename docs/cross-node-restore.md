@@ -1862,6 +1862,27 @@ source reservation. Before accepting it, recheck both read handles and
 the command’s root and marker commitments. Even a second capture of the
 same two files cannot substitute for the original pin.
 
+The [receiver return model](../models/quint/migration_import_return.qnt)
+follows the stage from the independent comparison through cleanup,
+storage inspection and the final journal check. A caller may lose its
+session or its borrow during any of these waits. A failed check leaves
+the destination charged. The short grant to start rsync may expire
+during a successful receive.
+
+The [receiver return check](../internal/backend/shared/internal/worker/import_return_linux.go)
+requires the original claim, receiver, authenticated delivery, reader
+and empty worker group. Check the exact stage reservation made before
+the write. Then match the reader’s populated directory and unchanged
+project marker against the same open handles and comparison. Directory
+timestamps can change between the two loans. A second capture of the
+same handles cannot take the first reservation’s place.
+
+Keep storage exclusion across the file checks and the transaction.
+The storage owner still owes project and quota checks. After a journal
+wait, recheck the domain, session, caller and deadline without reading
+the volume. The comparison alone cannot make a volume live. This step
+does not publish the stage or release either claim.
+
 The [source owner](../internal/backend/shared/migration_source_attachment_linux.go)
 checks the completed sender and the current claim before and after the
 backend inspects its retained files. It reads no volume inside a journal

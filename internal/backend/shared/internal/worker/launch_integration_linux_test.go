@@ -62,17 +62,19 @@ func (c *testClaim) current(scope migration.Transfer, a LaunchAttempt) error {
 }
 
 type launchFixture struct {
-	custody *testClaim
-	local   migration.Peer
-	domain  Domain
-	dev     Device
-	install loaderInstall
-	tree    treeAnchor
-	source  SourceRoot
-	plan    *loaderCommand
-	sent    ExportReturn
-	stage   Comparison
-	reader  *readerCommand
+	custody  *testClaim
+	local    migration.Peer
+	domain   Domain
+	dev      Device
+	install  loaderInstall
+	tree     treeAnchor
+	source   SourceRoot
+	target   StageRoot
+	imported ImportReturn
+	plan     *loaderCommand
+	sent     ExportReturn
+	stage    Comparison
+	reader   *readerCommand
 }
 
 // Use the test release directory for both roles. The qualification
@@ -103,19 +105,22 @@ func newLaunchFixture(t *testing.T, scope migration.Transfer, pair relayPair, ro
 		local = scope.Source.Intent.Destination
 	}
 	var source SourceRoot
+	var target StageRoot
+	m, err := os.Open(filepath.Join(root, volumetree.ProjectMarker))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.Close() })
 	if role == stoppedTree {
-		m, err := os.Open(filepath.Join(root, volumetree.ProjectMarker))
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = m.Close() })
 		source, err = CaptureSource(scope, a.root.Dev, a.volume, m, a.bindings)
-		require.NoError(t, err)
+	} else {
+		target, err = CaptureStage(scope, a.root.Dev, a.volume, m, a.bindings)
 	}
+	require.NoError(t, err)
 	d, dev := commandDomain(t, local, a)
-	d, err := d.BindRelease(installed.releaseDir, releaseFixturePins(t, installed))
+	d, err = d.BindRelease(installed.releaseDir, releaseFixturePins(t, installed))
 	require.NoError(t, err)
 	return &launchFixture{
 		custody: &testClaim{scope: scope, pair: pair, role: role, stamp: d.assigned.stamp, dev: dev},
-		local:   local, domain: d, dev: dev, install: installed, tree: a, source: source,
+		local:   local, domain: d, dev: dev, install: installed, tree: a, source: source, target: target,
 	}
 }
 
@@ -142,21 +147,27 @@ func (f *launchFixture) withLaunchSlot(ctx context.Context, run func(birthSlot) 
 
 func (f *launchFixture) run(ctx context.Context) error {
 	p := f.custody.pair
-	if f.custody.role == stoppedTree {
-		return f.withLaunchBorrow(ctx, func(x Exclusive) error {
-			var err error
-			f.sent, err = f.custody.claim.sendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.source)
+	return f.withLaunchBorrow(ctx, func(x Exclusive) error {
+		defer func() {
 			if birth := x.activeBorrow.birth; birth != nil {
-				f.plan = birth.issuedCommand
-				f.reader = birth.issuedReader
+				f.plan, f.reader = birth.issuedCommand, birth.issuedReader
 			}
-			return err
-		})
-	}
-	return f.withLaunchSlot(ctx, func(s birthSlot) error {
-		defer func() { f.plan = s.retainedBirth.issuedCommand; f.reader = s.retainedBirth.issuedReader }()
+		}()
 		var err error
-		f.stage, err = s.runImport(ctx, p.receiver, p.target, p.b, f.custody, f.install, f.tree)
+		claim := f.custody.claim
+		if f.custody.role == stoppedTree {
+			f.sent, err = claim.sendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.source)
+			return err
+		}
+		f.imported, err = claim.receiveImport(ctx, x, f.dev, p.receiver, p.target, p.b, f.custody, f.target)
+		if err != nil {
+			return err
+		}
+		checked, err := claim.CheckImportReturn(x, f.imported, f.target, p.receiver, f.custody.scope, f.dev)
+		if err != nil {
+			return err
+		}
+		_, f.stage, err = checked.CheckReturnedImportDomain()
 		return err
 	})
 }
@@ -216,6 +227,7 @@ func TestIntegration_WorkerPairedLaunch(t *testing.T) {
 	require.NoError(t, sendErr, "receiver error %v", recvErr)
 	require.NoError(t, recvErr)
 	require.NotZero(t, left.sent)
+	require.NotZero(t, right.imported)
 	require.Equal(t, 2, left.custody.checks)
 	require.Equal(t, 5, right.custody.checks)
 	left.checkExit(t, true)
@@ -296,6 +308,7 @@ func TestIntegration_WorkerPairedRefusals(t *testing.T) {
 				}
 				require.Error(t, f.run(ctx))
 				require.Zero(t, f.stage)
+				require.Zero(t, f.imported)
 				require.Zero(t, f.sent)
 				require.NotNil(t, f.plan)
 				if tc.name == "foreign-claim" {
@@ -431,6 +444,7 @@ func TestIntegration_WorkerPairedReaderRefusals(t *testing.T) {
 			require.NoError(t, <-done)
 			require.Error(t, err)
 			require.Zero(t, right.stage)
+			require.Zero(t, right.imported)
 			require.Equal(t, tc.turn, right.custody.checks)
 			if tc.name == "canceled" {
 				require.ErrorIs(t, ctx.Err(), context.Canceled)
