@@ -87,7 +87,7 @@ func bypass(){
 			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check"},
 			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
 			"lockGroup":             {"lockGroup", "Domain.WithIdle"},
-			"openGroup":             {"openGroup", "Domain.WithIdle", "Open"},
+			"openGroup":             {"openGroup", "Domain.WithIdle", "Open", "lease.checkLocked"},
 			"checkLocked":           {"lease.checkLocked", "Idle.Check"},
 			"verifyLimits":          {"Open", "lease.checkLocked", "Policy.verifyLimits"},
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
