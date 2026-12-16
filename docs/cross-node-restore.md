@@ -431,6 +431,32 @@ the local root and marker inodes and the complete digest before
 sealing. Re-establish the filesystem identity independently after
 restart. A comparison grants no right to publish or clean up.
 
+The [verification model](../models/quint/migration_verification.qnt)
+starts when the receiver has joined. Keep the same claimed epoch, group
+identity and exclusive lock. Wait for every writer to leave the group
+before starting a single local reader. The reader is a separate,
+bounded inspection under the original claim. It has no peer connection,
+rsync role or right to restart a transfer. Closing the data connection
+does not renew local authority. Check the custody record, deadline,
+device and group limits again at creation, loan and result acceptance.
+
+Pin the stage throughout. Populating it can change the directory's
+timestamps and link count. Require the original device and inode plus
+the unchanged identity and metadata of the project marker. Recheck
+before lending the root. Refuse a substituted stage, wrong epoch,
+wrong loan or invalid description. Keep the reader in the same domain
+through its exit. Require the matching result, a clean wait and an
+empty domain before returning a comparison.
+
+The model treats the child and its private result channel as trusted.
+It assumes the kernel keeps creation serialized with drain, and the
+owner excludes outside writers while the stage is pinned. It checks
+loss of the supervisor before the reader becomes visible and after it
+queues a result. The claim still guards reconciliation in either case.
+A restart cannot recreate a delivery from the claim. A partial,
+unaccepted stage remains charged until the storage owner settles it.
+The model gives no time bound for a stuck syscall.
+
 The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
 compares logical bytes independently of sparse layout. Version 1 hashes
 a length and ascending nonzero 4 KiB blocks with their offsets. It reads
