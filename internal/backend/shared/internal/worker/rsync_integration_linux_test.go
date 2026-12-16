@@ -108,7 +108,12 @@ type testLoaderRun struct {
 // The two test loaders live in separate PID, network and mount namespaces.
 // Cross the two pipes directly to isolate the rsync executable boundary.
 // The stream package exercises the independent TLS and accounting paths.
-func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, anchor treeAnchor, scope migration.Transfer, role treeSide, input, output *os.File) testLoaderRun {
+type loaderFixture struct {
+	binary string // Empty selects the test process with extra phase assertions.
+	fault  string
+}
+
+func (f loaderFixture) startRsyncTestLoader(t *testing.T, ctx context.Context, image string, anchor treeAnchor, scope migration.Transfer, role treeSide, input, output *os.File) testLoaderRun {
 	t.Helper()
 	loan, endpoint, err := anchor.prepareLoan(scope, role)
 	require.NoError(t, err)
@@ -118,12 +123,25 @@ func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, ancho
 	root, err := os.Open(image)
 	require.NoError(t, err)
 	defer root.Close()
-	exe, err := os.Open("/proc/self/exe")
+	binaryPath := f.binary
+	if binaryPath == "" {
+		binaryPath = "/proc/self/exe"
+	}
+	exe, err := os.Open(binaryPath)
 	require.NoError(t, err)
 	defer exe.Close()
+	digest := hex.EncodeToString(want.loanDigest[:])
+	target := testRuntimeDigest(t, image, role, "")
 	cmd := exec.CommandContext(ctx, "/proc/self/fd/5", "-test.run=^TestRsyncLoaderChild$")
-	cmd.Env = []string{"FRED_TEST_LOAN=" + hex.EncodeToString(want.loanDigest[:]),
-		"FRED_TEST_SIDE=" + strconv.Itoa(int(role)), "FRED_TEST_IMAGE=" + testRuntimeDigest(t, image, role, ""), "GORACE=atexit_sleep_ms=0"}
+	cmd.Env = []string{"FRED_TEST_LOAN=" + digest, "FRED_TEST_SIDE=" + strconv.Itoa(int(role)), "FRED_TEST_IMAGE=" + target, "GORACE=atexit_sleep_ms=0"}
+	if f.binary != "" {
+		side := "export"
+		if role == stagedTree {
+			side = "import"
+		}
+		cmd.Args = []string{cmd.Path, side, digest, target}
+		cmd.Env = []string{"GOMAXPROCS=2"}
+	}
 	cmd.Stdin, cmd.Stdout = input, output
 	cmd.ExtraFiles = []*os.File{endpoint, root, exe}
 	var inbox reportInbox
@@ -136,6 +154,38 @@ func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, ancho
 		cmd.ExtraFiles = append(cmd.ExtraFiles, port)
 	}
 	cmd.SysProcAttr = testServiceProcess()
+	switch f.fault {
+	case "":
+	case "bad-commitment":
+		cmd.Args[2] = target
+	case "bad-image":
+		cmd.Args[3] = digest
+	case "bad-env":
+		cmd.Env = append(cmd.Env, "LC_ALL=C")
+	case "missing-report":
+		cmd.ExtraFiles = cmd.ExtraFiles[:3]
+	case "wrong-role":
+		cmd.Args[1] = "import"
+	case "wrong-executable":
+		cmd.ExtraFiles[2] = root
+		cmd.ExtraFiles = append(cmd.ExtraFiles, exe)
+		cmd.Path = "/proc/self/fd/7"
+	case "wrong-report":
+		cmd.ExtraFiles[3] = endpoint
+	case "no-pid-namespace":
+		cmd.SysProcAttr.Cloneflags = unix.CLONE_NEWNET
+	case "root":
+		cmd.SysProcAttr.Credential = nil
+	default:
+		t.Fatal("unknown loader fixture")
+	}
+	var sent submittedRoot
+	if f.fault != "" {
+		// Put a real loan behind even the earliest refusal. The child can
+		// exit before Start returns to the fixture in these cases.
+		sent, err = loan.submitLoan(want)
+		require.NoError(t, err)
+	}
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {
@@ -145,12 +195,20 @@ func startRsyncTestLoader(t *testing.T, ctx context.Context, image string, ancho
 	})
 	require.NoError(t, input.Close())
 	require.NoError(t, output.Close())
-	sent, err := loan.submitLoan(want)
-	require.NoError(t, err)
+	if f.fault == "" {
+		sent, err = loan.submitLoan(want)
+		require.NoError(t, err)
+	}
 	return testLoaderRun{cmd, inbox, sent}
 }
 
 func TestIntegration_ConfinedRsync(t *testing.T) {
+	t.Run("phase-checks", func(t *testing.T) { loaderFixture{}.transfer(t) })
+	t.Run("command", func(t *testing.T) { loaderFixture{binary: testutil.BuildRsyncLoader(t)}.transfer(t) })
+}
+
+func (f loaderFixture) transfer(t *testing.T) {
+	t.Helper()
 	image := rsyncTestImage(t)
 	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
 	to := filepath.Join(testutil.SetupXFSLoopback(t), "stage")
@@ -179,8 +237,8 @@ func TestIntegration_ConfinedRsync(t *testing.T) {
 	defer clientOut.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	server := startRsyncTestLoader(t, ctx, image, source, scope, stoppedTree, serverIn, serverOut)
-	client := startRsyncTestLoader(t, ctx, image, observeAnchor(t, to), scope, stagedTree, clientIn, clientOut)
+	server := f.startRsyncTestLoader(t, ctx, image, source, scope, stoppedTree, serverIn, serverOut)
+	client := f.startRsyncTestLoader(t, ctx, image, observeAnchor(t, to), scope, stagedTree, clientIn, clientOut)
 	sendErr, receiveErr := server.Wait(), client.Wait()
 	require.NoError(t, ctx.Err())
 	require.NoError(t, sendErr, "receiver %v", receiveErr)
@@ -221,7 +279,7 @@ func TestIntegration_ConfinedRsyncInvalidBinary(t *testing.T) {
 	for _, name := range []string{"rsync", "bridge", "ld-linux-x86-64.so.2", "libc.so.6"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dirImage, name), []byte("invalid"), 0600))
 	}
-	cmd := startRsyncTestLoader(t, ctx, dirImage, observeAnchor(t, dir), sampleTransfer(t), stoppedTree, input, output)
+	cmd := loaderFixture{}.startRsyncTestLoader(t, ctx, dirImage, observeAnchor(t, dir), sampleTransfer(t), stoppedTree, input, output)
 	require.NoError(t, write.Close())
 	var exit *exec.ExitError
 	require.ErrorAs(t, cmd.Wait(), &exit)
@@ -347,7 +405,7 @@ func TestIntegration_ConfinedRsyncInspectionRefusals(t *testing.T) {
 			defer output.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
-			cmd := startRsyncTestLoader(t, ctx, image, a, sampleTransfer(t), role, input, output)
+			cmd := loaderFixture{}.startRsyncTestLoader(t, ctx, image, a, sampleTransfer(t), role, input, output)
 			require.NoError(t, write.Close())
 			var exit *exec.ExitError
 			require.ErrorAs(t, cmd.Wait(), &exit)
@@ -365,6 +423,42 @@ func TestIntegration_ConfinedRsyncInspectionRefusals(t *testing.T) {
 				require.Equal(t, "keep", string(leftover))
 			}
 			after := observeAnchor(t, dir)
+			require.True(t, sameObservation(a.root, after.root))
+			require.True(t, sameObservation(a.marker, after.marker))
+		})
+	}
+}
+
+func TestIntegration_ConfinedRsyncCommandRefusals(t *testing.T) {
+	image := rsyncTestImage(t)
+	binaryPath := testutil.BuildRsyncLoader(t)
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "933")
+	a := observeAnchor(t, from)
+	for _, test := range []string{"bad-commitment", "bad-image", "bad-env", "missing-report", "wrong-role", "wrong-executable", "wrong-report", "no-pid-namespace", "root"} {
+		t.Run(test, func(t *testing.T) {
+			input, write, err := os.Pipe()
+			require.NoError(t, err)
+			defer input.Close()
+			require.NoError(t, write.Close())
+			read, output, err := os.Pipe()
+			require.NoError(t, err)
+			defer read.Close()
+			defer output.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			f := loaderFixture{binary: binaryPath, fault: test}
+			cmd := f.startRsyncTestLoader(t, ctx, image, a, sampleTransfer(t), stoppedTree, input, output)
+			var exit *exec.ExitError
+			require.ErrorAs(t, cmd.Wait(), &exit)
+			require.Equal(t, 1, exit.ExitCode())
+			require.NoError(t, ctx.Err())
+			body, err := io.ReadAll(read)
+			require.NoError(t, err)
+			require.Empty(t, body)
+			n, err := unix.Read(int(cmd.report.pendingReport.reportSocket.Fd()), make([]byte, 128))
+			require.NoError(t, err)
+			require.Zero(t, n)
+			after := observeAnchor(t, from)
 			require.True(t, sameObservation(a.root, after.root))
 			require.True(t, sameObservation(a.marker, after.marker))
 		})

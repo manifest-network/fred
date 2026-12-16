@@ -1056,6 +1056,22 @@ Never ask the child to reopen a host path by name. Check freshness when
 authorizing the loan. Once submitted, kernel delivery can outlive that
 check. A failed acknowledgment still requires the full drain procedure.
 
+Build the [disposable command](../internal/backend/shared/internal/worker/cmd/fred-rsync-loader/main_linux.go)
+statically. Its private startup parameters consist of the fixed executable
+slot, the local role, the predicted loan and the qualified runtime digests.
+The only environment setting is `GOMAXPROCS=2`. Pass distinct anonymous
+protocol pipes, a write-only null diagnostic sink, the loan socket (3),
+the bundle directory (4), the executing file (5) and, on export only,
+a distinct report socket (6). Check these slots before reusing any of them.
+The loader allows 15 seconds to receive the loan after building the image.
+Every return terminates the process without a protocol response. Only a
+successful exec reaches rsync.
+
+The checks inside this process cannot establish trust in its own code.
+The parent must qualify and pin the executable before starting it, bind
+the child, enforce a lifetime through exit and keep the volume inaccessible
+until the last admission check. The backend has no enabled launcher.
+
 The private [root channel](../internal/backend/shared/internal/worker/loan_linux.go)
 uses a connected Unix sequence-packet pair with no listener. Prepare
 the canonical message and fix its digest before spawn. Pass only the
