@@ -144,12 +144,12 @@ func TestWorkerCredentialChild(t *testing.T) {
 	role, err := strconv.ParseUint(os.Getenv("FRED_CREDENTIAL_ROLE"), 10, 8)
 	require.NoError(t, err)
 	expect := rootExpectation{loanRole: treeSide(role), loanDigest: [32]byte(digest)}
-	v, err := space.acceptVolume(os.NewFile(3, "loan"), expect, time.Now().Add(10*time.Second))
+	image := mockRuntime(t, space, expect.loanRole)
+	v, err := space.acceptVolume(image, os.NewFile(3, "loan"), expect, time.Now().Add(10*time.Second))
 	require.NoError(t, err)
-	image := os.NewFile(4, "runtime")
 	view, err := space.mountVolume(image, v)
 	require.NoError(t, err)
-	require.NoError(t, image.Close())
+	require.NoError(t, image.imageRoot.Close())
 	require.NoError(t, v.loaderAnchor.volume.Close())
 	if scenario == "lost ambient right" {
 		require.NoError(t, unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_LOWER, unix.CAP_DAC_OVERRIDE, 0, 0))

@@ -23,14 +23,14 @@ func TestLoaderRefusesUnassignedRoots(t *testing.T) {
 	for _, s := range []loaderSpace{{}, {&isolatedThread{loaderTID: -1, loaderMount: before.Ino}}} {
 		socket, writer, err := os.Pipe()
 		require.NoError(t, err)
-		v, err := s.acceptVolume(socket, rootExpectation{}, time.Now().Add(time.Minute))
+		v, err := s.acceptVolume(privateRuntime{}, socket, rootExpectation{}, time.Now().Add(time.Minute))
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, v)
 		_, err = socket.Stat()
 		require.ErrorIs(t, err, os.ErrClosed)
 		require.NoError(t, writer.Close())
 		for _, loan := range []loaderVolume{{}, {&acceptedRoot{loaderAnchor: treeAnchor{volume: dir}, loaderRole: stagedTree, loaderTransfer: sampleTransfer(t)}}} {
-			view, err := s.mountVolume(dir, loan)
+			view, err := s.mountVolume(privateRuntime{imageRoot: dir}, loan)
 			require.ErrorIs(t, err, errIsolation)
 			require.Zero(t, view)
 		}

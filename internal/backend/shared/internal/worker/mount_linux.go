@@ -26,6 +26,7 @@ type isolatedThread struct {
 	loaderTID      int
 	loaderMount    uint64
 	receivedRoot   *acceptedRoot
+	imageSpent     atomic.Bool
 	volumeSpent    atomic.Bool
 	viewSpent      atomic.Bool
 	reductionSpent atomic.Bool
@@ -79,8 +80,9 @@ type acceptedRoot struct {
 	loaderRole     treeSide
 }
 
-func (s loaderSpace) acceptVolume(endpoint *os.File, want rootExpectation, by time.Time) (loaderVolume, error) {
-	if !s.onLoaderThread() || s.loaderThread.viewSpent.Load() || !s.loaderThread.volumeSpent.CompareAndSwap(false, true) {
+func (s loaderSpace) acceptVolume(image privateRuntime, endpoint *os.File, want rootExpectation, by time.Time) (loaderVolume, error) {
+	if !s.onLoaderThread() || !image.belongsTo(s, want.loanRole) || s.loaderThread.viewSpent.Load() ||
+		!s.loaderThread.volumeSpent.CompareAndSwap(false, true) {
 		if endpoint != nil {
 			_ = endpoint.Close()
 		}
@@ -152,7 +154,7 @@ func (s privateMounts) attachMask(source, target int) error {
 // detached. Attach by pinned descriptor, never by a tenant-supplied path.
 // The caller keeps the new mount descriptor until pivot.
 func cloneRestricted(source int, attrs uint64) (int, error) {
-	if attrs != mountRuntime && attrs != mountData && attrs != mountMask {
+	if attrs != mountData && attrs != mountMask {
 		return -1, errIsolation
 	}
 	fd, err := unix.OpenTree(source, "", mountClone)
@@ -235,26 +237,27 @@ func blankDirectory(pin int) bool {
 	return len(names) == 0 && err == io.EOF
 }
 
-// The launcher pins a trusted, immutable runtime root. It must contain no
-// secrets, host controls, writable code, nested dependencies or devices.
-// Mount it over a fixed point visible only in this namespace. This
+// Attach the loader's private runtime over a fixed mount point visible
+// only in the new namespace, with no host bundle lookup. This
 // method borrows both descriptors. The loader still owes their closure.
-func (s loaderSpace) mountVolume(image *os.File, v loaderVolume) (mountedView, error) {
+func (s loaderSpace) mountVolume(image privateRuntime, v loaderVolume) (mountedView, error) {
 	var none mountedView
-	if !s.onLoaderThread() || !s.loaderThread.volumeSpent.Load() || image == nil ||
-		v.acceptedRoot == nil || v.acceptedRoot != s.loaderThread.receivedRoot || v.loaderAnchor.volume == nil ||
-		(v.loaderRole != stoppedTree && v.loaderRole != stagedTree) || v.loaderTransfer.Validate() != nil ||
+	if !s.onLoaderThread() || !s.loaderThread.volumeSpent.Load() || v.acceptedRoot == nil ||
+		!image.belongsTo(s, v.loaderRole) || v.acceptedRoot != s.loaderThread.receivedRoot || v.loaderAnchor.volume == nil ||
+		v.loaderTransfer.Validate() != nil ||
 		!s.loaderThread.viewSpent.CompareAndSwap(false, true) {
 		return none, errIsolation
 	}
 
 	// Hold independent references. A concurrent descriptor close cannot
 	// redirect one of the mount operations to a newly opened object.
-	base, err := duplicateMount(image)
+	// fsmount already produced a detached, private mount. Linux
+	// 5.15 cannot clone this unattached mount with open_tree.
+	root, err := duplicateMount(image.imageRoot)
 	if err != nil {
 		return none, errIsolation
 	}
-	defer func() { _ = unix.Close(base) }()
+	defer func() { _ = unix.Close(root) }()
 	a := v.loaderAnchor
 	source, err := duplicateMount(a.volume)
 	if err != nil {
@@ -263,16 +266,11 @@ func (s loaderSpace) mountVolume(image *os.File, v loaderVolume) (mountedView, e
 	defer func() { _ = unix.Close(source) }()
 	var fs unix.Statfs_t
 	var st unix.Stat_t
-	if unix.Fstat(base, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0022 != 0 ||
+	if unix.Fstat(root, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0022 != 0 ||
 		unix.Fstatfs(source, &fs) != nil || fs.Type != unix.XFS_SUPER_MAGIC ||
 		unix.Fstat(source, &st) != nil || !sameObservation(st, a.root) {
 		return none, errIsolation
 	}
-	root, err := cloneRestricted(base, mountRuntime)
-	if err != nil {
-		return none, errIsolation
-	}
-	defer func() { _ = unix.Close(root) }()
 	attrs := uint64(mountData)
 	if v.loaderRole == stoppedTree {
 		attrs = mountMask

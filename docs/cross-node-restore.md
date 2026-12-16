@@ -1082,9 +1082,11 @@ accepted loan belongs to that thread. A copy cannot substitute another
 role or root. Even failure spends the mount attempt after admission.
 
 [Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) just
-the runtime and the pinned XFS root without submounts. Make detached
-copies while the descriptors still refer to mounts in the current
-namespace, as required by [Linux 5.15](https://github.com/torvalds/linux/blob/v5.15/fs/namespace.c#L2216-L2237).
+the pinned XFS root without submounts. Make a detached copy while
+the descriptor still refers to a mount in the current namespace, as
+required by [Linux 5.15](https://github.com/torvalds/linux/blob/v5.15/fs/namespace.c#L2216-L2237).
+The private runtime starts detached. Attach it directly. A second
+clone of that detached mount failed on the 5.15 test kernel.
 [Restrict](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
 the data mount against symlink traversal, device use, privilege changes
 and code execution. Make the source read-only. Only the destination
@@ -1095,9 +1097,9 @@ and any source workspace with empty read-only mounts. Reject a
 workspace on the stage. Pivot into the read-only runtime with its one
 data view and [detach the old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html).
 
-The resulting view is still privileged. The trusted launcher must
-supply an immutable runtime without secrets or host controls and
-the loader must terminate on any error. No launch path is enabled.
+The resulting view is still privileged. Keep secrets and host controls
+out of the qualified runtime. The loader must terminate on any error.
+No launch path is enabled.
 Close [inherited descriptors](https://man7.org/linux/man-pages/man2/close_range.2.html)
 other than the protocol pipes and explicitly intended standard streams
 before exec. Drop administrative capabilities and require
@@ -1180,9 +1182,9 @@ with `EBADF` and exited 23. That combination is unqualified. Keep the
 stage charged and refuse success on any such error. Do not expose a
 host procfs, weaken isolation or drop ACL preservation to retry.
 
-This fixture uses a test runtime. A production launcher still owes
-immutable runtime provenance, resource limits and independent
-authorization before making a live volume available.
+The test parent computes its own expected digest for a fixture.
+Production still needs a trusted, independently qualified digest,
+resource limits and authorization before making a live volume available.
 
 The [runtime model](../models/quint/migration_runtime.qnt) refines the
 trusted runtime assumption. A local operator qualifies a particular
@@ -1199,6 +1201,37 @@ image read-only before use. A successful check cannot authorize
 reopening the original directory to execute its current contents.
 Rotation after the copy leaves this attempt on the qualified version.
 A failed build has no fallback to binaries from the host.
+
+The [runtime builder](../internal/backend/shared/internal/worker/runtime_linux.go)
+uses one detached tmpfs per loader, with at most 64 input files and
+64 MiB of file data. Budget this memory in the transfer cgroup before
+launch. Refuse a bundle that is not a flat, root-owned directory or
+allows group or world writes. Require single-link regular files owned
+by root, without set-ID or group or world write bits. On Linux amd64,
+require `rsync`, `bridge`, `ld-linux-x86-64.so.2` and `libc.so.6`.
+Only additional versioned library names in the permitted alphabet
+can enter the copy. Create directories, masks, ownership and modes
+locally. Inherit no executable metadata from the bundle.
+
+For qualification, hash the following bytes with SHA-256. Numbers
+are unsigned 64-bit big endian. Each field is its byte length as
+a number followed by exactly those bytes.
+
+1. Start with the literal `fred/rsync-runtime/v1` and one NUL byte.
+2. Append fields for `amd64` and the kernel release reported by
+   `uname`, excluding its terminating NUL.
+3. Append the numeric role (1 for sender or 2 for receiver) and
+   the number of files.
+4. In ascending byte order of basename, append two fields per
+   entry, its basename and its complete contents.
+
+The expected digest is independent of the supplied directory.
+A mismatch spends this loader's single build attempt. Only a
+successfully frozen image for the same thread and role permits
+the loader to accept the volume or mount it. The
+[qualification tests](../internal/backend/shared/internal/worker/runtime_integration_linux_test.go)
+exercise replacement before and after the copy without lending a
+volume to any of the test loaders.
 
 The confinement model treats the runtime, loader and host configuration as trusted.
 It abstracts the effects of successful kernel calls. It cannot prove

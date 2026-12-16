@@ -33,6 +33,19 @@ func testRuntimeRoot(t *testing.T) string {
 	return dir
 }
 
+// Only the mount and credential tests need to inject deliberately
+// malformed directory layouts after the image builder's checks.
+func mockRuntime(t *testing.T, space loaderSpace, role treeSide) privateRuntime {
+	t.Helper()
+	raw := os.NewFile(4, "runtime")
+	fd, err := unix.OpenTree(int(raw.Fd()), "", mountClone)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+	require.NoError(t, unix.MountSetattr(fd, "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: mountRuntime, Propagation: unix.MS_PRIVATE}))
+	space.loaderThread.imageSpent.Store(true)
+	return privateRuntime{imageRoot: os.NewFile(uintptr(fd), "fixture"), imageOwner: space.loaderThread, imageRole: role}
+}
+
 func TestIntegration_WorkerMountBoundary(t *testing.T) {
 	// The parent never changes namespaces or mount propagation. Nested
 	// work happens only in a new PID namespace inside an isolated child.
@@ -149,11 +162,14 @@ func TestWorkerMountChild(t *testing.T) {
 	role, err := strconv.ParseUint(os.Getenv("FRED_TEST_MOUNT_ROLE"), 10, 8)
 	require.NoError(t, err)
 	expect := rootExpectation{loanRole: treeSide(role), loanDigest: [32]byte(encoded)}
-	v, err := space.acceptVolume(os.NewFile(3, "received"), expect, time.Now().Add(10*time.Second))
-	require.NoError(t, err)
-	_, err = space.acceptVolume(nil, expect, time.Now().Add(time.Second))
+	image := mockRuntime(t, space, expect.loanRole)
+	_, err = space.acceptVolume(privateRuntime{}, nil, expect, time.Now().Add(time.Second))
 	require.ErrorIs(t, err, errIsolation)
-	image := os.NewFile(4, "runtime")
+	require.False(t, space.loaderThread.volumeSpent.Load())
+	v, err := space.acceptVolume(image, os.NewFile(3, "received"), expect, time.Now().Add(10*time.Second))
+	require.NoError(t, err)
+	_, err = space.acceptVolume(image, nil, expect, time.Now().Add(time.Second))
+	require.ErrorIs(t, err, errIsolation)
 	if scenario == "changed marker" {
 		require.NoError(t, unix.Fchmodat(int(v.loaderAnchor.volume.Fd()), volumetree.ProjectMarker, 0400, 0))
 	}
@@ -163,8 +179,16 @@ func TestWorkerMountChild(t *testing.T) {
 	other.loaderRole = stagedTree
 	_, err = space.mountVolume(image, loaderVolume{&other})
 	require.ErrorIs(t, err, errIsolation)
+	foreign := image
+	foreign.imageOwner = new(isolatedThread)
+	_, err = space.mountVolume(foreign, v)
+	require.ErrorIs(t, err, errIsolation)
+	foreign = image
+	foreign.imageRole = 0
+	_, err = space.mountVolume(foreign, v)
+	require.ErrorIs(t, err, errIsolation)
 	mounted, err := space.mountVolume(image, v)
-	require.NoError(t, image.Close())
+	require.NoError(t, image.imageRoot.Close())
 	require.NoError(t, v.loaderAnchor.volume.Close())
 	if scenario != "read-only" && scenario != "writable" {
 		require.ErrorIs(t, err, errIsolation)
