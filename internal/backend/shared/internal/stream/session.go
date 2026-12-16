@@ -37,13 +37,15 @@ func (c ExportSession) Close() error { return c.outbound.close() }
 func (c ImportSession) Close() error { return c.inbound.close() }
 
 type session struct {
-	pairing      atomic.Bool
-	link         *tls.Conn
-	scope        migration.Transfer
-	lease        *admission
-	stop         sync.Once
-	detachExpiry func() bool
-	err          error
+	pairing       atomic.Bool
+	runBound      atomic.Bool
+	terminalSpent atomic.Bool
+	link          *tls.Conn
+	scope         migration.Transfer
+	lease         *admission
+	stop          sync.Once
+	detachExpiry  func() bool
+	err           error
 }
 
 type admission struct {
