@@ -139,7 +139,12 @@ func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, pl
 			return err
 		}
 		return r.measureSource(ctx, plan, scope, func(h heldExport) error {
-			return h.withSourcePin(ctx, q, b.requireStorageIdentity, use)
+			if err := h.withSourcePin(ctx, q, b.requireStorageIdentity, use); err != nil {
+				return err
+			}
+			// This inspection cannot spend the command. Confirm the borrow
+			// before the file and namespace reservations are released.
+			return q.checkSurvey(ctx)
 		})
 	})
 }

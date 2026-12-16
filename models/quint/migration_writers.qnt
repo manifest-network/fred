@@ -3,17 +3,17 @@
 // can still finish an earlier request after the inventory returns.
 // A live mount can survive a rename of its original bind source.
 module migrationWriters {
-  type Phase = Free | Locked | Scanned | Reading | Done
+  type Phase = Free | Locked | Checked | Listed | Scanned | Reading | Done
   type Request = Clear | ByLease | ByInode | OtherLease
   type Access = Absent | Canonical | Retained | NestedAlias | Parent | Unknown | ReadOnly | Unrelated
   type State = {
     phase: Phase, pending: Request, mount: Access,
-    renamed: bool, lateWriter: bool,
+    renamed: bool, lateWriter: bool, revoked: bool,
   }
   var s: State
   action init = s' = {
     phase: Free, pending: Clear, mount: Absent, renamed: false,
-    lateWriter: false,
+    lateWriter: false, revoked: false,
   }
   // These two observations can concern different containers.
   action bind = {
@@ -42,29 +42,51 @@ module migrationWriters {
   // A matching namespace can now have another inode. An unrelated
   // namespace may still name the reserved inode. Check both in the
   // journal before taking the unfiltered inventory.
-  action scan(fault: str): bool = all {
+  action beforeList(fault: str): bool = all {
     s.phase == Locked,
     s.pending != ByLease or fault == "lease",
     s.pending != ByInode or fault == "inode",
-    not(s.lateWriter),
+    s' = { ...s, phase: Checked },
+  }
+  // Inventory and journal reads take separate snapshots. A prior launch
+  // may finish after the list. The two locks prevent new submissions.
+  action scan(fault: str): bool = all {
+    s.phase == Checked, not(s.lateWriter),
     s.mount != Canonical or (s.renamed and fault == "current"),
     s.mount != Retained or fault == "managed",
     s.mount != NestedAlias or fault == "path",
     s.mount != Parent or fault == "ancestor",
     s.mount != Unknown or fault == "ignore",
+    s' = { ...s, phase: Listed },
+  }
+  // Losing custody does not change the Docker list. The second journal
+  // read must still establish a current claim before proceeding.
+  action revoke = all {
+    s.phase == Checked or s.phase == Listed, not(s.revoked),
+    s' = { ...s, revoked: true },
+  }
+  action afterList(skip: bool): bool = all {
+    s.phase == Listed, skip or (not(s.revoked) and not(conflicting)),
     s' = { ...s, phase: Scanned },
   }
   action start = all {
     s.phase == Scanned, s' = { ...s, phase: Reading },
   }
   action release = all { s.phase != Done, s' = { ...s, phase: Done } }
-  action step = any { bind, submit, reserve, finishRequest, scan("ok"), start, release, s' = s }
+  action progress = any {
+    reserve, beforeList("ok"), scan("ok"), afterList(false), start,
+  }
+  action step = any {
+    progress, any { bind, submit, finishRequest, revoke, release }, s' = s,
+  }
 
   val stable = s.phase != Reading or not(s.lateWriter)
   val excluded = s.phase != Reading or Set(Absent, Unrelated, ReadOnly).contains(s.mount)
-  val safe = stable and excluded
-  action skipLease = any { step, scan("lease") }
-  action skipInode = any { step, scan("inode") }
+  val current = s.phase != Reading or not(s.revoked)
+  val safe = stable and excluded and current
+  action skipFinal = any { step, afterList(true) }
+  action skipLease = any { step, beforeList("lease") }
+  action skipInode = any { step, beforeList("inode") }
   action currentOnly = any { step, scan("current") }
   action managedOnly = any { step, scan("managed") }
   action pathsOnly = any { step, scan("path") }
@@ -72,6 +94,7 @@ module migrationWriters {
   action assumeMissing = any { step, scan("ignore") }
 
   val noDisjointLaunch = not(s.phase == Reading and s.pending == OtherLease)
+  val noRevokedList = not(s.phase == Listed and s.revoked)
   val noReadOnly = not(s.phase == Reading and s.mount == ReadOnly)
   val noPreviousBind = not(s.phase == Locked and s.renamed and s.mount == Canonical)
   val noLateWriter = not(s.phase == Locked and s.lateWriter)

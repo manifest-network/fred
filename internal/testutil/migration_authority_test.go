@@ -1475,6 +1475,9 @@ func bypass() {
 			"physicalRoot":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerIdentity"},
 			"checkWriters":         {"Backend.withStoppedExport", "writerInventory.checkWriters"},
 			"inspectWriterMount":   {"inspectWriterMount", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
+			"lastStoppedRead":      {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
+			"followsStoppedRead":   {"retainedObservation.followsStoppedRead", "retainedReservation.inspectSourceFiles", "heldExport.recheckSourceFiles"},
+			"stillReserved":        {"managedVolumeReservation.stillReserved", "managedVolumeReservation.openRoot", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
 
 			"retainedReservation{}": {"Backend.withStoppedExport"},
 			"retainedManager":       {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "Backend.withStoppedExport", "retainedReservation.writerInventory"},
@@ -1486,7 +1489,7 @@ func bypass() {
 			"stoppedMarker":         {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
 			"retainedIdentity":      {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
 			"sourceMarker":          {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
-			"sourceQuota":           {"type retainedObservation", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
+			"sourceQuota":           {"type retainedObservation", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "heldExport.recheckSourceFiles", "retainedObservation.followsStoppedRead"},
 			"retainedObservation{}": {"retainedReservation.inspectSourceFiles"},
 			"heldExport{}":          {"retainedReservation.measureSource"},
 			"selectedSource":        {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles", "heldExport.withSourcePin"},
@@ -1668,6 +1671,9 @@ func repriceOnRestart() {
     _=x.physicalRoot
     _=x.checkWriters
     _=x.inspectWriterMount
+    _=x.lastStoppedRead
+    _=x.followsStoppedRead
+    _=x.stillReserved
 
 
     _=retainedReservation{}
@@ -1930,6 +1936,7 @@ func bypass(v Verifier,a AbortSource) {
 			"reservedSourceIDs":               {"reservedSourceIDs", "ExportGuard.CheckReservations"},
 			"withExportOwner":                 {"exportLaunch.withExportOwner", "exportLaunch.checkExportJournal", "ExportGuard.Check"},
 			"CheckBorrow":                     {"ExportGuard.Check", "StageGuard.Check"},
+			"errExportLockBusy":               {"declaration errExportLockBusy", "exportLaunch.withExportOwner", "ExportPermit.WithSource"},
 			"sourceOpenSpent":                 {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.exportPermit", "exportLaunch.matchesSource", "ExportPermit.WithSource"},
 			"ExportPermit{}":                  {"exportLaunch.exportPermit"},
 			"exportPermit":                    {"exportLaunch.exportPermit"},
@@ -2155,6 +2162,7 @@ func bypass(store *RetentionStore) {
     _=x.reservedSourceIDs
     _=x.withExportOwner
     _=sys.CheckBorrow
+    _=errExportLockBusy
     _=x.sourceOpenSpent
     _=ExportPermit{}
     _=x.exportPermit
