@@ -135,8 +135,8 @@ module migrationRuntime {
     Set(Refused, Mismatch).contains(s.phase),
     s' = { ...s, phase: Running, fallback: true },
   }
-  action hostFallback = any { step, fallback }
-  action mismatchFallback = any { progress("normal"), fallback }
+  action hostFallback = any { step, all { s.phase == Refused, fallback } }
+  action mismatchFallback = any { progress("normal"), all { s.phase == Mismatch, fallback } }
   val noMismatchFallback = not(s.fallback and s.wrong != Set())
 
   // Witnesses use subsets of the nominal transitions. Avoid

@@ -1182,8 +1182,18 @@ Use a dedicated local channel for this one child. Queue one sealed
 file descriptor with the original loan commitment in a single
 nonblocking packet. A full queue aborts setup. Close the channel
 before exec. The supervisor can collect after both pumps and a
-successful wait. Require the original command, loan, epoch and
-complete canonical bytes. An earlier queue submission cannot turn a
+successful wait. Require the original command, loan and epoch. Accept
+exactly one descriptor and an intact packet with no truncation of
+data or rights. Use nonblocking receives and require immediate EOF
+after the packet. Refuse another packet or a writer still present.
+
+Check all four seals (`F_SEAL_SEAL`, `F_SEAL_WRITE`, `F_SEAL_SHRINK`
+and `F_SEAL_GROW`) before trusting size. Require an unlinked, read-only
+regular file on tmpfs, bounded from the description header through
+`maxDescription`. Read the exact canonical bytes at offset zero,
+independent of any file offset shared with the loader.
+
+An earlier queue submission cannot turn a
 failed exec, disconnect or partial transfer into success. A report
 permits neither adoption nor activation. A terminal notice carries
 only comparison input to the receiver.
