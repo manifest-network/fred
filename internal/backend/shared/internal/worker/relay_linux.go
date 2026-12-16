@@ -6,6 +6,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/util"
 )
 
 // The launcher builds one private command, then attaches it before
@@ -14,21 +15,24 @@ import (
 // The launcher must defer discard before Start and close its copies of
 // the endpoints immediately afterwards.
 type senderWiring struct {
+	sourceOwner exportCustody
+	sendingLink stream.SenderLink
 	outputPipes stream.SenderPipes
 	localInbox  reportInbox
 }
 
 type receiverWiring struct {
+	stageOwner      importCustody
 	inputPipes      stream.ReceiverPipes
 	receivingLink   stream.ReceiverLink
 	receivingLoader *exec.Cmd
 	receivingLoan   *loanState
 }
 
-func (i reportInbox) attachSender(link stream.SenderLink, session stream.ExportSession, a migration.Authority) (senderWiring, error) {
+func (i reportInbox) attachSender(link stream.SenderLink, session stream.ExportSession, a migration.Authority, owner exportCustody) (senderWiring, error) {
 	var none senderWiring
 	r := i.pendingReport
-	if r == nil || r.reportSpent.Load() || !link.Matches(session) {
+	if util.IsNilInterface(owner) || r == nil || r.reportSpent.Load() || !link.Matches(session) {
 		return none, errRootLoan
 	}
 	scope, err := stream.ConfirmExport(session, a)
@@ -42,13 +46,13 @@ func (i reportInbox) attachSender(link stream.SenderLink, session stream.ExportS
 	if err != nil {
 		return none, errRootLoan
 	}
-	return senderWiring{outputPipes: p, localInbox: i}, nil
+	return senderWiring{outputPipes: p, localInbox: i, sourceOwner: owner, sendingLink: link}, nil
 }
 
-func (d rootDelivery) attachReceiver(link stream.ReceiverLink, session stream.ImportSession, a migration.Authority, cmd *exec.Cmd) (receiverWiring, error) {
+func (d rootDelivery) attachReceiver(link stream.ReceiverLink, session stream.ImportSession, a migration.Authority, cmd *exec.Cmd, owner importCustody) (receiverWiring, error) {
 	var none receiverWiring
 	l := d.pendingLoan
-	if l == nil || !link.Matches(session) {
+	if util.IsNilInterface(owner) || l == nil || !link.Matches(session) {
 		return none, errRootLoan
 	}
 	scope, err := stream.ConfirmImport(session, a)
@@ -61,7 +65,7 @@ func (d rootDelivery) attachReceiver(link stream.ReceiverLink, session stream.Im
 	if err != nil {
 		return none, errRootLoan
 	}
-	return receiverWiring{inputPipes: p, receivingLink: link, receivingLoader: cmd, receivingLoan: l}, nil
+	return receiverWiring{stageOwner: owner, inputPipes: p, receivingLink: link, receivingLoader: cmd, receivingLoan: l}, nil
 }
 
 func (w senderWiring) discardSender()     { w.outputPipes.Discard() }

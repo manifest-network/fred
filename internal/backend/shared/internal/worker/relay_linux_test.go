@@ -121,10 +121,10 @@ func TestRelayWiringRequiresLocalLoan(t *testing.T) {
 	exact, other := pairWorkers(t, scope), pairWorkers(t, foreign)
 	reject := func(pair relayPair) {
 		t.Helper()
-		x, err := a.inbox.attachSender(pair.sender, pair.source, pair.a)
+		x, err := a.inbox.attachSender(pair.sender, pair.source, pair.a, noCustody{})
 		require.ErrorIs(t, err, errRootLoan)
 		require.Zero(t, x)
-		y, err := b.root.attachReceiver(pair.receiver, pair.target, pair.b, b.cmd)
+		y, err := b.root.attachReceiver(pair.receiver, pair.target, pair.b, b.cmd, noCustody{})
 		require.ErrorIs(t, err, errRootLoan)
 		require.Zero(t, y)
 	}
@@ -142,7 +142,7 @@ func TestRelayWiringRequiresLocalLoan(t *testing.T) {
 	a.cmd.ExtraFiles[3], b.cmd.ExtraFiles[0] = b.cmd.ExtraFiles[0], a.cmd.ExtraFiles[3]
 	reject(exact)
 	a.cmd.ExtraFiles[3], b.cmd.ExtraFiles[0] = b.cmd.ExtraFiles[0], a.cmd.ExtraFiles[3]
-	_, err = a.root.attachReceiver(exact.receiver, exact.target, exact.b, a.cmd)
+	_, err = a.root.attachReceiver(exact.receiver, exact.target, exact.b, a.cmd, noCustody{})
 	require.ErrorIs(t, err, errRootLoan)
 	for _, c := range []relayChild{a, b} {
 		require.False(t, c.root.pendingLoan.loanSpent.Load())
@@ -151,10 +151,10 @@ func TestRelayWiringRequiresLocalLoan(t *testing.T) {
 		require.Nil(t, c.cmd.Stdin)
 		require.Nil(t, c.cmd.Stdout)
 	}
-	p, err := a.inbox.attachSender(exact.sender, exact.source, exact.a)
+	p, err := a.inbox.attachSender(exact.sender, exact.source, exact.a, noCustody{})
 	require.NoError(t, err)
 	defer p.discardSender()
-	q, err := b.root.attachReceiver(exact.receiver, exact.target, exact.b, b.cmd)
+	q, err := b.root.attachReceiver(exact.receiver, exact.target, exact.b, b.cmd, noCustody{})
 	require.NoError(t, err)
 	defer q.discardReceiver()
 	reject(exact)
@@ -176,10 +176,10 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			require.NoError(t, err)
 			expected, err := observation.encodeDescription(scope)
 			require.NoError(t, err)
-			p, err := a.inbox.attachSender(pair.sender, pair.source, pair.a)
+			p, err := a.inbox.attachSender(pair.sender, pair.source, pair.a, noCustody{})
 			require.NoError(t, err)
 			defer p.discardSender()
-			q, err := b.root.attachReceiver(pair.receiver, pair.target, pair.b, b.cmd)
+			q, err := b.root.attachReceiver(pair.receiver, pair.target, pair.b, b.cmd, noCustody{})
 			require.NoError(t, err)
 			defer q.discardReceiver()
 			require.NoError(t, a.cmd.Start())

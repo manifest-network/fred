@@ -31,6 +31,8 @@ type loaderInstall struct {
 type loaderCommand struct {
 	commandBirth   *birthLease
 	commandStamp   string
+	creationSpent  bool // protected by the borrow mutex
+	childHandle    *os.File
 	privateCommand *exec.Cmd
 	parentPIDFD    int
 	commandLoan    rootDelivery
@@ -183,6 +185,9 @@ func (c *loaderCommand) closeInheritance() {
 func (c *loaderCommand) discardCommand() {
 	if c != nil {
 		c.closeInheritance()
+		if c.childHandle != nil {
+			_ = c.childHandle.Close()
+		}
 		c.commandLoan.abandonLoan()
 		c.commandInbox.abandonReport()
 	}

@@ -1232,6 +1232,22 @@ request and a parent-death signal. A preparation failure closes the
 private sockets and all descriptors intended for inheritance. No volume
 descriptor goes into the command.
 
+The [launch sequence](../internal/backend/shared/internal/worker/launch_linux.go)
+keeps a private command with its own unbound pipe receipt. Recheck the
+role-specific claim, XFS anchors, cgroup limits and original signed
+grant before creation. Close the parent's inherited endpoints immediately
+after starting. Only a bound worker can submit a root. Repeat those
+checks with the observed sole child and its pidfd before submission.
+Keep the creating thread locked until the stream has reaped the child.
+Linux delivers the [parent-death signal](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html)
+on loss of the creating thread. A crash can precede arming that signal.
+Still require the independent domain drain after a crash or uncertainty.
+
+The paired integration fixture exercises both roles over loopback TLS
+using two XFS filesystems and two worker groups. It substitutes a local
+claim checker for the durable journal read. The receiver obtains only
+the authenticated comparison input. No storage adoption follows.
+
 The checks inside this process cannot establish trust in its own code.
 The parent must qualify and pin the executable before starting it, bind
 the child, enforce a lifetime through exit and keep the volume inaccessible

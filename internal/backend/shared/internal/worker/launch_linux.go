@@ -1,0 +1,256 @@
+package worker
+
+import (
+	"context"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/util"
+)
+
+// Implemented only by the local owners of the recorded claims. A fresh
+// check has to see the same paired connection, volume, epoch and domain.
+// Neither interface can supply a command, root, launch or loan result.
+type exportCustody interface {
+	CheckExportClaim(stream.SenderLink, migration.Transfer, string) error
+}
+type importCustody interface {
+	CheckImportClaim(stream.ReceiverLink, migration.Transfer, string) error
+}
+
+// Only the unbound pipe owners can request creation. The bound workers
+// have a separate method for the one-way transfer of the volume handle.
+type pendingLoader interface {
+	holdsClaim(*loaderCommand) bool
+	beforeCreation(*loaderCommand) error
+}
+type boundLoader interface {
+	holdsClaim(*loaderCommand) bool
+	beforeSubmission(*loaderCommand) error
+}
+
+func (w senderWiring) holdsClaim(c *loaderCommand) bool {
+	l := c.commandLoan.pendingLoan
+	r := w.localInbox.pendingReport
+	return r != nil && l != nil && r == c.commandInbox.pendingReport && r.reportLoan == l &&
+		r.reportCommand == c.privateCommand && !r.reportSpent.Load() && l.loanPacket.Role == stoppedTree &&
+		!util.IsNilInterface(w.sourceOwner) && w.sourceOwner.CheckExportClaim(w.sendingLink, l.loanPacket.Scope, c.commandStamp) == nil
+}
+
+func (w receiverWiring) holdsClaim(c *loaderCommand) bool {
+	l := c.commandLoan.pendingLoan
+	return l != nil && w.receivingLoan == l && w.receivingLoader == c.privateCommand && l.loanPacket.Role == stagedTree &&
+		!util.IsNilInterface(w.stageOwner) && w.stageOwner.CheckImportClaim(w.receivingLink, l.loanPacket.Scope, c.commandStamp) == nil
+}
+
+func (w sendingWorker) holdsClaim(c *loaderCommand) bool { return w.senderSetup.holdsClaim(c) }
+
+func (w receivingWorker) holdsClaim(c *loaderCommand) bool { return w.receiverSetup.holdsClaim(c) }
+
+// Check the short-lived grant after the local ownership, filesystem
+// and cgroup lookups. Those can block even with a live session.
+func (w senderWiring) beforeCreation(c *loaderCommand) error {
+	scope, err := w.outputPipes.CheckSenderStart(c.privateCommand)
+	return c.confirmScope(scope, err)
+}
+
+func (w receiverWiring) beforeCreation(c *loaderCommand) error {
+	scope, err := w.inputPipes.CheckReceiverStart(c.privateCommand)
+	return c.confirmScope(scope, err)
+}
+
+func (w sendingWorker) beforeSubmission(c *loaderCommand) error {
+	scope, err := w.boundOutput.CheckSenderLoan(c.privateCommand)
+	return c.confirmScope(scope, err)
+}
+
+func (w receivingWorker) beforeSubmission(c *loaderCommand) error {
+	scope, err := w.boundInput.CheckReceiverLoan(c.privateCommand)
+	return c.confirmScope(scope, err)
+}
+
+func (c *loaderCommand) confirmScope(scope migration.Transfer, err error) error {
+	if err != nil || c.commandLoan.pendingLoan.loanPacket.Scope != scope {
+		return errRootLoan
+	}
+	return nil
+}
+
+func (s birthSlot) spendCreation(c *loaderCommand) bool {
+	t := s.retainedBirth
+	if c == nil || t == nil || c.commandBirth != t {
+		return false
+	}
+	l := t.birthOwner.slot
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if t.issuedCommand != c || c.creationSpent || t.currentBirthLocked() != nil {
+		return false
+	}
+	c.creationSpent = true
+	return true
+}
+
+func liveDeadline(ctx context.Context) bool {
+	if util.IsNilInterface(ctx) || ctx.Err() != nil {
+		return false
+	}
+	by, ok := ctx.Deadline()
+	return ok && time.Now().Before(by)
+}
+
+// A successful Start yields a possible process, never a submitted volume.
+// The caller already owns teardown via the exact pipe receipt. Keeping
+// the parent pidfd through that teardown also covers post-Start refusal.
+type startedLoader struct {
+	startedPlan *loaderCommand
+	exactChild  loaderProcess
+}
+
+func (s birthSlot) startLoader(ctx context.Context, c *loaderCommand, pending pendingLoader) (startedLoader, error) {
+	var none startedLoader
+	if !s.spendCreation(c) || util.IsNilInterface(pending) || !liveDeadline(ctx) ||
+		!pending.holdsClaim(c) || !c.commandLoan.pinnedXFS() {
+		return none, errRootLoan
+	}
+	stamp, err := s.vacantBirth()
+	if err != nil || stamp != c.commandStamp || !liveDeadline(ctx) {
+		return none, ErrDomain
+	}
+	if pending.beforeCreation(c) != nil || !liveDeadline(ctx) {
+		return none, errRootLoan
+	}
+	cmd := c.privateCommand
+	err = cmd.Start()
+	c.closeInheritance()
+	if err != nil || c.parentPIDFD < 0 {
+		return none, errIsolation
+	}
+	c.childHandle = os.NewFile(uintptr(c.parentPIDFD), "loader pidfd")
+	if c.parentPIDFD < 3 || c.childHandle == nil || cmd.Process == nil || cmd.Process.Pid <= 1 {
+		return none, errIsolation
+	}
+	return startedLoader{startedPlan: c, exactChild: loaderProcess{
+		bornUnder: s.retainedBirth, loaderPID: cmd.Process.Pid, loaderPIDFD: c.childHandle,
+	}}, nil
+}
+
+func (v startedLoader) lendRoot(ctx context.Context, s birthSlot, bound boundLoader) (submittedRoot, error) {
+	var none submittedRoot
+	c := v.startedPlan
+	if c == nil || c.commandBirth != s.retainedBirth || util.IsNilInterface(bound) || !liveDeadline(ctx) ||
+		!bound.holdsClaim(c) || !c.commandLoan.pinnedXFS() {
+		return none, errRootLoan
+	}
+	stamp, err := s.occupiedBirth(v.exactChild)
+	if err != nil || stamp != c.commandStamp || !liveDeadline(ctx) {
+		return none, ErrDomain
+	}
+	if bound.beforeSubmission(c) != nil || !liveDeadline(ctx) {
+		return none, errRootLoan
+	}
+	return c.commandLoan.submitLoan(c.commandLoan.pendingLoan.loanExpected)
+}
+
+// The creating Linux thread must survive until Wait. Discard is the sole
+// fallback Wait owner until supervision takes over. The domain stays
+// locked even when reaping or the final empty-group check fails.
+func (s birthSlot) runExport(ctx context.Context, link stream.SenderLink, session stream.ExportSession, issuer migration.Authority,
+	owner exportCustody, installed loaderInstall, a treeAnchor) error {
+	work, release, err := link.ExportContext(ctx, session, issuer)
+	if err != nil {
+		return errRootLoan
+	}
+	defer release()
+	scope, err := stream.ConfirmExport(session, issuer)
+	if err != nil || util.IsNilInterface(owner) {
+		return errRootLoan
+	}
+	c, err := s.prepareCommand(work, installed, stoppedTree, scope, a)
+	if err != nil {
+		return err
+	}
+	defer c.discardCommand()
+	w, err := c.commandInbox.attachSender(link, session, issuer, owner)
+	if err != nil {
+		return err
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer w.discardSender()
+	child, err := s.startLoader(work, c, w)
+	if err != nil {
+		return err
+	}
+	bound, err := w.bindOutput()
+	if err != nil {
+		return err
+	}
+	submitted, err := child.lendRoot(work, s, bound)
+	if err != nil {
+		return err
+	}
+	if err := bound.publishReport(work, submitted); err != nil {
+		return err
+	}
+	return s.afterChild(work, c)
+}
+
+func (s birthSlot) runImport(ctx context.Context, link stream.ReceiverLink, session stream.ImportSession, issuer migration.Authority,
+	owner importCustody, installed loaderInstall, a treeAnchor) (deliveredStage, error) {
+	var none deliveredStage
+	work, release, err := link.ImportContext(ctx, session, issuer)
+	if err != nil {
+		return none, errRootLoan
+	}
+	defer release()
+	scope, err := stream.ConfirmImport(session, issuer)
+	if err != nil || util.IsNilInterface(owner) {
+		return none, errRootLoan
+	}
+	c, err := s.prepareCommand(work, installed, stagedTree, scope, a)
+	if err != nil {
+		return none, err
+	}
+	defer c.discardCommand()
+	w, err := c.commandLoan.attachReceiver(link, session, issuer, c.privateCommand, owner)
+	if err != nil {
+		return none, err
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer w.discardReceiver()
+	child, err := s.startLoader(work, c, w)
+	if err != nil {
+		return none, err
+	}
+	bound, err := w.bindInput()
+	if err != nil {
+		return none, err
+	}
+	submitted, err := child.lendRoot(work, s, bound)
+	if err != nil {
+		return none, err
+	}
+	stage, err := bound.acceptReport(work, submitted)
+	if err != nil {
+		return none, err
+	}
+	if err := s.afterChild(work, c); err != nil {
+		return none, err
+	}
+	return stage, nil
+}
+
+// A local snapshot while retaining the borrow, without authority to
+// release a charge, accept an import or retire a durable launch claim.
+func (s birthSlot) afterChild(ctx context.Context, c *loaderCommand) error {
+	stamp, err := s.vacantBirth()
+	if err != nil || stamp != c.commandStamp || !liveDeadline(ctx) {
+		return ErrDomain
+	}
+	return nil
+}

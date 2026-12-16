@@ -1,0 +1,42 @@
+package worker
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// The pipe fixtures bind synthetic children manually and never admit a
+// real loader or volume. They have no recorded local worker claim.
+type noCustody struct{}
+
+func (noCustody) CheckExportClaim(stream.SenderLink, migration.Transfer, string) error {
+	return ErrDomain
+}
+func (noCustody) CheckImportClaim(stream.ReceiverLink, migration.Transfer, string) error {
+	return ErrDomain
+}
+
+func TestLaunchRefusesAbsentSlotAndLostPeers(t *testing.T) {
+	var s birthSlot
+	_, err := s.startLoader(t.Context(), nil, senderWiring{})
+	require.ErrorIs(t, err, errRootLoan)
+	_, err = (startedLoader{}).lendRoot(t.Context(), s, receivingWorker{})
+	require.ErrorIs(t, err, errRootLoan)
+	require.False(t, liveDeadline(context.Background()))
+	a := observeAnchor(t, treeFixture(t))
+	scope := sampleTransfer(t)
+	p := pairWorkers(t, scope)
+	other := pairWorkers(t, scope)
+	require.ErrorIs(t, s.runExport(t.Context(), other.sender, p.source, p.a, noCustody{}, loaderInstall{}, a), errRootLoan)
+	stage, err := s.runImport(t.Context(), p.receiver, p.target, other.b, noCustody{}, loaderInstall{}, a)
+	require.ErrorIs(t, err, errRootLoan)
+	require.Zero(t, stage)
+	require.ErrorIs(t, s.runExport(t.Context(), p.sender, p.source, p.a, nil, loaderInstall{}, a), errRootLoan)
+	_, err = s.runImport(t.Context(), p.receiver, p.target, p.b, nil, loaderInstall{}, a)
+	require.ErrorIs(t, err, errRootLoan)
+}
