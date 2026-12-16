@@ -41,7 +41,8 @@ func inheritedReader() bool {
 	const needed = loaderByteSeals | unix.F_SEAL_SEAL
 	return err == nil && seals&needed == needed &&
 		unix.Fstat(5, &exe) == nil && exe.Mode == unix.S_IFREG|0555 && exe.Nlink == 0 && exe.Ino != 0 &&
-		unix.Stat("/proc/self/exe", &self) == nil && exe.Dev == self.Dev && exe.Ino == self.Ino
+		unix.Stat("/proc/self/exe", &self) == nil && exe.Dev == self.Dev && exe.Ino == self.Ino &&
+		onlyLoaderSlots(6)
 }
 
 // RunStageReader is called only by the disposable static command. The

@@ -214,7 +214,7 @@ func bypass(){
 			"RunRsyncLoader":      {"RunRsyncLoader"},
 			"inheritedLoader":     {"RunRsyncLoader", "inheritedLoader"},
 			"loaderSocket":        {"inheritedLoader", "loaderSocket", "inheritedReader"},
-			"onlyLoaderSlots":     {"inheritedLoader", "onlyLoaderSlots"},
+			"onlyLoaderSlots":     {"inheritedLoader", "onlyLoaderSlots", "inheritedReader"},
 
 			"inspectedVolume{}": {"loaderSpace.inspectVolume"},
 			"forMount":          {"type inspectedVolume", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
