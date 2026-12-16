@@ -22,7 +22,8 @@ func (r senderRun) finishSender(ctx context.Context, pipes *processPipes, descri
 		return err
 	}
 	defer exit.Abandon()
-	return exit.PublishDescription(ctx, r.senderCommand, r.senderSession.scope, description)
+	_, err = exit.PublishDescription(ctx, r.senderCommand, r.senderSession.scope, description)
+	return err
 }
 
 // Run this test binary as a synthetic duplex protocol peer. There's no

@@ -193,10 +193,17 @@ func (s birthSlot) runExport(ctx context.Context, link stream.SenderLink, sessio
 	if err != nil {
 		return err
 	}
-	if err := bound.publishReport(work, submitted); err != nil {
+	published, err := bound.publishReport(work, submitted)
+	if err != nil {
 		return err
 	}
-	return s.afterChild(work, c)
+	if err := s.afterChild(work, c); err != nil {
+		return err
+	}
+	if published.CheckSenderWindow(link, c.privateCommand, scope) != nil || !liveDeadline(work) {
+		return errRootLoan
+	}
+	return nil
 }
 
 func (s birthSlot) runImport(ctx context.Context, link stream.ReceiverLink, session stream.ImportSession, issuer migration.Authority,

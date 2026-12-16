@@ -110,7 +110,9 @@ func TestRelayWiringRequiresLocalLoan(t *testing.T) {
 	require.ErrorIs(t, err, errRootLoan)
 	_, err = (receiverWiring{}).bindInput()
 	require.ErrorIs(t, err, errRootLoan)
-	require.ErrorIs(t, (sendingWorker{}).publishReport(t.Context(), submittedRoot{}), errRootLoan)
+	pub, err := (sendingWorker{}).publishReport(t.Context(), submittedRoot{})
+	require.ErrorIs(t, err, errRootLoan)
+	require.Zero(t, pub)
 	got, err := (receivingWorker{}).acceptReport(t.Context(), submittedRoot{})
 	require.ErrorIs(t, err, errRootLoan)
 	require.Zero(t, got)
@@ -195,7 +197,9 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			stage, err := b.root.submitLoan(b.root.pendingLoan.loanExpected)
 			require.NoError(t, err)
 			ctx := t.Context()
-			require.ErrorIs(t, sender.publishReport(ctx, stage), errRootLoan)
+			rejectedPublication, err := sender.publishReport(ctx, stage)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, rejectedPublication)
 			none, err := receiver.acceptReport(ctx, export)
 			require.ErrorIs(t, err, errRootLoan)
 			require.Zero(t, none)
@@ -219,7 +223,9 @@ func TestCompleteWorkerRelay(t *testing.T) {
 				joined, err := sender.boundOutput.JoinSender(ctx)
 				require.NoError(t, err)
 				defer joined.Abandon()
-				require.NoError(t, joined.PublishDescription(ctx, a.cmd, scope, expected))
+				published, err := joined.PublishDescription(ctx, a.cmd, scope, expected)
+				require.NoError(t, err)
+				require.NoError(t, published.CheckSenderWindow(pair.sender, a.cmd, scope))
 				require.ErrorIs(t, <-rejected, errRootLoan)
 				require.True(t, b.cmd.ProcessState.Success())
 				return
@@ -228,7 +234,17 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			sends := make(chan error, 4)
 			deliveries := make(chan deliveredStage, 4)
 			for range cap(sends) {
-				workers.Go(func() { sends <- sender.publishReport(ctx, export) })
+				workers.Go(func() {
+					published, err := sender.publishReport(ctx, export)
+					if err == nil {
+						if published.CheckSenderWindow(pair.sender, a.cmd, scope) != nil {
+							t.Error("missing sender publication")
+						}
+					} else if !reflect.ValueOf(published).IsZero() {
+						t.Error("failed sender produced a publication")
+					}
+					sends <- err
+				})
 				workers.Go(func() {
 					result, err := receiver.acceptReport(ctx, stage)
 					if err == nil {

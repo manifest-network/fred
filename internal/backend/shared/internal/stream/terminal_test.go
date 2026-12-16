@@ -292,6 +292,37 @@ func TestNoticeRejectsReverseSuffix(t *testing.T) {
 	require.Error(t, pair.a.outbound.lease.ctx.Err())
 }
 
+func TestPublicationUsesOriginalSessionDeadline(t *testing.T) {
+	left, right := testChild(t, true), testChild(t, true)
+	synctest.Test(t, func(t *testing.T) {
+		f := newPair(t)
+		a, b := f.pairPipe(t, "export")
+		pair := noticePair(t, f, a, b, left, right)
+		link := SenderLink{readySender: a.outbound}
+		exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
+		by, ok := a.outbound.lease.ctx.Deadline()
+		require.True(t, ok)
+
+		// The grant expires after admission, while the original session
+		// still has time left to report the result of this command.
+		time.Sleep(2 * time.Second)
+		_, err := ConfirmExport(a, f.a)
+		require.ErrorIs(t, err, ErrPeer)
+		received := make(chan error, 1)
+		go func() {
+			_, err := pair.recv.receiveNotice(t.Context(), pair.right)
+			received <- err
+		}()
+		pub, err := exit.PublishDescription(t.Context(), left, f.transfer, []byte("active"))
+		require.NoError(t, err)
+		require.NoError(t, <-received)
+		require.NoError(t, pub.CheckSenderWindow(link, left, f.transfer))
+
+		time.Sleep(time.Until(by))
+		require.ErrorIs(t, pub.CheckSenderWindow(link, left, f.transfer), errRelay)
+	})
+}
+
 func TestNoticeSignedWindowAndSessionDeadline(t *testing.T) {
 	for _, role := range []string{"export", "import"} {
 		t.Run(role, func(t *testing.T) {

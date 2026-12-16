@@ -1045,8 +1045,12 @@ keeps separate sender and receiver handles. Preparation fixes the
 command, original channel and verifier. Bind the same command once after
 start. Join the sender before collecting its sealed description. Defer
 abandoning publication so a missing report closes the connection. A
-competing copy cannot cancel a publication already in progress. A
-receiver can read a detached copy of the authenticated comparison input
+competing copy cannot cancel a publication already in progress. Only a
+successful terminal write returns a publication tied to that sender,
+command and transfer. After waiting for the worker group to empty, the
+sender checks the original session deadline and cancellation again.
+Publication proves neither receipt nor acceptance by the destination.
+A receiver can read a detached copy of the authenticated comparison input
 only for the original command, link and transfer. This remains evidence
 of the exchange after the connection closes. Storage verification,
 drain and adoption require separate checks.

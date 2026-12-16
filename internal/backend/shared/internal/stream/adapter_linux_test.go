@@ -26,7 +26,11 @@ func TestRelayAdapterZeroAndForeignInputs(t *testing.T) {
 	require.ErrorIs(t, err, errRelay)
 	_, err = (BoundReceiver{}).JoinReceiver(t.Context())
 	require.ErrorIs(t, err, errRelay)
-	require.ErrorIs(t, (SenderExit{}).PublishDescription(t.Context(), nil, migration.Transfer{}, nil), errRelay)
+	require.False(t, reflect.TypeOf(SenderExit{}).ConvertibleTo(reflect.TypeOf(Publication{})))
+	pub, err := (SenderExit{}).PublishDescription(t.Context(), nil, migration.Transfer{}, nil)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, pub)
+	require.ErrorIs(t, pub.CheckSenderWindow(SenderLink{}, nil, migration.Transfer{}), errRelay)
 	_, err = (Delivery{}).ReadDelivery(ReceiverLink{}, nil, migration.Transfer{})
 	require.ErrorIs(t, err, errRelay)
 
@@ -115,24 +119,40 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 				require.ErrorIs(t, err, errRelay)
 			}
 			desc := bytes.Repeat([]byte("observation"), 10000)
+			refuse := func(cmd *exec.Cmd, scope migration.Transfer, body []byte) {
+				t.Helper()
+				result, err := exit.PublishDescription(ctx, cmd, scope, body)
+				require.ErrorIs(t, err, errRelay)
+				require.Zero(t, result)
+			}
+			var published Publication
 			switch scenario {
 			case "missing":
 				exit.Abandon()
 			case "invalid":
-				require.ErrorIs(t, exit.PublishDescription(ctx, left, f.transfer, nil), errRelay)
+				refuse(left, f.transfer, nil)
 			case "joined":
-				require.ErrorIs(t, exit.PublishDescription(ctx, right, f.transfer, desc), errRelay)
-				require.ErrorIs(t, exit.PublishDescription(ctx, left, migration.Transfer{}, desc), errRelay)
-				attempts := make(chan error, 2)
-				for range 2 {
-					go func(copyExit SenderExit) { attempts <- copyExit.PublishDescription(ctx, left, f.transfer, desc) }(exit)
+				refuse(right, f.transfer, desc)
+				refuse(left, migration.Transfer{}, desc)
+				type attempt struct {
+					proof Publication
+					err   error
+				}
+				attempts := make(chan attempt, 2)
+				for range cap(attempts) {
+					go func(copyExit SenderExit) {
+						proof, err := copyExit.PublishDescription(ctx, left, f.transfer, desc)
+						attempts <- attempt{proof, err}
+					}(exit)
 				}
 				first, second := <-attempts, <-attempts
-				if second == nil {
+				if second.err == nil {
 					first, second = second, first
 				}
-				require.NoError(t, first)
-				require.ErrorIs(t, second, errRelay)
+				require.NoError(t, first.err)
+				require.ErrorIs(t, second.err, errRelay)
+				require.Zero(t, second.proof)
+				published = first.proof
 				exit.Abandon()
 			}
 			resultB := <-got
@@ -140,10 +160,16 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 			if scenario != "joined" {
 				require.ErrorIs(t, resultB.err, errRelay)
 				require.Zero(t, resultB.receipt)
-				require.ErrorIs(t, exit.PublishDescription(ctx, left, f.transfer, desc), errRelay)
+				refuse(left, f.transfer, desc)
 				return
 			}
 			require.NoError(t, resultB.err)
+			refuse(left, f.transfer, desc)
+			require.ErrorIs(t, published.CheckSenderWindow(SenderLink{}, left, f.transfer), errRelay)
+			require.ErrorIs(t, published.CheckSenderWindow(SenderLink{readySender: &session{scope: f.transfer}}, left, f.transfer), errRelay)
+			require.ErrorIs(t, published.CheckSenderWindow(p, right, f.transfer), errRelay)
+			require.ErrorIs(t, published.CheckSenderWindow(p, left, migration.Transfer{}), errRelay)
+			require.NoError(t, published.CheckSenderWindow(p, left, f.transfer))
 			delivered := resultB.receipt
 			require.ErrorIs(t, (Delivery{}).CheckReaderWindow(q, right, f.transfer), errRelay)
 			require.ErrorIs(t, delivered.CheckReaderWindow(q, left, f.transfer), errRelay)
@@ -157,6 +183,7 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 			_, err = delivered.ReadDelivery(ReceiverLink{}, right, f.transfer)
 			require.ErrorIs(t, err, errRelay)
 			_ = a.Close()
+			require.ErrorIs(t, published.CheckSenderWindow(p, left, f.transfer), errRelay)
 			_ = b.Close()
 			require.ErrorIs(t, delivered.CheckReaderWindow(q, right, f.transfer), errRelay)
 			otherA, otherB := f.connect(t, t.Context())
