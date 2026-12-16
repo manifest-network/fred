@@ -98,6 +98,22 @@ func TestReportOrderedOnce(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrClosed)
 }
 
+func raceReportCalls(calls ...func()) {
+	start := make(chan struct{})
+	var ready, done sync.WaitGroup
+	ready.Add(len(calls))
+	for _, call := range calls {
+		done.Go(func() {
+			ready.Done()
+			<-start
+			call()
+		})
+	}
+	ready.Wait()
+	close(start)
+	done.Wait()
+}
+
 func TestReportConcurrentReservation(t *testing.T) {
 	d, _, want := openLoan(t, stoppedTree)
 	var attempts [16]struct {
@@ -106,22 +122,14 @@ func TestReportConcurrentReservation(t *testing.T) {
 		port  *os.File
 		err   error
 	}
-	start := make(chan struct{})
-	var ready, done sync.WaitGroup
-	ready.Add(len(attempts))
+	var calls [len(attempts)]func()
 	for i := range attempts {
 		a := &attempts[i]
 		a.cmd = exec.CommandContext(t.Context(), "/bin/true")
 		loan := d
-		done.Go(func() {
-			ready.Done()
-			<-start
-			a.inbox, a.port, a.err = loan.prepareReport(a.cmd)
-		})
+		calls[i] = func() { a.inbox, a.port, a.err = loan.prepareReport(a.cmd) }
 	}
-	ready.Wait()
-	close(start)
-	done.Wait()
+	raceReportCalls(calls[:]...)
 
 	var winners []int
 	for i, a := range attempts {
@@ -151,6 +159,69 @@ func TestReportConcurrentReservation(t *testing.T) {
 	got, err := a.inbox.collectReport(a.cmd, root, scope)
 	require.NoError(t, err)
 	require.Equal(t, body, got)
+}
+
+func TestReportReservationDuringLoanSpend(t *testing.T) {
+	for range 16 {
+		for _, action := range []string{"submit", "abandon"} {
+			t.Run(action, func(t *testing.T) {
+				d, _, want := openLoan(t, stoppedTree)
+				cmd := exec.CommandContext(t.Context(), "/bin/true")
+				var inbox reportInbox
+				var port *os.File
+				var grant submittedRoot
+				var err, submitErr error
+				raceReportCalls(func() {
+					inbox, port, err = d.prepareReport(cmd)
+				}, func() {
+					if action == "submit" {
+						grant, submitErr = d.submitLoan(want)
+					} else {
+						d.abandonLoan()
+					}
+				})
+				require.NoError(t, submitErr)
+				require.True(t, d.pendingLoan.loanSpent.Load())
+				if action == "submit" {
+					require.Same(t, d.pendingLoan, grant.submittedLoan)
+				} else {
+					grant, submitErr = d.submitLoan(want)
+					require.ErrorIs(t, submitErr, errRootLoan)
+					require.Zero(t, grant)
+				}
+
+				// Either operation can win. No reservation can start after both return.
+				late, writer, lateErr := d.prepareReport(cmd)
+				require.ErrorIs(t, lateErr, errRootLoan)
+				require.Zero(t, late)
+				require.Nil(t, writer)
+				if err != nil {
+					require.ErrorIs(t, err, errRootLoan)
+					require.Zero(t, inbox)
+					require.Nil(t, port)
+					return
+				}
+				require.NotNil(t, port)
+				defer port.Close()
+				defer inbox.abandonReport()
+				require.True(t, d.pendingLoan.reportReserved.Load())
+				scope := d.pendingLoan.loanPacket.Scope
+				report := reportFixture(t, scope)
+				require.NoError(t, report.sendReport(port, scope, want))
+				require.NoError(t, cmd.Run())
+				got, err := inbox.collectReport(cmd, grant, scope)
+				if action == "abandon" {
+					require.ErrorIs(t, err, errRootLoan)
+					require.Nil(t, got)
+					return
+				}
+				require.NoError(t, err)
+				body, err := report.encodeDescription(scope)
+				require.NoError(t, err)
+				require.Equal(t, body, got)
+			})
+		}
+	}
 }
 
 func TestReportBeforeDispatch(t *testing.T) {
@@ -326,13 +397,34 @@ func TestReportRefusesSubstitution(t *testing.T) {
 	}
 }
 
+// Keep Go's socket registration and shared file status flags intact.
+func withReportSocket(t *testing.T, socket *os.File, use func(uintptr)) {
+	t.Helper()
+	raw, err := socket.SyscallConn()
+	require.NoError(t, err)
+	var flags int
+	var flagErr error
+	require.NoError(t, raw.Control(func(fd uintptr) {
+		flags, flagErr = unix.FcntlInt(fd, unix.F_GETFL, 0)
+		if flagErr == nil {
+			use(fd)
+		}
+	}))
+	require.NoError(t, flagErr)
+	require.NotZero(t, flags&unix.O_NONBLOCK)
+}
+
 func TestReportRefusesEmptyPacketWithDescriptor(t *testing.T) {
 	for _, position := range []string{"first", "after report"} {
 		t.Run(position, func(t *testing.T) {
 			f := newInspectionFixture(t, true)
 			if position == "after report" {
 				// Keep the original writer open to append a packet to a valid report.
-				fd, err := unix.FcntlInt(f.send.Fd(), unix.F_DUPFD_CLOEXEC, 3)
+				var fd int
+				var err error
+				withReportSocket(t, f.send, func(socket uintptr) {
+					fd, err = unix.FcntlInt(socket, unix.F_DUPFD_CLOEXEC, 3)
+				})
 				require.NoError(t, err)
 				port := os.NewFile(uintptr(fd), "report writer")
 				require.NoError(t, reportFixture(t, f.scope).sendReport(port, f.scope, f.expect))
@@ -346,11 +438,15 @@ func TestReportRefusesEmptyPacketWithDescriptor(t *testing.T) {
 
 			// unix.Sendmsg adds a dummy byte to empty SOCK_SEQPACKET
 			// messages with control data. Send SCM_RIGHTS with no iovec.
-			rights := unix.UnixRights(int(writer.Fd()))
+			rights := unix.UnixRights(pipe[1])
 			msg := unix.Msghdr{Control: &rights[0]}
 			msg.SetControllen(len(rights))
-			sent, _, errno := unix.Syscall(unix.SYS_SENDMSG, f.send.Fd(),
-				uintptr(unsafe.Pointer(&msg)), unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL) // #nosec G103 -- test-only Linux msghdr
+			var sent uintptr
+			var errno unix.Errno
+			withReportSocket(t, f.send, func(socket uintptr) {
+				sent, _, errno = unix.Syscall(unix.SYS_SENDMSG, socket,
+					uintptr(unsafe.Pointer(&msg)), unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL) // #nosec G103 -- test-only Linux msghdr
+			})
 			require.Zero(t, errno)
 			require.Zero(t, sent)
 			require.NoError(t, writer.Close())
@@ -361,8 +457,10 @@ func TestReportRefusesEmptyPacketWithDescriptor(t *testing.T) {
 			_, err := unix.Read(pipe[0], b[:])
 			require.ErrorIs(t, err, unix.EAGAIN)
 			if position == "first" {
-				fd := int(f.inbox.pendingReport.reportSocket.Fd())
-				n, _, flags, _, err := unix.Recvmsg(fd, b[:], nil, unix.MSG_PEEK|unix.MSG_DONTWAIT)
+				var n, flags int
+				withReportSocket(t, f.inbox.pendingReport.reportSocket, func(fd uintptr) {
+					n, _, flags, _, err = unix.Recvmsg(int(fd), b[:], nil, unix.MSG_PEEK|unix.MSG_DONTWAIT)
+				})
 				require.NoError(t, err)
 				require.Zero(t, n)
 				require.NotZero(t, flags&unix.MSG_CTRUNC)
