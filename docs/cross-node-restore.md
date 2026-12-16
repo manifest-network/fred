@@ -1844,14 +1844,15 @@ worker spends the borrow. Check the signed grant at creation and again
 when submitting the root. It may expire while the admitted relay runs.
 The original session deadline and cancellation still govern the run.
 
-Require both pumps and the child to have joined successfully, the
-sealed description to have been sent and the same worker group to be
-an empty leaf. Let the launch callback finish cleanup before checking
-the result. An empty group after a failed command proves no success.
-Recheck the original lease, borrow, command, session, storage and
-journal after the final storage wait. Never turn this observation into
-a new launch or a refund. Independent drain and reconciliation still
-own the durable claim.
+Join both pumps and wait for the child. All three must succeed before
+validating the private report and writing the authenticated terminal
+notice. A descendant could still occupy the group at this point. Wait
+for the same group to become an empty leaf, then let the launch
+callback finish cleanup. An empty group after a failed command proves
+no success. After the final storage wait, require the same empty leaf,
+original sender link, lease, borrow, command, session and journal.
+A refused, returned or completed attempt grants neither another launch
+nor a refund. Independent drain and reconciliation still own the claim.
 
 The [sender return check](../internal/backend/shared/internal/worker/export_return_linux.go)
 requires the command that bound the claim, the exact exclusive borrow
