@@ -909,8 +909,30 @@ expires. The launcher still owes a separate check before process creation.
 Each role binds once to the exact paired channel and command. Require
 the exit status of that process and matching, nonzero totals from both
 directions before the [terminal exchange](../internal/backend/shared/internal/stream/terminal.go).
-A future supervisor must join the two pumps and the successful wait.
-No process start or file access is available through this codec.
+The [supervisor](../internal/backend/shared/internal/stream/pump.go)
+prepares a single pair of pipes for that exact command before launch.
+The launcher must defer discarding them immediately, including on a
+failed start or a refused binding. The sole owner drops the parent's
+copies of the child's descriptors, joins both directions with a
+successful wait and keeps all three observations private. A competing
+caller cannot reap the child or interrupt a different operation.
+This layer cannot start a worker or open volume data.
+
+A child can stop reading and writing at the same time. Both pumps may
+then be blocked on local pipes. During the pumps, use nonblocking
+[Linux hangup polling](https://man7.org/linux/man-pages/man2/poll.2.html)
+within [descriptor control](https://pkg.go.dev/syscall#RawConn) to
+observe a visible disconnect without reading any TLS bytes. Use
+[abortive TCP close](https://pkg.go.dev/net#TCPConn.SetLinger) in this
+phase so a full receive window does not hold the close behind queued
+data. Join the watcher and restore normal close before the terminal
+exchange. [TLS half-close](https://pkg.go.dev/crypto/tls#Conn.CloseWrite)
+leaves TCP open. A lost network path can still be silent. Keep the
+original session deadline as the fallback.
+
+On failure, interrupt both pipes and the channel, kill the exact leader
+if necessary and wait for it. Descendants may still hold the volume.
+Only the separate domain drain protocol can clear the worker claim.
 
 B ends its application output after the reverse end. A rejects any
 suffix there and sends tag `0x13`, two unsigned 64-bit payload counts

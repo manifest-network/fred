@@ -26,13 +26,12 @@ type noticeFixture struct {
 
 func testChild(t *testing.T, success bool) *exec.Cmd {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "/bin/true")
+	cmd := exec.Command("/bin/true")
 	if !success {
-		cmd = exec.CommandContext(t.Context(), "/bin/false")
+		cmd = exec.Command("/bin/false")
 	}
-	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
+		if cmd.Process != nil && cmd.ProcessState == nil {
 			_ = cmd.Wait()
 		}
 	})
@@ -57,6 +56,14 @@ func readyLinks(t *testing.T, f *fixture, a ExportSession, b ImportSession) (Sen
 func noticePair(t *testing.T, f *fixture, a ExportSession, b ImportSession, left, right *exec.Cmd) noticeFixture {
 	t.Helper()
 	p, q := readyLinks(t, f, a, b)
+	sp, err := p.senderPipes(a, f.a, left)
+	require.NoError(t, err)
+	t.Cleanup(sp.discardPipes)
+	rp, err := q.receiverPipes(b, f.b, right)
+	require.NoError(t, err)
+	t.Cleanup(rp.discardPipes)
+	require.NoError(t, left.Start())
+	require.NoError(t, right.Start())
 	from, err := p.bindSender(a, f.a, left)
 	require.NoError(t, err)
 	to, err := q.bindReceiver(b, f.b, right)
@@ -116,6 +123,7 @@ func TestNoticeWrongAuthorityStartsNoExchange(t *testing.T) {
 	a, b := f.connect(t, t.Context())
 	p, q := readyLinks(t, f, a, b)
 	child := testChild(t, true)
+	require.NoError(t, child.Start())
 	for _, cmd := range []*exec.Cmd{nil, {}, {Process: &os.Process{}}} {
 		x, err := p.bindSender(a, f.a, cmd)
 		require.ErrorIs(t, err, errRelay)
@@ -143,6 +151,7 @@ func TestNoticeWrongAuthorityStartsNoExchange(t *testing.T) {
 	require.NoError(t, b.Close())
 	a, b = f.connect(t, t.Context())
 	replacement := testChild(t, true)
+	require.NoError(t, replacement.Start())
 	_, err = p.bindSender(a, f.a, replacement)
 	require.ErrorIs(t, err, errRelay)
 	_, err = q.bindReceiver(b, f.b, replacement)
@@ -304,6 +313,16 @@ func TestNoticeSignedWindowAndSessionDeadline(t *testing.T) {
 				f := newPair(t)
 				a, b := f.pairPipe(t, role)
 				p, q := readyLinks(t, f, a, b)
+				var pipes *processPipes
+				var err error
+				if role == "export" {
+					pipes, err = p.senderPipes(a, f.a, child)
+				} else {
+					pipes, err = q.receiverPipes(b, f.b, child)
+				}
+				require.NoError(t, err)
+				defer pipes.discardPipes()
+				require.NoError(t, child.Start())
 				time.Sleep(2 * time.Second)
 				if role == "export" {
 					_, err := p.bindSender(a, f.a, child)

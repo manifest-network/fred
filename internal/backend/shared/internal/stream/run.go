@@ -21,10 +21,10 @@ type receiverRun struct {
 }
 
 func (p SenderLink) bindSender(c ExportSession, a migration.Authority, cmd *exec.Cmd) (senderRun, error) {
-	if !p.Matches(c) || !startedProcess(cmd) {
+	if !p.Matches(c) {
 		return senderRun{}, errRelay
 	}
-	if _, err := ConfirmExport(c, a); err != nil || !p.readySender.runBound.CompareAndSwap(false, true) {
+	if _, err := ConfirmExport(c, a); err != nil || !p.readySender.bindProcess(cmd) {
 		return senderRun{}, errRelay
 	}
 	if _, err := ConfirmExport(c, a); err != nil {
@@ -35,10 +35,10 @@ func (p SenderLink) bindSender(c ExportSession, a migration.Authority, cmd *exec
 }
 
 func (p ReceiverLink) bindReceiver(c ImportSession, a migration.Authority, cmd *exec.Cmd) (receiverRun, error) {
-	if !p.Matches(c) || !startedProcess(cmd) {
+	if !p.Matches(c) {
 		return receiverRun{}, errRelay
 	}
-	if _, err := ConfirmImport(c, a); err != nil || !p.readyReceiver.runBound.CompareAndSwap(false, true) {
+	if _, err := ConfirmImport(c, a); err != nil || !p.readyReceiver.bindProcess(cmd) {
 		return receiverRun{}, errRelay
 	}
 	if _, err := ConfirmImport(c, a); err != nil {
@@ -46,6 +46,20 @@ func (p ReceiverLink) bindReceiver(c ImportSession, a migration.Authority, cmd *
 		return receiverRun{}, errRelay
 	}
 	return receiverRun{receiverSession: p.readyReceiver, receiverCommand: cmd}, nil
+}
+
+// No losing caller reads command fields concurrently with Wait. The
+// only prepared command attached to this session must own these pipes.
+func (s *session) bindProcess(cmd *exec.Cmd) bool {
+	s.processMu.Lock()
+	defer s.processMu.Unlock()
+	p := s.pipesPrepared
+	if s.runBound.Load() || s.pipesTaken || p == nil || p.pipeCommand != cmd || !startedProcess(cmd) ||
+		cmd.Stdin != p.childInput || cmd.Stdout != p.childOutput || cmd.Stderr != nil {
+		return false
+	}
+	s.runBound.Store(true)
+	return true
 }
 
 func startedProcess(cmd *exec.Cmd) bool {
