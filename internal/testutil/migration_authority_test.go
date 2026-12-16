@@ -53,6 +53,8 @@ func bypass(){
 			"prepareReport":    {"rootDelivery.prepareReport"},
 			"abandonReport":    {"reportInbox.abandonReport"},
 			"collectReport":    {"reportInbox.collectReport"},
+			"Poll":             {"reportEnded"},
+			"reportEnded":      {"reportState.receiveReport", "reportEnded"},
 			"receiveReport":    {"reportState.receiveReport", "reportInbox.collectReport"},
 			"sealReport":       {"stoppedObservation.sealReport", "stoppedObservation.sendReport"},
 			"sendReport":       {"stoppedObservation.sendReport"},
@@ -241,9 +243,9 @@ func bypass(){
 			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan", "reportState.receiveReport"},
 			"receiveLoan":             {"receiveLoan", "loaderSpace.acceptVolume"},
 			"SO_SNDBUF":               {"treeAnchor.prepareLoan"},
-			"SetsockoptInt":           {"treeAnchor.prepareLoan"},
+			"SetsockoptInt":           {"treeAnchor.prepareLoan", "reportEnded"},
 			"Socketpair":              {"treeAnchor.prepareLoan", "rootDelivery.prepareReport"},
-			"Recvmsg":                 {"receiveLoan", "reportState.receiveReport"},
+			"Recvmsg":                 {"receiveLoan", "reportState.receiveReport", "reportEnded"},
 			"SendmsgN":                {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
@@ -353,7 +355,7 @@ func bypass(){
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
 			"Flock":                 {"lockGroup"},
 			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile"},
-			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport", "reportEnded"},
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
@@ -374,6 +376,8 @@ func bypass(){
     _=x.abandonReport
     _=x.collectReport
     _=x.receiveReport
+    _=unix.Poll
+    _=x.reportEnded
     _=x.sealReport
     _=x.sendReport
     _=x.readSealedReport
