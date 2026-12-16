@@ -51,11 +51,11 @@ type treeInventory struct {
 }
 
 type inventoryWalk struct {
-	tree     treeInventory
-	bindings volumetree.Bindings
-	device   uint64
-	left     int
-	parents  []string
+	tree          treeInventory
+	bindings      volumetree.Bindings
+	device        uint64
+	nameBytesLeft int
+	parents       []string
 }
 
 // inventory checks the entire durable namespace before reading any
@@ -80,7 +80,7 @@ func (a treeAnchor) inventory(ctx context.Context, side treeSide) (treeInventory
 	defer func() { _ = root.Close() }()
 	w := inventoryWalk{
 		tree:     treeInventory{entries: make(map[string]unix.Stat_t), groups: make(map[uint64]linkGroup)},
-		bindings: a.bindings, device: a.root.Dev, left: maxTreeNames,
+		bindings: a.bindings, device: a.root.Dev, nameBytesLeft: maxTreeNames,
 	}
 	for _, top := range a.bindings.Roots() {
 		name, err := fstree.ParseName(top)
@@ -257,7 +257,7 @@ func (w *inventoryWalk) add(base string, depth int, st unix.Stat_t) (string, err
 	if depth > 0 {
 		name = w.parents[depth-1] + "/" + base
 	}
-	if len(name) > w.left {
+	if len(name) > w.nameBytesLeft {
 		return "", errTree
 	}
 	dir := st.Mode&unix.S_IFMT == unix.S_IFDIR
@@ -283,7 +283,7 @@ func (w *inventoryWalk) add(base string, depth int, st unix.Stat_t) (string, err
 	group.count++
 	w.tree.groups[st.Ino] = group
 	w.tree.entries[name] = st
-	w.left -= len(name)
+	w.nameBytesLeft -= len(name)
 	return name, nil
 }
 

@@ -124,12 +124,12 @@ func TestMetadataBudgetAndStaleDescriptors(t *testing.T) {
 	total := len(name) + 1 + len(value)
 	for _, size := range []int{0, total - 1, total} {
 		r := newAttributeReader()
-		r.left = size
+		r.attrBytesLeft = size
 		got, err := r.readMetadata(t.Context(), fd, st)
 		if size == total {
 			require.NoError(t, err)
 			require.NotZero(t, got)
-			require.Zero(t, r.left)
+			require.Zero(t, r.attrBytesLeft)
 			got, err = r.readMetadata(t.Context(), fd, st)
 		}
 		require.ErrorIs(t, err, errMetadata)
@@ -216,10 +216,10 @@ func TestMetadataRejectInvalidInputs(t *testing.T) {
 		{t.Context(), fd, st, maxTreeAttrBytes + 1},
 	} {
 		r := newAttributeReader()
-		r.left = tc.budget
+		r.attrBytesLeft = tc.budget
 		got, err := r.readMetadata(tc.ctx, tc.fd, tc.want)
 		require.ErrorIs(t, err, errMetadata)
 		require.Zero(t, got)
-		require.Equal(t, tc.budget, r.left)
+		require.Equal(t, tc.budget, r.attrBytesLeft)
 	}
 }
