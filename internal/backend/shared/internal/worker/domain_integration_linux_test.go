@@ -134,8 +134,8 @@ func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
 		a := *d.assigned
 		a.policy.Group = differentPath
 		probe := &lease{directory: idle.idleLease.directory, owner: &a, ctx: t.Context()}
-		require.NoError(t, idle.idleLease.checkLocked(local, p.Device))
-		require.ErrorIs(t, probe.checkLocked(local, p.Device), ErrDomain)
+		require.NoError(t, idle.idleLease.checkLocked(local, p.Device, nil))
+		require.ErrorIs(t, probe.checkLocked(local, p.Device, nil), ErrDomain)
 
 		// cgroup v2 permits removing this empty group while an observer
 		// still holds its directory FD. Recreate the same path and policy.

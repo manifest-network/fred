@@ -468,21 +468,12 @@ func (w *volumeRootWatch) pinnedTo(dev, ino uint64) bool {
 	return w.pinned && w.seen && w.dev == dev && w.ino == ino
 }
 
-// list enumerates dataPath and refuses to report emptiness it cannot vouch for.
-func (w *volumeRootWatch) list(dataPath string) ([]string, error) {
-	return w.listMatching(dataPath)
-}
-
 // listForProof inventories every directory that can be a manager-owned volume.
 // A regular file or symlink in the reserved namespace is not a substrate this
 // manager can attest or mutate; it is left untouched and blocks only a future
 // same-name create. Treating such an unattributed artifact as a volume would let
 // one stray directory entry deny startup for every unrelated lease.
 func (w *volumeRootWatch) listForProof(dataPath string) ([]string, error) {
-	return w.listMatching(dataPath)
-}
-
-func (w *volumeRootWatch) listMatching(dataPath string) ([]string, error) {
 	// The lock spans the OBSERVATION as well as the update, not just the update. Two
 	// concurrent readings can otherwise be applied out of order — the older one landing last
 	// and installing a baseline that was already superseded — which is the same
@@ -495,6 +486,12 @@ func (w *volumeRootWatch) listMatching(dataPath string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return w.acceptListingLocked(dataPath, ids, identity)
+}
+
+// Both ordinary proof listings and the single XFS startup scan hold mu
+// across enumeration and checking the identity of the listed directory.
+func (w *volumeRootWatch) acceptListingLocked(dataPath string, ids []string, identity volumeRootIdentity) ([]string, error) {
 	if len(ids) > 0 {
 		if w.pinned && (identity.dev != w.dev || identity.ino != w.ino) {
 			return nil, fmt.Errorf("volume data root %s moved to a different identity-bound filesystem "+
@@ -598,13 +595,17 @@ func listVolumeEntriesWithRootIdentity(dataPath string) ([]string, volumeRootIde
 	if err != nil {
 		return nil, volumeRootIdentity{}, fmt.Errorf("read volume data directory %s: %w", dataPath, err)
 	}
+	return managedVolumeDirectories(entries), volumeRootIdentity{dev: st.Dev, ino: st.Ino}, nil
+}
+
+func managedVolumeDirectories(entries []os.DirEntry) []string {
 	var ids []string
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), volumePrefix) && e.IsDir() {
 			ids = append(ids, e.Name())
 		}
 	}
-	return ids, volumeRootIdentity{dev: st.Dev, ino: st.Ino}, nil
+	return ids
 }
 
 // sanitizeVolumePath converts a container volume path to a safe subdirectory name.
