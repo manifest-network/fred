@@ -132,8 +132,11 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 					require.Error(t, wait)
 					require.Equal(t, 1, cmd.ProcessState.ExitCode())
 				}
-				_, err = i.Check(local, dev)
-				return err
+				requireEmptyAfterWait(t, func() error {
+					_, err := i.Check(local, dev)
+					return err
+				})
+				return nil
 			})
 			require.NoError(t, err)
 			got, err := out.collectResult(expected, desc)

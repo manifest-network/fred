@@ -106,7 +106,21 @@ func (f *launchFixture) checkExit(t *testing.T, success bool) {
 		_, err := file.Stat()
 		require.ErrorIs(t, err, os.ErrClosed)
 	}
-	require.NoError(t, f.domain.WithIdle(t.Context(), f.local, f.dev, func(Idle) error { return nil }))
+	requireEmptyAfterWait(t, func() error {
+		return f.domain.WithIdle(t.Context(), f.local, f.dev, func(Idle) error { return nil })
+	})
+}
+
+// Wait can complete while cgroup.events still reports a departing task.
+// Require eventual emptiness and never retry a missing or changed domain.
+func requireEmptyAfterWait(t *testing.T, probe func() error) {
+	t.Helper()
+	var last error
+	require.Eventually(t, func() bool {
+		last = probe()
+		return last != ErrOccupied
+	}, time.Second, time.Millisecond)
+	require.NoError(t, last)
 }
 
 func freshTestStage(t *testing.T, fs string) string {
