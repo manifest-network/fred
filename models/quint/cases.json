@@ -1012,6 +1012,120 @@
     "exhaustive": true
   },
   {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 904
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "accounted",
+    "expect_violation": true,
+    "step": "overwritePrefix",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "ordered",
+    "expect_violation": true,
+    "step": "outOfOrder",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "recoverable",
+    "expect_violation": true,
+    "step": "oldProof",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "recoverable",
+    "expect_violation": true,
+    "step": "skipSync",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "recoverable",
+    "expect_violation": true,
+    "step": "reuseVolatileProof",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "accounted",
+    "expect_violation": true,
+    "step": "forgetDirty",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "complete",
+    "expect_violation": true,
+    "step": "firstOnly",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "funded",
+    "expect_violation": true,
+    "step": "refundPrefix",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "noRestartCommit",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "noLostSecondRetry",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "noRetiredGap",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "noAbortAfterPartialRetry",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
     "model": "migration_fit.qnt",
     "variant": "exactFit",
     "invariant": "allFit",

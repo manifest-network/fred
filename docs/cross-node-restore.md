@@ -675,6 +675,17 @@ An image with no declared volumes contributes no durable ordinal. The
 selected instance is a description. A live launch must still check the
 original authorization, destination fence and current epoch.
 
+The [multi-volume model](../models/quint/migration_prefix.qnt) checks
+how B remembers progress when each grant covers one volume. Start with
+the first durable instance. Advance one position only after the worker
+has drained, the exact tree is durable and a comparison for that instance
+and epoch succeeded. Record the result and settle the worker in one
+transaction. A power loss invalidates an in-memory comparison. Recheck
+the recovered stage before accepting it. A failed second transfer or
+retirement of an unused grant preserves the verified first volume.
+Keep the whole booking through cleanup. Before sealing the set, inspect
+every stage again. An abort must reclaim all of them before refund.
+
 The [stream model](../models/quint/migration_stream.qnt) specifies the
 remaining admission and drain requirements. Check the actual layout,
 peer, signature lifetime, ownership and epoch again at consumption.
