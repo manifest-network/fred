@@ -4,6 +4,7 @@ package stream
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"os"
 	"os/exec"
@@ -175,7 +176,9 @@ func TestIntegration_RsyncRelayIndependentExclusions(t *testing.T) {
 	server, client := rsyncCommands(t, from, to)
 	// Check omission by a cooperative client. Deliberate changes to
 	// wire filters are outside this fixture.
+	before := len(client.Args)
 	client.Args = slices.DeleteFunc(client.Args, func(arg string) bool { return strings.HasPrefix(arg, "--exclude=") })
+	require.Len(t, client.Args, before-2)
 	startRsyncPair(t, server, client).complete(t)
 	got, err := os.ReadDir(to)
 	require.NoError(t, err)
@@ -191,15 +194,21 @@ func TestIntegration_RsyncRelaySourceFailure(t *testing.T) {
 	to := t.TempDir()
 	server, client := rsyncCommands(t, filepath.Join(t.TempDir(), "absent"), to)
 	pair := startRsyncPair(t, server, client)
+	ctx, cancel := context.WithTimeout(t.Context(), pair.f.limits.Lifetime/2)
+	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- pair.from.finishSender(t.Context(), pair.left, []byte("unreachable")) }()
-	notice, recvErr := pair.to.finishReceiver(t.Context(), pair.right)
+	go func() { done <- pair.from.finishSender(ctx, pair.left, []byte("unreachable")) }()
+	notice, recvErr := pair.to.finishReceiver(ctx, pair.right)
 	require.ErrorIs(t, <-done, errRelay)
 	require.ErrorIs(t, recvErr, errRelay)
 	require.Zero(t, notice)
 	checkReaped(t, pair.left)
 	checkReaped(t, pair.right)
+	require.NoError(t, ctx.Err(), "relay waited for expiry")
 	require.False(t, server.ProcessState.Success())
+	require.False(t, client.ProcessState.Success())
+	require.Empty(t, pair.f.offer.exporter.slots)
+	require.Empty(t, pair.f.pull.importer.slots)
 	entries, err := os.ReadDir(to)
 	require.NoError(t, err)
 	require.Empty(t, entries)
@@ -213,9 +222,11 @@ func TestIntegration_RsyncRelayIndependentXattrs(t *testing.T) {
 	require.NoError(t, unix.Setxattr(source, "user.allowed", []byte("yes"), 0))
 	require.NoError(t, unix.Setxattr(source, "trusted.private", []byte("local"), 0))
 	server, client := rsyncCommands(t, from, to)
-	// The client usually forwards its own filters to the sender.
-	// Check the sender's policy independently of that duplication.
+	// A cooperative client usually forwards its own filters to the sender.
+	// Strip them here. Wire-level filter manipulation is outside this test.
+	before := len(client.Args)
 	client.Args = slices.DeleteFunc(client.Args, func(arg string) bool { return strings.HasPrefix(arg, "--filter=") })
+	require.Len(t, client.Args, before-2)
 	startRsyncPair(t, server, client).complete(t)
 	var value [3]byte
 	size, err := unix.Getxattr(target, "user.allowed", value[:])
