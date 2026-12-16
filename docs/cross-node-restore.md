@@ -1184,7 +1184,23 @@ This fixture uses a test runtime. A production launcher still owes
 immutable runtime provenance, resource limits and independent
 authorization before making a live volume available.
 
-The model treats the runtime, loader and host configuration as trusted.
+The [runtime model](../models/quint/migration_runtime.qnt) refines the
+trusted runtime assumption. A local operator qualifies a particular
+kernel, role and set of binaries. Only trusted local configuration
+can supply the expected digest. The model treats that digest as
+collision free. Provisioning can replace files during an attempt,
+including one library between two otherwise successful reads.
+
+Copy only permitted entries into a fresh private filesystem under a
+fixed size and file count limit. Check the bytes actually copied.
+Leave out every other host object. Keep the copy inaccessible to
+writers from the beginning, close each writer, then make the complete
+image read-only before use. A successful check cannot authorize
+reopening the original directory to execute its current contents.
+Rotation after the copy leaves this attempt on the qualified version.
+A failed build has no fallback to binaries from the host.
+
+The confinement model treats the runtime, loader and host configuration as trusted.
 It abstracts the effects of successful kernel calls. It cannot prove
 the kernel policy, implementation or availability on a given host.
 [Systemd namespace restrictions](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#RestrictNamespaces=)
