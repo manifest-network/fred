@@ -12,6 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// These pump tests use a synthetic, precomputed report. Production
+// collects the real report only after JoinSender.
+func (r senderRun) finishSender(ctx context.Context, pipes *processPipes, description []byte) error {
+	bound := BoundSender{sendingRun: r, sendingPipes: pipes}
+	exit, err := bound.JoinSender(ctx)
+	if err != nil {
+		return err
+	}
+	defer exit.Abandon()
+	return exit.PublishDescription(ctx, r.senderCommand, r.senderSession.scope, description)
+}
+
 // Run this test binary as a synthetic duplex protocol peer. There's no
 // shell, no external service and no access to deployment data. Each
 // direction exceeds a Linux pipe. Close stdout before process exit.

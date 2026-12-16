@@ -947,6 +947,17 @@ successful wait and keeps all three observations private. A competing
 caller cannot reap the child or interrupt a different operation.
 This layer cannot start a worker or open volume data.
 
+The [relay adapter](../internal/backend/shared/internal/stream/adapter.go)
+keeps separate sender and receiver handles. Preparation fixes the
+command, original channel and verifier. Bind the same command once after
+start. Join the sender before collecting its sealed description. Defer
+abandoning publication so a missing report closes the connection. A
+competing copy cannot cancel a publication already in progress. A
+receiver can read a detached copy of the authenticated comparison input
+only for the original command, link and transfer. This remains evidence
+of the exchange after the connection closes. Storage verification,
+drain and adoption require separate checks.
+
 The [backpressure model](../models/quint/migration_pressure.qnt)
 checks interruption at an explicit polling turn or deadline callback.
 It treats a reachable peer abort as a visible hangup, and permits a

@@ -38,6 +38,14 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"PrepareSender":      {},
+			"PrepareReceiver":    {},
+			"BindSender":         {},
+			"BindReceiver":       {},
+			"JoinSender":         {},
+			"JoinReceiver":       {},
+			"PublishDescription": {},
+			"ReadDelivery":       {},
 			"birthSlot{}":        {"Exclusive.withBirth"},
 			"birthLease{}":       {"Exclusive.withBirth"},
 			"loaderProcess{}":    {},
@@ -384,6 +392,14 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=sys.PrepareSender
+    _=sys.PrepareReceiver
+    _=sys.BindSender
+    _=sys.BindReceiver
+    _=sys.JoinSender
+    _=sys.JoinReceiver
+    _=sys.PublishDescription
+    _=sys.ReadDelivery
     _=birthSlot{}
     _=birthLease{}
     _=loaderProcess{}
@@ -703,6 +719,39 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
+			"SenderPipes{}":        {"SenderLink.PrepareSender"},
+			"ReceiverPipes{}":      {"ReceiverLink.PrepareReceiver"},
+			"BoundSender{}":        {"SenderPipes.BindSender"},
+			"BoundReceiver{}":      {"ReceiverPipes.BindReceiver"},
+			"SenderExit{}":         {"BoundSender.JoinSender"},
+			"senderCompletion{}":   {"BoundSender.JoinSender"},
+			"Delivery{}":           {"BoundReceiver.JoinReceiver"},
+			"wiredExport":          {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender", "SenderPipes.Discard"},
+			"wiredImport":          {"type ReceiverPipes", "ReceiverLink.PrepareReceiver", "ReceiverPipes.BindReceiver", "ReceiverPipes.Discard"},
+			"sendingRun":           {"type BoundSender", "SenderPipes.BindSender", "BoundSender.JoinSender"},
+			"pullingRun":           {"type BoundReceiver", "ReceiverPipes.BindReceiver", "BoundReceiver.JoinReceiver"},
+			"sendingPipes":         {"type BoundSender", "SenderPipes.BindSender", "BoundSender.JoinSender"},
+			"pullingPipes":         {"type BoundReceiver", "ReceiverPipes.BindReceiver", "BoundReceiver.JoinReceiver"},
+			"pendingNotice":        {"type SenderExit", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.Abandon"},
+			"joinedSender":         {"type senderCompletion", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.Abandon"},
+			"joinedExit":           {"type senderCompletion", "BoundSender.JoinSender", "SenderExit.PublishDescription"},
+			"publicationSpent":     {"type senderCompletion", "SenderExit.PublishDescription", "SenderExit.Abandon"},
+			"receivedNotice":       {"type Delivery", "Delivery.ReadDelivery", "BoundReceiver.JoinReceiver"},
+			"receivingCommand":     {"type Delivery", "Delivery.ReadDelivery", "BoundReceiver.JoinReceiver"},
+			"PrepareSender":        {"SenderLink.PrepareSender"},
+			"PrepareReceiver":      {"ReceiverLink.PrepareReceiver"},
+			"BindSender":           {"SenderPipes.BindSender"},
+			"BindReceiver":         {"ReceiverPipes.BindReceiver"},
+			"JoinSender":           {"BoundSender.JoinSender"},
+			"JoinReceiver":         {"BoundReceiver.JoinReceiver"},
+			"PublishDescription":   {"SenderExit.PublishDescription"},
+			"ReadDelivery":         {"Delivery.ReadDelivery"},
+			"exportLink":           {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender"},
+			"importLink":           {"type ReceiverPipes", "ReceiverLink.PrepareReceiver", "ReceiverPipes.BindReceiver"},
+			"exportChannel":        {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender"},
+			"importChannel":        {"type ReceiverPipes", "ReceiverLink.PrepareReceiver", "ReceiverPipes.BindReceiver"},
+			"exportVerifier":       {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender"},
+			"importVerifier":       {"type ReceiverPipes", "ReceiverLink.PrepareReceiver", "ReceiverPipes.BindReceiver"},
 			"monitorPipes":         {"session.monitorPipes", "processPipes.supervise"},
 			"SyscallConn":          {"session.monitorPipes"},
 			"SetLinger":            {"session.monitorPipes"},
@@ -715,7 +764,7 @@ func bypass(){
 			"processPipes{}":       {"session.preparePipes"},
 			"pipeSession":          {"type processPipes", "processPipes.takePipes", "processPipes.interruptPumps", "session.preparePipes", "processPipes.supervise"},
 			"pipeRole":             {"type processPipes", "processPipes.supervise", "session.preparePipes"},
-			"pipeCommand":          {"type processPipes", "session.bindProcess", "processPipes.supervise", "session.preparePipes", "processPipes.interruptPumps", "processPipes.abortLaunch"},
+			"pipeCommand":          {"type processPipes", "session.bindProcess", "processPipes.supervise", "session.preparePipes", "processPipes.interruptPumps", "processPipes.abortLaunch", "SenderPipes.BindSender", "ReceiverPipes.BindReceiver"},
 			"childInput":           {"type processPipes", "session.preparePipes", "session.bindProcess", "processPipes.dropChildEnds", "processPipes.supervise"},
 			"childOutput":          {"type processPipes", "session.preparePipes", "session.bindProcess", "processPipes.dropChildEnds", "processPipes.supervise"},
 			"feedChild":            {"type processPipes", "session.preparePipes", "processPipes.closeLocalEnds", "processPipes.supervise"},
@@ -723,18 +772,18 @@ func bypass(){
 			"Pipe":                 {"session.preparePipes"},
 			"Kill":                 {"processPipes.interruptPumps"},
 			"Wait":                 {"processPipes.supervise", "processPipes.abortLaunch"},
-			"senderPipes":          {"SenderLink.senderPipes"},
-			"receiverPipes":        {"ReceiverLink.receiverPipes"},
+			"senderPipes":          {"SenderLink.senderPipes", "SenderLink.PrepareSender"},
+			"receiverPipes":        {"ReceiverLink.receiverPipes", "ReceiverLink.PrepareReceiver"},
 			"preparePipes":         {"session.preparePipes", "SenderLink.senderPipes", "ReceiverLink.receiverPipes"},
 			"takePipes":            {"processPipes.takePipes", "processPipes.supervise", "processPipes.discardPipes"},
 			"dropChildEnds":        {"processPipes.dropChildEnds", "processPipes.supervise", "processPipes.discardPipes"},
 			"closeLocalEnds":       {"processPipes.closeLocalEnds", "processPipes.supervise", "processPipes.interruptPumps"},
 			"interruptPumps":       {"processPipes.interruptPumps", "processPipes.supervise", "processPipes.abortLaunch"},
 			"abortLaunch":          {"processPipes.abortLaunch", "processPipes.discardPipes", "processPipes.supervise"},
-			"discardPipes":         {"processPipes.discardPipes"},
-			"supervise":            {"processPipes.supervise", "senderRun.finishSender", "receiverRun.finishReceiver"},
-			"finishSender":         {"senderRun.finishSender"},
-			"finishReceiver":       {"receiverRun.finishReceiver"},
+			"discardPipes":         {"processPipes.discardPipes", "SenderPipes.Discard", "ReceiverPipes.Discard"},
+			"supervise":            {"processPipes.supervise", "receiverRun.finishReceiver", "BoundSender.JoinSender"},
+			"finishSender":         {},
+			"finishReceiver":       {"receiverRun.finishReceiver", "BoundReceiver.JoinReceiver"},
 			"Start":                {},
 			"StartProcess":         {},
 			"Command":              {},
@@ -747,31 +796,31 @@ func bypass(){
 			"relayExit{}":          {"processPipes.supervise"},
 			"runBound":             {"type session", "session.bindProcess", "session.preparePipes", "session.runLive"},
 			"runLive":              {"session.runLive", "relayExit.completed", "session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise"},
-			"senderRun":            {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "senderRun.finishSender"},
-			"receiverRun":          {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice", "receiverRun.finishReceiver"},
+			"senderRun":            {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "type BoundSender", "type senderCompletion"},
+			"receiverRun":          {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice", "receiverRun.finishReceiver", "type BoundReceiver"},
 			"senderRun{}":          {"SenderLink.bindSender"},
 			"receiverRun{}":        {"ReceiverLink.bindReceiver"},
-			"bindSender":           {"SenderLink.bindSender"},
-			"bindReceiver":         {"ReceiverLink.bindReceiver"},
+			"bindSender":           {"SenderLink.bindSender", "SenderPipes.BindSender"},
+			"bindReceiver":         {"ReceiverLink.bindReceiver", "ReceiverPipes.BindReceiver"},
 			"startedProcess":       {"startedProcess", "session.bindProcess", "processPipes.supervise"},
-			"senderSession":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "senderRun.finishSender"},
-			"senderCommand":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "senderRun.finishSender"},
+			"senderSession":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "BoundSender.JoinSender", "SenderExit.PublishDescription", "SenderExit.Abandon"},
+			"senderCommand":        {"type senderRun", "SenderLink.bindSender", "senderRun.sendNotice", "BoundSender.JoinSender", "SenderExit.PublishDescription"},
 			"receiverSession":      {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice", "receiverRun.finishReceiver"},
-			"receiverCommand":      {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice", "receiverRun.finishReceiver"},
+			"receiverCommand":      {"type receiverRun", "ReceiverLink.bindReceiver", "receiverRun.receiveNotice", "receiverRun.finishReceiver", "BoundReceiver.JoinReceiver"},
 			"ProcessState":         {"type relayExit", "startedProcess", "relayExit.completed", "session.preparePipes", "processPipes.supervise", "processPipes.abortLaunch"},
 			"terminalSpent":        {"type session", "session.withNotice"},
-			"relayExit":            {"type relayExit", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise"},
+			"relayExit":            {"type relayExit", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise", "type senderCompletion"},
 			"exitChannel":          {"type relayExit", "relayExit.completed", "processPipes.supervise"},
 			"exitSent":             {"type relayExit", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise"},
 			"exitDelivered":        {"type relayExit", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise"},
 			"exitStatus":           {"type relayExit", "relayExit.completed", "processPipes.supervise"},
-			"terminalNotice":       {"type terminalNotice", "receiverRun.receiveNotice", "receiverRun.finishReceiver"},
+			"terminalNotice":       {"type terminalNotice", "receiverRun.receiveNotice", "receiverRun.finishReceiver", "type Delivery"},
 			"terminalNotice{}":     {"receiverRun.receiveNotice", "receiverRun.finishReceiver"},
-			"noticeChannel":        {"type terminalNotice", "receiverRun.receiveNotice"},
-			"noticeBody":           {"type terminalNotice", "receiverRun.receiveNotice"},
+			"noticeChannel":        {"type terminalNotice", "receiverRun.receiveNotice", "Delivery.ReadDelivery"},
+			"noticeBody":           {"type terminalNotice", "receiverRun.receiveNotice", "Delivery.ReadDelivery"},
 			"noticeMAC":            {"session.noticeMAC", "senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"withNotice":           {"session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice"},
-			"sendNotice":           {"senderRun.sendNotice", "senderRun.finishSender"},
+			"sendNotice":           {"senderRun.sendNotice", "SenderExit.PublishDescription"},
 			"receiveNotice":        {"receiverRun.receiveNotice", "receiverRun.finishReceiver"},
 			"noSuffix":             {"session.noSuffix", "senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"CloseWrite":           {"senderRun.sendNotice", "receiverRun.receiveNotice"},
@@ -797,7 +846,7 @@ func bypass(){
 			"SenderLink{}":         {"PairExport"},
 			"ReceiverLink{}":       {"PairImport"},
 			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport", "SenderLink.bindSender", "SenderLink.senderPipes"},
-			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport", "ReceiverLink.bindReceiver", "ReceiverLink.receiverPipes"},
+			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport", "ReceiverLink.bindReceiver", "ReceiverLink.receiverPipes", "Delivery.ReadDelivery"},
 			"pairing":              {"type session", "session.startPair"},
 			"startPair":            {"session.startPair", "PairExport", "PairImport"},
 			"finishPair":           {"session.finishPair", "PairExport", "PairImport"},
@@ -834,6 +883,39 @@ func bypass(){
 		},
 		violation: `package stream
 func bypass() {
+    _=SenderPipes{}
+    _=ReceiverPipes{}
+    _=BoundSender{}
+    _=BoundReceiver{}
+    _=SenderExit{}
+    _=senderCompletion{}
+    _=Delivery{}
+    _=x.wiredExport
+    _=x.wiredImport
+    _=x.sendingRun
+    _=x.pullingRun
+    _=x.sendingPipes
+    _=x.pullingPipes
+    _=x.pendingNotice
+    _=x.joinedSender
+    _=x.joinedExit
+    _=x.publicationSpent
+    _=x.receivedNotice
+    _=x.receivingCommand
+    _=sys.PrepareSender
+    _=sys.PrepareReceiver
+    _=sys.BindSender
+    _=sys.BindReceiver
+    _=sys.JoinSender
+    _=sys.JoinReceiver
+    _=sys.PublishDescription
+    _=sys.ReadDelivery
+    _=x.exportLink
+    _=x.importLink
+    _=x.exportChannel
+    _=x.importChannel
+    _=x.exportVerifier
+    _=x.importVerifier
     _=s.monitorPipes
     _=conn.SyscallConn
     _=conn.SetLinger
@@ -1535,6 +1617,49 @@ func TestMigrationTransportRequiresOwner(t *testing.T) {
 		body, err := cmd.CombinedOutput()
 		require.Error(t, err)
 		require.Contains(t, string(body), "use of internal package github.com/manifest-network/fred/internal/backend/shared/internal/"+pkg+" not allowed")
+	}
+}
+
+// The compiler excludes all callers outside shared. Inside it only
+// the stream and worker packages may touch a process relay, and their
+// own scans pin each entry point to an exact owner. Include subpackages.
+func TestMigrationRelayNeedsWorker(t *testing.T) {
+	const stream = "internal/backend/shared/internal/stream"
+	const worker = "internal/backend/shared/internal/worker"
+	names := []string{"PrepareSender", "PrepareReceiver", "BindSender", "BindReceiver", "JoinSender", "JoinReceiver", "PublishDescription", "ReadDelivery"}
+	b := migrationBoundary{allowed: map[string][]string{}}
+	for _, name := range names {
+		b.allowed[name] = nil
+		for _, dir := range []string{stream, worker} {
+			pinned := false
+			for _, guard := range migrationBoundaries {
+				if guard.dir == dir {
+					_, pinned = guard.allowed[name]
+				}
+			}
+			require.True(t, pinned, "%s must pin %s", dir, name)
+		}
+	}
+	root := repoRoot(t)
+	walkGoFiles(t, filepath.Join(root, "internal/backend/shared"), root, func(rel string, file *ast.File, _ *token.FileSet) {
+		dir := filepath.ToSlash(filepath.Dir(rel))
+		if dir == stream || dir == worker {
+			return
+		}
+		b.scan(file, func(site, name string, _ bool) {
+			t.Errorf("%s %s reaches process relay %s", rel, site, name)
+		})
+	})
+	for _, name := range names {
+		file, err := parser.ParseFile(token.NewFileSet(), "bypass.go", "package shared\nvar alias = x."+name, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		var caught []string
+		b.scan(file, func(_ string, n string, ok bool) {
+			if !ok {
+				caught = append(caught, n)
+			}
+		})
+		require.Equal(t, []string{name}, caught)
 	}
 }
 
