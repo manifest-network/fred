@@ -65,11 +65,20 @@ func (o stoppedObservation) sealReport(scope migration.Transfer) (*os.File, erro
 		return nil, errRootLoan
 	}
 	defer clear(body)
-	fd, err := unix.MemfdCreate("fred-source-tree", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	return freezeDescription(body)
+}
+
+// The inspector and the receiving supervisor can both freeze bounded
+// comparison data. A sealed file alone carries no provenance.
+func freezeDescription(body []byte) (*os.File, error) {
+	if len(body) < descriptionHeader || len(body) > maxDescription {
+		return nil, errRootLoan
+	}
+	fd, err := unix.MemfdCreate("fred-tree-description", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
 		return nil, errRootLoan
 	}
-	file := os.NewFile(uintptr(fd), "source inspection")
+	file := os.NewFile(uintptr(fd), "tree description")
 	n, err := file.Write(body)
 	if err != nil || n != len(body) || unix.Fchmod(fd, 0400) != nil {
 		_ = file.Close()
@@ -219,6 +228,18 @@ func reportEnded(fd int) bool {
 }
 
 func readSealedReport(file *os.File, scope migration.Transfer) ([]byte, error) {
+	body, err := readFrozenDescription(file)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = parseDescription(scope, body); err != nil {
+		clear(body)
+		return nil, errRootLoan
+	}
+	return body, nil
+}
+
+func readFrozenDescription(file *os.File) ([]byte, error) {
 	// Observe seals before size. The sender could have passed an
 	// alias with a shared seek offset, so always read at zero.
 	if file == nil {
@@ -238,9 +259,7 @@ func readSealedReport(file *os.File, scope migration.Transfer) ([]byte, error) {
 	body := make([]byte, st.Size)
 	n, err := file.ReadAt(body, 0)
 	if err != nil || n != len(body) {
-		return nil, errRootLoan
-	}
-	if _, err = parseDescription(scope, body); err != nil {
+		clear(body)
 		return nil, errRootLoan
 	}
 	return body, nil

@@ -475,6 +475,15 @@ group. Require an independent observation of vacancy and the matching
 result before returning a comparison. Any wait for vacancy remains
 inside the original session and the exclusive claim.
 
+The [comparison input](../internal/backend/shared/internal/worker/verification_linux.go)
+uses the exact receiver command, paired connection and loan. A foreign
+receipt cannot consume it. Reserve once across copies and freeze the
+authenticated bytes in a sealed file for the reader. An unavailable
+volume after reservation spends that attempt. Check the original packet
+commitment, directory identity and full marker snapshot before using
+the new directory snapshot. The input alone cannot start a reader or
+certify the received tree.
+
 The model treats the child and its private result channel as trusted.
 It assumes the kernel keeps creation serialized with drain, and the
 owner excludes outside writers while the stage is pinned. It checks
