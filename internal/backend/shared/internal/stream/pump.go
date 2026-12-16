@@ -193,18 +193,6 @@ func (p *processPipes) supervise(ctx context.Context, s *session, cmd *exec.Cmd,
 	return relayExit{exitChannel: s, exitSent: output, exitDelivered: input, exitStatus: cmd.ProcessState}, nil
 }
 
-func (r senderRun) finishSender(ctx context.Context, pipes *processPipes, description []byte) error {
-	exit, err := pipes.supervise(ctx, r.senderSession, r.senderCommand, senderData)
-	if err != nil {
-		return errRelay
-	}
-	if err := r.sendNotice(ctx, exit, description); err != nil {
-		_ = r.senderSession.close()
-		return errRelay
-	}
-	return nil
-}
-
 func (r receiverRun) finishReceiver(ctx context.Context, pipes *processPipes) (terminalNotice, error) {
 	exit, err := pipes.supervise(ctx, r.receiverSession, r.receiverCommand, receiverData)
 	if err != nil {
