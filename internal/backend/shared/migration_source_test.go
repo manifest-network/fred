@@ -3,6 +3,7 @@ package shared
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,11 +49,20 @@ func (f *sourceFixture) reopen(t *testing.T, age time.Duration) {
 
 func sourceFixtureForTest(t *testing.T, complete bool) *sourceFixture {
 	t.Helper()
+	return sourceVolumesFixtureForTest(t, complete, 1)
+}
+
+func sourceVolumesFixtureForTest(t *testing.T, complete bool, quantity int) *sourceFixture {
+	t.Helper()
 	f := &sourceFixture{stores: openOperationHandoffStores(t, "docker-a")}
 	f.reopen(t, time.Hour)
-	spec := seedCloseSettlementRelease(t, f.stores, "migrate")
+	spec := seedSettlementQuantity(t, f.stores, "migrate", quantity)
+	names := make([]string, quantity)
+	for i := range names {
+		names[i] = fmt.Sprintf("fred-retained-%s-app-%d", spec.LeaseUUID, i)
+	}
 	f.closeClaim = admitSettlementClose(t, f.settlement, spec.LeaseUUID, true)
-	ok, err := f.settlement.RecordRetention(f.closeClaim, "app", []string{"fred-retained-" + spec.LeaseUUID + "-app-0"})
+	ok, err := f.settlement.RecordRetention(f.closeClaim, "app", names)
 	require.NoError(t, err)
 	require.True(t, ok)
 	if complete {

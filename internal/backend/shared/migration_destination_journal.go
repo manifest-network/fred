@@ -54,6 +54,7 @@ func (o destinationOrigin) matches(other destinationOrigin) bool {
 // Dropping the active payload always shrinks the record, so cancellation
 // needs no additional inspection space or new replay slot.
 type destinationRecord struct {
+	importCheckpoint epochCheckpoint
 	destinationOrigin
 	Fence   uint64              `json:"fence"`
 	Phase   destinationPhase    `json:"phase"`
@@ -182,6 +183,9 @@ func readDestination(tx *bolt.Tx, key string) (*destinationRecord, heldBooking, 
 	if err != nil || !bytes.Equal(raw, canonical) {
 		return nil, none, errors.New("noncanonical destination record")
 	}
+	if err := record.decodeImportEpoch(tx, key, raw); err != nil {
+		return nil, none, err
+	}
 	cost, err := record.validate(tx, key)
 	if err != nil {
 		return nil, none, err
@@ -193,12 +197,15 @@ func readDestination(tx *bolt.Tx, key string) (*destinationRecord, heldBooking, 
 	if err != nil {
 		return nil, none, err
 	}
-	return &record, heldBooking{growth: record.growth(), sourceLease: intent.SourceLease, tenant: intent.Tenant, charge: cost, digest: sourceDigest(raw)}, nil
+	return &record, heldBooking{growth: record.growth(), sourceLease: intent.SourceLease, tenant: intent.Tenant, charge: cost, digest: sourceDigest(raw), epochChecksum: record.importCheckpoint.Checksum}, nil
 }
 
 // Every sequence number is permanent, including abort-before-reserve.
 // A missing fence on startup is an integrity failure, never a free slot.
 func inspectDestinations(tx *bolt.Tx, backendName string) (destinationLedger, error) {
+	if err := importEpochs.requireEpochOwners(tx, migrationDestinationsBucket); err != nil {
+		return destinationLedger{}, err
+	}
 	l := destinationLedger{budget: newStoppedAuthoritativeInspectionBudget(), held: make(map[string]heldBooking)}
 	journal := tx.Bucket(migrationDestinationsBucket)
 	if journal == nil {
@@ -290,7 +297,7 @@ func (p *ResourcePool) writeDestination(tx *bolt.Tx, record destinationRecord) (
 		return none, err
 	}
 	key := intent.Key()
-	body, err := json.Marshal(record)
+	body, err := record.encodeImportEpoch(tx, key)
 	if err != nil {
 		return none, err
 	}

@@ -32,13 +32,15 @@ const (
 )
 
 type migrationSourceRecord struct {
-	Request         migration.RetainedSource `json:"request"`
-	Phase           sourcePhase              `json:"phase"`
-	Fence           uint64                   `json:"fence"`
-	ProtectedSHA256 string                   `json:"protected_sha256,omitempty"`
-	RunningFence    uint64                   `json:"running_fence,omitempty"`
-	CloseIntentID   string                   `json:"close_intent_id,omitempty"`
-	OriginKey       string                   `json:"origin_key,omitempty"`
+	exportCheckpoint epochCheckpoint
+	Request          migration.RetainedSource `json:"request"`
+	Phase            sourcePhase              `json:"phase"`
+	Fence            uint64                   `json:"fence"`
+	ProtectedSHA256  string                   `json:"protected_sha256,omitempty"`
+	ExportSHA256     string                   `json:"export_sha256,omitempty"`
+	RunningFence     uint64                   `json:"running_fence,omitempty"`
+	CloseIntentID    string                   `json:"close_intent_id,omitempty"`
+	OriginKey        string                   `json:"origin_key,omitempty"`
 }
 
 // RetainedSourcePin is a store-local observation of a held source. The
@@ -257,7 +259,7 @@ func (s *RetentionStore) pinRetainedSource(command migration.PinRetained, closed
 	if after.OriginalLeaseUUID != "" {
 		s.indexApply(after.OriginalLeaseUUID, &before, &after)
 	}
-	return RetainedSourcePin{issuer: s, sourceClaim: record}, nil
+	return RetainedSourcePin{issuer: s, sourceClaim: record.pinIdentity()}, nil
 }
 
 // PinnedSource returns a detached snapshot only for the current holder.
@@ -272,7 +274,7 @@ func (s *RetentionStore) PinnedSource(pin RetainedSourcePin) (RetentionEntry, er
 		if err != nil {
 			return err
 		}
-		if current == nil || current.Phase != sourceHeld || *current != pin.sourceClaim {
+		if current == nil || current.Phase != sourceHeld || current.pinIdentity() != pin.sourceClaim {
 			return ErrNotRestorable
 		}
 		raw := tx.Bucket(retentionBucketName).Get([]byte(current.Request.Intent.SourceLease))
@@ -347,7 +349,7 @@ func (s *CloseSettlement) AbortRetainedSource(command migration.AbortSource) err
 }
 
 func writeMigrationSource(journal *bolt.Bucket, record migrationSourceRecord) error {
-	encoded, err := json.Marshal(record)
+	encoded, err := record.encodeExportEpoch(journal.Tx(), record.Request.Intent.Key())
 	if err != nil {
 		return err
 	}
@@ -355,12 +357,23 @@ func writeMigrationSource(journal *bolt.Bucket, record migrationSourceRecord) er
 	if !fitsSourceSlot(len(key), len(encoded), record.Phase) {
 		return errors.New("migration source exceeds its journal slot")
 	}
-	return journal.Put(key, encoded)
+	if err := journal.Put(key, encoded); err != nil {
+		return err
+	}
+	// A first write must not mask an orphaned checkpoint. The protected
+	// retention itself can still be pending in this transaction.
+	_, err = readSourceMetadata(journal.Tx(), string(key))
+	return err
 }
 
 func fitsSourceSlot(keyBytes, rowBytes int, phase sourcePhase) bool {
 	const slot = maxAuthoritativeInspectionBytes / maxAuthoritativeInspectionRows
-	return keyBytes+rowBytes+max(0, len(sourceRecoverable)-len(phase)) <= slot
+	growth := max(0, len(sourceRecoverable)-len(phase))
+	if phase == sourceSending {
+		// Abort restores the longer field name as well as the phase.
+		growth += len("protected_sha256") - len("export_sha256")
+	}
+	return keyBytes+rowBytes+growth <= slot
 }
 
 // readSourceMetadata validates one standalone record. It never follows
@@ -387,6 +400,9 @@ func readSourceMetadata(tx *bolt.Tx, key string) (*migrationSourceRecord, error)
 	canonical, err := json.Marshal(record)
 	if err != nil || !bytes.Equal(canonical, raw) || !fitsSourceSlot(len(key), len(raw), record.Phase) {
 		return nil, errors.New("invalid migration source encoding or length")
+	}
+	if err := record.decodeExportEpoch(tx, key, raw); err != nil {
+		return nil, err
 	}
 	identity := tx.Bucket(storeIdentityBucketName)
 	intent := record.Request.Intent
@@ -479,6 +495,9 @@ func verifyProtectedRetention(tx *bolt.Tx, entry RetentionEntry) error {
 }
 
 func validateMigrationSources(tx *bolt.Tx, backendName string) error {
+	if err := exportEpochs.requireEpochOwners(tx, migrationSourcesBucket); err != nil {
+		return err
+	}
 	journal := tx.Bucket(migrationSourcesBucket)
 	if journal == nil {
 		return nil

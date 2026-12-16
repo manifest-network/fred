@@ -18,11 +18,12 @@ type destinationLedger struct {
 }
 
 type heldBooking struct {
-	growth      int // prepaid bytes for a stopped extension
-	digest      string
-	tenant      string
-	sourceLease string
-	charge      destinationCharge
+	epochChecksum string
+	growth        int // prepaid bytes for a stopped extension
+	digest        string
+	tenant        string
+	sourceLease   string
+	charge        destinationCharge
 }
 
 // Rebuild in key order after each durable change. A release never subtracts

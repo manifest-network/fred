@@ -598,7 +598,29 @@ cannot count. Retiring an import does not free its disk. Any possible
 receiver writes require verified staging cleanup before a refund. The
 model assumes authenticated scopes and independent worker evidence. It
 checks retry and refund safety, including restart and message reordering.
-These command types alone perform no journal or process operations.
+The [retirement handlers](../internal/backend/shared/migration_retire.go)
+record an unused epoch on each backend. They require a current source pin
+or the correct kind of destination receipt. A running booking must already
+be bound to a stopped cohort. These checks occur under the source lease
+and command locks or B's allocation lock. The [checkpoint](../internal/backend/shared/migration_epoch.go)
+belongs to the same bbolt transaction as its owner. Each role uses at
+most one bounded row per owner, including after many retries. The owner
+tag requires the row, and its checksum covers the role and exact owner.
+On A the owner's digest covers both the protected retention and current
+checkpoint. On B the live capacity ledger checks the current checksum.
+These checks catch a superseded row during ordinary reads without a
+scan of unrelated migrations. Startup and offline inspection also
+compare the sum of the live epochs
+with a separate counter. This detects a missing or individually reverted
+checkpoint. A consistent rollback of the entire database is outside this
+check. Never restore a stale backend snapshot into a live transfer.
+
+Redelivering the latest retirement for the same volume changes nothing.
+Issuing a later request with a different layout, protected source or
+destination fence fails. Each new attempt must use the next epoch. An
+abort can remove an unused checkpoint only while making its owner
+permanently ineligible in the same transaction. No process can launch
+through a retirement handler.
 
 The [private peer channel](../internal/migration/stream/session.go) has
 separate source and destination endpoints. The destination opens the

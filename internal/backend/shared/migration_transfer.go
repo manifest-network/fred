@@ -48,11 +48,27 @@ func (s *CloseSettlement) InspectExport(pin RetainedSourcePin, target migration.
 	if err != nil {
 		return none, err
 	}
-	if transfer.Source != source || transfer.Volume > volumes ||
-		(pin.sourceClaim.RunningFence != 0 && pin.stopBinding.DestinationFence != transfer.DestinationFence) {
-		return none, ErrTransferConflict
+	if err := pin.checkExportScope(source, volumes, transfer); err != nil {
+		return none, err
+	}
+	if err := s.retentions.view(func(tx *bolt.Tx) error {
+		current, err := pin.exportOwner(tx)
+		if err != nil {
+			return err
+		}
+		return current.exportCheckpoint.next(transfer)
+	}); err != nil {
+		return none, err
 	}
 	return transfer, nil
+}
+
+func (pin RetainedSourcePin) checkExportScope(source migration.ProtectedSource, volumes int, transfer migration.Transfer) error {
+	if transfer.Source != source || transfer.Volume > volumes ||
+		(pin.sourceClaim.RunningFence != 0 && pin.stopBinding.DestinationFence != transfer.DestinationFence) {
+		return ErrTransferConflict
+	}
+	return nil
 }
 
 func (s *CloseSettlement) currentExportLocked(pin RetainedSourcePin, target migration.Target) (migration.ProtectedSource, int, error) {
@@ -78,7 +94,7 @@ func (s *CloseSettlement) currentExportLocked(pin RetainedSourcePin, target migr
 			if err != nil {
 				return err
 			}
-			if current != record {
+			if current.pinIdentity() != record {
 				return ErrTransferConflict
 			}
 			stopped = exact
@@ -172,9 +188,19 @@ func (s *RetentionStore) inspectImport(record *destinationRecord, grant migratio
 	if err != nil {
 		return none, err
 	}
+	if err := record.checkImportScope(scope); err != nil {
+		return none, err
+	}
+	if err := record.importCheckpoint.next(scope); err != nil {
+		return none, err
+	}
+	return scope, nil
+}
+
+func (record *destinationRecord) checkImportScope(scope migration.Transfer) error {
 	count, err := backend.ValidateOperationQuantities(record.Booking.Target.Items)
 	if err != nil || record.Fence != scope.DestinationFence || scope.Volume > count {
-		return none, ErrTransferConflict
+		return ErrTransferConflict
 	}
 	var source migration.ProtectedSource
 	switch record.Phase {
@@ -183,14 +209,14 @@ func (s *RetentionStore) inspectImport(record *destinationRecord, grant migratio
 	case destinationBound:
 		stopped, stopErr := record.stopped()
 		if stopErr != nil {
-			return none, stopErr
+			return stopErr
 		}
 		source, err = stopped.Protected()
 	default:
-		return none, ErrTransferConflict
+		return ErrTransferConflict
 	}
 	if err != nil || scope.Source != source {
-		return none, ErrTransferConflict
+		return ErrTransferConflict
 	}
-	return scope, nil
+	return nil
 }
