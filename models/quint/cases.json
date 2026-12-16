@@ -1743,5 +1743,106 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 41
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "promised",
+    "expect_violation": true,
+    "step": "noSpace",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "irrevocable",
+    "expect_violation": true,
+    "step": "revive",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "identified",
+    "expect_violation": true,
+    "step": "foreignAbort",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "identified",
+    "expect_violation": true,
+    "step": "wrongPrefix",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "fenced",
+    "expect_violation": true,
+    "step": "wrongFence",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "immutable",
+    "expect_violation": true,
+    "step": "rebind",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "live",
+    "expect_violation": true,
+    "step": "expiredReceipt",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "live",
+    "expect_violation": true,
+    "step": "afterRefund",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "neverRead",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "neverRetained",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_binding.qnt",
+    "variant": "migrationBinding",
+    "invariant": "neverCancelBound",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   }
 ]

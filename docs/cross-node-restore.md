@@ -538,6 +538,24 @@ An old abort cannot change the current holder. The
 [custody model](../models/quint/migration_custody.qnt) exercises two
 successive replacements, lost responses and stale pins.
 
+A [running destination booking](../internal/backend/shared/migration_running_destination.go)
+requires the exact release, callback head and A's reservation fence. B
+recomputes the entire target cost just as it does for an already retained
+source. The same migration ID cannot switch between these two origins,
+even if cancellation arrives first. B reserves another 512 bytes of journal
+space to record the stopped details. A restart restores that allowance.
+Admission also checks that the largest signed stopped statement fits both
+hosts' command limits.
+
+Once A acknowledges the protected generation, the provider signs a
+separate [binding for B](../internal/migration/running_destination.go).
+B joins both fences and the original request to the close transaction,
+close ID, retention fence, generation and row digest. A second binding
+must match in full. Neither a lost reply nor a restart can reprice the
+hold. The [binding model](../models/quint/migration_binding.qnt) checks
+that a refund invalidates even a copied binding. A booking with no worker
+or staging remains refundable through an authenticated abort.
+
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,
 policy wiring, source verification, staging, handoff and recovery.
