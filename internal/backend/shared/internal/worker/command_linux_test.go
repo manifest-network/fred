@@ -47,7 +47,7 @@ func TestLoaderInstallRequiresLocalIdentity(t *testing.T) {
 	a := observeAnchor(t, treeFixture(t))
 	scope := sampleTransfer(t)
 	var s birthSlot
-	for _, bad := range []context.Context{context.Background(), past, dead} {
+	for _, bad := range []context.Context{nil, context.Background(), past, dead} {
 		got, err := s.prepareCommand(bad, cfg, stoppedTree, scope, a)
 		require.ErrorIs(t, err, errIsolation)
 		require.Nil(t, got)

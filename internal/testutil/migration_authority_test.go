@@ -67,7 +67,7 @@ func bypass(){
 			"releasePins":               {"type domainRelease", "Domain.BindRelease", "domainRelease.installFor"},
 			"installFor":                {"Domain.BindRelease", "LaunchClaim.releaseFor", "domainRelease.installFor"},
 			"releaseFor":                {"LaunchClaim.releaseFor", "LaunchClaim.sendExport", "LaunchClaim.receiveImport"},
-			"trustedReleaseRoot":        {"trustedReleaseRoot", "Domain.BindRelease", "loaderRelease.pinLoader"},
+			"trustedReleaseRoot":        {"trustedReleaseRoot", "Domain.BindRelease", "loaderRelease.pinLoader", "loaderInstall.inheritBundle"},
 			"SenderSHA256":              {"type ReleasePins", "Domain.BindRelease", "domainRelease.installFor"},
 			"ReceiverSHA256":            {"type ReleasePins", "Domain.BindRelease", "domainRelease.installFor"},
 			"LoaderSHA256":              {"type ReleasePins", "Domain.BindRelease", "domainRelease.installFor"},

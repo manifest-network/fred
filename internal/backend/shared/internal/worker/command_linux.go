@@ -56,6 +56,11 @@ func (c loaderInstall) inheritBundle(volume unix.Stat_t) (*os.File, error) {
 		return nil, errIsolation
 	}
 	defer func() { _ = unix.Close(dir) }()
+	// Check the exact parent before resolving either release member.
+	// A later check by pinLoader cannot cover this earlier lookup.
+	if !trustedReleaseRoot(dir) {
+		return nil, errIsolation
+	}
 	fd, err := unix.Openat2(dir, "runtime", &unix.OpenHow{Flags: readDirectory, Resolve: resolveVolume})
 	if err != nil {
 		return nil, errIsolation
