@@ -5,20 +5,38 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
+	"github.com/manifest-network/fred/internal/util"
 )
 
 // importPreparer is bound once to this backend's store, storage identity
 // and XFS manager. A caller supplies the selected instance and single-use
 // permit. There is no caller-selected path, project, size or operation.
 type importPreparer struct {
-	preparePrivate func(context.Context, plannedInstance, shared.StagePermit) (freshImport, error)
+	preparePrivate func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
 }
 
-func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstance, permit shared.StagePermit) (freshImport, error) {
-	if p.preparePrivate == nil {
-		return freshImport{}, errImportSetup
+// Keep both original inodes open across the storage postcheck. Neither
+// the preparation callback nor a detached receipt owns these handles.
+func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstance, permit shared.StagePermit, use func(heldImport) error) error {
+	if p.preparePrivate == nil || util.IsNilInterface(ctx) || use == nil {
+		return errImportSetup
 	}
-	return p.preparePrivate(ctx, selected, permit)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	files := new(importFiles)
+	defer files.releaseImportFiles()
+	stage, err := p.preparePrivate(ctx, selected, permit, files)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if files.heldDirectory == nil || files.heldMarker == nil {
+		return errImportSetup
+	}
+	return use(heldImport{setupFacts: stage, importHandles: files})
 }
 
 func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
@@ -29,7 +47,7 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		return importPreparer{}, errImportSetup
 	}
 	storage, store := b.storageAuthority, b.retentionStore
-	return importPreparer{preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit) (freshImport, error) {
+	return importPreparer{preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 		var none, stage freshImport
 		destination := selected.instanceScope.Source.Intent.Destination
 		if selected.instanceScope.Validate() != nil || destination.Backend != storage.BackendName() ||
@@ -39,7 +57,7 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		const operation = "prepare private XFS import"
 		result := substratemutation.RunStep(ctx, operation, b.authorizeStorageMutation, b.completeStorageMutation, func(bound context.Context) error {
 			var err error
-			stage, err = x.prepareImport(bound, store, selected, permit)
+			stage, err = x.prepareImport(bound, store, selected, permit, files)
 			return err
 		})
 		if err := b.resolveBackgroundStorageStep(operation, result); err != nil {
@@ -47,6 +65,12 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}
 		if result.Kind() != substratemutation.Attested || !stage.freshRoot.Valid() || stage.freshMarker == 0 {
 			return none, errImportSetup
+		}
+		if b.retentionStore != store || b.storageAuthority != storage {
+			return none, shared.ErrTransferConflict
+		}
+		if err := x.confirmFreshImport(ctx, selected, stage, files); err != nil {
+			return none, err
 		}
 		return stage, nil
 	}}, nil

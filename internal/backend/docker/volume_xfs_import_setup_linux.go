@@ -37,12 +37,13 @@ type xfsImportWork struct {
 	importParent   *fsidentity.Directory
 	importDevice   *os.File
 	recheckGrant   func() error
+	pendingFiles   *importFiles
 }
 
-func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.RetentionStore, selected plannedInstance, permit shared.StagePermit) (freshImport, error) {
+func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.RetentionStore, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 	var none freshImport
 	t := selected.instanceScope
-	if x == nil || store == nil || ctx == nil || t.Validate() != nil || x.VerifyIdentityRoot() != nil {
+	if !files.unusedImportFiles() || x == nil || store == nil || ctx == nil || t.Validate() != nil || x.VerifyIdentityRoot() != nil {
 		return none, errImportSetup
 	}
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
@@ -60,7 +61,7 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 	var stage freshImport
 	receipt, err := permit.WithStage(ctx, store, t, device, func(guard shared.StageGuard) error {
 		work := xfsImportWork{importManager: x, selectedImport: selected, importRoot: root, importParent: parent, importDevice: dir,
-			recheckGrant: func() error { return guard.Check(store, t, device) }}
+			pendingFiles: files, recheckGrant: func() error { return guard.Check(store, t, device) }}
 		var setupErr error
 		stage, setupErr = work.makeStage(ctx)
 		return setupErr
@@ -73,7 +74,7 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 }
 
 func (w *xfsImportWork) currentImport(ctx context.Context) error {
-	if w == nil || ctx == nil || w.recheckGrant == nil || w.importRoot == nil || w.importParent == nil ||
+	if w == nil || w.pendingFiles == nil || ctx == nil || w.recheckGrant == nil || w.importRoot == nil || w.importParent == nil ||
 		w.importDevice == nil || w.importManager == nil || w.selectedImport.instanceScope.Validate() != nil {
 		return errImportSetup
 	}
@@ -162,12 +163,15 @@ func (w *xfsImportWork) checkAllocation(ctx context.Context, n xfsImportName) er
 	if err := w.currentImport(ctx); err != nil {
 		return err
 	}
-	sum, err := w.selectedImport.instanceScope.Digest()
+	return w.importManager.checkLiveImport(w.selectedImport, n)
+}
+
+func (x *xfsVolumeManager) checkLiveImport(selected plannedInstance, n xfsImportName) error {
+	sum, err := selected.instanceScope.Digest()
 	if err != nil || sum != n.attemptHash || n.importID == 0 {
 		return errImportSetup
 	}
 	key := importAllocation(sum)
-	x := w.importManager
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.liveImports[sum] != n || x.importNames[sum] != n || x.activeIDs[n.importID] != key ||
@@ -278,10 +282,20 @@ func (a *allocatedImport) checkStageRoot(ctx context.Context) error {
 
 // Read one more than the maximum acceptable count.
 func (a *allocatedImport) checkInitialEntries(expected ...string) error {
-	dir, err := a.allocatedRoot.Open(".")
+	return checkImportEntries(a.allocatedDirectory, expected...)
+}
+
+// Open a new description for each scan. A dup shares the directory
+// offset, so a later scan could miss an extra entry.
+func checkImportEntries(directory *os.File, expected ...string) error {
+	fd, err := unix.Openat2(int(directory.Fd()), ".", &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS,
+	})
 	if err != nil {
 		return err
 	}
+	dir := os.NewFile(uintptr(fd), "private import directory")
 	defer func() { _ = dir.Close() }()
 	names, err := dir.Readdirnames(2)
 	if err != nil && !errors.Is(err, io.EOF) {

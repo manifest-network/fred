@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/fsidentity"
 )
 
 // QCMD(Q_XSETQLIM, PRJQUOTA). Set both hard limits and clear soft
@@ -164,7 +166,10 @@ func (a *allocatedImport) writeImportMarker(ctx context.Context) (err error) {
 	if err := a.checkRootProject(ctx); err != nil {
 		return err
 	}
-	return file.Sync()
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	return a.holdCreatedImport(file)
 }
 
 func (a *allocatedImport) configureImport(ctx context.Context) (freshImport, error) {
@@ -220,8 +225,12 @@ func (a *allocatedImport) configureImport(ctx context.Context) (freshImport, err
 // The marker must itself have inherited the new project. A file
 // containing the right number on the wrong project is insufficient.
 func (a *allocatedImport) pinnedImportMarker(file *os.File) (uint64, error) {
-	st, err := importEntryStat(a.allocatedDirectory, projectIDFile)
-	if err != nil || st.Dev != a.allocatedIdentity.Device || st.Ino == 0 || st.Ino == a.allocatedIdentity.Inode ||
+	return a.allocatedName.confirmImportMarker(a.allocatedDirectory, a.allocatedIdentity, file)
+}
+
+func (n xfsImportName) confirmImportMarker(dir *os.File, root fsidentity.Identity, file *os.File) (uint64, error) {
+	st, err := importEntryStat(dir, projectIDFile)
+	if err != nil || st.Dev != root.Device || st.Ino == 0 || st.Ino == root.Inode ||
 		st.Mode != unix.S_IFREG|0o600 || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
 		return 0, errImportSetup
 	}
@@ -230,29 +239,25 @@ func (a *allocatedImport) pinnedImportMarker(file *os.File) (uint64, error) {
 		return 0, errImportSetup
 	}
 	attr, err := readXFSProjectAttributes(file)
-	if err != nil || attr.ProjectID != a.allocatedName.importID {
+	if err != nil || attr.ProjectID != n.importID {
 		return 0, errImportSetup
 	}
 	return pinned.Ino, nil
 }
 
 func (a *allocatedImport) checkImportMarker() (uint64, error) {
-	st, err := importEntryStat(a.allocatedDirectory, projectIDFile)
-	if err != nil || st.Mode != unix.S_IFREG|0o600 {
+	file := a.stageWork.pendingFiles.heldMarker
+	if file == nil {
 		return 0, errImportSetup
 	}
-	file, err := a.allocatedRoot.OpenFile(projectIDFile, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = file.Close() }()
 	ino, err := a.pinnedImportMarker(file)
-	if err != nil || ino != st.Ino {
-		return 0, errImportSetup
-	}
-	data, err := io.ReadAll(io.LimitReader(file, 11))
-	if err != nil || string(data) != strconv.FormatUint(uint64(a.allocatedName.importID), 10) {
+	if err != nil || !containsProjectID(file, a.allocatedName.importID) {
 		return 0, errImportSetup
 	}
 	return ino, nil
+}
+
+func containsProjectID(file *os.File, id uint32) bool {
+	data, err := io.ReadAll(io.NewSectionReader(file, 0, 11))
+	return err == nil && string(data) == strconv.FormatUint(uint64(id), 10)
 }
