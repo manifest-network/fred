@@ -167,7 +167,7 @@ func TestRelayWiringRequiresLocalLoan(t *testing.T) {
 }
 
 func TestCompleteWorkerRelay(t *testing.T) {
-	for _, mode := range []string{"joined", "missing", "failed", "foreign", "malformed"} {
+	for _, mode := range []string{"joined", "unavailable", "missing", "failed", "foreign", "malformed"} {
 		t.Run(mode, func(t *testing.T) {
 			scope := sampleTransfer(t)
 			pair := pairWorkers(t, scope)
@@ -251,7 +251,7 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			}
 			require.NotNil(t, a.cmd.ProcessState)
 			require.NotNil(t, b.cmd.ProcessState)
-			if mode != "joined" {
+			if mode != "joined" && mode != "unavailable" {
 				require.Zero(t, success)
 				require.Empty(t, deliveries)
 				require.Equal(t, mode == "missing", a.inbox.pendingReport.reportSpent.Load())
@@ -264,6 +264,19 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			body, err := delivered.authenticatedReport.ReadDelivery(pair.receiver, b.cmd, scope)
 			require.NoError(t, err)
 			require.True(t, bytes.Equal(expected, body))
+			if mode == "unavailable" {
+				l := b.root.pendingLoan
+				require.NoError(t, l.loanAnchor.volume.Close())
+				c := &loaderCommand{commandLoan: b.root, privateCommand: b.cmd}
+				for range 2 {
+					none, err := delivered.sealVerification(c)
+					require.ErrorIs(t, err, errRootLoan)
+					require.Zero(t, none)
+					require.True(t, l.verificationReserved.Load())
+				}
+			} else {
+				checkVerificationInput(t, delivered, a, b, expected)
+			}
 			_, err = delivered.authenticatedReport.ReadDelivery(stream.ReceiverLink{}, b.cmd, scope)
 			require.Error(t, err)
 		})

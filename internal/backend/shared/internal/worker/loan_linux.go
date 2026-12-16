@@ -96,6 +96,9 @@ type loanState struct {
 	loanExpected   rootExpectation
 	loanSpent      atomic.Bool
 	reportReserved atomic.Bool
+
+	// Shared by all copies of the authenticated receiver result.
+	verificationReserved atomic.Bool
 }
 
 // Return only the peer socket for inheritance. Never pass the volume
