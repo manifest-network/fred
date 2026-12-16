@@ -94,7 +94,7 @@ func TestRootLoanMaximumEncodedInputs(t *testing.T) {
 	defer child.Close()
 	want := large.pendingLoan.loanExpected
 	require.Equal(t, sha256.Sum256(wire), want.loanDigest)
-	require.NoError(t, large.submitLoan(want))
+	require.NoError(t, large.testSubmission(want))
 	got, scope, err := receiveLoan(child, want, time.Now().Add(time.Second))
 	require.NoError(t, err)
 	defer got.volume.Close()
@@ -119,25 +119,30 @@ func requireLoanRoom(t *testing.T, d rootDelivery, size int) {
 	}
 }
 
+func (d rootDelivery) testSubmission(want rootExpectation) error {
+	_, err := d.submitLoan(want)
+	return err
+}
+
 func TestRootLoanIdentityAndOneSpend(t *testing.T) {
 	for _, side := range []treeSide{stoppedTree, stagedTree} {
 		d, child, want := openLoan(t, side)
 		var empty rootDelivery
 		empty.abandonLoan()
-		require.ErrorIs(t, empty.submitLoan(want), errRootLoan)
+		require.ErrorIs(t, empty.testSubmission(want), errRootLoan)
 		other := want
 		other.loanRole = stagedTree
 		if side == stagedTree {
 			other.loanRole = stoppedTree
 		}
-		require.ErrorIs(t, d.submitLoan(other), errRootLoan)
+		require.ErrorIs(t, d.testSubmission(other), errRootLoan)
 		other = want
 		other.loanDigest[0] ^= 1
-		require.ErrorIs(t, d.submitLoan(other), errRootLoan)
+		require.ErrorIs(t, d.testSubmission(other), errRootLoan)
 		require.False(t, d.pendingLoan.loanSpent.Load())
 		before := d.pendingLoan.loanAnchor
-		require.NoError(t, d.submitLoan(want))
-		require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+		require.NoError(t, d.testSubmission(want))
+		require.ErrorIs(t, d.testSubmission(want), errRootLoan)
 		d.abandonLoan()
 		got, scope, err := receiveLoan(child, want, time.Now().Add(time.Second))
 		require.NoError(t, err)
@@ -159,7 +164,7 @@ func TestRootLoanIdentityAndOneSpend(t *testing.T) {
 
 func TestRootLoanEmptyExpectationClosesReceiver(t *testing.T) {
 	d, child, _ := openLoan(t, stoppedTree)
-	require.ErrorIs(t, d.submitLoan(rootExpectation{}), errRootLoan)
+	require.ErrorIs(t, d.testSubmission(rootExpectation{}), errRootLoan)
 	require.False(t, d.pendingLoan.loanSpent.Load())
 	got, scope, err := receiveLoan(child, rootExpectation{}, time.Now().Add(time.Second))
 	require.ErrorIs(t, err, errRootLoan)
@@ -175,7 +180,7 @@ func TestRootLoanConcurrentCopies(t *testing.T) {
 	var wg sync.WaitGroup
 	for range cap(results) {
 		copy := d
-		wg.Go(func() { results <- copy.submitLoan(want) })
+		wg.Go(func() { results <- copy.testSubmission(want) })
 	}
 	wg.Wait()
 	close(results)
@@ -200,10 +205,10 @@ func TestRootLoanAbandonDuringSubmission(t *testing.T) {
 		defer close(done)
 		d.abandonLoan()
 	}()
-	sent := d.submitLoan(want)
+	sent := d.testSubmission(want)
 	<-done
 	require.True(t, d.pendingLoan.loanSpent.Load())
-	require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+	require.ErrorIs(t, d.testSubmission(want), errRootLoan)
 	a, _, err := receiveLoan(child, want, time.Now().Add(time.Second))
 	if sent == nil {
 		require.NoError(t, err)
@@ -271,9 +276,11 @@ func TestRootLoanNoImplicitAccess(t *testing.T) {
 				require.NoError(t, child.Close())
 			}
 			if test != "expired" && test != "timeout" {
-				require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+				submitted, err := d.submitLoan(want)
+				require.ErrorIs(t, err, errRootLoan)
+				require.Zero(t, submitted)
 				require.True(t, d.pendingLoan.loanSpent.Load())
-				require.ErrorIs(t, d.submitLoan(want), errRootLoan)
+				require.ErrorIs(t, d.testSubmission(want), errRootLoan)
 			}
 			got, scope, err := receiveLoan(child, want, by)
 			require.ErrorIs(t, err, errRootLoan)
@@ -461,7 +468,7 @@ func TestRootLoanAcrossExec(t *testing.T) {
 		if lost {
 			d.abandonLoan()
 		} else {
-			require.NoError(t, d.submitLoan(want))
+			require.NoError(t, d.testSubmission(want))
 		}
 		err := cmd.Wait()
 		require.NoError(t, err, "%s", output.String())

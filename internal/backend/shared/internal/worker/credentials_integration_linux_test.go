@@ -130,7 +130,7 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 			}
 			require.NoError(t, cmd.Start())
 			require.NoError(t, endpoint.Close())
-			if err := loan.submitLoan(want); err != nil {
+			if _, err := loan.submitLoan(want); err != nil {
 				cancel()
 				_ = cmd.Wait()
 				t.Fatalf("failed to deliver root: %v, %s", err, output.String())

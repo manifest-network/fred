@@ -38,6 +38,33 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"GetsockoptInt": {"treeAnchor.prepareLoan", "stoppedObservation.sendReport"},
+
+			"submittedRoot{}":  {"rootDelivery.submitLoan"},
+			"submittedLoan":    {"type submittedRoot", "rootDelivery.submitLoan", "reportInbox.collectReport"},
+			"reportInbox{}":    {"rootDelivery.prepareReport"},
+			"reportState{}":    {"rootDelivery.prepareReport"},
+			"reportReserved":   {"type loanState", "rootDelivery.prepareReport"},
+			"reportCommand":    {"type reportState", "rootDelivery.prepareReport", "reportInbox.collectReport"},
+			"reportSocket":     {"type reportState", "rootDelivery.prepareReport", "reportState.receiveReport", "reportInbox.abandonReport", "reportInbox.collectReport"},
+			"reportSpent":      {"type reportState", "reportInbox.abandonReport", "reportInbox.collectReport"},
+			"reportLoan":       {"type reportState", "rootDelivery.prepareReport", "reportInbox.collectReport", "reportState.receiveReport"},
+			"pendingReport":    {"type reportInbox", "rootDelivery.prepareReport", "reportInbox.abandonReport", "reportInbox.collectReport"},
+			"prepareReport":    {"rootDelivery.prepareReport"},
+			"abandonReport":    {"reportInbox.abandonReport"},
+			"collectReport":    {"reportInbox.collectReport"},
+			"Poll":             {"reportEnded"},
+			"reportEnded":      {"reportState.receiveReport", "reportEnded"},
+			"receiveReport":    {"reportState.receiveReport", "reportInbox.collectReport"},
+			"sealReport":       {"stoppedObservation.sealReport", "stoppedObservation.sendReport"},
+			"sendReport":       {"stoppedObservation.sendReport"},
+			"readSealedReport": {"readSealedReport", "reportInbox.collectReport"},
+			"MemfdCreate":      {"stoppedObservation.sealReport"},
+			"F_ADD_SEALS":      {"stoppedObservation.sealReport"},
+			"F_GET_SEALS":      {"readSealedReport"},
+			"Fchmod":           {"stoppedObservation.sealReport"},
+			"ProcessState":     {"rootDelivery.prepareReport", "reportInbox.collectReport"},
+			"Process":          {"rootDelivery.prepareReport", "reportInbox.collectReport"},
 
 			"privateRuntime{}":        {"loaderSpace.buildRuntime"},
 			"runtimeTarget{}":         {},
@@ -200,39 +227,39 @@ func bypass(){
 			"rootDelivery{}":          {"treeAnchor.prepareLoan"},
 			"loanState{}":             {"treeAnchor.prepareLoan"},
 			"rootExpectation{}":       {"treeAnchor.prepareLoan"},
-			"pendingLoan":             {"type rootDelivery", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
+			"pendingLoan":             {"type rootDelivery", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport"},
 			"loanSocket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
 			"loanAnchor":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
-			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
-			"loanExpected":            {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan"},
-			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
-			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume"},
-			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan"},
+			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "reportInbox.collectReport"},
+			"loanExpected":            {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportState.receiveReport"},
+			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport"},
+			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume", "rootDelivery.prepareReport", "stoppedObservation.sendReport"},
+			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "stoppedObservation.sendReport", "reportState.receiveReport"},
 			"prepareLoan":             {"treeAnchor.prepareLoan"},
 			"pinPacket":               {"rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan"},
 			"submitLoan":              {"rootDelivery.submitLoan"},
 			"abandonLoan":             {"rootDelivery.abandonLoan"},
 			"validatePacket":          {"rootPacket.validatePacket", "treeAnchor.prepareLoan", "rootPacket.pinPacket"},
-			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan"},
+			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan", "reportState.receiveReport"},
 			"receiveLoan":             {"receiveLoan", "loaderSpace.acceptVolume"},
 			"SO_SNDBUF":               {"treeAnchor.prepareLoan"},
-			"SetsockoptInt":           {"treeAnchor.prepareLoan"},
-			"Socketpair":              {"treeAnchor.prepareLoan"},
-			"Recvmsg":                 {"receiveLoan"},
-			"SendmsgN":                {"rootDelivery.submitLoan"},
+			"SetsockoptInt":           {"treeAnchor.prepareLoan", "reportEnded"},
+			"Socketpair":              {"treeAnchor.prepareLoan", "rootDelivery.prepareReport"},
+			"Recvmsg":                 {"receiveLoan", "reportState.receiveReport", "reportEnded"},
+			"SendmsgN":                {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"Sendmsg":                 {},
-			"UnixRights":              {"rootDelivery.submitLoan"},
+			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
-			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot"},
-			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset"},
-			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount"},
+			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "stoppedObservation.sealReport", "readSealedReport"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "stoppedObservation.sealReport"},
+			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
 			"describedTransfer":       {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"describedTree":           {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
 			"requiredHoles":           {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
-			"encodeDescription":       {"stoppedObservation.encodeDescription"},
-			"parseDescription":        {"parseDescription"},
+			"encodeDescription":       {"stoppedObservation.encodeDescription", "stoppedObservation.sealReport"},
+			"parseDescription":        {"parseDescription", "readSealedReport"},
 			"describeTree":            {"stoppedObservation.describeTree", "stoppedObservation.encodeDescription", "stoppedObservation.matches"},
 			"descriptionCount":        {"comparisonDescription.descriptionCount", "parseDescription", "stoppedObservation.encodeDescription", "comparisonDescription.matches"},
 			"matches":                 {"stoppedObservation.matches", "comparisonDescription.matches", "treeAnchor.compareReceived"},
@@ -286,7 +313,7 @@ func bypass(){
 			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket", "runtimeDraft.populateRuntime"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
 			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory", "runtimeDraft.populateRuntime"},
-			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount"},
+			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"newAttributeReader":    {"newAttributeReader", "treeAnchor.observeTree"},
@@ -328,11 +355,38 @@ func bypass(){
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
 			"Flock":                 {"lockGroup"},
 			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile"},
-			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readSealedReport", "reportEnded"},
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked"},
 		},
 		violation: `package worker
 func bypass(){
+    _=sys.GetsockoptInt
+
+    _=submittedRoot{}
+    _=x.submittedLoan
+    _=reportInbox{}
+    _=reportState{}
+    _=x.reportReserved
+    _=x.reportCommand
+    _=x.reportSocket
+    _=x.reportSpent
+    _=x.reportLoan
+    _=x.pendingReport
+    _=x.prepareReport
+    _=x.abandonReport
+    _=x.collectReport
+    _=x.receiveReport
+    _=unix.Poll
+    _=x.reportEnded
+    _=x.sealReport
+    _=x.sendReport
+    _=x.readSealedReport
+    _=sys.MemfdCreate
+    _=sys.F_ADD_SEALS
+    _=sys.F_GET_SEALS
+    _=sys.Fchmod
+    _=sys.ProcessState
+    _=sys.Process
 
 
     _=privateRuntime{}

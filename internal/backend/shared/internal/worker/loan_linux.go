@@ -92,11 +92,12 @@ func (p rootPacket) pinPacket(f *os.File) (treeAnchor, error) {
 
 type rootDelivery struct{ pendingLoan *loanState }
 type loanState struct {
-	loanSocket   *os.File
-	loanAnchor   treeAnchor
-	loanPacket   rootPacket
-	loanExpected rootExpectation
-	loanSpent    atomic.Bool
+	loanSocket     *os.File
+	loanAnchor     treeAnchor
+	loanPacket     rootPacket
+	loanExpected   rootExpectation
+	loanSpent      atomic.Bool
+	reportReserved atomic.Bool
 }
 
 // Return only the peer socket for inheritance. Never pass the volume
@@ -149,32 +150,37 @@ func (d rootDelivery) abandonLoan() {
 	}
 }
 
+// Evidence of kernel acceptance for one exact loan. It says nothing
+// about receipt, exit status, drain, or the imported contents.
+type submittedRoot struct{ submittedLoan *loanState }
+
 // One nonblocking submission after the launch owner has checked the
 // exact local authority. A foreign expectation cannot consume or close
 // the real owner's loan. The first matching attempt spends it even on
 // error. Recheck the original directory and marker observations.
-func (d rootDelivery) submitLoan(want rootExpectation) error {
+func (d rootDelivery) submitLoan(want rootExpectation) (submittedRoot, error) {
+	var none submittedRoot
 	l := d.pendingLoan
 	if l == nil || l.loanExpected != want || !l.loanSpent.CompareAndSwap(false, true) {
-		return errRootLoan
+		return none, errRootLoan
 	}
 	defer func() { _ = l.loanSocket.Close() }()
 	p := l.loanPacket
 	a, err := p.pinPacket(l.loanAnchor.volume)
 	if err != nil || !sameObservation(a.root, l.loanAnchor.root) || !sameObservation(a.marker, l.loanAnchor.marker) {
-		return errRootLoan
+		return none, errRootLoan
 	}
 	wire, err := json.Marshal(p)
 	if err != nil || len(wire) > maxRootPacket || p.Role != want.loanRole || sha256.Sum256(wire) != want.loanDigest {
-		return errRootLoan
+		return none, errRootLoan
 	}
 	socket, err := l.loanSocket.SyscallConn()
 	if err != nil {
-		return errRootLoan
+		return none, errRootLoan
 	}
 	root, err := a.volume.SyscallConn()
 	if err != nil {
-		return errRootLoan
+		return none, errRootLoan
 	}
 	sent := false
 	err = root.Control(func(rootFD uintptr) {
@@ -194,9 +200,9 @@ func (d rootDelivery) submitLoan(want rootExpectation) error {
 		sent = sent && socketErr == nil
 	})
 	if err != nil || !sent {
-		return errRootLoan
+		return none, errRootLoan
 	}
-	return nil
+	return submittedRoot{submittedLoan: l}, nil
 }
 
 // The kernel can install multiple descriptors in a single rights message,
