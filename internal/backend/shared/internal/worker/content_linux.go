@@ -48,7 +48,7 @@ type inodeSnapshot struct {
 }
 
 func snapshotInode(st unix.Stat_t) inodeSnapshot {
-	return inodeSnapshot{Device: st.Dev, Inode: st.Ino, Links: st.Nlink,
+	return inodeSnapshot{Device: st.Dev, Inode: st.Ino, Links: uint64(st.Nlink), //nolint:unconvert // Stat_t.Nlink is uint32 on Linux arm64.
 		Mode: st.Mode, UID: st.Uid, GID: st.Gid, Size: st.Size, Modified: st.Mtim, Changed: st.Ctim}
 }
 
