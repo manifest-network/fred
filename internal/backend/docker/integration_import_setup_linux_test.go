@@ -1,0 +1,303 @@
+//go:build integration
+
+package docker
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"log/slog"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/testutil"
+)
+
+func importTestManager(t *testing.T, mount, dir string) *xfsVolumeManager {
+	t.Helper()
+	x := newXFSVolumeManager(dir, mount, 0, slog.Default())
+	require.NoError(t, x.PinIdentityRoot())
+	require.NoError(t, x.loadProjectIDs())
+	return x
+}
+
+// Exercise the disk protocol below the one-use StagePermit. The production
+// constructor is separately exercised with an inert permit. A synthetic
+// guard lets these tests revoke permission between synchronous operations.
+func importTestWork(t *testing.T, mount string) *xfsImportWork {
+	t.Helper()
+	dir, err := os.MkdirTemp(mount, "imports-")
+	require.NoError(t, err)
+	x := importTestManager(t, mount, dir)
+	root, parent, err := openXFSRootCapabilities(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close(); _ = parent.Close() })
+	file, err := openXFSRootDirectory(root)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+	return &xfsImportWork{importManager: x, importRoot: root, importParent: parent, importDevice: file,
+		selectedImport: selectedQuotaInstance(t), recheckGrant: func() error { return nil }}
+}
+
+func importCandidate(t *testing.T, w *xfsImportWork) xfsImportName {
+	t.Helper()
+	sum, err := w.selectedImport.instanceScope.Digest()
+	require.NoError(t, err)
+	id := crc32.ChecksumIEEE([]byte(importAllocation(sum)))
+	require.NotZero(t, id)
+	require.NotEqual(t, uint32(math.MaxUint32), id)
+	n, err := parseXFSImportName(fmt.Sprintf("%s%d-%x", xfsImportPrefix, id, sum))
+	require.NoError(t, err)
+	return n
+}
+
+func TestIntegration_XFS_ImportSetup(t *testing.T) {
+	mount := testutil.SetupXFSLoopback(t)
+	w := importTestWork(t, mount)
+	x := w.importManager
+	ctx := t.Context()
+	selected := w.selectedImport
+	var permit shared.StagePermit
+	got, err := x.prepareImport(ctx, &shared.RetentionStore{}, selected, permit)
+	require.ErrorIs(t, err, shared.ErrTransferConflict)
+	require.Zero(t, got)
+	require.Empty(t, x.activeIDs)
+	entries, err := os.ReadDir(x.dataPath)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+
+	// A kernel-only project has no directory or allocator entry. Probe
+	// past it without updating even one of its limits.
+	initial := importCandidate(t, w)
+	output, err := exec.CommandContext(ctx, "xfs_quota", xfsQuotaArgs(xfsLimitCmd(initial.importID, "11m", 77), mount)...).CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	prior, err := readImportQuota(ctx, w.importDevice, initial.importID)
+	require.NoError(t, err)
+	require.Equal(t, uint64(77), prior.inodeHard)
+	stage, err := w.makeStage(ctx)
+	require.NoError(t, err)
+	n := stage.freshName
+	require.NotEqual(t, initial.importID, n.importID)
+	require.Equal(t, initial.attemptHash, n.attemptHash)
+	after, err := readImportQuota(ctx, w.importDevice, initial.importID)
+	require.NoError(t, err)
+	require.Equal(t, prior, after)
+	require.Equal(t, n, x.liveImports[n.attemptHash])
+	require.Equal(t, n, x.importNames[n.attemptHash])
+	require.Equal(t, importAllocation(n.attemptHash), x.activeIDs[n.importID])
+	require.Equal(t, n.importID, x.volumeToID[importAllocation(n.attemptHash)])
+	dir, err := w.importRoot.OpenRoot(n.value())
+	require.NoError(t, err)
+	defer func() { _ = dir.Close() }()
+	st, err := importEntryStat(w.importDevice, n.importEntry)
+	require.NoError(t, err)
+	require.Equal(t, stage.freshRoot.Inode, st.Ino)
+	require.Equal(t, stage.freshRoot.Device, st.Dev)
+	require.Equal(t, uint32(unix.S_IFDIR|0o700), st.Mode)
+	attr, err := (linuxXFSProjectAttributes{}).ReadProjectAttributes(dir)
+	require.NoError(t, err)
+	require.Equal(t, n.importID, attr.ProjectID)
+	require.NotZero(t, attr.XFlags&linuxFSXFlagProjInherit)
+	entry, err := dir.Open(projectIDFile)
+	require.NoError(t, err)
+	var marker unix.Stat_t
+	require.NoError(t, unix.Fstat(int(entry.Fd()), &marker))
+	require.Equal(t, stage.freshMarker, marker.Ino)
+	require.Equal(t, uint32(unix.S_IFREG|0o600), marker.Mode)
+	attr, err = readXFSProjectAttributes(entry)
+	require.NoError(t, err)
+	require.NoError(t, entry.Close())
+	require.Equal(t, n.importID, attr.ProjectID)
+	data, err := dir.ReadFile(projectIDFile)
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatUint(uint64(n.importID), 10), string(data))
+	q, err := readImportQuota(ctx, w.importDevice, n.importID)
+	require.NoError(t, err)
+	require.NoError(t, selected.checkImportQuota(n.importID, q))
+	require.Equal(t, uint64(2), q.inodeCount)
+	require.Equal(t, uint64(inodeHardFloor), q.inodeHard)
+	require.Equal(t, uint64(30*(1<<30)/512), q.blockHard)
+
+	names, err := x.List()
+	require.NoError(t, err)
+	require.Empty(t, names)
+	require.Error(t, x.RequireNoInterruptedVolumeMutations(ctx))
+	require.Error(t, x.loadProjectIDs())
+	again, err := w.makeStage(ctx)
+	require.ErrorIs(t, err, shared.ErrTransferBusy)
+	require.Zero(t, again)
+	fresh := importTestManager(t, mount, x.dataPath)
+	require.Equal(t, n, fresh.importNames[n.attemptHash])
+	require.Empty(t, fresh.liveImports)
+	w.importManager = fresh
+	again, err = w.makeStage(ctx)
+	require.ErrorIs(t, err, shared.ErrTransferBusy)
+	require.Zero(t, again)
+	require.Error(t, w.checkAllocation(ctx, n))
+	entries, err = os.ReadDir(x.dataPath)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
+	mount := testutil.SetupXFSLoopback(t)
+	for _, tc := range []struct {
+		phase              string
+		quota, tag, marker bool
+	}{
+		{"mkdir", false, false, false},
+		{"limits", true, false, false},
+		{"tag", true, true, false},
+		{"marker", true, true, true},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			ctx := t.Context()
+			w := importTestWork(t, mount)
+			x := w.importManager
+			expected := importCandidate(t, w)
+			dir := filepath.Join(x.dataPath, expected.value())
+			revoked := errors.New("lost receiver grant")
+			w.recheckGrant = func() error {
+				if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+					return nil
+				} else if err != nil {
+					return err
+				}
+				if !tc.quota {
+					return revoked
+				}
+				q, err := readImportQuota(ctx, w.importDevice, expected.importID)
+				if errors.Is(err, errAbsentProject) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if !tc.tag || (!tc.marker && q.inodeCount >= 1) || q.inodeCount >= 2 {
+					return revoked
+				}
+				return nil
+			}
+			stage, err := w.makeStage(ctx)
+			require.ErrorIs(t, err, revoked)
+			require.Zero(t, stage)
+			require.Equal(t, expected, x.liveImports[expected.attemptHash])
+			require.Error(t, x.loadProjectIDs())
+			restarted := importTestManager(t, mount, x.dataPath)
+			require.Equal(t, expected, restarted.importNames[expected.attemptHash])
+			require.Equal(t, expected.importID, restarted.volumeToID[importAllocation(expected.attemptHash)])
+			require.Error(t, restarted.RequireNoInterruptedVolumeMutations(ctx))
+			names, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			if tc.marker {
+				require.Len(t, names, 1)
+				require.Equal(t, projectIDFile, names[0].Name())
+			} else {
+				require.Empty(t, names)
+			}
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			attr, err := (linuxXFSProjectAttributes{}).ReadProjectAttributes(root)
+			require.NoError(t, err)
+			require.NoError(t, root.Close())
+			if tc.tag {
+				require.Equal(t, expected.importID, attr.ProjectID)
+			} else {
+				require.Zero(t, attr.ProjectID)
+			}
+			row, err := readImportQuota(ctx, w.importDevice, expected.importID)
+			if !tc.quota {
+				require.ErrorIs(t, err, errAbsentProject)
+				return
+			}
+			require.NoError(t, err)
+			limits, err := w.selectedImport.importLimits(expected.importID)
+			require.NoError(t, err)
+			require.True(t, row.matchesLimits(limits))
+			count := uint64(0)
+			if tc.tag {
+				count++
+			}
+			if tc.marker {
+				count++
+			}
+			require.Equal(t, count, row.inodeCount)
+		})
+	}
+}
+
+func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
+	mount := testutil.SetupXFSLoopback(t)
+	for _, special := range []string{"canceled", "stale parent", "wrong device file", "inheriting parent", "parent default ACL", "invalid sizing", "no grant", "existing directory", "symlink"} {
+		t.Run(special, func(t *testing.T) {
+			w := importTestWork(t, mount)
+			x := w.importManager
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			expected := importCandidate(t, w)
+			dir := filepath.Join(x.dataPath, expected.value())
+			other, err := os.MkdirTemp(mount, "other-")
+			require.NoError(t, err)
+			switch special {
+			case "canceled":
+				cancel()
+			case "stale parent":
+				require.NoError(t, os.Rename(x.dataPath, x.dataPath+"-old"))
+				require.NoError(t, os.Mkdir(x.dataPath, 0o700))
+			case "wrong device file":
+				alt, err := os.Open(other)
+				require.NoError(t, err)
+				defer func() { _ = alt.Close() }()
+				w.importDevice = alt
+			case "inheriting parent":
+				require.NoError(t, (linuxXFSProjectAttributes{}).SetProjectID(w.importRoot, 74))
+			case "parent default ACL":
+				// Linux ACL v2 with owner, group and other entries.
+				acl := binary.LittleEndian.AppendUint32(nil, 2)
+				for _, entry := range [][2]uint16{{1, 7}, {4, 5}, {32, 0}} {
+					acl = binary.LittleEndian.AppendUint16(acl, entry[0])
+					acl = binary.LittleEndian.AppendUint16(acl, entry[1])
+					acl = binary.LittleEndian.AppendUint32(acl, math.MaxUint32)
+				}
+				require.NoError(t, unix.Fsetxattr(int(w.importDevice.Fd()), "system.posix_acl_default", acl, 0))
+			case "invalid sizing":
+				w.selectedImport.instanceVolume.bookedInodes = 0
+			case "no grant":
+				w.recheckGrant = nil
+			case "existing directory":
+				require.NoError(t, os.Mkdir(dir, 0o700))
+			case "symlink":
+				require.NoError(t, os.Symlink(other, dir))
+			}
+			stage, err := w.makeStage(ctx)
+			require.Error(t, err)
+			require.Zero(t, stage)
+			_, err = readImportQuota(t.Context(), w.importDevice, expected.importID)
+			require.ErrorIs(t, err, errAbsentProject)
+			children, err := os.ReadDir(other)
+			require.NoError(t, err)
+			require.Empty(t, children)
+			if special == "existing directory" || special == "symlink" {
+				require.Equal(t, expected, x.liveImports[expected.attemptHash])
+				children, err = os.ReadDir(dir)
+				require.NoError(t, err)
+				require.Empty(t, children)
+				return
+			}
+			require.Empty(t, x.activeIDs)
+			require.Empty(t, x.liveImports)
+			_, err = w.importRoot.Lstat(expected.value())
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}

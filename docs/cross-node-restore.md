@@ -960,6 +960,27 @@ no soft limits or realtime allocations, and enough charged inodes for
 the stage and marker. Check the actual identities separately. This
 observation alone grants no mutation or publication rights.
 
+The [storage bracket](../internal/backend/docker/storage_mutation_guard.go)
+binds one destination store, backend identity and XFS manager. It supplies
+a [private allocator](../internal/backend/docker/volume_xfs_import_setup_linux.go)
+with the exact selected instance and the single-use permit. Reject an
+inheriting parent or a default ACL before creating anything. Reserve
+the transfer commitment in both allocator indexes and probe the pinned
+filesystem for collisions. After registration, keep that reservation
+even when exclusive directory creation fails. A live allocation cannot
+be replaced by a startup scan.
+
+Create a mode 0700 directory, sync the parent and check the new inode
+without crossing a mount. The [quota writer](../internal/backend/docker/volume_xfs_import_configure_linux.go)
+sets both hard limits in one synchronous call. Verify the empty record,
+assign the project to that directory with inheritance, then write and
+sync the local marker and directory. Require both charged inodes and
+the booked limits on readback. Recheck the guard at each boundary.
+Postcheck the backend before returning the root and marker identities.
+These facts describe an empty stage. They cannot start a copy or
+authorize cleanup, adoption or deletion. Setup remains disconnected
+from external requests.
+
 B [tracks verified instances](../internal/backend/shared/migration_received.go)
 in the booking, independently of the most recent transfer. Admit only
 the next unverified ordinal. Keep the exact project, root and marker

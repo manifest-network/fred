@@ -1,0 +1,118 @@
+package docker
+
+import (
+	"context"
+	"log/slog"
+	"math"
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+func TestImportQuotaWriter(t *testing.T) {
+	require.Equal(t, uintptr(0x580402), xfsSetImportLimits)
+	require.Equal(t, 15, xfsImportMask)
+	p := selectedQuotaInstance(t)
+	const id uint32 = 0x8000ff01
+	q, err := p.importLimits(id)
+	require.NoError(t, err)
+	require.Equal(t, linuxProjectQuota{version: 1, flags: 2, mask: 15, id: id,
+		blockHard: 30 * (1 << 30) / 512, inodeHard: inodeHardFloor}, q)
+	for _, badID := range []uint32{0, math.MaxUint32} {
+		got, err := p.importLimits(badID)
+		require.ErrorIs(t, err, errImportQuota)
+		require.Zero(t, got)
+	}
+	for _, bad := range []func(*plannedInstance){
+		func(v *plannedInstance) { v.instanceVolume.bookedDiskBytes = 0 },
+		func(v *plannedInstance) { v.instanceVolume.bookedDiskBytes = -512 },
+		func(v *plannedInstance) { v.instanceVolume.bookedDiskBytes = math.MaxInt64 },
+		func(v *plannedInstance) { v.instanceVolume.bookedDiskBytes++ },
+		func(v *plannedInstance) { v.instanceVolume.bookedInodes = 1 },
+		func(v *plannedInstance) { v.instanceScope.Epoch = 0 },
+	} {
+		untrusted := p
+		bad(&untrusted)
+		got, err := untrusted.importLimits(id)
+		require.ErrorIs(t, err, errImportQuota)
+		require.Zero(t, got)
+	}
+}
+
+func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
+	ctx := t.Context()
+	p := selectedQuotaInstance(t)
+	b, _ := newBackendWithRetention(t)
+	var permit shared.StagePermit
+	var nilXFS *xfsVolumeManager
+	x := newXFSVolumeManager(t.TempDir(), "", 0, slog.Default())
+	for _, ops := range []storageMutationOperations{
+		{}, {backend: b}, {backend: b, volumes: nilXFS}, {backend: b, volumes: &noopVolumeManager{}},
+		{backend: &Backend{retentionStore: b.retentionStore}, volumes: x},
+		{backend: &Backend{storageAuthority: b.storageAuthority, storageIdentity: b.storageIdentity}, volumes: x},
+	} {
+		writer, err := newImportPreparer(ops)
+		require.ErrorIs(t, err, errImportSetup)
+		stage, err := writer.prepareStage(ctx, p, permit)
+		require.ErrorIs(t, err, errImportSetup)
+		require.Zero(t, stage)
+	}
+
+	require.NoError(t, x.PinIdentityRoot())
+	checks := 0
+	installMutationTestVerifier(t, b, func(context.Context) error { checks++; return nil })
+	writer, err := newImportPreparer(storageMutationOperations{backend: b, volumes: x})
+	require.NoError(t, err)
+	for _, bad := range []plannedInstance{{}, p} {
+		stage, err := writer.prepareStage(ctx, bad, permit)
+		require.ErrorIs(t, err, shared.ErrTransferConflict)
+		require.Zero(t, stage)
+	}
+	require.Zero(t, checks)
+	target := migration.Peer{Backend: b.storageAuthority.BackendName(), StorageID: b.StorageIdentity().String()}
+	p.instanceScope.Source.Intent.Source = p.instanceScope.Source.Intent.Destination
+	p.instanceScope.Source.Intent.Destination = target
+	require.NoError(t, p.instanceScope.Validate())
+	stage, err := writer.prepareStage(ctx, p, permit)
+	require.Error(t, err)
+	require.Zero(t, stage)
+	require.Equal(t, 2, checks, "the substrate bracket must also postcheck a failed setup")
+	require.Empty(t, x.activeIDs)
+	entries, err := os.ReadDir(x.dataPath)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestImportSetupRejectsIncompleteAuthority(t *testing.T) {
+	ctx := t.Context()
+	for _, w := range []*xfsImportWork{nil, {}, {recheckGrant: func() error { t.Fatal("grant checked without a binding"); return nil }}} {
+		stage, err := w.makeStage(ctx)
+		require.ErrorIs(t, err, errImportSetup)
+		require.Zero(t, stage)
+	}
+	for _, a := range []*allocatedImport{nil, {}} {
+		stage, err := a.configureImport(ctx)
+		require.ErrorIs(t, err, errImportSetup)
+		require.Zero(t, stage)
+	}
+	st := unix.Stat_t{Mode: unix.S_IFDIR | 0o700, Dev: 1, Ino: 2, Nlink: 2, Uid: uint32(os.Geteuid())}
+	require.True(t, privateImportRoot(st, 1))
+	require.False(t, privateImportRoot(st, 2))
+	for _, change := range []func(*unix.Stat_t){
+		func(v *unix.Stat_t) { v.Mode = unix.S_IFLNK | 0o700 },
+		func(v *unix.Stat_t) { v.Mode |= 0o040 },
+		func(v *unix.Stat_t) { v.Mode |= unix.S_ISGID },
+		func(v *unix.Stat_t) { v.Uid++ },
+		func(v *unix.Stat_t) { v.Nlink++ },
+		func(v *unix.Stat_t) { v.Ino = 0 },
+	} {
+		bad := st
+		change(&bad)
+		require.False(t, privateImportRoot(bad, 1))
+	}
+}
