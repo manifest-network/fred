@@ -911,6 +911,8 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
+			"loaderContext":        {"session.loaderContext", "SenderLink.ExportContext", "ReceiverLink.ImportContext"},
+			"lease":                {"type session", "admission.attach", "session.shutdown", "session.authenticate", "session.ready", "session.startPair", "session.finishPair", "session.validFor", "session.runLive", "relayExit.completed", "session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise", "session.loaderContext"},
 			"SenderPipes{}":        {"SenderLink.PrepareSender"},
 			"ReceiverPipes{}":      {"ReceiverLink.PrepareReceiver"},
 			"BoundSender{}":        {"SenderPipes.BindSender"},
@@ -1037,8 +1039,8 @@ func bypass(){
 			"deliveredPayload":     {"type deliveredEnd", "Limits.receiveFrames", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"SenderLink{}":         {"PairExport"},
 			"ReceiverLink{}":       {"PairImport"},
-			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport", "SenderLink.bindSender", "SenderLink.senderPipes"},
-			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport", "ReceiverLink.bindReceiver", "ReceiverLink.receiverPipes", "Delivery.ReadDelivery"},
+			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport", "SenderLink.bindSender", "SenderLink.senderPipes", "SenderLink.ExportContext"},
+			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport", "ReceiverLink.bindReceiver", "ReceiverLink.receiverPipes", "Delivery.ReadDelivery", "ReceiverLink.ImportContext"},
 			"pairing":              {"type session", "session.startPair"},
 			"startPair":            {"session.startPair", "PairExport", "PairImport"},
 			"finishPair":           {"session.finishPair", "PairExport", "PairImport"},
@@ -1075,6 +1077,8 @@ func bypass(){
 		},
 		violation: `package stream
 func bypass() {
+    _=x.loaderContext
+    _=x.lease
     _=SenderPipes{}
     _=ReceiverPipes{}
     _=BoundSender{}
