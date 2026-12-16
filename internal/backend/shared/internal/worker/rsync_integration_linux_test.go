@@ -8,6 +8,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -263,6 +264,14 @@ func checkRefusedExec(t *testing.T, image string, spent bool) {
 	require.Empty(t, body)
 }
 
+func reportPortClosed(port *os.File) bool {
+	if port == nil {
+		return true
+	}
+	_, err := port.Stat()
+	return errors.Is(err, os.ErrClosed)
+}
+
 // No testing output may become protocol data. On a setup error or
 // returned exec, terminate the disposable child immediately.
 func TestRsyncLoaderChild(t *testing.T) {
@@ -300,21 +309,29 @@ func TestRsyncLoaderChild(t *testing.T) {
 	if err != nil {
 		os.Exit(93)
 	}
-	var port *os.File
+	var port, retry *os.File
 	if expect.loanRole == stoppedTree {
 		port = os.NewFile(6, "source report")
+		fd, dupErr := unix.FcntlInt(port.Fd(), unix.F_DUPFD_CLOEXEC, 7)
+		if dupErr != nil {
+			os.Exit(107)
+		}
+		retry = os.NewFile(uintptr(fd), "second report attempt")
 	}
 	if _, err = space.mountVolume(image, inspectedVolume{}); err != errIsolation || space.loaderThread.viewSpent.Load() {
 		os.Exit(103)
 	}
 	checked, err := space.inspectVolume(t.Context(), image, v, port)
+	if !space.loaderThread.inspectionSpent.Load() || !reportPortClosed(port) {
+		os.Exit(108)
+	}
 	if err != nil {
 		if space.loaderThread.viewSpent.Load() || checked.forMount.acceptedRoot != nil {
 			os.Exit(104)
 		}
 		os.Exit(105)
 	}
-	if _, err = space.inspectVolume(t.Context(), image, v, nil); err != errIsolation {
+	if _, err = space.inspectVolume(t.Context(), image, v, retry); err != errIsolation || !reportPortClosed(retry) {
 		os.Exit(106)
 	}
 	view, err := space.mountVolume(image, checked)
