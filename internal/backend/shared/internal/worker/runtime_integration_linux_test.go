@@ -68,6 +68,7 @@ func TestIntegration_ConfinedRsyncQualification(t *testing.T) {
 				require.NoError(t, os.Chmod(path, os.ModeSetuid|0700))
 			case "size":
 				require.NoError(t, os.Truncate(path, maxRuntimeBytes))
+				id = testRuntimeDigest(t, dir, stoppedTree, "")
 			case "count":
 				for i := 4; i <= maxRuntimeFiles; i++ {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, "libtest.so."+strconv.Itoa(i)), []byte("test"), 0600))
@@ -144,6 +145,8 @@ func TestRuntimeChild(t *testing.T) {
 	bundle := os.NewFile(3, "bundle")
 	defer bundle.Close()
 	target := runtimeTarget{imageRole: stoppedTree, imageDigest: [32]byte(digest)}
+	// The builder owns every mode, even with a restrictive service umask.
+	unix.Umask(0777)
 	image, err := space.buildRuntime(bundle, target)
 	replay, again := space.buildRuntime(bundle, target)
 	require.ErrorIs(t, again, errIsolation)
@@ -160,6 +163,13 @@ func TestRuntimeChild(t *testing.T) {
 	require.True(t, image.belongsTo(space, stoppedTree))
 	require.False(t, image.belongsTo(space, stagedTree))
 	pin := int(image.imageRoot.Fd())
+	for path, mode := range map[string]uint32{"lib64": 0755, "usr/lib": 0755, "volume": 0755, "empty-dir": 0755, "bridge": 0555, "rsync": 0555, "usr/lib/libc.so.6": 0444, "empty-file": 0444} {
+		var st unix.Stat_t
+		require.NoError(t, unix.Fstatat(pin, path, &st, unix.AT_SYMLINK_NOFOLLOW))
+		require.Equal(t, mode, st.Mode&07777, path)
+		require.Zero(t, st.Uid)
+		require.Zero(t, st.Gid)
+	}
 	fd, err := unix.Openat(pin, "rsync", unix.O_WRONLY, 0)
 	require.ErrorIs(t, err, unix.EROFS)
 	require.Equal(t, -1, fd)
