@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"unsafe"
 
@@ -110,7 +111,60 @@ func (a *allocatedImport) checkRootProject(ctx context.Context) error {
 		attr.XFlags&(linuxFSXFlagProjInherit|linuxRTInherit) != linuxFSXFlagProjInherit {
 		return errImportSetup
 	}
+	return a.stageWork.recheckGrant()
+}
+
+// Reuse the pinned directory. An intervening read of project attributes
+// may block, so check the grant again immediately before the ioctl.
+func (a *allocatedImport) tagImport(ctx context.Context) error {
+	if err := a.checkStageRoot(ctx); err != nil {
+		return err
+	}
+	attr, err := readXFSProjectAttributes(a.allocatedDirectory)
+	if err != nil || attr.ProjectID != 0 || attr.XFlags&(linuxFSXFlagProjInherit|linuxRTInherit) != 0 {
+		return errImportSetup
+	}
+	attr.ProjectID = a.allocatedName.importID
+	attr.XFlags |= linuxFSXFlagProjInherit
+	if err := a.checkStageRoot(ctx); err != nil {
+		return err
+	}
+	errno := xfsAttributeIoctl(int(a.allocatedDirectory.Fd()), linuxFSIOCFSSetXAttr, &attr)
+	runtime.KeepAlive(a.allocatedDirectory)
+	if errno != 0 {
+		return errno
+	}
 	return nil
+}
+
+// Separate creation, write and sync. Losing the claim between any two
+// effects leaves the exact partial stage for charged recovery.
+func (a *allocatedImport) writeImportMarker(ctx context.Context) (err error) {
+	if err := a.checkRootProject(ctx); err != nil {
+		return err
+	}
+	file, err := a.allocatedRoot.OpenFile(projectIDFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	if _, err := a.pinnedImportMarker(file); err != nil {
+		return err
+	}
+	data := strconv.FormatUint(uint64(a.allocatedName.importID), 10)
+	if err := a.checkRootProject(ctx); err != nil {
+		return err
+	}
+	if _, err := file.WriteString(data); err != nil {
+		return err
+	}
+	if _, err := a.pinnedImportMarker(file); err != nil {
+		return err
+	}
+	if err := a.checkRootProject(ctx); err != nil {
+		return err
+	}
+	return file.Sync()
 }
 
 func (a *allocatedImport) configureImport(ctx context.Context) (freshImport, error) {
@@ -118,11 +172,8 @@ func (a *allocatedImport) configureImport(ctx context.Context) (freshImport, err
 	if err := a.setImportQuota(ctx); err != nil {
 		return none, err
 	}
-	if err := a.checkStageRoot(ctx); err != nil {
-		return none, err
-	}
 	id := a.allocatedName.importID
-	if err := (linuxXFSProjectAttributes{}).SetProjectID(a.allocatedRoot, id); err != nil {
+	if err := a.tagImport(ctx); err != nil {
 		return none, err
 	}
 	if err := a.checkRootProject(ctx); err != nil {
@@ -131,10 +182,10 @@ func (a *allocatedImport) configureImport(ctx context.Context) (freshImport, err
 	if err := a.checkInitialEntries(); err != nil {
 		return none, err
 	}
-	if err := a.checkRootProject(ctx); err != nil {
+	if err := a.writeImportMarker(ctx); err != nil {
 		return none, err
 	}
-	if err := writeProjectIDFileInVolumeRoot(a.allocatedRoot, id); err != nil {
+	if err := a.checkRootProject(ctx); err != nil {
 		return none, err
 	}
 	if err := a.allocatedDirectory.Sync(); err != nil {
@@ -168,17 +219,12 @@ func (a *allocatedImport) configureImport(ctx context.Context) (freshImport, err
 
 // The marker must itself have inherited the new project. A file
 // containing the right number on the wrong project is insufficient.
-func (a *allocatedImport) checkImportMarker() (uint64, error) {
+func (a *allocatedImport) pinnedImportMarker(file *os.File) (uint64, error) {
 	st, err := importEntryStat(a.allocatedDirectory, projectIDFile)
 	if err != nil || st.Dev != a.allocatedIdentity.Device || st.Ino == 0 || st.Ino == a.allocatedIdentity.Inode ||
 		st.Mode != unix.S_IFREG|0o600 || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
 		return 0, errImportSetup
 	}
-	file, err := a.allocatedRoot.OpenFile(projectIDFile, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = file.Close() }()
 	var pinned unix.Stat_t
 	if unix.Fstat(int(file.Fd()), &pinned) != nil || pinned.Ino != st.Ino || pinned.Dev != st.Dev || pinned.Nlink != 1 {
 		return 0, errImportSetup
@@ -187,9 +233,26 @@ func (a *allocatedImport) checkImportMarker() (uint64, error) {
 	if err != nil || attr.ProjectID != a.allocatedName.importID {
 		return 0, errImportSetup
 	}
-	data, err := io.ReadAll(io.LimitReader(file, 11))
-	if err != nil || string(data) != strconv.FormatUint(uint64(attr.ProjectID), 10) {
+	return pinned.Ino, nil
+}
+
+func (a *allocatedImport) checkImportMarker() (uint64, error) {
+	st, err := importEntryStat(a.allocatedDirectory, projectIDFile)
+	if err != nil || st.Mode != unix.S_IFREG|0o600 {
 		return 0, errImportSetup
 	}
-	return pinned.Ino, nil
+	file, err := a.allocatedRoot.OpenFile(projectIDFile, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = file.Close() }()
+	ino, err := a.pinnedImportMarker(file)
+	if err != nil || ino != st.Ino {
+		return 0, errImportSetup
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 11))
+	if err != nil || string(data) != strconv.FormatUint(uint64(a.allocatedName.importID), 10) {
+		return 0, errImportSetup
+	}
+	return ino, nil
 }

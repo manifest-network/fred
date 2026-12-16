@@ -68,3 +68,8 @@ func (b *Backend) finalizeRestoredLeaseStrict(
 	}
 	return b.deleteRestoreFinalizerStrict(leaseUUID, rec)
 }
+
+// Startup now uses a single descriptor-relative scan. The raw listing
+// remains useful to compare disk names with the deletion-aware proof.
+func (x *xfsVolumeManager) List() ([]string, error)               { return x.rootWatch.listForProof(x.dataPath) }
+func (w *volumeRootWatch) list(dataPath string) ([]string, error) { return w.listForProof(dataPath) }

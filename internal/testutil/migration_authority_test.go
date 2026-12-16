@@ -179,7 +179,6 @@ func bypass(){
 			"liveLoader":          {"birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
 			"processNumber":       {"processNumber", "loaderProcess.liveLoader"},
 			"Waitid":              {"loaderProcess.liveLoader"},
-			"Poll":                {"loaderProcess.liveLoader"},
 			"loaderRelease{}":     {},
 			"pinnedLoader{}":      {"loaderRelease.copyLoader"},
 			"loaderSHA256":        {"type loaderRelease", "loaderRelease.pinLoader", "loaderRelease.matchesLoader", "loaderInstall.installedFor"},
@@ -196,13 +195,14 @@ func bypass(){
 			"RunRsyncLoader":      {"RunRsyncLoader"},
 			"inheritedLoader":     {"RunRsyncLoader", "inheritedLoader"},
 			"loaderSocket":        {"inheritedLoader", "loaderSocket"},
+			"onlyLoaderSlots":     {"inheritedLoader", "onlyLoaderSlots"},
 
 			"inspectedVolume{}": {"loaderSpace.inspectVolume"},
 			"forMount":          {"type inspectedVolume", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
 			"inspectionSpent":   {"type isolatedThread", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
 			"inspectVolume":     {"loaderSpace.inspectVolume", "RunRsyncLoader"},
 			"onlyMarker":        {"loaderSpace.inspectVolume", "treeAnchor.onlyMarker"},
-			"GetsockoptInt":     {"stoppedObservation.sendReport", "loaderSocket"},
+			"GetsockoptInt":     {"treeAnchor.prepareLoan", "stoppedObservation.sendReport", "loaderSocket"},
 
 			"submittedRoot{}":  {"rootDelivery.submitLoan"},
 			"submittedLoan":    {"type submittedRoot", "rootDelivery.submitLoan", "reportInbox.collectReport", "sendingWorker.publishReport", "receivingWorker.acceptReport"},
@@ -217,6 +217,8 @@ func bypass(){
 			"prepareReport":    {"rootDelivery.prepareReport", "birthSlot.prepareCommand"},
 			"abandonReport":    {"reportInbox.abandonReport", "loaderCommand.discardCommand"},
 			"collectReport":    {"reportInbox.collectReport", "sendingWorker.publishReport"},
+			"Poll":             {"reportEnded", "loaderProcess.liveLoader"},
+			"reportEnded":      {"reportState.receiveReport", "reportEnded"},
 			"receiveReport":    {"reportState.receiveReport", "reportInbox.collectReport"},
 			"sealReport":       {"stoppedObservation.sealReport", "stoppedObservation.sendReport"},
 			"sendReport":       {"stoppedObservation.sendReport", "loaderSpace.inspectVolume"},
@@ -224,7 +226,7 @@ func bypass(){
 			"MemfdCreate":      {"freezeDescription", "loaderMemory"},
 			"F_ADD_SEALS":      {"freezeDescription", "loaderRelease.copyLoader"},
 			"F_GET_SEALS":      {"readFrozenDescription", "loaderRelease.copyLoader"},
-			"Fchmod":           {"freezeDescription", "loaderMemory", "loaderRelease.copyLoader"},
+			"Fchmod":           {"freezeDescription", "runtimeDraft.runtimeFile", "loaderMemory", "loaderRelease.copyLoader"},
 			"ProcessState":     {"rootDelivery.prepareReport", "reportInbox.collectReport"},
 			"Process":          {"rootDelivery.prepareReport", "reportInbox.collectReport", "birthSlot.startLoader"},
 
@@ -242,6 +244,9 @@ func bypass(){
 			"buildRuntime":            {"loaderSpace.buildRuntime", "RunRsyncLoader"},
 			"runtimeMount":            {"loaderSpace.runtimeMount", "loaderSpace.buildRuntime"},
 			"populateRuntime":         {"runtimeDraft.populateRuntime", "loaderSpace.buildRuntime"},
+			"Fchmodat":                {"runtimeDraft.populateRuntime"},
+			"runtimeRestricted":       {"runtimeRestricted", "runtimeDraft.freezeRuntime", "loaderSpace.mountVolume"},
+			"runtimeCharge":           {"runtimeCharge", "runtimeDraft.populateRuntime"},
 			"freezeRuntime":           {"runtimeDraft.freezeRuntime", "loaderSpace.buildRuntime"},
 			"runtimeFile":             {"runtimeDraft.runtimeFile", "runtimeDraft.populateRuntime", "runtimeDraft.copyAsset"},
 			"runtimePath":             {"runtimePath", "runtimeDraft.populateRuntime"},
@@ -261,7 +266,8 @@ func bypass(){
 			"SYS_EXECVEAT":            {},
 			"filteredView{}":          {"sealedView.restrictSyscalls"},
 			"filteredStreams":         {"type filteredView", "sealedView.restrictSyscalls", "filteredView.filteredOnThread", "filteredView.execRsync"},
-			"filterSpent":             {"type isolatedThread", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
+			"filterSpent":             {"type isolatedThread", "sealedView.restrictSyscalls"},
+			"filterInstalled":         {"type isolatedThread", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
 			"workerProgram":           {"workerProgram", "sealedView.restrictSyscalls"},
 			"restrictSyscalls":        {"sealedView.restrictSyscalls", "RunRsyncLoader"},
 			"filteredOnThread":        {"sealedView.restrictSyscalls", "filteredView.filteredOnThread", "filteredView.execRsync"},
@@ -290,25 +296,39 @@ func bypass(){
 			"Dup2":                    {},
 			"Dup":                     {},
 			"SetNonblock":             {},
-			"ambientIncludes":         {"ambientIncludes", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"ambientIncludes":         {"ambientIncludes", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
 			"reducedView{}":           {"mountedView.reducePrivileges"},
 			"reducedThread":           {"type reducedView", "mountedView.reducePrivileges", "reducedView.sealStreams"},
-			"reductionSpent":          {"type isolatedThread", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"SyscallNoError":          {},
+			"RawSyscallNoError":       {},
+			"rightsReduced":           {"type isolatedThread", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"readReducedRights":       {"mountedView.reducePrivileges", "isolatedThread.readReducedRights", "isolatedThread.restrictedRights"},
+			"reductionSpent":          {"type isolatedThread", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
 			"reducePrivileges":        {"mountedView.reducePrivileges", "RunRsyncLoader"},
-			"restrictedRights":        {"mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
-			"callingRights":           {"callingRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "loaderSpace.buildRuntime", "inheritedLoader"},
-			"serviceCredential":       {"serviceCredential", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "loaderSpace.buildRuntime", "inheritedLoader"},
+			"restrictedRights":        {"isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"callingRights":           {"callingRights", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "loaderSpace.buildRuntime", "inheritedLoader"},
+			"serviceCredential":       {"serviceCredential", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "loaderSpace.buildRuntime", "inheritedLoader"},
 			"bootstrapFor":            {"capabilitySets.bootstrapFor", "mountedView.reducePrivileges", "loaderSpace.buildRuntime", "inheritedLoader"},
-			"stillMounted":            {"isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
-			"dataRights":              {"capabilitySets.bootstrapFor", "treeSide.dataRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "runtimeTarget.runtimeHash", "loaderInstall.installedFor"},
+			"stillMounted":            {"isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
+			"dataRights":              {"capabilitySets.bootstrapFor", "treeSide.dataRights", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "runtimeTarget.runtimeHash", "loaderInstall.installedFor"},
 			"Readlink":                {"enterLoaderSpace"},
 			"Prctl":                   {"mountedView.reducePrivileges"},
-			"PrctlRetInt":             {"isolatedThread.restrictedRights", "ambientIncludes", "filteredView.filteredOnThread"},
+			"PrctlRetInt":             {"isolatedThread.readReducedRights", "ambientIncludes", "filteredView.filteredOnThread"},
 			"Capset":                  {"mountedView.reducePrivileges"},
 			"Capget":                  {"callingRights"},
 			"Setuid":                  {},
 			"Setgid":                  {},
 			"Setgroups":               {},
+			"Setreuid":                {},
+			"Setregid":                {},
+			"Seteuid":                 {},
+			"Setegid":                 {},
+			"AllThreadsSyscall":       {},
+			"AllThreadsSyscall6":      {},
+			"SetfsuidRetUid":          {"matchingFilesystemIDs"},
+			"SetfsgidRetGid":          {"matchingFilesystemIDs"},
+			"matchingFilesystemIDs":   {"matchingFilesystemIDs", "mountedView.reducePrivileges"},
+			"viewMounted":             {"type isolatedThread", "loaderSpace.mountVolume", "isolatedThread.stillMounted"},
 			"Setresuid":               {},
 			"Setresgid":               {},
 			"Setfsuid":                {},
@@ -317,6 +337,8 @@ func bypass(){
 			"Syscall6":                {},
 			"RawSyscall":              {"sealedView.restrictSyscalls"},
 			"RawSyscall6":             {},
+			"loaderEntered":           {"declaration loaderEntered", "enterLoaderSpace"},
+			"loaderNSDevice":          {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
 			"loaderSpace{}":           {"enterLoaderSpace"},
 			"isolatedThread{}":        {"enterLoaderSpace"},
 			"loaderVolume{}":          {"loaderSpace.acceptVolume"},
@@ -326,12 +348,12 @@ func bypass(){
 			"loaderThread":            {"type loaderSpace", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts", "loaderSpace.buildRuntime", "loaderSpace.runtimeMount", "privateRuntime.belongsTo", "loaderSpace.inspectVolume"},
 			"loaderTID":               {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderMount":             {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
-			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "loaderSpace.inspectVolume"},
+			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "loaderSpace.inspectVolume"},
 			"volumeSpent":             {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.buildRuntime", "loaderSpace.inspectVolume"},
 			"viewSpent":               {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts", "privateMounts.attachClone", "isolatedThread.stillMounted", "loaderSpace.buildRuntime", "loaderSpace.inspectVolume"},
 			"loaderAnchor":            {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "loaderSpace.inspectVolume", "RunRsyncLoader"},
 			"loaderTransfer":          {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "loaderSpace.inspectVolume"},
-			"loaderCommitment":        {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "loaderSpace.inspectVolume"},
+			"loaderCommitment":        {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "loaderSpace.inspectVolume"},
 			"acceptedRoot":            {"type acceptedRoot", "type loaderVolume", "type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.inspectVolume"},
 			"viewThread":              {"type mountedView", "loaderSpace.mountVolume", "mountedView.reducePrivileges"},
 			"mountThread":             {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
@@ -378,7 +400,7 @@ func bypass(){
 			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "reportInbox.collectReport", "reportInbox.attachSender", "rootDelivery.attachReceiver", "sendingWorker.publishReport", "receivingWorker.acceptReport", "loanState.pinOriginal", "loaderCommand.confirmScope", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "deliveredStage.sealVerification", "loanState.populatedAnchor"},
 			"loanExpected":            {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportState.receiveReport", "birthSlot.prepareCommand", "startedLoader.lendRoot", "loanState.populatedAnchor"},
 			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportInbox.attachSender", "rootDelivery.attachReceiver", "rootDelivery.pinnedXFS", "deliveredStage.sealVerification", "loanState.populatedAnchor"},
-			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume", "rootDelivery.prepareReport", "stoppedObservation.sendReport", "loaderSpace.inspectVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "RunRsyncLoader", "loanState.populatedAnchor"},
+			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume", "rootDelivery.prepareReport", "stoppedObservation.sendReport", "loaderSpace.inspectVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "RunRsyncLoader", "loanState.populatedAnchor"},
 			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "stoppedObservation.sendReport", "reportState.receiveReport", "RunRsyncLoader", "birthSlot.prepareCommand", "loanState.populatedAnchor"},
 			"prepareLoan":             {"treeAnchor.prepareLoan", "birthSlot.prepareCommand"},
 			"pinPacket":               {"rootPacket.pinPacket", "loanState.pinOriginal", "receiveLoan", "loanState.populatedAnchor"},
@@ -387,14 +409,16 @@ func bypass(){
 			"validatePacket":          {"rootPacket.validatePacket", "treeAnchor.prepareLoan", "rootPacket.pinPacket"},
 			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan", "reportState.receiveReport"},
 			"receiveLoan":             {"receiveLoan", "loaderSpace.acceptVolume"},
+			"SO_SNDBUF":               {"treeAnchor.prepareLoan"},
+			"SetsockoptInt":           {"treeAnchor.prepareLoan", "reportEnded"},
 			"Socketpair":              {"treeAnchor.prepareLoan", "rootDelivery.prepareReport"},
-			"Recvmsg":                 {"receiveLoan", "reportState.receiveReport"},
+			"Recvmsg":                 {"receiveLoan", "reportState.receiveReport", "reportEnded"},
 			"SendmsgN":                {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
-			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "freezeDescription", "readFrozenDescription", "loaderSocket", "loaderRelease.copyLoader"},
-			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "freezeDescription", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderRelease.matchesLoader", "loaderProcess.liveLoader", "loaderInstall.inheritBundle", "birthSlot.startLoader"},
+			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "freezeDescription", "readFrozenDescription", "loaderSocket", "loaderRelease.copyLoader", "onlyLoaderSlots"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "freezeDescription", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderRelease.matchesLoader", "loaderProcess.liveLoader", "loaderInstall.inheritBundle", "birthSlot.startLoader", "onlyLoaderSlots"},
 			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree", "type verificationExpectation"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
@@ -423,6 +447,7 @@ func bypass(){
 			"comparisonResult{}":    {"treeAnchor.compareReceived"},
 			"compared":              {"type Comparison", "treeAnchor.compareReceived", "Comparison.Facts"},
 			"TreeFacts{}":           {"treeAnchor.compareReceived", "Comparison.Facts"},
+			"recheckReceived":       {"treeAnchor.recheckReceived"},
 			"compareReceived":       {"treeAnchor.compareReceived"},
 			"stageDigest":           {"treeSummary.stageDigest", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
 			"flushReceived":         {"treeAnchor.flushReceived", "treeAnchor.compareReceived"},
@@ -442,7 +467,7 @@ func bypass(){
 			"observeReceived":       {"treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
 			"inspectMember":         {"treeAnchor.observeTree", "treeReader.inspectMember"},
 			"readSymbolic":          {"treeReader.inspectMember", "treeReader.readSymbolic"},
-			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "loaderRelease.pinLoader"},
+			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "onlyLoaderSlots", "loaderRelease.pinLoader"},
 			"Openat":                {"treeReader.openPinned"},
 			"Readlinkat":            {"treeReader.readSymbolic"},
 			"Llistxattr":            {"treeReader.readSymbolic"},
@@ -454,7 +479,7 @@ func bypass(){
 			"rootNamesMatch":        {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch"},
 			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "loaderRelease.pinLoader"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
-			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker"},
+			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "onlyLoaderSlots"},
 			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
@@ -497,7 +522,7 @@ func bypass(){
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth"},
 			"Flock":                 {"lockGroup"},
 			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "treeAnchor.onlyMarker", "loaderInstall.inheritBundle"},
-			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readFrozenDescription", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "birthSlot.reserveCommand"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readFrozenDescription", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "birthSlot.reserveCommand", "reportEnded"},
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
 		},
 		violation: `package worker
@@ -659,6 +684,7 @@ func bypass(){
     _=sys.RunRsyncLoader
     _=x.inheritedLoader
     _=x.loaderSocket
+    _=x.onlyLoaderSlots
 
     _=inspectedVolume{}
     _=x.forMount
@@ -682,6 +708,8 @@ func bypass(){
     _=x.abandonReport
     _=x.collectReport
     _=x.receiveReport
+    _=unix.Poll
+    _=x.reportEnded
     _=x.sealReport
     _=x.sendReport
     _=x.readSealedReport
@@ -689,6 +717,9 @@ func bypass(){
     _=sys.F_ADD_SEALS
     _=sys.F_GET_SEALS
     _=sys.Fchmod
+    _=sys.Fchmodat
+    _=x.runtimeRestricted
+    _=x.runtimeCharge
     _=sys.ProcessState
     _=sys.Process
 
@@ -727,6 +758,7 @@ func bypass(){
     _=filteredView{}
     _=x.filteredStreams
     _=x.filterSpent
+    _=x.filterInstalled
     _=x.workerProgram
     _=x.restrictSyscalls
     _=x.filteredOnThread
@@ -758,6 +790,10 @@ func bypass(){
     _=ambientIncludes
     _=reducedView{}
     _=x.reducedThread
+    _=sys.SyscallNoError
+    _=sys.RawSyscallNoError
+    _=x.rightsReduced
+    _=x.readReducedRights
     _=x.reductionSpent
     _=x.reducePrivileges
     _=x.restrictedRights
@@ -774,6 +810,16 @@ func bypass(){
     _=sys.Setuid
     _=sys.Setgid
     _=sys.Setgroups
+    _=sys.Setreuid
+    _=sys.Setregid
+    _=sys.Seteuid
+    _=sys.Setegid
+    _=sys.AllThreadsSyscall
+    _=sys.AllThreadsSyscall6
+    _=sys.SetfsuidRetUid
+    _=sys.SetfsgidRetGid
+    _=x.matchingFilesystemIDs
+    _=x.viewMounted
     _=sys.Setresuid
     _=sys.Setresgid
     _=sys.Setfsuid
@@ -789,6 +835,8 @@ func bypass(){
     _=mountedView{}
     _=privateMounts{}
     _=x.loaderThread
+    _=loaderEntered
+    _=x.loaderNSDevice
     _=x.loaderTID
     _=x.loaderMount
     _=x.receivedRoot
@@ -843,6 +891,8 @@ func bypass(){
     _=p.validatePacket
     _=takeLoanDescriptor
     _=receiveLoan
+    _=unix.SO_SNDBUF
+    _=unix.SetsockoptInt
     _=unix.Socketpair
     _=unix.Recvmsg
     _=unix.SendmsgN
@@ -869,6 +919,7 @@ func bypass(){
     _=Comparison{compared:&comparisonResult{}}
     _=TreeFacts{}
     _=a.compareReceived
+    _=a.recheckReceived
     _=s.stageDigest
     _=a.flushReceived
     _=unix.Fsync
@@ -1270,22 +1321,22 @@ func bypass() {
 			"importRoot":                       {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.makeStage"},
 			"importParent":                     {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
 			"importDevice":                     {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
-			"recheckGrant":                     {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "allocatedImport.checkStageRoot"},
+			"recheckGrant":                     {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "allocatedImport.checkStageRoot", "allocatedImport.checkRootProject"},
 			"currentImport":                    {"xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation", "xfsImportWork.makeStage"},
 			"importProjectOccupied":            {"xfsImportWork.importProjectOccupied", "xfsImportWork.reserveImportProject"},
 			"reserveImportProject":             {"xfsImportWork.reserveImportProject", "xfsImportWork.makeStage"},
 			"makeStage":                        {"xfsVolumeManager.prepareImport", "xfsImportWork.makeStage"},
 			"checkAllocation":                  {"xfsImportWork.checkAllocation", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
-			"allocatedImport":                  {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.checkInitialEntries"},
+			"allocatedImport":                  {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.checkInitialEntries", "allocatedImport.tagImport", "allocatedImport.writeImportMarker", "allocatedImport.pinnedImportMarker"},
 			"allocatedImport{}":                {"xfsImportWork.makeStage"},
-			"stageWork":                        {"allocatedImport.setImportQuota", "allocatedImport.configureImport", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
-			"allocatedName":                    {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
-			"allocatedRoot":                    {"allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.checkInitialEntries"},
-			"allocatedDirectory":               {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
-			"allocatedIdentity":                {"allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
-			"importEntryStat":                  {"allocatedImport.checkImportMarker", "xfsImportWork.makeStage", "importEntryStat", "allocatedImport.checkStageRoot"},
+			"stageWork":                        {"allocatedImport.setImportQuota", "allocatedImport.configureImport", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.checkRootProject"},
+			"allocatedName":                    {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.tagImport", "allocatedImport.writeImportMarker", "allocatedImport.pinnedImportMarker"},
+			"allocatedRoot":                    {"allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.checkInitialEntries", "allocatedImport.writeImportMarker"},
+			"allocatedDirectory":               {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.tagImport", "allocatedImport.pinnedImportMarker"},
+			"allocatedIdentity":                {"allocatedImport.configureImport", "type allocatedImport", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "allocatedImport.pinnedImportMarker"},
+			"importEntryStat":                  {"allocatedImport.checkImportMarker", "xfsImportWork.makeStage", "importEntryStat", "allocatedImport.checkStageRoot", "allocatedImport.pinnedImportMarker"},
 			"privateImportRoot":                {"xfsImportWork.makeStage", "privateImportRoot", "allocatedImport.checkStageRoot"},
-			"checkStageRoot":                   {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkStageRoot"},
+			"checkStageRoot":                   {"allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkStageRoot", "allocatedImport.tagImport"},
 			"checkInitialEntries":              {"allocatedImport.setImportQuota", "allocatedImport.configureImport", "allocatedImport.checkInitialEntries"},
 			"xfsSetImportLimits":               {"declaration xfsSetImportLimits", "allocatedImport.setImportQuota"},
 			"xfsImportMask":                    {"declaration xfsImportMask", "plannedInstance.importLimits"},
@@ -1293,7 +1344,11 @@ func bypass() {
 			"matchesLimits":                    {"linuxProjectQuota.matchesLimits", "allocatedImport.setImportQuota", "plannedInstance.checkImportQuota"},
 			"setImportQuota":                   {"allocatedImport.setImportQuota", "allocatedImport.configureImport"},
 			"neutralImportDirectory":           {"allocatedImport.setImportQuota", "neutralImportDirectory", "xfsImportWork.makeStage"},
-			"checkRootProject":                 {"allocatedImport.checkRootProject", "allocatedImport.configureImport"},
+			"checkRootProject":                 {"allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.writeImportMarker"},
+			"tagImport":                        {"allocatedImport.configureImport", "allocatedImport.tagImport"},
+			"writeImportMarker":                {"allocatedImport.configureImport", "allocatedImport.writeImportMarker"},
+			"pinnedImportMarker":               {"allocatedImport.pinnedImportMarker", "allocatedImport.writeImportMarker", "allocatedImport.checkImportMarker"},
+			"linuxFSIOCFSSetXAttr":             {"declaration linuxFSIOCFSSetXAttr", "linuxXFSProjectAttributes.SetProjectID", "linuxXFSProjectAttributes.DetachTombstoneRoot", "linuxXFSProjectAttributes.DetachCondemnedAnchor", "allocatedImport.tagImport"},
 			"configureImport":                  {"allocatedImport.configureImport", "xfsImportWork.makeStage"},
 			"checkImportMarker":                {"allocatedImport.configureImport", "allocatedImport.checkImportMarker"},
 			"SYS_QUOTACTL_FD":                  {"readImportQuota", "allocatedImport.setImportQuota"},
@@ -1323,7 +1378,7 @@ func bypass() {
 			importNamespaceLiteral:             {"declaration xfsImportPrefix"},
 			"xfsImportName{}":                  {"parseXFSImportName"},
 			"importEntry":                      {"type xfsImportName", "parseXFSImportName", "xfsImportName.value", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
-			"importID":                         {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "xfsImportWork.checkAllocation"},
+			"importID":                         {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "xfsImportWork.checkAllocation", "allocatedImport.tagImport", "allocatedImport.writeImportMarker", "allocatedImport.pinnedImportMarker"},
 			"attemptHash":                      {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "xfsImportWork.checkAllocation"},
 			"importAllocation":                 {"importAllocation", "scanXFSImports", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
 			"importNames":                      {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.RequireNoInterruptedVolumeMutations", "xfsVolumeManager.RequireNoUnheldVolumeMutations", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
@@ -1384,6 +1439,10 @@ func repriceOnRestart() {
     _=x.setImportQuota
     _=x.neutralImportDirectory
     _=x.checkRootProject
+    _=x.tagImport
+    _=x.writeImportMarker
+    _=x.pinnedImportMarker
+    _=x.linuxFSIOCFSSetXAttr
     _=x.configureImport
     _=x.checkImportMarker
     _=unix.SYS_QUOTACTL_FD
@@ -1912,31 +1971,46 @@ func TestMigrationLoaderRequiresDisposableCommand(t *testing.T) {
 
 	const base = "internal/backend/shared/internal/worker/"
 	const entry = base + "cmd/fred-rsync-loader/main_linux.go"
-	references := func(file *ast.File, path string) (calls, violations int) {
+	const loader = base + "loader_linux.go"
+	const invocation = base + "internal/bootstrap/invocation_linux.go"
+	references := func(file *ast.File, path string) (map[string]int, int) {
 		b := migrationBoundary{allowed: map[string][]string{"RunRsyncLoader": {"main"}}}
-		b.scan(file, func(_ string, _ string, allowed bool) {
+		// The bootstrap package is internal to worker. Other packages
+		// under shared have unrelated methods named Current.
+		if strings.HasPrefix(path, base) {
+			b.allowed["Current"] = []string{"main"}
+		}
+		calls := map[string]int{}
+		violations := 0
+		b.scan(file, func(site, name string, allowed bool) {
+			if site == name && ((path == loader && name == "RunRsyncLoader") || (path == invocation && name == "Current")) {
+				return
+			}
 			if allowed && path == entry {
-				calls++
+				calls[name]++
 			} else {
 				violations++
 			}
 		})
 		return calls, violations
 	}
-	total := 0
+	foundEntry := false
 	walkGoFiles(t, filepath.Join(root, "internal/backend/shared"), root, func(rel string, file *ast.File, _ *token.FileSet) {
-		if rel == base+"loader_linux.go" {
-			return // The worker's own scan pins its definition.
-		}
 		calls, violations := references(file, rel)
 		require.Zero(t, violations, rel)
-		total += calls
+		if rel == entry {
+			foundEntry = true
+			require.Equal(t, map[string]int{"RunRsyncLoader": 1, "Current": 1}, calls)
+		}
 	})
-	require.Equal(t, 1, total)
+	require.True(t, foundEntry)
 	for _, misuse := range []struct{ path, code string }{
 		{entry, "var alias = worker.RunRsyncLoader"},
 		{"internal/backend/shared/other.go", "func main(){ worker.RunRsyncLoader(bootstrap.Current()) }"},
 		{entry, "func other(){ _ = RunRsyncLoader }"},
+		{entry, "var current = bootstrap.Current"},
+		{loader, "func other(){ _ = bootstrap.Current() }"},
+		{base + "other.go", "func main(){ _ = Current() }"},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "bypass.go", "package main\n"+misuse.code, parser.SkipObjectResolution)
 		require.NoError(t, err)
@@ -1950,17 +2024,30 @@ func TestMigrationLoaderRequiresDisposableCommand(t *testing.T) {
 // This checks build constraints, without requiring a macOS toolchain.
 func TestMigrationPlatformBoundaries(t *testing.T) {
 	for _, target := range []string{"linux", "darwin"} {
-		cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-f", "{{join .GoFiles \" \"}}",
-			"./internal/backend/docker", "./internal/backend/shared", "./internal/backend/shared/internal/stream")
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-f", `{{.Name}} {{join .GoFiles " "}} {{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}`,
+			"./internal/backend/docker", "./internal/backend/shared", "./internal/backend/shared/internal/stream", "./internal/backend/shared/internal/worker")
 		cmd.Dir = repoRoot(t)
 		cmd.Env = append(cmd.Environ(), "GOOS="+target, "GOARCH=arm64", "CGO_ENABLED=0")
 		body, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", body)
 		picked := strings.Fields(string(body))
-		for _, name := range []string{"storage_mutation_guard_import_linux.go", "migration_worker_linux.go", "migration_preparation_linux.go", "monitor_linux.go"} {
+		if target == "darwin" {
+			var worker []string
+			for line := range strings.SplitSeq(string(body), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) > 0 && fields[0] == "worker" {
+					worker = append(worker, fields[1:]...)
+				}
+			}
+			require.Equal(t, []string{"doc.go"}, worker)
+		}
+
+		for _, name := range []string{"storage_mutation_guard_import_linux.go", "migration_worker_linux.go", "migration_preparation_linux.go", "monitor_linux.go",
+			"migration_worker_linux_test.go", "migration_preparation_linux_test.go", "pump_linux_test.go"} {
 			require.Equal(t, target == "linux", slices.Contains(picked, name), "%s %s", target, name)
 		}
-		for _, name := range []string{"migration_worker_nonlinux.go", "monitor_nonlinux.go"} {
+		for _, name := range []string{"migration_worker_nonlinux.go", "monitor_nonlinux.go",
+			"migration_worker_nonlinux_test.go", "monitor_nonlinux_test.go"} {
 			require.Equal(t, target != "linux", slices.Contains(picked, name), "%s %s", target, name)
 		}
 	}
@@ -2016,6 +2103,9 @@ func TestMigrationNamespaceRejectsPackageAliases(t *testing.T) {
 		{"var a,b = true,xfsImportPrefix", "xfsImportPrefix"},
 		{"var next = func() string { return xfsImportPrefix }", "xfsImportPrefix"},
 		{"var parse = parseXFSImportName", "parseXFSImportName"},
+		{"const linuxFSIOCFSSetXAttr = 1\nconst move = linuxFSIOCFSSetXAttr", "linuxFSIOCFSSetXAttr"},
+		{"var call = func() uintptr { return linuxFSIOCFSSetXAttr }", "linuxFSIOCFSSetXAttr"},
+		{"var a,b = true,linuxFSIOCFSSetXAttr", "linuxFSIOCFSSetXAttr"},
 		{"const literal = `tmp/.fred-xfs-import-45`", importNamespaceLiteral},
 		{"const escaped = \"\\x2efred-xfs-import-\"", importNamespaceLiteral},
 	} {
