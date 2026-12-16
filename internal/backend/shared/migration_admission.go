@@ -137,7 +137,7 @@ func (s *RetentionStore) admitImport(record *destinationRecord, channel stream.I
 	if err != nil {
 		return nil, err
 	}
-	return record, nil
+	return record.bindImportSet(scope)
 }
 
 // Current returns a detached description, never the transport or process

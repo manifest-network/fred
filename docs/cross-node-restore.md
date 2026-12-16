@@ -634,8 +634,14 @@ A [running destination booking](../internal/backend/shared/migration_running_des
 requires the exact release, callback head and A's reservation fence. B
 recomputes the entire target cost just as it does for an already retained
 source. The same migration ID cannot switch between these two origins,
-even if cancellation arrives first. B reserves another 512 bytes of journal
-space to record the stopped details. A restart restores that allowance.
+even if cancellation arrives first. Both booking types reserve 384 bytes
+of journal space for the protected source and layout, plus 320 bytes per
+requested instance for later verification. The running origin needs a
+further 512 bytes until the stopped details are recorded. Startup rebuilds
+the unused allowance from each row. The first authenticated admission or
+retirement fixes the source fence, protected row and layout in that row.
+On recovery B rederives the exact transfer from the booking and compares
+it with the independent epoch checkpoint.
 Admission also checks that the largest signed stopped statement fits both
 hosts' command limits.
 

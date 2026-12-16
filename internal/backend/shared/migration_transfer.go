@@ -202,19 +202,7 @@ func (record *destinationRecord) checkImportScope(scope migration.Transfer) erro
 	if err != nil || record.Fence != scope.DestinationFence || scope.Volume > count {
 		return ErrTransferConflict
 	}
-	var source migration.ProtectedSource
-	switch record.Phase {
-	case destinationHeld:
-		source, err = record.Source.Protected(scope.Source.SourceFence, scope.Source.RowSHA256)
-	case destinationBound:
-		stopped, stopErr := record.stopped()
-		if stopErr != nil {
-			return stopErr
-		}
-		source, err = stopped.Protected()
-	default:
-		return ErrTransferConflict
-	}
+	source, err := record.importSource(scope.Source.SourceFence, scope.Source.RowSHA256)
 	if err != nil || scope.Source != source {
 		return ErrTransferConflict
 	}

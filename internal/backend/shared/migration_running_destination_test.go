@@ -307,6 +307,11 @@ func TestRunningDestinationRefusesForeignAndChangedEvidence(t *testing.T) {
 	require.Equal(t, canceled, f.snapshot(t))
 }
 
+// Both fixture origins price two database instances and one diskless
+// instance before the image layout is known.
+const fixtureImportAllowance = importSetAllowance + 3*importMemberAllowance
+const fixtureWaitingAllowance = stoppedExtensionAllowance + fixtureImportAllowance
+
 func TestRunningDestinationPrepaysBinding(t *testing.T) {
 	f := newDestinationFixture(t, testDestinationConfig())
 	r := f.liveRequest(t)
@@ -316,12 +321,12 @@ func TestRunningDestinationPrepaysBinding(t *testing.T) {
 	key := r.Origin.Source.Intent.Key()
 	reserved := f.pool.destinations.budget.bytes
 	raw := f.snapshot(t)[key].([]byte)
-	require.Equal(t, int64(len(key)+len(raw)+stoppedExtensionAllowance), reserved)
+	require.Equal(t, int64(len(key)+len(raw)+fixtureWaitingAllowance), reserved)
 	// Bind the widest legal extension at both the last row and byte limits.
 	require.Equal(t, 1, f.pool.destinations.budget.rows)
 	f.pool.destinations.budget.limits.maxRows = 1
 	f.pool.destinations.budget.limits.maxTotalBytes = reserved
-	f.pool.destinations.budget.limits.maxRecordBytes = len(raw) + stoppedExtensionAllowance
+	f.pool.destinations.budget.limits.maxRecordBytes = len(raw) + fixtureWaitingAllowance
 	stop := destinationStopForTest(r, receipt.Fence())
 	stop.RetentionFence, stop.Generation = math.MaxUint64, math.MaxInt
 	_, err = f.store.BindRunningDestination(receipt, f.bind(t, stop))
@@ -330,7 +335,7 @@ func TestRunningDestinationPrepaysBinding(t *testing.T) {
 	require.Equal(t, 1, f.pool.destinations.budget.rows)
 	require.Equal(t, receipt.Fence(), f.snapshot(t)["sequence"])
 	bound := f.snapshot(t)[key].([]byte)
-	require.Equal(t, int64(len(key)+len(bound)), f.pool.destinations.budget.bytes)
+	require.Equal(t, int64(len(key)+len(bound)+fixtureImportAllowance), f.pool.destinations.budget.bytes)
 
 	for _, limit := range []string{"total", "row"} {
 		t.Run(limit, func(t *testing.T) {
@@ -341,7 +346,7 @@ func TestRunningDestinationPrepaysBinding(t *testing.T) {
 			if limit == "total" {
 				b.pool.destinations.budget.limits.maxTotalBytes = reserved - 1
 			} else {
-				b.pool.destinations.budget.limits.maxRecordBytes = len(raw) + stoppedExtensionAllowance - 1
+				b.pool.destinations.budget.limits.maxRecordBytes = len(raw) + fixtureWaitingAllowance - 1
 			}
 			before := b.snapshot(t)
 			none, err := b.store.ReserveRunningDestination(hold)
@@ -361,8 +366,8 @@ func TestRunningDestinationRefundsWaitingAllowanceAcrossRestart(t *testing.T) {
 	require.NoError(t, err)
 	before := f.snapshot(t)
 	raw := before[key].([]byte)
-	require.Equal(t, int64(len(key)+len(raw)+stoppedExtensionAllowance), f.pool.destinations.budget.bytes)
-	require.Equal(t, stoppedExtensionAllowance, f.pool.destinations.held[key].growth)
+	require.Equal(t, int64(len(key)+len(raw)+fixtureWaitingAllowance), f.pool.destinations.budget.bytes)
+	require.Equal(t, fixtureWaitingAllowance, f.pool.destinations.held[key].growth)
 
 	// Refund deterministically before binding. Only the replay tombstone
 	// survives, with no prepaid suffix, charge or additional fence.
