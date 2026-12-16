@@ -158,18 +158,44 @@ func openProcDescriptors() (int, error) {
 	return fd, nil
 }
 
-func (r treeReader) inspectMember(ctx context.Context, h hash.Hash, name, first string, want unix.Stat_t) ([]hole, error) {
+func (r treeReader) pinMember(name string, want unix.Stat_t) (int, error) {
 	pin, err := unix.Openat2(r.rootFD, name, &unix.OpenHow{
 		Flags: unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_PATH, Resolve: resolveVolume,
 	})
 	if err != nil {
-		return nil, errTree
+		return -1, errTree
 	}
-	defer func() { _ = unix.Close(pin) }()
 	var st unix.Stat_t
 	if unix.Fstat(pin, &st) != nil || !sameObservation(want, st) {
-		return nil, errTree
+		_ = unix.Close(pin)
+		return -1, errTree
 	}
+	return pin, nil
+}
+
+func (r treeReader) openPinned(pin int, want unix.Stat_t) (int, error) {
+	kind := want.Mode & unix.S_IFMT
+	if kind != unix.S_IFREG && kind != unix.S_IFDIR {
+		return -1, errTree
+	}
+	fd, err := unix.Openat(r.procFD, strconv.Itoa(pin), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOATIME|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return -1, errTree
+	}
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || !sameObservation(want, st) {
+		_ = unix.Close(fd)
+		return -1, errTree
+	}
+	return fd, nil
+}
+
+func (r treeReader) inspectMember(ctx context.Context, h hash.Hash, name, first string, st unix.Stat_t) ([]hole, error) {
+	pin, err := r.pinMember(name, st)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = unix.Close(pin) }()
 	// The representative supplies metadata and payload exactly once.
 	// All other names were bound to it in the same hash stream.
 	if name != first {
@@ -179,7 +205,7 @@ func (r treeReader) inspectMember(ctx context.Context, h hash.Hash, name, first 
 	case unix.S_IFLNK:
 		return nil, r.readSymbolic(h, pin, name, st)
 	case unix.S_IFREG, unix.S_IFDIR:
-		fd, err := unix.Openat(r.procFD, strconv.Itoa(pin), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOATIME|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
+		fd, err := r.openPinned(pin, st)
 		if err != nil {
 			return nil, errTree
 		}
