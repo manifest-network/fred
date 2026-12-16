@@ -102,7 +102,9 @@ func TestImportQuotaExactProjectUsageAndLimits(t *testing.T) {
 			require.ErrorIs(t, v.checkImportQuota(id, bad), backend.ErrInvalidState)
 		})
 	}
-	for _, count := range []uint64{q.blockHard + 1, math.MaxUint64} {
+	// The first 512-byte block count that wraps to zero in uint64
+	// must still exceed the quota. Compare in kernel units.
+	for _, count := range []uint64{q.blockHard + 1, 1 << 55, math.MaxUint64} {
 		bad := q
 		bad.blockCount = count
 		require.ErrorIs(t, v.checkImportQuota(id, bad), backend.ErrDemoteDataExceedsTier)
