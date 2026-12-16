@@ -1626,10 +1626,22 @@ sets both hard limits in one synchronous call. Verify the empty record,
 assign the project to that directory with inheritance, then write and
 sync the local marker and directory. Require both charged inodes and
 the booked limits on readback. Recheck the guard at each boundary.
-Postcheck the backend before returning the root and marker identities.
-These facts describe an empty stage. They cannot start a copy or
-authorize cleanup, adoption or deletion. Setup remains disconnected
-from external requests.
+Open [read-only handles](../internal/backend/docker/volume_xfs_import_pins_linux.go)
+to the directory and marker while the original handles are still open.
+Keep both through the storage postcheck and one synchronous callback.
+Otherwise a replacement could reuse an inode number between checks.
+After the postcheck, verify the parent, both names without crossing
+mounts, the live allocation, inheritance, the marker contents, the
+exact directory listing and both quotas again. A bind mount can preserve
+both device and inode. Close even a partial pair on return or panic.
+The [Quint model](../models/quint/migration_pins.qnt) checks this interval.
+
+This callback conveys evidence for an empty stage. The setup borrow
+has already ended. A worker still needs a new exclusive borrow of the
+original claim, live session and booking checks, and another check of
+the pinned objects before delivery. These files cannot authorize
+cleanup, adoption or deletion. Setup remains disconnected from external
+requests.
 
 B [tracks verified instances](../internal/backend/shared/migration_received.go)
 in the booking, independently of the most recent transfer. Admit only

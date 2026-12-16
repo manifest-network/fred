@@ -49,6 +49,8 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 	p := selectedQuotaInstance(t)
 	b, _ := newBackendWithRetention(t)
 	var permit shared.StagePermit
+	delivered := 0
+	take := func(heldImport) error { delivered++; return nil }
 	var nilXFS *xfsVolumeManager
 	x := newXFSVolumeManager(t.TempDir(), "", 0, slog.Default())
 	for _, ops := range []storageMutationOperations{
@@ -58,9 +60,9 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 	} {
 		writer, err := newImportPreparer(ops)
 		require.ErrorIs(t, err, errImportSetup)
-		stage, err := writer.prepareStage(ctx, p, permit)
+		err = writer.prepareStage(ctx, p, permit, take)
 		require.ErrorIs(t, err, errImportSetup)
-		require.Zero(t, stage)
+		require.Zero(t, delivered)
 	}
 
 	require.NoError(t, x.PinIdentityRoot())
@@ -69,18 +71,20 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 	writer, err := newImportPreparer(storageMutationOperations{backend: b, volumes: x})
 	require.NoError(t, err)
 	for _, bad := range []plannedInstance{{}, p} {
-		stage, err := writer.prepareStage(ctx, bad, permit)
+		err := writer.prepareStage(ctx, bad, permit, take)
 		require.ErrorIs(t, err, shared.ErrTransferConflict)
-		require.Zero(t, stage)
+		require.Zero(t, delivered)
 	}
 	require.Zero(t, checks)
 	target := migration.Peer{Backend: b.storageAuthority.BackendName(), StorageID: b.StorageIdentity().String()}
 	p.instanceScope.Source.Intent.Source = p.instanceScope.Source.Intent.Destination
 	p.instanceScope.Source.Intent.Destination = target
 	require.NoError(t, p.instanceScope.Validate())
-	stage, err := writer.prepareStage(ctx, p, permit)
+	require.ErrorIs(t, writer.prepareStage(ctx, p, permit, nil), errImportSetup)
+	require.Zero(t, checks)
+	err = writer.prepareStage(ctx, p, permit, take)
 	require.Error(t, err)
-	require.Zero(t, stage)
+	require.Zero(t, delivered)
 	require.Equal(t, 2, checks, "the substrate bracket must also postcheck a failed setup")
 	require.Empty(t, x.activeIDs)
 	entries, err := os.ReadDir(x.dataPath)

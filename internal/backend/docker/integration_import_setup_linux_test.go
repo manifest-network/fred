@@ -45,7 +45,9 @@ func importTestWork(t *testing.T, mount string) *xfsImportWork {
 	file, err := openXFSRootDirectory(root)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = file.Close() })
-	return &xfsImportWork{importManager: x, importRoot: root, importParent: parent, importDevice: file,
+	pins := new(importFiles)
+	t.Cleanup(pins.releaseImportFiles)
+	return &xfsImportWork{pendingFiles: pins, importManager: x, importRoot: root, importParent: parent, importDevice: file,
 		selectedImport: selectedQuotaInstance(t), recheckGrant: func() error { return nil }}
 }
 
@@ -68,7 +70,7 @@ func TestIntegration_XFS_ImportSetup(t *testing.T) {
 	ctx := t.Context()
 	selected := w.selectedImport
 	var permit shared.StagePermit
-	got, err := x.prepareImport(ctx, &shared.RetentionStore{}, selected, permit)
+	got, err := x.prepareImport(ctx, &shared.RetentionStore{}, selected, permit, w.pendingFiles)
 	require.ErrorIs(t, err, shared.ErrTransferConflict)
 	require.Zero(t, got)
 	require.Empty(t, x.activeIDs)
@@ -322,6 +324,84 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 			require.Empty(t, x.liveImports)
 			_, err = w.importRoot.Lstat(expected.value())
 			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
+func TestIntegration_XFS_ImportRecheck(t *testing.T) {
+	mount := testutil.SetupXFSLoopback(t)
+	for _, fault := range []string{
+		"epoch", "size", "allocation", "restart", "closed directory", "closed marker",
+		"directory inode", "marker inode", "directory bind", "marker bind",
+		"marker contents", "marker permissions", "extra file", "changed quota", "cancellation",
+	} {
+		t.Run(fault, func(t *testing.T) {
+			w := importTestWork(t, mount)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stage, err := w.makeStage(ctx)
+			require.NoError(t, err)
+			selected, x, files := w.selectedImport, w.importManager, w.pendingFiles
+			n := stage.freshName
+			root := filepath.Join(x.dataPath, n.value())
+			marker := filepath.Join(root, projectIDFile)
+			for _, f := range []*os.File{files.heldDirectory, files.heldMarker} {
+				flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
+				require.NoError(t, err)
+				require.Equal(t, unix.O_RDONLY, flags&unix.O_ACCMODE)
+				flags, err = unix.FcntlInt(f.Fd(), unix.F_GETFD, 0)
+				require.NoError(t, err)
+				require.Equal(t, unix.FD_CLOEXEC, flags&unix.FD_CLOEXEC)
+			}
+			check := func() error { return x.confirmFreshImport(ctx, selected, stage, files) }
+			for range 2 {
+				require.NoError(t, check())
+			}
+			switch fault {
+			case "epoch":
+				selected.instanceScope.Epoch++
+			case "size":
+				selected.instanceVolume.bookedDiskBytes += xfsQuotaBasicBlock
+			case "allocation":
+				delete(x.liveImports, n.attemptHash)
+			case "restart":
+				x = importTestManager(t, mount, x.dataPath)
+			case "closed directory":
+				require.NoError(t, files.heldDirectory.Close())
+			case "closed marker":
+				require.NoError(t, files.heldMarker.Close())
+			case "directory inode":
+				require.NoError(t, os.Rename(root, root+"-prior"))
+				require.NoError(t, os.Mkdir(root, 0o700))
+			case "marker inode":
+				require.NoError(t, os.Remove(marker))
+				require.NoError(t, os.WriteFile(marker, []byte(strconv.FormatUint(uint64(n.importID), 10)), 0o600))
+				require.True(t, containsProjectID(files.heldMarker, n.importID))
+			case "directory bind", "marker bind":
+				target := root
+				if fault == "marker bind" {
+					target = marker
+				}
+				require.NoError(t, unix.Mount(target, target, "", unix.MS_BIND, ""))
+				t.Cleanup(func() { require.NoError(t, unix.Unmount(target, 0)) })
+			case "marker contents":
+				require.NoError(t, os.WriteFile(marker, []byte("0"), 0o600))
+			case "marker permissions":
+				require.NoError(t, os.Chmod(marker, 0o644))
+			case "extra file":
+				require.NoError(t, os.WriteFile(filepath.Join(root, "extra"), nil, 0o600))
+			case "changed quota":
+				output, err := exec.CommandContext(ctx, "xfs_quota", xfsQuotaArgs(xfsLimitCmd(n.importID, "12m", 99), mount)...).CombinedOutput()
+				require.NoError(t, err, "%s", output)
+			case "cancellation":
+				cancel()
+			}
+			require.Error(t, check())
+			// Failure never releases the project or forgets the original stage.
+			original := w.importManager
+			require.Equal(t, n, original.importNames[n.attemptHash])
+			require.Equal(t, importAllocation(n.attemptHash), original.activeIDs[n.importID])
+			require.Equal(t, n.importID, original.volumeToID[importAllocation(n.attemptHash)])
 		})
 	}
 }
