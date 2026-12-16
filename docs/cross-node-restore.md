@@ -1190,10 +1190,10 @@ abandoning the loan cannot produce a submission receipt.
 The low-level receipt identifies the loan alone. A test may race that
 operation with allocation. The launcher has a stricter order. It must
 first obtain the inbox and wire its endpoints into the private command.
-Before submission, verify that the bound command owns that exact loan
-and inbox. On collection, require the inbox's original command and
-the submission receipt for the same loan. The model checks command
-substitution at each boundary separately.
+In production, submit a sender loan only through the bound launcher's
+`holdsClaim` check on the exact command, loan and inbox. On collection,
+require the original command and the submission receipt for the same
+loan. The model checks substitution at each boundary separately.
 
 The [inspection report model](../models/quint/migration_report.qnt)
 covers a different direction. Before pivoting, the trusted sender
@@ -1216,9 +1216,11 @@ data or rights. Use nonblocking receives and require immediate EOF
 after the packet. Refuse another packet or a writer still present.
 
 Check all four seals (`F_SEAL_SEAL`, `F_SEAL_WRITE`, `F_SEAL_SHRINK`
-and `F_SEAL_GROW`) before trusting size. Require an unlinked, read-only
-regular file on tmpfs, bounded from the description header through
-`maxDescription`. Read the exact canonical bytes at offset zero,
+and `F_SEAL_GROW`) before trusting size. Require an anonymous regular file
+on tmpfs with zero links and mode `0400`. A mode change cannot revoke
+an existing writer. Require the write seal regardless of the descriptor
+access mode. Bound the size from the header through `maxDescription`.
+Read the exact canonical bytes at offset zero,
 independent of any file offset shared with the loader.
 
 An earlier queue submission cannot turn a

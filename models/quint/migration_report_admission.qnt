@@ -50,7 +50,7 @@ module migrationReportAdmission {
   // in tests. The launcher can submit only for the command which owns
   // the ready inbox. This is the claim check before submission.
   action dispatch(c: Command, check: bool): bool = all {
-    s.loan == Open, commands.exists(i => s.attempt.get(i) == Ready),
+    s.loan == Open,
     s.attempt.get(c) == Ready or not(check),
     s' = { ...s, loan: Sending, sender: Paired(c) },
   }
