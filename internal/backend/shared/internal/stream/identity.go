@@ -31,6 +31,10 @@ type Limits struct {
 	Concurrent int
 	Handshake  time.Duration
 	Lifetime   time.Duration
+	// One cap per direction. Share the same traffic budget across all
+	// sessions and routes competing for a local bandwidth allocation.
+	PayloadBytes uint64
+	Traffic      TrafficBudget
 }
 
 // Credentials are parsed at construction. Use a dedicated transfer CA.
@@ -118,7 +122,7 @@ func peerCheck(expected string, role x509.ExtKeyUsage) func(tls.ConnectionState)
 }
 
 func newEndpoint(a migration.Authority, route Route, material Credentials, limits Limits, usage x509.ExtKeyUsage) (*endpoint, error) {
-	if !a.Valid() || limits.Concurrent <= 0 || limits.Handshake <= 0 || limits.Lifetime < limits.Handshake {
+	if !a.Valid() || limits.Concurrent <= 0 || limits.Handshake <= 0 || limits.Lifetime < limits.Handshake || !limits.hasTrafficBudget() {
 		return nil, errors.New("missing migration authority or stream limits")
 	}
 	if err := route.validate(); err != nil {

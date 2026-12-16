@@ -114,7 +114,9 @@ func newPair(t *testing.T) *fixture {
 	require.NoError(t, err)
 	f.signerB, f.b, err = migration.NewBoundary(keys)
 	require.NoError(t, err)
-	f.limits = Limits{Concurrent: 1, Handshake: 3 * time.Second, Lifetime: 15 * time.Second}
+	traffic, err := NewTrafficBudget(1 << 20)
+	require.NoError(t, err)
+	f.limits = Limits{Concurrent: 1, Handshake: 3 * time.Second, Lifetime: 15 * time.Second, PayloadBytes: 1 << 20, Traffic: traffic}
 	f.offer, err = NewSource(f.a, f.route, f.server, f.limits)
 	require.NoError(t, err)
 	f.pull, err = NewDestination(f.b, f.route, f.client, f.limits)
@@ -299,7 +301,13 @@ func TestChannelRejectsInvalidRouteLimitsAndKeys(t *testing.T) {
 		_, err := NewDestination(f.b, route, f.client, f.limits)
 		require.Error(t, err)
 	}
-	for _, bad := range []Limits{{}, {Concurrent: 1, Handshake: time.Minute, Lifetime: time.Second}, {Concurrent: 1, Lifetime: time.Second}} {
+	for _, invalidate := range []func(*Limits){
+		func(l *Limits) { l.Concurrent = 0 },
+		func(l *Limits) { l.Handshake = 0 },
+		func(l *Limits) { l.Lifetime = l.Handshake - time.Nanosecond },
+	} {
+		bad := f.limits
+		invalidate(&bad)
 		_, err := NewSource(f.a, f.route, f.server, bad)
 		require.Error(t, err)
 	}

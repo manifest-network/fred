@@ -71,7 +71,9 @@ func linkTestPeers(t *testing.T, intent migration.Intent, a, b migration.Authori
 	t.Cleanup(func() { _ = ln.Close() })
 	route := stream.Route{Source: intent.Source, Destination: intent.Destination, SourceAddress: ln.Addr().(*net.TCPAddr).AddrPort()}
 	server, client := epochTestCredentials(t, route)
-	limits := stream.Limits{Concurrent: 8, Handshake: 5 * time.Second, Lifetime: time.Minute}
+	traffic, err := stream.NewTrafficBudget(1 << 20)
+	require.NoError(t, err)
+	limits := stream.Limits{Concurrent: 8, Handshake: 5 * time.Second, Lifetime: time.Minute, PayloadBytes: 1 << 20, Traffic: traffic}
 	source, err := stream.NewSource(a, route, server, limits)
 	require.NoError(t, err)
 	dest, err := stream.NewDestination(b, route, client, limits)

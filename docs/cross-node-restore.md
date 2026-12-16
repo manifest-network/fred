@@ -861,6 +861,23 @@ unwritten suffix leaves B without a successful transport observation.
 Even success leaves the worker claim and the staging charge in place.
 Prove drain, stable storage and content independently.
 
+The private [record codec](../internal/backend/shared/internal/stream/frame.go)
+uses a one-byte tag followed by one unsigned 64-bit big-endian number.
+A to B uses tags `0x11` for data and `0x12` for end. B to A uses `0x21`
+and `0x22`. Data lengths range from one byte to 32 KiB. The end record
+contains the cumulative nonzero payload count for its direction and no
+body. Require the exact total, successful pipe writes and a clean close
+of the worker input. Leave any later records for the terminal exchange.
+
+Require a local payload cap per direction and a shared byte rate.
+Use one budget across competing routes, directions and attempts.
+Copying a budget shares its tokens. Account for headers and data,
+with one initial burst of at most 32 KiB plus nine bytes. This bounds
+the application relay. TLS, network overhead and kernel buffers require
+separate host headroom. No deployment rate has been selected.
+The adapter that lends the pipes must interrupt blocked reads and
+writes on cancellation.
+
 The TLS implementation lives inside the custody owner's Go `internal`
 boundary. Code outside `backend/shared` cannot import the package to
 write a readiness message on its own. The owner must first check the

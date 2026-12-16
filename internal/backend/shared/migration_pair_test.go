@@ -267,7 +267,9 @@ func TestTransferPairLostReplyKeepsBothHolds(t *testing.T) {
 	intent := p.scope.Source.Intent
 	route := stream.Route{Source: intent.Source, Destination: intent.Destination, SourceAddress: upstream.AddrPort()}
 	cert, certB := epochTestCredentials(t, route)
-	limits := stream.Limits{Concurrent: 1, Handshake: 5 * time.Second, Lifetime: time.Minute}
+	traffic, err := stream.NewTrafficBudget(1 << 20)
+	require.NoError(t, err)
+	limits := stream.Limits{Concurrent: 1, Handshake: 5 * time.Second, Lifetime: time.Minute, PayloadBytes: 1 << 20, Traffic: traffic}
 	p.peers.a, err = stream.NewSource(p.a.stores.retentions.migrationAuthority, route, cert, limits)
 	require.NoError(t, err)
 	route.SourceAddress = ln.Addr().(*net.TCPAddr).AddrPort()
