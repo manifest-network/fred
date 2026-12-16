@@ -1194,7 +1194,11 @@ descriptor, no stop or exit status from [a non-reaping wait](https://man7.org/li
 and no pending exit from poll. Reject a child from a different borrow.
 These observations do not replace the custody check or issue a loan.
 
-The model explores one invalidation per attempt. It includes execution
+The model explores one invalidation per attempt. It combines grant and
+session expiry at admission. The [confinement model](../models/quint/migration_confinement.qnt)
+distinguishes them. The birth model assumes lock retention on failure.
+The [launch model](../models/quint/migration_launch.qnt) covers
+exclusion against drain. The birth model includes execution
 after replacement of the input file, delivery after grant expiry and a
 stale numeric PID before submission. It assumes a trusted administrator,
 a dedicated domain with no outside movers or controller changes during
@@ -1316,6 +1320,14 @@ allocating the socket pair. Submission may start while the allocation
 is in progress. A failed allocation consumes the reservation, and
 abandoning the loan cannot produce a submission receipt.
 
+The low-level receipt identifies the loan alone. A test may race that
+operation with allocation. The launcher has a stricter order. It must
+first obtain the inbox and wire its endpoints into the private command.
+In production, submit a sender loan only through the bound launcher's
+`holdsClaim` check on the exact command, loan and inbox. On collection,
+require the original command and the submission receipt for the same
+loan. The model checks substitution at each boundary separately.
+
 The [inspection report model](../models/quint/migration_report.qnt)
 covers a different direction. Before pivoting, the trusted sender
 inspects its stopped source and produces a bounded comparison
@@ -1337,9 +1349,11 @@ data or rights. Use nonblocking receives and require immediate EOF
 after the packet. Refuse another packet or a writer still present.
 
 Check all four seals (`F_SEAL_SEAL`, `F_SEAL_WRITE`, `F_SEAL_SHRINK`
-and `F_SEAL_GROW`) before trusting size. Require an unlinked, read-only
-regular file on tmpfs, bounded from the description header through
-`maxDescription`. Read the exact canonical bytes at offset zero,
+and `F_SEAL_GROW`) before trusting size. Require an anonymous regular file
+on tmpfs with zero links and mode `0400`. A mode change cannot revoke
+an existing writer. Require the write seal regardless of the descriptor
+access mode. Bound the size from the header through `maxDescription`.
+Read the exact canonical bytes at offset zero,
 independent of any file offset shared with the loader.
 
 An earlier queue submission cannot turn a
