@@ -1072,6 +1072,30 @@ extra rights and close any descriptors installed by the kernel. The
 channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
+The [inspection report model](../models/quint/migration_report.qnt)
+covers a different direction. Before pivoting, the trusted sender
+inspects its stopped source and produces a bounded comparison
+description. The supervisor is responsible for relaying the two data
+streams. With collection delayed until both pumps finish, a blocking
+write of a large report to an unread pipe could prevent exec and
+leave both pumps waiting for a child that cannot start.
+
+Use a dedicated local channel for this one child. Queue one sealed
+file descriptor with the original loan commitment in a single
+nonblocking packet. A full queue aborts setup. Close the channel
+before exec. The supervisor can collect after both pumps and a
+successful wait. Require the original command, loan, epoch and
+complete canonical bytes. An earlier queue submission cannot turn a
+failed exec, disconnect or partial transfer into success. A report
+permits neither adoption nor activation. A terminal notice carries
+only comparison input to the receiver.
+
+The model treats the loader as trusted and the file seals as
+effective. It challenges those assumptions with a retained writer,
+a substituted report and a blocked producer. It checks this particular
+circular wait and the safety of emitting the terminal notice. It
+makes no general progress guarantee for the network or filesystem.
+
 The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
 requires PID 1 in a fresh PID namespace with the parent’s procfs still
 visible. Compare the child PID with the [PID visible in that procfs](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
