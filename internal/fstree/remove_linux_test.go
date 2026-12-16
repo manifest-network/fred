@@ -778,6 +778,7 @@ func TestRemoveBeneathFailsInsteadOfSpinning(t *testing.T) {
 			batch, next, eof, err := r.cur.ReadBatch(&r.dir, off)
 			require.NoError(t, err)
 			if eof {
+				require.Empty(t, batch)
 				break
 			}
 			require.NotEmpty(t, batch)

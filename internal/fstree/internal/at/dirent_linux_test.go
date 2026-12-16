@@ -197,17 +197,19 @@ func TestReaderSizes(t *testing.T) {
 	require.Equal(t, direntBufSize, reader.size)
 }
 
-// Both fixtures contain two short names. Force one record per read to
-// exercise continuation even on filesystems that usually return both.
+// Both fixtures contain two names of at most four bytes each.
+// Size the buffer for one aligned record to exercise continuation
+// even on filesystems that usually return both.
 func twoEntries[T any](t *testing.T, read func(*Reader, int64) ([]T, int64, bool, error)) []T {
 	t.Helper()
 	reader := NewReader()
-	reader.size = 24
+	reader.size = len(encodeDirents("abcd"))
 	var got []T
 	for off := int64(0); ; {
 		part, next, eof, err := read(&reader, off)
 		require.NoError(t, err)
 		if eof {
+			require.Empty(t, part)
 			break
 		}
 		require.Len(t, part, 1)
