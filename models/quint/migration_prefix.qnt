@@ -111,7 +111,7 @@ module migrationPrefix {
   }
   action refund(fault: str): bool = all {
     s.phase == Aborting,
-    s.prefix == Set() or fault == "early",
+    s.prefix == Set() or fault == "early" or fault == "treesOnly",
     s.trees == Set() or fault == "early" or fault == "prefixOnly",
     s' = { ...s, phase: Released },
   }
@@ -159,6 +159,22 @@ module migrationPrefix {
   // Even if a discard incorrectly leaves its tree behind, the distinct
   // physical emptiness check at refund must still block release.
   action refundForgotten = any { forgetDirty, refund("prefixOnly") }
+
+  // Complementary control. A crash after physical removal can leave a
+  // recorded cleanup obligation. Replaying removeLast settles it. Check
+  // funding alone here, since this fault intentionally loses a tree.
+  action splitCleanup = any {
+    step,
+    {
+      nondet m = s.prefix.oneOf()
+      all {
+        s.phase == Aborting, m._1 == s.prefix.size(), s.trees.contains(m),
+        s' = { ...s, trees: s.trees.exclude(Set(m)),
+               exact: s.exact.exclude(Set(m)), synced: s.synced.exclude(Set(m)) },
+      }
+    },
+  }
+  action refundUnrecorded = any { splitCleanup, refund("treesOnly") }
 
   val noDurableRecheck = not(s.phase == Committed and s.recovery == Rechecked and
     s.prefix == Set((1, 1), (2, 2)))

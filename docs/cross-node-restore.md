@@ -700,9 +700,11 @@ retirement of an unused grant preserves the verified first volume.
 Keep the whole booking through cleanup. Before sealing the set, inspect
 every stage again. An abort must reclaim all of them before refund.
 Check both the recorded prefix and the absence of physical staging
-trees at refund. A recovery witness rechecks the same synchronized
-second stage after losing the original comparison and commits both
-volumes without another transfer.
+trees at refund. The fault controls separately lose track of an existing
+tree and leave the recorded obligation after physical removal.
+A recovery witness rechecks the same synchronized second stage after
+losing the original comparison and commits both volumes without another
+transfer.
 
 The [stream model](../models/quint/migration_stream.qnt) specifies the
 remaining admission and drain requirements. Check the actual layout,

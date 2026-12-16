@@ -1111,6 +1111,25 @@
   {
     "model": "migration_prefix.qnt",
     "variant": "migrationPrefix",
+    "invariant": "funded",
+    "expect_violation": false,
+    "step": "splitCleanup",
+    "exhaustive": true,
+    "sample": false,
+    "distinct_states": 1380
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
+    "invariant": "funded",
+    "expect_violation": true,
+    "step": "refundUnrecorded",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_prefix.qnt",
+    "variant": "migrationPrefix",
     "invariant": "noDurableRecheck",
     "expect_violation": true,
     "step": "step",
