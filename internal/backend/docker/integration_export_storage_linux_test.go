@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -250,4 +252,152 @@ func TestIntegration_XFS_ExportReturn(t *testing.T) {
 	})
 	require.ErrorIs(t, escaped.recheckSourceFiles(ctx), errExportStorage)
 	requireNoOpenNamespaceInode(t, escaped.sourceFacts.retainedIdentity)
+}
+
+// Simulate delayed XFS reclaim after a reader takes a copy. Rebuilding
+// the old footprint is still growth, even though the initial charge and
+// both limits would admit it. Exercise the counters independently.
+func TestIntegration_XFS_ExportQuotaCeiling(t *testing.T) {
+	mount := testutil.SetupXFSLoopback(t)
+	for _, counter := range []string{"blocks", "inodes"} {
+		t.Run(counter, func(t *testing.T) {
+			f := makeExportDisk(t, mount)
+			ctx := t.Context()
+			root := f.manager.HostPath(f.names[0].value())
+			file := filepath.Join(root, "data", "reclaim")
+			seed := func() {
+				if counter == "blocks" {
+					writeNonSparse(t, file, 1)
+				} else {
+					require.NoError(t, os.WriteFile(file, nil, 0600))
+				}
+			}
+			seed()
+			require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+				old := h
+				initial := h.sourceFacts.sourceQuota
+				directory := h.sourceFiles.stoppedDirectory
+				read := func() linuxProjectQuota {
+					require.NoError(t, unix.Syncfs(int(directory.Fd())))
+					q, err := readImportQuota(ctx, directory, initial.id)
+					require.NoError(t, err)
+					return q
+				}
+				if counter == "blocks" {
+					require.NoError(t, os.Truncate(file, 0))
+				} else {
+					require.NoError(t, os.Remove(file))
+					// XFS can defer uncharging an unlinked inode past syncfs.
+					// Wait for the kernel observation before testing the reader.
+					require.NoError(t, unix.Syncfs(int(directory.Fd())))
+					require.Eventually(t, func() bool {
+						q, err := readImportQuota(ctx, directory, initial.id)
+						return err == nil && q.inodeCount < initial.inodeCount
+					}, 10*time.Second, 20*time.Millisecond)
+				}
+				smaller := read()
+				if counter == "blocks" {
+					require.Less(t, smaller.blockCount, initial.blockCount)
+					require.Equal(t, initial.inodeCount, smaller.inodeCount)
+				} else {
+					require.Less(t, smaller.inodeCount, initial.inodeCount)
+					require.Equal(t, initial.blockCount, smaller.blockCount)
+				}
+				require.NoError(t, h.recheckSourceFiles(ctx))
+				seed()
+				restored := read()
+				require.Equal(t, initial.blockCount, restored.blockCount)
+				require.Equal(t, initial.inodeCount, restored.inodeCount)
+				require.ErrorIs(t, old.recheckSourceFiles(ctx), errExportStorage)
+				require.ErrorIs(t, h.recheckSourceFiles(ctx), errExportStorage)
+				return nil
+			}))
+		})
+	}
+}
+
+func TestIntegration_XFS_ExportReservationLoss(t *testing.T) {
+	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
+	ctx := t.Context()
+	// Lose the held reservation at the first, second or final guard.
+	for _, at := range []int{1, 2, 3} {
+		checks := 0
+		err := f.backend.volumeAccess.mutateNamespace(ctx, f.names, func(ctx context.Context) error {
+			roots, err := f.backend.reserveManagedNamespaceRoots(ctx, f.names)
+			if err != nil {
+				return err
+			}
+			defer roots.reservation.release()
+			r := retainedReservation{retainedManager: f.manager, reservedRoots: roots, inspectGrant: func(context.Context) error {
+				checks++
+				if checks == at {
+					roots.reservation.release()
+				}
+				return nil
+			}}
+			return r.measureSource(ctx, f.plan, f.scope, func(heldExport) error {
+				t.Fatal("used released reservation")
+				return nil
+			})
+		})
+		require.Equal(t, at, checks)
+		require.ErrorIs(t, err, errExportStorage)
+		require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+	}
+}
+
+// The first context check after arming runs inside the observation.
+// Release without cancelling so the storage failure cannot be hidden
+// by a context error or confused with an oversized downgrade.
+type releaseDuringSourceRead struct {
+	context.Context
+	armed atomic.Bool
+	drop  func()
+}
+
+func (c *releaseDuringSourceRead) Err() error {
+	if c.armed.Swap(false) {
+		c.drop()
+	}
+	return c.Context.Err()
+}
+
+func TestIntegration_XFS_ExportReadLoss(t *testing.T) {
+	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
+	ctx := t.Context()
+	err := f.backend.volumeAccess.mutateNamespace(ctx, f.names, func(ctx context.Context) error {
+		roots, err := f.backend.reserveManagedNamespaceRoots(ctx, f.names)
+		if err != nil {
+			return err
+		}
+		defer roots.reservation.release()
+		work := &releaseDuringSourceRead{Context: ctx, drop: roots.reservation.release}
+		r := retainedReservation{retainedManager: f.manager, reservedRoots: roots, inspectGrant: func(context.Context) error {
+			work.armed.Store(true)
+			return nil
+		}}
+		err = r.measureSource(work, f.plan, f.scope, func(heldExport) error { t.Fatal("used a released source"); return nil })
+		require.False(t, roots.stillReserved())
+		return err
+	})
+	require.ErrorIs(t, err, errExportStorage)
+	require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+
+	for _, when := range []string{"before", "during"} {
+		t.Run(when, func(t *testing.T) {
+			require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+				roots := h.sourceReservation.reservedRoots
+				work := &releaseDuringSourceRead{Context: ctx, drop: roots.reservation.release}
+				if when == "before" {
+					roots.reservation.release()
+				} else {
+					work.armed.Store(true)
+				}
+				require.ErrorIs(t, h.recheckSourceFiles(work), errExportStorage)
+				require.False(t, roots.stillReserved())
+				require.NoError(t, ctx.Err())
+				return nil
+			}))
+		})
+	}
 }

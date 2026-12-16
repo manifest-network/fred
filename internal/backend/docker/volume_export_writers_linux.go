@@ -35,8 +35,21 @@ type writerInventory struct {
 }
 
 func inspectWriterMount(path string) (uint64, uint64, error) {
+	if !filepath.IsAbs(path) {
+		return 0, 0, errExportStorage
+	}
+	// A previously resolved component may have become a link. Inspect
+	// the classified path without following replacements at any depth.
+	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return 0, 0, errExportStorage
+	}
+	defer func() { _ = unix.Close(fd) }()
 	var st unix.Statx_t
-	if !filepath.IsAbs(path) || unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID, &st) != nil ||
+	if unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID, &st) != nil ||
 		st.Mask&unix.STATX_MNT_ID == 0 || st.Mnt_id == 0 {
 		return 0, 0, errExportStorage
 	}
@@ -104,10 +117,6 @@ func (w writerInventory) checkWriters(ctx context.Context, writers []ContainerIn
 		if writer.LeaseUUID == w.lease || writer.ContainerID == "" {
 			return errExportStorage
 		}
-		affected, err := protectedVolumesAffectWriter(w.rootsByName, writer)
-		if err != nil || affected {
-			return errExportStorage
-		}
 		for _, m := range writer.Mounts {
 			if m.ReadOnly || m.Type == "tmpfs" {
 				continue
@@ -116,8 +125,8 @@ func (w writerInventory) checkWriters(ctx context.Context, writers []ContainerIn
 				return errExportStorage
 			}
 			source := volumeWriterMountEvidence(writer.LeaseUUID, m.Source)
-			resolved, err := filepath.EvalSymlinks(source)
-			if err != nil {
+			resolved, affected, err := classifyWriterSource(w.rootsByName, source)
+			if err != nil || affected || resolved == "" {
 				return errExportStorage
 			}
 			for _, m := range mounts {
