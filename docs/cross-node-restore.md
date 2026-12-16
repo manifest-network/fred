@@ -1192,14 +1192,20 @@ sweep on a shared descriptor table can miss a concurrent open.
 [Unshare the table](https://man7.org/linux/man-pages/man2/close_range.2.html)
 on the locked thread before sweeping it, even within a single syscall.
 The [descriptor check](../internal/backend/shared/internal/worker/descriptors_linux.go)
-requires two distinct anonymous blocking byte pipes and a write-only
-`/dev/null` for diagnostics. Require the original loan and runtime
+checks for distinct anonymous blocking pipes, the expected access
+modes, and a write-only `/dev/null` for diagnostics. The trusted
+[relay](../internal/backend/shared/internal/stream/pump.go) creates both
+pipes locally with `os.Pipe` and controls their other ends. The read end
+cannot reveal packet mode on the write end. A short read in packet
+mode can discard data. Never substitute an externally supplied pipe. Require the original loan and runtime
 slots to be vacant. Mark all slots above standard error close-on-exec
 in the same operation that makes the table private.
 
 The sender keeps protocol input and output as standard streams. On
 the receiver, copy them to slots 3 and 4 for the fixed helper and
-redirect standard input and output to the null sink. Recheck the
+redirect all standard streams to the write-only null sink. Reading
+slot 0 fails with `EBADF`. Neither the client nor its fixed helper may
+require standard input. Qualify each release using this layout. Recheck the
 original pipe identities and direction before use. Sealing only
 prepares the table for exec. The loader must remain trusted until
 then. The stream is still off limits to the loader.

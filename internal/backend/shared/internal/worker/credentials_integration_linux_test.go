@@ -44,7 +44,9 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 		{"extra group", stoppedTree}, {"duplicate group", stoppedTree}, {"extra capability", stoppedTree}, {"incomplete", stagedTree},
 		{"lost ambient right", stoppedTree},
 		{"pipes sender", stoppedTree}, {"pipes receiver", stagedTree},
-		{"pipes occupied", stagedTree}, {"pipes diagnostic", stoppedTree},
+		{"pipes occupied", stagedTree}, {"pipes occupied output", stagedTree},
+		{"pipes same", stoppedTree}, {"pipes swapped", stagedTree},
+		{"pipes fifo", stagedTree}, {"pipes readwrite", stoppedTree}, {"pipes diagnostic", stoppedTree},
 		{"pipes file", stoppedTree}, {"pipes nonblock", stagedTree}, {"pipes packet", stoppedTree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,6 +97,20 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 					cmd.Stderr = new(bytes.Buffer)
 				}
 				cmd.Stdin = strings.NewReader("x")
+				if tc.name == "pipes fifo" || tc.name == "pipes readwrite" {
+					path := filepath.Join(fs, tc.name+"-named")
+					require.NoError(t, unix.Mkfifo(path, 0o600))
+					mode := unix.O_RDONLY
+					if tc.name == "pipes readwrite" {
+						mode = unix.O_RDWR
+					}
+					fd, err := unix.Open(path, mode|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+					require.NoError(t, err)
+					require.NoError(t, unix.SetNonblock(fd, false))
+					fifo := os.NewFile(uintptr(fd), path)
+					defer fifo.Close()
+					cmd.Stdin = fifo
+				}
 				if tc.name == "pipes file" {
 					cmd.Stdin = exe
 				}
