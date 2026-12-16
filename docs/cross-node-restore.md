@@ -382,10 +382,13 @@ of contacting a host, B's client starts the [local helper](../internal/backend/s
 with two inherited pipes. The helper checks the envelope of the
 requested command and discards the entire argument list. It has no
 remote execution or path lookup API. Standard streams connect it to
-the client. Slots 3 and 4 must be distinct anonymous pipes in the
-correct direction. Each direction uses a 32 KiB buffer and ordinary
-reads and writes. A selects the source
-and excludes the root marker and transient workspace. The tests omit the
+the client. Require distinct pipes or local stream sockets on slots
+0 and 1. Only the receiver can query the domain, type and listening
+state of these sockets. Slots 3 and 4 must be distinct anonymous pipes
+in the correct direction. Each direction uses a 32 KiB buffer and ordinary
+reads and writes. On a clean EOF from the client, close the reverse
+writer while continuing to drain the sender. A selects the source and
+excludes the root marker and transient workspace. The tests omit the
 exclusions and xattr filters on B separately to check A’s local rules.
 A missing source must fail both endpoints and reap both processes.
 The fixture uses a quiet client with shared descriptors. Before enabling
@@ -402,7 +405,10 @@ would leave the helper waiting for a client that is waiting for the
 helper. A final buffered write must also complete even if the same read
 reported EOF. Only the supervisors can establish success after both
 commands and the authenticated exchange finish. A stream can end
-before its owner exits. The reverse stream can outlive the helper
+before its owner exits. The model treats normal client and sender
+exits as successful. The [relay model](../models/quint/migration_relay.qnt)
+checks both successful commands and the authenticated terminal exchange.
+The reverse stream can outlive the helper
 while the client holds a descriptor. Neither EOF proves command
 success. The progress check assumes healthy commands, pipes and links
 and makes no scheduling guarantee. After a client failure the helper
