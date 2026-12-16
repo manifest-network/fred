@@ -1105,7 +1105,11 @@ after the last check. Only the supervisor can wait for that child. Keep
 the lock across both decisions, even on failure. Subsequent drain still
 requires the entire subtree to be empty.
 
-The model explores one invalidation per attempt. It includes execution
+The model explores one invalidation per attempt. It combines grant and
+session expiry at admission. The [confinement model](../models/quint/migration_confinement.qnt)
+distinguishes them. The birth model assumes lock retention on failure.
+The [launch model](../models/quint/migration_launch.qnt) covers
+exclusion against drain. The birth model includes execution
 after replacement of the input file, delivery after grant expiry and a
 stale numeric PID before submission. It assumes a trusted administrator,
 a dedicated domain with no outside movers or controller changes during
@@ -1182,6 +1186,14 @@ reserve the report. Check the loan again after reserving and before
 allocating the socket pair. Submission may start while the allocation
 is in progress. A failed allocation consumes the reservation, and
 abandoning the loan cannot produce a submission receipt.
+
+The low-level receipt identifies the loan alone. A test may race that
+operation with allocation. The launcher has a stricter order. It must
+first obtain the inbox and wire its endpoints into the private command.
+Before submission, verify that the bound command owns that exact loan
+and inbox. On collection, require the inbox's original command and
+the submission receipt for the same loan. The model checks command
+substitution at each boundary separately.
 
 The [inspection report model](../models/quint/migration_report.qnt)
 covers a different direction. Before pivoting, the trusted sender
