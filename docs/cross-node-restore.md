@@ -1089,6 +1089,23 @@ other than the protocol pipes and explicitly intended standard streams
 before exec. Drop administrative capabilities and require
 [no new privileges](https://man7.org/linux/man-pages/man2/PR_SET_NO_NEW_PRIVS.2const.html).
 
+The [exec model](../models/quint/migration_exec.qnt) follows the
+calling thread across an ordinary executable and the receiver’s local
+helper. Require a non-root identity, a fixed role, a syscall filter,
+no new privileges and the exact filesystem rights. Reducing only the
+effective set leaves [ambient capabilities](https://man7.org/linux/man-pages/man7/capabilities.7.html)
+that can return at exec. The sender reads a read-only volume. The
+receiver additionally needs to restore numeric owners, change modes
+and preserve directory group inheritance within the private stage.
+
+The handles in this model are those inherited from the loader. They
+exclude new pipes between rsync and its local helper. A close-on-exec
+sweep on a shared descriptor table can miss a concurrent open.
+[Unshare the table](https://man7.org/linux/man-pages/man2/close_range.2.html)
+on the locked thread when sealing it. Keep protocol input and output
+as standard streams for the sender or a dedicated pair for the
+receiver’s helper. Other standard streams must be harmless.
+
 The model treats the runtime, loader and host configuration as trusted.
 It abstracts the effects of successful kernel calls. It cannot prove
 the kernel policy, implementation or availability on a given host.
