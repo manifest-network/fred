@@ -86,6 +86,12 @@ func indirectFitConstruction(name string) func(ast.Node) bool {
 			}
 			typ = n.Type
 		case *ast.TypeSpec:
+			// A field containing an existing witness does not construct
+			// one. Preserve the alias, conversion and aggregate checks
+			// below, including named slice and map declarations.
+			if _, holder := n.Type.(*ast.StructType); holder && !n.Assign.IsValid() {
+				return false
+			}
 			typ = n.Type
 		case *ast.CallExpr:
 			typ = n.Fun
@@ -223,6 +229,7 @@ var deleteHoldPins = []deleteHoldPin{
 	{"migration volume bindings", keyedField("durableBindings"), []string{"planMigrationVolumes"}},
 	{"migration volume bindings assigned", assignedField("durableBindings"), nil},
 	{"migration layout", typedLiteral("migrationLayout"), []string{"planMigrationVolumes"}},
+	{"indirect migration volume", indirectFitConstruction("migrationVolume"), nil},
 	{"indirect migration layout", indirectFitConstruction("migrationLayout"), nil},
 	{"indirect stopped fit", indirectFitConstruction("stoppedVolumeFit"), nil},
 	{"indirect received fit", indirectFitConstruction("receivedVolumeFit"), nil},
@@ -405,6 +412,7 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	row.quotaResource = xfsQuotaBlocks
 	v1 := migrationVolume{durableBindings:bindings}
 	v1.durableBindings = other
+	_ = []migrationVolume{{source, bindings, "db", 0, 1, 1, false}}
 	layout := migrationLayout{layoutDigest: digest, copyMigrationVolumes: changed}
 	layout.copyMigrationVolumes = changed
 	_ = []migrationLayout{{digest, changed}}
@@ -529,4 +537,30 @@ func TestDeleteHoldPinsFireOnViolations(t *testing.T) {
 	}
 	assert.Contains(t, strings.Join(violations["residual footprint literal"], ";"), "package scope",
 		"a package-level initializer is scanned too")
+}
+
+func TestDeleteHoldPinsSeparateHoldersFromIndirectConstruction(t *testing.T) {
+	t.Parallel()
+	const fixture = `package docker
+type view struct { layout migrationLayout; values []migrationVolume }
+type Alias = migrationVolume
+type Set []migrationVolume
+type Alternate migrationLayout
+func bypass() {
+    _ = []migrationVolume{{source, bindings, "db", 0, 1, 1, false}}
+    _ = migrationVolume(unchecked)
+    _ = map[int]migrationLayout{1:{digest,changed}}
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "fixture.go", fixture, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	violations, _ := deleteHoldPinFindings(fset, []*ast.File{file})
+	require.Len(t, violations["indirect migration volume"], 4)
+	require.Len(t, violations["indirect migration layout"], 2)
+	for _, name := range []string{"indirect migration volume", "indirect migration layout"} {
+		for _, at := range violations[name] {
+			require.NotContains(t, at, "fixture.go:2:")
+		}
+	}
 }

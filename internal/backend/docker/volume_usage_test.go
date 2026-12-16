@@ -38,9 +38,19 @@ func TestXFSUsageRequiresMeasuredBlockRow(t *testing.T) {
 	require.NoError(t, err)
 	inodes, err := parseXfsReportRow(out, 1048576, xfsQuotaInodes)
 	require.NoError(t, err)
-	for _, invalid := range []xfsProjectQuotaRow{{}, missing, inodes} {
-		_, err := invalid.usageBytes()
-		require.Error(t, err)
+	negative := row
+	negative.used = -1
+	for _, tc := range []struct {
+		row  xfsProjectQuotaRow
+		want string
+	}{
+		{xfsProjectQuotaRow{}, "parsed XFS block report"},
+		{inodes, "parsed XFS block report"},
+		{missing, "project id 42 not found"},
+		{negative, "outside the supported byte range"},
+	} {
+		_, err := tc.row.usageBytes()
+		require.ErrorContains(t, err, tc.want)
 	}
 }
 
@@ -67,6 +77,7 @@ func TestXFSUsageCheckedConversion(t *testing.T) {
 			got, err := mgr.Usage(t.Context(), volume)
 			if tc.overflow {
 				require.ErrorContains(t, err, "outside the supported byte range")
+				require.ErrorContains(t, err, dir)
 				return
 			}
 			require.NoError(t, err)

@@ -368,7 +368,12 @@ func writeMigrationSource(journal *bolt.Bucket, record migrationSourceRecord) er
 
 func fitsSourceSlot(keyBytes, rowBytes int, phase sourcePhase) bool {
 	const slot = maxAuthoritativeInspectionBytes / maxAuthoritativeInspectionRows
-	return keyBytes+rowBytes+max(0, len(sourceRecoverable)-len(phase)) <= slot
+	growth := max(0, len(sourceRecoverable)-len(phase))
+	if phase == sourceSending {
+		// Abort restores the longer field name as well as the phase.
+		growth += len("protected_sha256") - len("export_sha256")
+	}
+	return keyBytes+rowBytes+growth <= slot
 }
 
 // readSourceMetadata validates one standalone record. It never follows
