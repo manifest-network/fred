@@ -97,9 +97,9 @@ func TestMigrationPlanJoinsProtectedSetAndOrderedVolume(t *testing.T) {
 		picked, err := p.selectInstance(scope)
 		require.NoError(t, err)
 		require.Equal(t, scope, picked.instanceScope)
-		require.Equal(t, "db", picked.instanceVolume.service)
-		require.Equal(t, i, picked.instanceVolume.index)
-		require.Equal(t, retainedName(canonicalVolumeName(f.source.OriginalLeaseUUID, "db", i)), picked.instanceVolume.source.value())
+		require.Equal(t, "db", picked.instanceVolume.durableService)
+		require.Equal(t, i, picked.instanceVolume.serviceIndex)
+		require.Equal(t, retainedName(canonicalVolumeName(f.source.OriginalLeaseUUID, "db", i)), picked.instanceVolume.retainedInstanceName.value())
 	}
 	for _, edit := range []func(*migration.Transfer){
 		func(v *migration.Transfer) { v.Volume = 3 }, // there are three instances but only two durable volumes

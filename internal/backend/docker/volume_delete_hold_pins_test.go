@@ -109,6 +109,26 @@ func indirectFitConstruction(name string) func(ast.Node) bool {
 	}
 }
 
+// An unkeyed literal of an identical anonymous struct is assignable
+// to a named type. Reserve the underlying field spellings as well as
+// the named constructors. This also catches a shadow type declaration.
+func fitRepresentation(names ...string) func(ast.Node) bool {
+	return func(node ast.Node) bool {
+		st, ok := node.(*ast.StructType)
+		if !ok {
+			return false
+		}
+		for _, f := range st.Fields.List {
+			for _, id := range f.Names {
+				if slices.Contains(names, id.Name) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}
+
 func keyedField(field string) func(ast.Node) bool {
 	return func(node ast.Node) bool {
 		kv, ok := node.(*ast.KeyValueExpr)
@@ -120,24 +140,35 @@ func keyedField(field string) func(ast.Node) bool {
 	}
 }
 
-// assignedField matches a write to a field of that name through a selector:
-// an assignment, an increment or decrement, and taking the field's address,
-// which lets a later statement write it out of this guard's sight.
+// assignedField includes aliases of the field obtained by taking its
+// address or slicing an array. Walk through parentheses and subscripts so
+// that a write to one byte of a witness is still a write to the witness.
 func assignedField(field string) func(ast.Node) bool {
+	writes := func(expr ast.Expr) bool {
+		for expr != nil {
+			switch x := ast.Unparen(expr).(type) {
+			case *ast.IndexExpr:
+				expr = x.X
+			case *ast.SelectorExpr:
+				return x.Sel.Name == field
+			default:
+				return false
+			}
+		}
+		return false
+	}
 	return func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.UnaryExpr:
-			selector, ok := n.X.(*ast.SelectorExpr)
-			return n.Op == token.AND && ok && selector.Sel.Name == field
+			return n.Op == token.AND && writes(n.X)
+		case *ast.SliceExpr:
+			return writes(n.X)
 		case *ast.AssignStmt:
-			for _, lhs := range n.Lhs {
-				if selector, ok := lhs.(*ast.SelectorExpr); ok && selector.Sel.Name == field {
-					return true
-				}
-			}
+			return slices.ContainsFunc(n.Lhs, writes)
+		case *ast.RangeStmt:
+			return writes(n.Key) || writes(n.Value)
 		case *ast.IncDecStmt:
-			selector, ok := n.X.(*ast.SelectorExpr)
-			return ok && selector.Sel.Name == field
+			return writes(n.X)
 		}
 		return false
 	}
@@ -225,6 +256,16 @@ var deleteHoldPins = []deleteHoldPin{
 	{"quota row resource assigned", assignedField("quotaResource"), nil},
 	// A raw observation cannot establish whole-set fit. As for the quota
 	// rows, guard keyed/elided composites and subsequent assignments too.
+	{"volume representation", fitRepresentation("retainedInstanceName", "durableBindings", "durableService", "serviceIndex", "bookedDiskBytes", "bookedInodes", "shrinkingDisk"), []string{"type migrationVolume"}},
+	{"layout representation", fitRepresentation("layoutDigest", "copyMigrationVolumes"), []string{"type migrationLayout"}},
+	{"stopped representation", fitRepresentation("stoppedLayout"), []string{"type stoppedVolumeFit"}},
+	{"received representation", fitRepresentation("receivedLayout"), []string{"type receivedVolumeFit"}},
+	{"migration retainedInstanceName mutation", assignedField("retainedInstanceName"), nil},
+	{"migration durableService mutation", assignedField("durableService"), nil},
+	{"migration serviceIndex mutation", assignedField("serviceIndex"), nil},
+	{"migration bookedDiskBytes mutation", assignedField("bookedDiskBytes"), nil},
+	{"migration bookedInodes mutation", assignedField("bookedInodes"), nil},
+	{"migration shrinkingDisk mutation", assignedField("shrinkingDisk"), nil},
 	{"migration volume literal", typedLiteral("migrationVolume"), []string{"planMigrationVolumes"}},
 	{"migration volume bindings", keyedField("durableBindings"), []string{"planMigrationVolumes"}},
 	{"migration volume bindings assigned", assignedField("durableBindings"), nil},
@@ -360,11 +401,18 @@ func deleteHoldPinFindings(fset *token.FileSet, files []*ast.File) (map[string][
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
+				visit(funcKey(d), d.Type)
 				if d.Body != nil {
 					visit(funcKey(d), d.Body)
 				}
 			case *ast.GenDecl:
-				visit("", d)
+				for _, spec := range d.Specs {
+					key := ""
+					if decl, ok := spec.(*ast.TypeSpec); ok {
+						key = "type " + decl.Name.Name
+					}
+					visit(key, spec)
+				}
 			}
 		}
 	}
@@ -412,6 +460,16 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	row.quotaResource = xfsQuotaBlocks
 	v1 := migrationVolume{durableBindings:bindings}
 	v1.durableBindings = other
+	v1.retainedInstanceName = other
+	_ = &v1.durableService
+	v1.serviceIndex++
+	v1.bookedDiskBytes *= 2
+	v1.bookedInodes--
+	v1.shrinkingDisk = false
+	_ = struct{ retainedInstanceName managedVolumeName; durableBindings volumetree.Bindings; durableService string; serviceIndex int; bookedDiskBytes,bookedInodes int64; shrinkingDisk bool }{source, bindings, "db", 0, 1, 1, false}
+	_ = struct{ layoutDigest [sha256.Size]byte; copyMigrationVolumes func() []migrationVolume }{digest, changed}
+	_ = struct{ stoppedLayout [sha256.Size]byte }{digest}
+	_ = struct{ receivedLayout [sha256.Size]byte }{digest}
 	_ = []migrationVolume{{source, bindings, "db", 0, 1, 1, false}}
 	layout := migrationLayout{layoutDigest: digest, copyMigrationVolumes: changed}
 	layout.copyMigrationVolumes = changed
@@ -563,4 +621,25 @@ func bypass() {
 			require.NotContains(t, at, "fixture.go:2:")
 		}
 	}
+}
+
+func TestDeleteHoldPinsBlockAlternateFitWrites(t *testing.T) {
+	t.Parallel()
+	const fixture = `package docker
+func bypass(layout migrationLayout, v migrationVolume) struct{ receivedLayout [sha256.Size]byte } {
+    for v.serviceIndex, v.bookedInodes = range counts {}
+    _ = &(v.bookedDiskBytes)
+    (layout.layoutDigest)[1]++
+    alias := layout.layoutDigest[:]
+    alias[0] = 1
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "fixture.go", fixture, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	violations, _ := deleteHoldPinFindings(fset, []*ast.File{file})
+	for _, pin := range []string{"migration serviceIndex mutation", "migration bookedInodes mutation", "migration bookedDiskBytes mutation", "received representation"} {
+		require.Len(t, violations[pin], 1, pin)
+	}
+	require.Len(t, violations["migration layout digest assigned"], 2)
 }

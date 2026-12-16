@@ -27,13 +27,13 @@ func volumeByteLimit(diskMB int64) (int64, bool) {
 // migrationVolume identifies one durable instance. A staging path or a
 // project ID is a local implementation detail and cannot select the instance.
 type migrationVolume struct {
-	source          managedVolumeName
-	durableBindings volumetree.Bindings
-	service         string
-	index           int
-	bytes           int64
-	inodes          int64
-	demotion        bool
+	retainedInstanceName managedVolumeName
+	durableBindings      volumetree.Bindings
+	durableService       string
+	serviceIndex         int
+	bookedDiskBytes      int64
+	bookedInodes         int64
+	shrinkingDisk        bool
 }
 
 // migrationLayout is a read-only sizing result. It proves neither that the
@@ -167,8 +167,8 @@ func planMigrationVolumes(
 			}
 			delete(remaining, name)
 			volumes = append(volumes, migrationVolume{
-				source: parsed, durableBindings: bindingsForService, service: svc, index: index, bytes: limit,
-				inodes: inodes[byService[svc].SKU], demotion: diskMB < old.DiskMB,
+				retainedInstanceName: parsed, durableBindings: bindingsForService, durableService: svc, serviceIndex: index, bookedDiskBytes: limit,
+				bookedInodes: inodes[byService[svc].SKU], shrinkingDisk: diskMB < old.DiskMB,
 			})
 		}
 	}
@@ -218,7 +218,7 @@ func (layout migrationLayout) measureStopped(ctx context.Context, usage func(con
 		if err := ctx.Err(); err != nil {
 			return stoppedVolumeFit{}, err
 		}
-		used, err := usage(ctx, volume.source.value())
+		used, err := usage(ctx, volume.retainedInstanceName.value())
 		if cause := ctx.Err(); cause != nil {
 			return stoppedVolumeFit{}, cause
 		}
@@ -226,15 +226,15 @@ func (layout migrationLayout) measureStopped(ctx context.Context, usage func(con
 			// Preserve the local smaller-tier refusal contract. A failure
 			// measuring a promotion or lateral move is a backend error.
 			// Never disclose a path or command output in either case.
-			if !volume.demotion {
-				return stoppedVolumeFit{}, fmt.Errorf("%w: service %q: cannot verify source usage", backend.ErrInvalidState, volume.service)
+			if !volume.shrinkingDisk {
+				return stoppedVolumeFit{}, fmt.Errorf("%w: service %q: cannot verify source usage", backend.ErrInvalidState, volume.durableService)
 			}
 			return stoppedVolumeFit{}, fmt.Errorf("%w: service %q: unable to verify retained data fits the requested tier",
-				backend.ErrDemoteDataExceedsTier, volume.service)
+				backend.ErrDemoteDataExceedsTier, volume.durableService)
 		}
-		if used > volume.bytes {
+		if used > volume.bookedDiskBytes {
 			return stoppedVolumeFit{}, fmt.Errorf("%w: service %q: instance %d exceeds the target disk limit",
-				backend.ErrDemoteDataExceedsTier, volume.service, volume.index)
+				backend.ErrDemoteDataExceedsTier, volume.durableService, volume.serviceIndex)
 		}
 	}
 	return stoppedVolumeFit{stoppedLayout: layout.layoutDigest}, nil
@@ -261,7 +261,7 @@ func (layout migrationLayout) measureReceived(
 	ids := make([]uint32, len(volumes))
 	seen := make(map[uint32]struct{}, len(projects))
 	for i, volume := range volumes {
-		id := projects[volume.source]
+		id := projects[volume.retainedInstanceName]
 		if _, duplicate := seen[id]; duplicate || id == 0 {
 			return none, errors.New("missing or reused staging project")
 		}
@@ -280,15 +280,15 @@ func (layout migrationLayout) measureReceived(
 		}
 		used, err := blocks.usageBytes()
 		if blockErr != nil || inodeErr != nil || err != nil ||
-			blocks.projID != id || !blocks.limitsKnown || blocks.hard != volume.bytes/xfsBlockBytes ||
+			blocks.projID != id || !blocks.limitsKnown || blocks.hard != volume.bookedDiskBytes/xfsBlockBytes ||
 			!inodes.parsedFromReport || inodes.quotaResource != xfsQuotaInodes || inodes.projID != id ||
-			!inodes.found || !inodes.limitsKnown || inodes.hard != volume.inodes || inodes.used < 0 {
+			!inodes.found || !inodes.limitsKnown || inodes.hard != volume.bookedInodes || inodes.used < 0 {
 			return none, fmt.Errorf("%w: service %q: cannot verify destination usage and quotas",
-				backend.ErrInvalidState, volume.service)
+				backend.ErrInvalidState, volume.durableService)
 		}
-		if used > volume.bytes || inodes.used > volume.inodes {
+		if used > volume.bookedDiskBytes || inodes.used > volume.bookedInodes {
 			return none, fmt.Errorf("%w: service %q: instance %d exceeds the destination disk or inode limit",
-				backend.ErrDemoteDataExceedsTier, volume.service, volume.index)
+				backend.ErrDemoteDataExceedsTier, volume.durableService, volume.serviceIndex)
 		}
 	}
 	return receivedVolumeFit{receivedLayout: layout.layoutDigest}, nil

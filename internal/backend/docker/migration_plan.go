@@ -40,8 +40,9 @@ type plannedInstance struct {
 func (p transferPlan) selectInstance(t migration.Transfer) (plannedInstance, error) {
 	layout := p.plannedLayout
 	volumes := layout.volumes()
+	digest := layout.layoutDigest
 	if t.Validate() != nil || t.Source != p.plannedSource ||
-		t.LayoutSHA256 != hex.EncodeToString(layout.layoutDigest[:]) || t.Volume > len(volumes) {
+		t.LayoutSHA256 != hex.EncodeToString(digest[:]) || t.Volume > len(volumes) {
 		return plannedInstance{}, shared.ErrTransferConflict
 	}
 	return plannedInstance{instanceScope: t, instanceVolume: volumes[t.Volume-1]}, nil
