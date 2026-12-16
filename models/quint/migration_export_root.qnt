@@ -31,9 +31,9 @@ module migrationExportRoot {
     s' = { ...s, phase: Reserved, namespace: names, physical: roots },
   }
   val clean = s.damage == Sound
-  action inventory(skip: bool): bool = all {
-    s.phase == Reserved, clean, skip or s.writer == None,
-    s' = { ...s, phase: Quiescent },
+  action inventory(skip: bool, stale: bool): bool = all {
+    s.phase == Reserved, clean or stale, skip or s.writer == None,
+    s' = { ...s, phase: Quiescent, unsafeRead: s.unsafeRead or not(clean) },
   }
   // Fit covers a positive, enforced quota, a matching allocation and
   // observations within both target dimensions. Unknown does not fit.
@@ -79,7 +79,7 @@ module migrationExportRoot {
   // Sample normal progress separately from refusal and external
   // interference. All three choices remain enabled in the full relation.
   action progress = any {
-    take(true, true), inventory(false), measure(true, false, false),
+    take(true, true), inventory(false, false), measure(true, false, false),
     start("ok"), lend("ok"),
   }
   action disruption = any {
@@ -99,7 +99,8 @@ module migrationExportRoot {
   action expiredBeforeNext = any { step, readAfterLoss(Selected, Expired) }
   action omitNamespace = any { step, take(false, true) }
   action omitPhysical = any { step, take(true, false) }
-  action omitInventory = any { step, inventory(true) }
+  action staleInventory = any { step, inventory(false, true) }
+  action omitInventory = any { step, inventory(true, false) }
   action incomplete = any { step, start("early") }
   action guessFit = any { step, measure(false, true, false) }
   action staleStart = any { step, start("unchecked") }

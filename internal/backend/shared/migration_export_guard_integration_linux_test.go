@@ -117,7 +117,7 @@ func TestIntegration_WorkerExportGuard(t *testing.T) {
 }
 
 func TestIntegration_WorkerExportLoss(t *testing.T) {
-	for _, fault := range []string{"returned", "drained", "closed", "canceled", "disconnect", "failed", "panic"} {
+	for _, fault := range []string{"returned", "drained", "closed", "canceled", "disconnect", "failed", "postcheck", "panic"} {
 		t.Run(fault, func(t *testing.T) {
 			p := newAdmissionPair(t)
 			x, _ := p.paired(t)
@@ -149,6 +149,25 @@ func TestIntegration_WorkerExportLoss(t *testing.T) {
 					check = p.unchanged(t)
 				case "closed":
 					require.NoError(t, closeSession())
+				case "postcheck":
+					// The initial guard passed. Only the final check collides.
+					func() {
+						locked := false
+						defer func() {
+							if locked {
+								store.sourceCommands.Unlock()
+							}
+						}()
+						err := permit.WithSource(ctx, store, p.scope, dev, func(a ExportGuard) error {
+							escaped = a
+							store.sourceCommands.Lock()
+							locked = true
+							return nil
+						})
+						require.True(t, locked)
+						require.ErrorIs(t, err, errExportLockBusy)
+						require.True(t, l.sourceOpenSpent.Load())
+					}()
 				case "panic":
 					require.PanicsWithValue(t, "inspect", func() {
 						_ = permit.WithSource(ctx, store, p.scope, dev, func(a ExportGuard) error { escaped = a; panic("inspect") })
@@ -223,39 +242,53 @@ func TestIntegration_WorkerExportWrongClaim(t *testing.T) {
 }
 
 func TestIntegration_WorkerExportExpired(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		p := newAdmissionPair(t)
-		req, body := p.signer().signed(t, p.scope, migration.ExportPath)
-		stamp := time.Now().Add(-4*time.Minute - 50*time.Second)
-		req.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(migrationSecret, req.Method, req.URL.RequestURI(), body, stamp))
-		grant, err := p.a.verifier.VerifyExport(req, body)
-		require.NoError(t, err)
-		out, in := p.peers.connect(t, t.Context(), grant, p.b.receive(t, p.scope))
-		a, b := p.admit(t, out, in)
-		x, _ := pairAdmitted(t, a, b)
-		store := p.a.stores.retentions
-		enter := liveWorker(t, p.scope.Source.Intent.Source)
-		require.NoError(t, enter(func(g workerGuard) error {
-			l, err := g.claimExport(x)
-			require.NoError(t, err)
-			check := p.unchanged(t)
-			dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
-			// Advance past the source signature while both session leases
-			// and the destination grant remain current.
-			time.Sleep(11 * time.Second)
-			_, err = store.migrationAuthority.Export(grant)
-			require.Error(t, err)
-			_, err = stream.ConfirmImport(in, p.b.store.migrationAuthority)
-			require.NoError(t, err)
-			require.True(t, x.senderLink.Matches(out))
-			err = l.exportPermit().WithSource(t.Context(), store, p.scope, dev, func(ExportGuard) error {
-				t.Fatal("expired grant entered storage")
-				return nil
+	for _, expiry := range []string{"grant", "session"} {
+		t.Run(expiry, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newAdmissionPair(t)
+				req, body := p.signer().signed(t, p.scope, migration.ExportPath)
+				if expiry == "grant" {
+					stamp := time.Now().Add(-4*time.Minute - 50*time.Second)
+					req.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(migrationSecret, req.Method, req.URL.RequestURI(), body, stamp))
+				}
+				grant, err := p.a.verifier.VerifyExport(req, body)
+				require.NoError(t, err)
+				out, in := p.peers.connect(t, t.Context(), grant, p.b.receive(t, p.scope))
+				a, b := p.admit(t, out, in)
+				x, _ := pairAdmitted(t, a, b)
+				store := p.a.stores.retentions
+				enter := liveWorker(t, p.scope.Source.Intent.Source)
+				require.NoError(t, enter(func(g workerGuard) error {
+					l, err := g.claimExport(x)
+					require.NoError(t, err)
+					check := p.unchanged(t)
+					dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
+					if expiry == "grant" {
+						// The signature expires while both sessions remain live.
+						time.Sleep(11 * time.Second)
+						_, err = store.migrationAuthority.Export(grant)
+						require.Error(t, err)
+						_, err = stream.ConfirmImport(in, p.b.store.migrationAuthority)
+						require.NoError(t, err)
+					} else {
+						// The one-minute session ends with the signature still valid.
+						time.Sleep(61 * time.Second)
+						_, err = store.migrationAuthority.Export(grant)
+						require.NoError(t, err)
+					}
+					require.True(t, x.senderLink.Matches(out))
+					_, err = stream.ConfirmExport(out, store.migrationAuthority)
+					require.ErrorIs(t, err, stream.ErrPeer)
+					err = l.exportPermit().WithSource(t.Context(), store, p.scope, dev, func(ExportGuard) error {
+						t.Fatal("expired permission entered storage")
+						return nil
+					})
+					require.ErrorIs(t, err, ErrTransferConflict)
+					require.True(t, l.sourceOpenSpent.Load())
+					check()
+					return g.drainExport(p.a.settlement, p.pin, p.booking.Target, p.signer().drain(t, p.scope))
+				}))
 			})
-			require.ErrorIs(t, err, ErrTransferConflict)
-			require.True(t, l.sourceOpenSpent.Load())
-			check()
-			return g.drainExport(p.a.settlement, p.pin, p.booking.Target, p.signer().drain(t, p.scope))
-		}))
-	})
+		})
+	}
 }

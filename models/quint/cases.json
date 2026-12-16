@@ -5576,6 +5576,14 @@
     "variant": "migrationExportRoot",
     "invariant": "stopped",
     "expect_violation": true,
+    "step": "staleInventory",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
     "step": "lostBeforeFirst",
     "exhaustive": true
   },
