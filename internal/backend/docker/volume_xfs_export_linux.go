@@ -217,7 +217,16 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name manag
 	if dir == nil || marker == nil || !owned.stillReserved() || x.VerifyIdentityRoot() != nil {
 		return none, errExportStorage
 	}
-	if err := ctx.Err(); err != nil {
+	// A cancellation can race release or the quota read. Preserve
+	// cancellation only while this observation still has custody.
+	status := func() error {
+		err := ctx.Err()
+		if !owned.stillReserved() {
+			return errExportStorage
+		}
+		return err
+	}
+	if err := status(); err != nil {
 		return none, err
 	}
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
@@ -257,17 +266,17 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name manag
 	}
 	q, err := readImportQuota(ctx, dir, id)
 	if err != nil {
+		if stopped := status(); stopped != nil {
+			return none, stopped
+		}
 		return none, errExportStorage
 	}
 	current, err := x.sourceProject(name, parent.Identity())
 	if err != nil || current != id || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
 		return none, errExportStorage
 	}
-	if err := ctx.Err(); err != nil {
+	if err := status(); err != nil {
 		return none, err
-	}
-	if !owned.stillReserved() {
-		return none, errExportStorage
 	}
 	// All copies of heldExport share these exact files. Advance the
 	// ceiling inside the same critical section as the quota read.

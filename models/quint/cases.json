@@ -967,7 +967,23 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 28
+    "distinct_states": 24
+  },
+  {
+    "model": "migration_export_usage.qnt",
+    "variant": "migrationExportUsage",
+    "invariant": "classified",
+    "expect_violation": true,
+    "step": "misclassifyGrowth",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_usage.qnt",
+    "variant": "migrationExportUsage",
+    "invariant": "noGrowth",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
   },
   {
     "model": "migration_export_usage.qnt",

@@ -6,13 +6,12 @@ module migrationExportUsage {
   type Usage = { blocks: int, inodes: int }
   type State = {
     phase: Phase, held: bool, last: Usage, grew: bool, usedAfterClose: bool,
-    wrongRefusal: bool,
   }
   var s: State
   pure val original = { blocks: 2, inodes: 2 }
   action init = s' = {
     phase: Ready, held: true, last: original, grew: false,
-    usedAfterClose: false, wrongRefusal: false,
+    usedAfterClose: false,
   }
 
   // Only one observer can read the quota and advance both ceilings.
@@ -33,10 +32,10 @@ module migrationExportUsage {
     all {
       s.phase == Reading,
       if (not(s.held) and fault != "late")
-        s' = { ...s, phase: if (fault == "fit") OverLimit else Unavailable,
-          wrongRefusal: fault == "fit" }
+        s' = { ...s, phase: if (fault == "fit") OverLimit else Unavailable }
       else if (b > blocks or i > inodes)
-        s' = { ...s, phase: OverLimit }
+        // After a successful fit any increase invalidates the read.
+        s' = { ...s, phase: if (fault == "growthFit") OverLimit else Unavailable }
       else
         s' = { ...s, phase: Ready, last: { blocks: b, inodes: i },
           grew: s.grew or b > s.last.blocks or i > s.last.inodes,
@@ -46,11 +45,13 @@ module migrationExportUsage {
   action step = any { begin, release, observe("ok"), s' = s }
   val monotone = not(s.grew)
   val live = not(s.usedAfterClose)
-  val classified = not(s.wrongRefusal)
+  val classified = s.phase != OverLimit
   val safe = monotone and live and classified
   action originalBlocks = any { step, observe("blocks") }
   action originalInodes = any { step, observe("inodes") }
   action acceptReleased = any { step, observe("late") }
+  action misclassifyGrowth = any { step, observe("growthFit") }
+  val noGrowth = not(s.phase == Unavailable and s.held)
   action misclassify = any { step, observe("fit") }
   val noReclaim = not(s.phase == Ready and s.held and s.last.blocks == 1 and s.last.inodes == 1)
   val noReleaseDuringRead = not(s.phase == Reading and not(s.held))

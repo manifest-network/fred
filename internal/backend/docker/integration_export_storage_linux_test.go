@@ -358,17 +358,16 @@ func TestIntegration_XFS_ExportReservationLoss(t *testing.T) {
 	}
 }
 
-// The first context check after arming runs inside the observation.
-// Release without cancelling so the storage failure cannot be hidden
-// by a context error or confused with an oversized downgrade.
+// Arm at the exact context check to exercise custody loss, cancellation
+// and both together without relying on scheduling.
 type releaseDuringSourceRead struct {
 	context.Context
-	armed atomic.Bool
+	armed atomic.Int32
 	drop  func()
 }
 
 func (c *releaseDuringSourceRead) Err() error {
-	if c.armed.Swap(false) {
+	if c.armed.Add(-1) == 0 {
 		c.drop()
 	}
 	return c.Context.Err()
@@ -385,7 +384,7 @@ func TestIntegration_XFS_ExportReadLoss(t *testing.T) {
 		defer roots.reservation.release()
 		work := &releaseDuringSourceRead{Context: ctx, drop: roots.reservation.release}
 		r := retainedReservation{retainedManager: f.manager, reservedRoots: roots, inspectGrant: func(context.Context) error {
-			work.armed.Store(true)
+			work.armed.Store(1)
 			return nil
 		}}
 		err = r.measureSource(work, f.plan, f.scope, func(heldExport) error { t.Fatal("used a released source"); return nil })
@@ -403,7 +402,7 @@ func TestIntegration_XFS_ExportReadLoss(t *testing.T) {
 				if when == "before" {
 					roots.reservation.release()
 				} else {
-					work.armed.Store(true)
+					work.armed.Store(1)
 				}
 				require.ErrorIs(t, h.recheckSourceFiles(work), errExportStorage)
 				require.False(t, roots.stillReserved())
@@ -411,5 +410,42 @@ func TestIntegration_XFS_ExportReadLoss(t *testing.T) {
 				return nil
 			}))
 		})
+	}
+}
+
+func TestIntegration_XFS_ExportReadCancellation(t *testing.T) {
+	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
+	ctx := t.Context()
+	for i, when := range []string{"start", "before-quota", "after-quota", "final"} {
+		for _, release := range []bool{false, true} {
+			name := when
+			if release {
+				name += "-and-release"
+			}
+			t.Run(name, func(t *testing.T) {
+				require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+					copyOfReader := h
+					roots := h.sourceReservation.reservedRoots
+					child, cancel := context.WithCancel(ctx)
+					defer cancel()
+					work := &releaseDuringSourceRead{Context: child, drop: func() {
+						if release {
+							roots.reservation.release()
+						}
+						cancel()
+					}}
+					work.armed.Store(int32(i + 1))
+					err := h.recheckSourceFiles(work)
+					require.ErrorIs(t, child.Err(), context.Canceled)
+					if release {
+						require.ErrorIs(t, err, errExportStorage)
+					} else {
+						require.ErrorIs(t, err, context.Canceled)
+					}
+					require.ErrorIs(t, copyOfReader.recheckSourceFiles(ctx), errExportStorage)
+					return nil
+				}))
+			})
+		}
 	}
 }
