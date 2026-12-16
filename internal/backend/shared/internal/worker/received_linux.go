@@ -56,10 +56,14 @@ func (s *treeSummary) stageDigest() [sha256.Size]byte {
 	return [sha256.Size]byte(h.Sum(nil))
 }
 
-func (a treeAnchor) compareReceived(ctx context.Context, t migration.Transfer, source stoppedObservation) (Comparison, error) {
-	var none Comparison
-	scope, err := t.Digest()
-	if err != nil || source.sourceSummary == nil || source.sourceSummary.scope != scope || source.sourceSummary.digest == [sha256.Size]byte{} {
+// Only a reader with the sealed expectation may make this observation.
+// It is private to the child. A successful comparison here cannot speak
+// for process exit or the supervisor's still-current claim.
+type measuredTree struct{ localDigest [sha256.Size]byte }
+
+func (a treeAnchor) measureReceived(ctx context.Context, t migration.Transfer, source verificationExpectation) (measuredTree, error) {
+	var none measuredTree
+	if _, err := source.requiredTree.descriptionCount(t); err != nil {
 		return none, errTree
 	}
 	if err := a.flushReceived(ctx); err != nil {
@@ -69,14 +73,17 @@ func (a treeAnchor) compareReceived(ctx context.Context, t migration.Transfer, s
 	if err != nil {
 		return none, err
 	}
-	if !source.matches(stage, t) {
+	if !source.requiredTree.matches(stage, t) {
 		return none, errTree
 	}
-	facts := TreeFacts{Device: a.root.Dev, RootInode: a.root.Ino, MarkerInode: a.marker.Ino, TreeSHA256: stage.stageSummary.stageDigest()}
+	sum := stage.stageSummary.stageDigest()
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
-	return Comparison{compared: &comparisonResult{scope: scope, facts: facts}}, nil
+	if sum == [sha256.Size]byte{} {
+		return none, errTree
+	}
+	return measuredTree{localDigest: sum}, nil
 }
 
 // The local device number may change across reboot. The storage

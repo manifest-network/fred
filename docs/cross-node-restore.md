@@ -484,6 +484,23 @@ the message into two units and tests both a single read and a split.
 It assumes a trusted inspector and leaves final custody and deadline
 checks to the verification model.
 
+The static [stage reader](../internal/backend/shared/internal/worker/reader_linux.go)
+is a trusted, disposable process with its own invocation. It runs as a
+dedicated non-root identity in new PID and network namespaces. It checks
+the sealed executable and requires exactly `CAP_SYS_ADMIN` for namespace
+setup and trusted attributes, `CAP_DAC_OVERRIDE` for tenant permissions
+and `CAP_FOWNER` for reads with `O_NOATIME`. It sets no-new-privileges
+and keeps its inspection on the checked thread. This trusted code retains
+broad kernel privileges. It uses no rsync bundle, shell or peer socket.
+
+Give the reader null standard streams, the one-shot stage socket,
+the sealed input, the executable and the write end of the private
+[result pipe](../internal/backend/shared/internal/worker/result_linux.go).
+It checks XFS and both commitments, syncs and inspects the tree, then
+reports the local digest. The supervisor must enforce the time and
+resource budget through process exit. A digest alone grants no right to
+accept, publish or delete a stage.
+
 The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
 compares logical bytes independently of sparse layout. Version 1 hashes
 a length and ascending nonzero 4 KiB blocks with their offsets. It reads

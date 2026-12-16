@@ -38,17 +38,36 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"RunStageReader":     {"RunStageReader"},
+			"inheritedReader":    {"inheritedReader", "RunStageReader"},
+			"readerRights":       {"declaration readerRights", "inheritedReader"},
+			"nullDevice":         {"nullDevice", "nullSlot", "inheritedReader"},
+			"measureReceived":    {"treeAnchor.measureReceived", "RunStageReader"},
+			"localDigest":        {"type measuredTree", "treeAnchor.measureReceived", "measuredTree.publishMeasurement"},
+			"publishMeasurement": {"measuredTree.publishMeasurement", "RunStageReader"},
+			"resultVersion":      {"measuredTree.publishMeasurement", "resultPipe.collectResult", "declaration resultVersion", "declaration resultLength"},
+			"resultLength":       {"measuredTree.publishMeasurement", "resultPipe.collectResult", "declaration resultLength"},
+			"newResultPipe":      {"newResultPipe"},
+			"Pipe2":              {"newResultPipe"},
+			"resultRead":         {"type resultPipe", "newResultPipe", "resultPipe.closeResult", "resultPipe.collectResult"},
+			"closeResult":        {"resultPipe.closeResult", "resultPipe.collectResult"},
+			"collectResult":      {"resultPipe.collectResult"},
+			"reportedDigest":     {"type readerResult", "resultPipe.collectResult"},
+			"measuredTree{}":     {"treeAnchor.measureReceived"},
+			"resultPipe{}":       {"newResultPipe"},
+			"readerResult{}":     {"resultPipe.collectResult"},
+
 			"verificationReserved":      {"type loanState", "deliveredStage.sealVerification"},
 			"populatedAnchor":           {"loanState.populatedAnchor", "deliveredStage.sealVerification"},
 			"sealVerification":          {"deliveredStage.sealVerification"},
 			"freezeDescription":         {"freezeDescription", "stoppedObservation.sealReport", "deliveredStage.sealVerification"},
 			"readFrozenDescription":     {"readFrozenDescription", "readSealedReport", "readExpectation"},
-			"readExpectation":           {"readExpectation"},
+			"readExpectation":           {"readExpectation", "RunStageReader"},
 			"inputAnchor":               {"type verificationInput", "deliveredStage.sealVerification"},
 			"inputScope":                {"type verificationInput", "deliveredStage.sealVerification"},
 			"inputFile":                 {"type verificationInput", "deliveredStage.sealVerification"},
 			"inputDigest":               {"type verificationInput", "deliveredStage.sealVerification"},
-			"requiredTree":              {"type verificationExpectation", "readExpectation"},
+			"requiredTree":              {"type verificationExpectation", "readExpectation", "treeAnchor.measureReceived"},
 			"verificationInput{}":       {"deliveredStage.sealVerification"},
 			"verificationExpectation{}": {"readExpectation"},
 
@@ -192,10 +211,10 @@ func bypass(){
 			"matchesLoader":       {"loaderRelease.matchesLoader", "loaderRelease.copyLoader"},
 			"MFD_EXEC":            {"loaderMemory"},
 			"F_SEAL_EXEC":         {"loaderMemory"},
-			"loaderByteSeals":     {"declaration loaderByteSeals", "loaderRelease.copyLoader"},
+			"loaderByteSeals":     {"declaration loaderByteSeals", "loaderRelease.copyLoader", "inheritedReader"},
 			"RunRsyncLoader":      {"RunRsyncLoader"},
 			"inheritedLoader":     {"RunRsyncLoader", "inheritedLoader"},
-			"loaderSocket":        {"inheritedLoader", "loaderSocket"},
+			"loaderSocket":        {"inheritedLoader", "loaderSocket", "inheritedReader"},
 
 			"inspectedVolume{}": {"loaderSpace.inspectVolume"},
 			"forMount":          {"type inspectedVolume", "loaderSpace.inspectVolume", "loaderSpace.mountVolume"},
@@ -223,7 +242,7 @@ func bypass(){
 			"readSealedReport": {"readSealedReport", "reportInbox.collectReport"},
 			"MemfdCreate":      {"freezeDescription", "loaderMemory"},
 			"F_ADD_SEALS":      {"freezeDescription", "loaderRelease.copyLoader"},
-			"F_GET_SEALS":      {"readFrozenDescription", "loaderRelease.copyLoader"},
+			"F_GET_SEALS":      {"readFrozenDescription", "loaderRelease.copyLoader", "inheritedReader"},
 			"Fchmod":           {"freezeDescription", "loaderMemory", "loaderRelease.copyLoader"},
 			"ProcessState":     {"rootDelivery.prepareReport", "reportInbox.collectReport"},
 			"Process":          {"rootDelivery.prepareReport", "reportInbox.collectReport", "birthSlot.startLoader"},
@@ -272,7 +291,7 @@ func bypass(){
 			"SECCOMP_RET_ALLOW":       {"workerProgram"},
 			"SECCOMP_RET_ERRNO":       {"workerProgram"},
 			"sealedView{}":            {"reducedView.sealStreams"},
-			"pipeIdentity{}":          {"reducedView.sealStreams", "sealedView.sealedStreams", "pipeSlot", "inheritedLoader"},
+			"pipeIdentity{}":          {"reducedView.sealStreams", "sealedView.sealedStreams", "pipeSlot", "inheritedLoader", "inheritedReader"},
 			"sealedInput":             {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"sealedOutput":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"sealedThread":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.filteredOnThread", "filteredView.execRsync"},
@@ -281,29 +300,29 @@ func bypass(){
 			"sealSpent":               {"type isolatedThread", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"sealStreams":             {"reducedView.sealStreams", "RunRsyncLoader"},
 			"sealedStreams":           {"sealedView.sealedStreams", "reducedView.sealStreams", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
-			"pipeSlot":                {"pipeSlot", "reducedView.sealStreams", "sealedView.sealedStreams", "inheritedLoader"},
-			"nullSlot":                {"nullSlot", "reducedView.sealStreams", "sealedView.sealedStreams", "inheritedLoader"},
-			"streamMode":              {"streamMode", "pipeSlot", "nullSlot"},
+			"pipeSlot":                {"pipeSlot", "reducedView.sealStreams", "sealedView.sealedStreams", "inheritedLoader", "inheritedReader"},
+			"nullSlot":                {"nullSlot", "reducedView.sealStreams", "sealedView.sealedStreams", "inheritedLoader", "inheritedReader"},
+			"streamMode":              {"streamMode", "pipeSlot", "nullDevice"},
 			"vacantSlot":              {"vacantSlot", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"CloseRange":              {"reducedView.sealStreams"},
 			"Dup3":                    {"reducedView.sealStreams"},
 			"Dup2":                    {},
 			"Dup":                     {},
-			"SetNonblock":             {},
-			"ambientIncludes":         {"ambientIncludes", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"SetNonblock":             {"newResultPipe", "measuredTree.publishMeasurement"},
+			"ambientIncludes":         {"ambientIncludes", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "inheritedReader"},
 			"reducedView{}":           {"mountedView.reducePrivileges"},
 			"reducedThread":           {"type reducedView", "mountedView.reducePrivileges", "reducedView.sealStreams"},
 			"reductionSpent":          {"type isolatedThread", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
 			"reducePrivileges":        {"mountedView.reducePrivileges", "RunRsyncLoader"},
 			"restrictedRights":        {"mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
-			"callingRights":           {"callingRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "loaderSpace.buildRuntime", "inheritedLoader"},
-			"serviceCredential":       {"serviceCredential", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "loaderSpace.buildRuntime", "inheritedLoader"},
+			"callingRights":           {"callingRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "loaderSpace.buildRuntime", "inheritedLoader", "inheritedReader"},
+			"serviceCredential":       {"serviceCredential", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "loaderSpace.buildRuntime", "inheritedLoader", "inheritedReader"},
 			"bootstrapFor":            {"capabilitySets.bootstrapFor", "mountedView.reducePrivileges", "loaderSpace.buildRuntime", "inheritedLoader"},
 			"stillMounted":            {"isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
 			"dataRights":              {"capabilitySets.bootstrapFor", "treeSide.dataRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "runtimeTarget.runtimeHash", "loaderInstall.installedFor"},
 			"Readlink":                {"enterLoaderSpace"},
-			"Prctl":                   {"mountedView.reducePrivileges"},
-			"PrctlRetInt":             {"isolatedThread.restrictedRights", "ambientIncludes", "filteredView.filteredOnThread"},
+			"Prctl":                   {"mountedView.reducePrivileges", "RunStageReader"},
+			"PrctlRetInt":             {"isolatedThread.restrictedRights", "ambientIncludes", "filteredView.filteredOnThread", "RunStageReader"},
 			"Capset":                  {"mountedView.reducePrivileges"},
 			"Capget":                  {"callingRights"},
 			"Setuid":                  {},
@@ -336,10 +355,10 @@ func bypass(){
 			"viewThread":              {"type mountedView", "loaderSpace.mountVolume", "mountedView.reducePrivileges"},
 			"mountThread":             {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
 			"privateMount":            {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
-			"enterLoaderSpace":        {"enterLoaderSpace", "RunRsyncLoader"},
+			"enterLoaderSpace":        {"enterLoaderSpace", "RunRsyncLoader", "RunStageReader"},
 			"acceptVolume":            {"loaderSpace.acceptVolume", "RunRsyncLoader"},
 			"mountVolume":             {"loaderSpace.mountVolume", "RunRsyncLoader"},
-			"onLoaderThread":          {"loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.unshareMounts", "loaderSpace.mountVolume", "loaderSpace.buildRuntime", "loaderSpace.runtimeMount", "loaderSpace.inspectVolume"},
+			"onLoaderThread":          {"loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.unshareMounts", "loaderSpace.mountVolume", "loaderSpace.buildRuntime", "loaderSpace.runtimeMount", "loaderSpace.inspectVolume", "RunStageReader"},
 			"unshareMounts":           {"loaderSpace.unshareMounts", "loaderSpace.mountVolume"},
 			"attachClone":             {"privateMounts.attachClone", "privateMounts.attachMask", "loaderSpace.mountVolume"},
 			"attachMask":              {"privateMounts.attachMask", "privateMounts.hidePrivate"},
@@ -371,31 +390,31 @@ func bypass(){
 			"rootPacket{}":            {"treeAnchor.prepareLoan"},
 			"rootDelivery{}":          {"treeAnchor.prepareLoan"},
 			"loanState{}":             {"treeAnchor.prepareLoan"},
-			"rootExpectation{}":       {"treeAnchor.prepareLoan", "RunRsyncLoader"},
+			"rootExpectation{}":       {"treeAnchor.prepareLoan", "RunRsyncLoader", "RunStageReader"},
 			"pendingLoan":             {"type rootDelivery", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "rootDelivery.attachReceiver", "birthSlot.prepareCommand", "rootDelivery.pinnedXFS", "loaderCommand.confirmScope", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "deliveredStage.sealVerification"},
 			"loanSocket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.abandonLoan", "rootDelivery.submitLoan"},
 			"loanAnchor":              {"type loanState", "treeAnchor.prepareLoan", "loanState.pinOriginal", "loanState.populatedAnchor"},
 			"loanPacket":              {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "reportInbox.collectReport", "reportInbox.attachSender", "rootDelivery.attachReceiver", "sendingWorker.publishReport", "receivingWorker.acceptReport", "loanState.pinOriginal", "loaderCommand.confirmScope", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "deliveredStage.sealVerification", "loanState.populatedAnchor"},
 			"loanExpected":            {"type loanState", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportState.receiveReport", "birthSlot.prepareCommand", "startedLoader.lendRoot", "loanState.populatedAnchor"},
 			"loanSpent":               {"type loanState", "rootDelivery.abandonLoan", "rootDelivery.submitLoan", "rootDelivery.prepareReport", "reportInbox.attachSender", "rootDelivery.attachReceiver", "rootDelivery.pinnedXFS", "deliveredStage.sealVerification", "loanState.populatedAnchor"},
-			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume", "rootDelivery.prepareReport", "stoppedObservation.sendReport", "loaderSpace.inspectVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "RunRsyncLoader", "loanState.populatedAnchor"},
-			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "stoppedObservation.sendReport", "reportState.receiveReport", "RunRsyncLoader", "birthSlot.prepareCommand", "loanState.populatedAnchor"},
+			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume", "rootDelivery.prepareReport", "stoppedObservation.sendReport", "loaderSpace.inspectVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "RunRsyncLoader", "loanState.populatedAnchor", "RunStageReader", "resultPipe.collectResult"},
+			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "stoppedObservation.sendReport", "reportState.receiveReport", "RunRsyncLoader", "birthSlot.prepareCommand", "loanState.populatedAnchor", "RunStageReader", "resultPipe.collectResult"},
 			"prepareLoan":             {"treeAnchor.prepareLoan", "birthSlot.prepareCommand"},
 			"pinPacket":               {"rootPacket.pinPacket", "loanState.pinOriginal", "receiveLoan", "loanState.populatedAnchor"},
 			"submitLoan":              {"rootDelivery.submitLoan", "startedLoader.lendRoot"},
 			"abandonLoan":             {"rootDelivery.abandonLoan", "loaderCommand.discardCommand"},
 			"validatePacket":          {"rootPacket.validatePacket", "treeAnchor.prepareLoan", "rootPacket.pinPacket"},
 			"takeLoanDescriptor":      {"takeLoanDescriptor", "receiveLoan", "reportState.receiveReport"},
-			"receiveLoan":             {"receiveLoan", "loaderSpace.acceptVolume"},
+			"receiveLoan":             {"receiveLoan", "loaderSpace.acceptVolume", "RunStageReader"},
 			"Socketpair":              {"treeAnchor.prepareLoan", "rootDelivery.prepareReport"},
 			"Recvmsg":                 {"receiveLoan", "reportState.receiveReport"},
 			"SendmsgN":                {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan", "stoppedObservation.sendReport"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
-			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "freezeDescription", "readFrozenDescription", "loaderSocket", "loaderRelease.copyLoader"},
-			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "freezeDescription", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderRelease.matchesLoader", "loaderProcess.liveLoader", "loaderInstall.inheritBundle", "birthSlot.startLoader"},
-			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader"},
+			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot", "freezeDescription", "readFrozenDescription", "loaderSocket", "loaderRelease.copyLoader", "inheritedReader", "resultPipe.collectResult"},
+			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory", "loaderSpace.runtimeMount", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "runtimeDraft.copyAsset", "rootDelivery.prepareReport", "freezeDescription", "treeAnchor.onlyMarker", "RunRsyncLoader", "loaderRelease.pinLoader", "loaderMemory", "loaderRelease.copyLoader", "loaderRelease.matchesLoader", "loaderProcess.liveLoader", "loaderInstall.inheritBundle", "birthSlot.startLoader", "RunStageReader", "newResultPipe"},
+			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader", "resultPipe.collectResult"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree", "type verificationExpectation"},
 			"comparisonDescription{}": {"stoppedObservation.describeTree", "parseDescription"},
 			"describedTransfer":       {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
@@ -404,8 +423,8 @@ func bypass(){
 			"encodeDescription":       {"stoppedObservation.encodeDescription", "stoppedObservation.sealReport"},
 			"parseDescription":        {"parseDescription", "readSealedReport", "receivingWorker.acceptReport", "deliveredStage.sealVerification", "readExpectation"},
 			"describeTree":            {"stoppedObservation.describeTree", "stoppedObservation.encodeDescription", "stoppedObservation.matches"},
-			"descriptionCount":        {"comparisonDescription.descriptionCount", "parseDescription", "stoppedObservation.encodeDescription", "comparisonDescription.matches"},
-			"matches":                 {"stoppedObservation.matches", "comparisonDescription.matches", "treeAnchor.compareReceived"},
+			"descriptionCount":        {"comparisonDescription.descriptionCount", "parseDescription", "stoppedObservation.encodeDescription", "comparisonDescription.matches", "treeAnchor.measureReceived"},
+			"matches":                 {"stoppedObservation.matches", "comparisonDescription.matches", "treeAnchor.measureReceived"},
 			"sparse":                  {"type treeSummary", "stoppedObservation.describeTree", "treeSummary.stageDigest", "comparisonDescription.matches", "treeAnchor.observeTree"},
 			"sparseFile{}":            {"treeAnchor.observeTree", "parseDescription"},
 			"ordinal":                 {"type sparseFile", "comparisonDescription.descriptionCount", "stoppedObservation.encodeDescription", "comparisonDescription.matches", "treeAnchor.observeTree", "treeSummary.stageDigest", "parseDescription"},
@@ -419,13 +438,13 @@ func bypass(){
 			"begin":                 {"Idle.WithExclusive", "borrow.begin"},
 			"finish":                {"Idle.WithExclusive", "borrow.finish"},
 			"finished":              {"type borrow", "Idle.WithExclusive", "lease.release", "borrow.finish"},
-			"Comparison{}":          {"treeAnchor.compareReceived"},
-			"comparisonResult{}":    {"treeAnchor.compareReceived"},
-			"compared":              {"type Comparison", "treeAnchor.compareReceived", "Comparison.Facts"},
-			"TreeFacts{}":           {"treeAnchor.compareReceived", "Comparison.Facts"},
-			"compareReceived":       {"treeAnchor.compareReceived"},
-			"stageDigest":           {"treeSummary.stageDigest", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
-			"flushReceived":         {"treeAnchor.flushReceived", "treeAnchor.compareReceived"},
+			"Comparison{}":          {},
+			"comparisonResult{}":    {},
+			"compared":              {"type Comparison", "Comparison.Facts"},
+			"TreeFacts{}":           {"Comparison.Facts"},
+			"compareReceived":       {},
+			"stageDigest":           {"treeSummary.stageDigest", "treeAnchor.measureReceived", "treeAnchor.recheckReceived"},
+			"flushReceived":         {"treeAnchor.flushReceived", "treeAnchor.measureReceived"},
 			"Fsync":                 {"treeReader.syncMember"},
 			"Sync":                  {"treeAnchor.flushReceived"},
 			"syncMember":            {"treeReader.syncMember", "treeAnchor.flushReceived"},
@@ -435,11 +454,11 @@ func bypass(){
 			"stoppedObservation{}":  {"treeAnchor.observeStopped"},
 			"receivedObservation{}": {"treeAnchor.observeReceived"},
 			"treeReader{}":          {"treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "loaderRelease.pinLoader"},
-			"sourceSummary":         {"type stoppedObservation", "treeAnchor.observeStopped", "treeAnchor.compareReceived", "stoppedObservation.describeTree"},
-			"stageSummary":          {"type receivedObservation", "treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived", "comparisonDescription.matches"},
+			"sourceSummary":         {"type stoppedObservation", "treeAnchor.observeStopped", "stoppedObservation.describeTree"},
+			"stageSummary":          {"type receivedObservation", "treeAnchor.observeReceived", "treeAnchor.measureReceived", "treeAnchor.recheckReceived", "comparisonDescription.matches"},
 			"observeTree":           {"treeAnchor.observeTree", "treeAnchor.observeReceived", "treeAnchor.observeStopped"},
 			"observeStopped":        {"treeAnchor.observeStopped", "loaderSpace.inspectVolume"},
-			"observeReceived":       {"treeAnchor.observeReceived", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
+			"observeReceived":       {"treeAnchor.observeReceived", "treeAnchor.measureReceived", "treeAnchor.recheckReceived"},
 			"inspectMember":         {"treeAnchor.observeTree", "treeReader.inspectMember"},
 			"readSymbolic":          {"treeReader.inspectMember", "treeReader.readSymbolic"},
 			"openProcDescriptors":   {"openProcDescriptors", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.populateRuntime", "loaderRelease.pinLoader"},
@@ -455,7 +474,7 @@ func bypass(){
 			"listedIdentity":        {"listedIdentity", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "treeReader.readSymbolic", "rootPacket.pinPacket", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker", "loaderRelease.pinLoader"},
 			"WalkBeneath":           {"treeAnchor.inventory"},
 			"Readdirnames":          {"treeAnchor.rootNamesMatch", "blankDirectory", "runtimeDraft.populateRuntime", "treeAnchor.onlyMarker"},
-			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader"},
+			"SyscallConn":           {"treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "rootPacket.pinPacket", "rootDelivery.submitLoan", "receiveLoan", "duplicateMount", "stoppedObservation.sendReport", "reportState.receiveReport", "loaderProcess.liveLoader", "resultPipe.collectResult"},
 			"entries":               {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"groups":                {"type treeInventory", "treeAnchor.inventory", "inventoryWalk.add", "inventoryWalk.complete", "treeAnchor.observeTree", "treeAnchor.flushReceived"},
 			"newAttributeReader":    {"newAttributeReader", "treeAnchor.observeTree"},
@@ -497,11 +516,29 @@ func bypass(){
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth"},
 			"Flock":                 {"lockGroup"},
 			"Openat2":               {"openGroup", "readControl", "treeAnchor.checkRoot", "listedIdentity", "treeReader.readSymbolic", "treeReader.pinMember", "mountEntry", "loaderSpace.mountVolume", "blankDirectory", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "treeAnchor.onlyMarker", "loaderInstall.inheritBundle"},
-			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readFrozenDescription", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "birthSlot.reserveCommand"},
+			"Fd":                    {"lockGroup", "identify", "readControl", "treeAnchor.observeTree", "treeAnchor.flushReceived", "runtimeDraft.freezeRuntime", "runtimeDraft.populateRuntime", "runtimeDraft.runtimeFile", "stoppedObservation.sendReport", "readFrozenDescription", "loaderRelease.copyLoader", "loaderProcess.liveLoader", "birthSlot.reserveCommand", "RunStageReader"},
 			"readControl":           {"readControl", "Policy.verifyLimits", "lease.checkLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "loaderProcess.liveLoader"},
 		},
 		violation: `package worker
 func bypass(){
+    _=sys.RunStageReader
+    _=x.inheritedReader
+    _=x.readerRights
+    _=x.nullDevice
+    _=x.measureReceived
+    _=x.localDigest
+    _=x.publishMeasurement
+    _=x.resultVersion
+    _=x.resultLength
+    _=x.newResultPipe
+    _=sys.Pipe2
+    _=x.resultRead
+    _=x.closeResult
+    _=x.collectResult
+    _=x.reportedDigest
+    _=measuredTree{}
+    _=resultPipe{}
+    _=readerResult{}
     _=x.verificationReserved
     _=x.populatedAnchor
     _=x.sealVerification
@@ -1912,8 +1949,20 @@ func TestMigrationLoaderRequiresDisposableCommand(t *testing.T) {
 
 	const base = "internal/backend/shared/internal/worker/"
 	const entry = base + "cmd/fred-rsync-loader/main_linux.go"
+	for _, mode := range []struct{ function, source string }{
+		{"RunRsyncLoader", "loader_linux.go"},
+		{"RunStageReader", "reader_linux.go"},
+	} {
+		t.Run(mode.function, func(t *testing.T) {
+			checkDisposableEntry(t, root, base+mode.source, entry, mode.function)
+		})
+	}
+}
+
+func checkDisposableEntry(t *testing.T, root, definition, entry, name string) {
+	t.Helper()
 	references := func(file *ast.File, path string) (calls, violations int) {
-		b := migrationBoundary{allowed: map[string][]string{"RunRsyncLoader": {"main"}}}
+		b := migrationBoundary{allowed: map[string][]string{name: {"main"}}}
 		b.scan(file, func(_ string, _ string, allowed bool) {
 			if allowed && path == entry {
 				calls++
@@ -1925,7 +1974,7 @@ func TestMigrationLoaderRequiresDisposableCommand(t *testing.T) {
 	}
 	total := 0
 	walkGoFiles(t, filepath.Join(root, "internal/backend/shared"), root, func(rel string, file *ast.File, _ *token.FileSet) {
-		if rel == base+"loader_linux.go" {
+		if rel == definition {
 			return // The worker's own scan pins its definition.
 		}
 		calls, violations := references(file, rel)
@@ -1934,9 +1983,9 @@ func TestMigrationLoaderRequiresDisposableCommand(t *testing.T) {
 	})
 	require.Equal(t, 1, total)
 	for _, misuse := range []struct{ path, code string }{
-		{entry, "var alias = worker.RunRsyncLoader"},
-		{"internal/backend/shared/other.go", "func main(){ worker.RunRsyncLoader(bootstrap.Current()) }"},
-		{entry, "func other(){ _ = RunRsyncLoader }"},
+		{entry, "var alias = worker." + name},
+		{"internal/backend/shared/other.go", "func main(){ worker." + name + "(bootstrap.Current()) }"},
+		{entry, "func other(){ _ = " + name + " }"},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "bypass.go", "package main\n"+misuse.code, parser.SkipObjectResolution)
 		require.NoError(t, err)

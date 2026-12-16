@@ -14,6 +14,22 @@ import (
 	"github.com/manifest-network/fred/internal/migration"
 )
 
+// In-process oracle for the filesystem fixtures. A production reader
+// receives only a sealed description, never a local stopped observation.
+// Its supervisor must check the child and the claim independently.
+func (a treeAnchor) compareReceived(ctx context.Context, t migration.Transfer, source stoppedObservation) (Comparison, error) {
+	result, err := a.measureReceived(ctx, t, verificationExpectation{requiredTree: source.describeTree()})
+	if err != nil {
+		return Comparison{}, err
+	}
+	scope, err := t.Digest()
+	if err != nil {
+		return Comparison{}, errTree
+	}
+	facts := TreeFacts{Device: a.root.Dev, RootInode: a.root.Ino, MarkerInode: a.marker.Ino, TreeSHA256: result.localDigest}
+	return Comparison{compared: &comparisonResult{scope: scope, facts: facts}}, nil
+}
+
 func TestComparisonRequiresExactTransferAndFlushedStage(t *testing.T) {
 	scope := sampleTransfer(t)
 	source, err := observeAnchor(t, comparableFixture(t, "99")).observeStopped(t.Context(), scope)
