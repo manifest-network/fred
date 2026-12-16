@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"flag"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,37 +20,6 @@ import (
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
-// The client normally starts ssh. Here it starts this exact test binary.
-// The arguments appended by rsync are inert. Do not execute, parse into
-// options or forward them. Only two inherited pipes connect the helper
-// to the relay. No listener or per-transfer filesystem socket.
-func TestRsyncRelayBridge(t *testing.T) {
-	if os.Getenv("FRED_TEST_RSYNC_BRIDGE") != "inherited" {
-		return
-	}
-	args := flag.Args()
-	if len(args) < 5 || args[0] != "source" || args[1] != "rsync" ||
-		args[2] != "--server" || args[3] != "--sender" || args[len(args)-1] != "/volume/" {
-		os.Exit(81)
-	}
-	in, out := os.NewFile(3, "from-sender"), os.NewFile(4, "to-sender")
-	if in == nil || out == nil {
-		os.Exit(82)
-	}
-	go func() {
-		if _, err := io.Copy(out, os.Stdin); err != nil {
-			os.Exit(83)
-		}
-	}()
-	// The sender waits for the client's final protocol message before
-	// exiting. The client waits for its helper before it closes stdin.
-	// Waiting for both EOFs in the helper would create a cycle.
-	if _, err := io.Copy(os.Stdout, in); err != nil {
-		os.Exit(84)
-	}
-	os.Exit(0)
-}
-
 // This is a protocol fixture, without a production launcher. Use fixed
 // role arguments. The local sender chooses the source and exclusion
 // options. Filters alone cannot isolate files from a hostile peer.
@@ -60,8 +27,7 @@ func rsyncCommands(t *testing.T, from, to string) (*exec.Cmd, *exec.Cmd) {
 	t.Helper()
 	path, err := exec.LookPath("rsync")
 	require.NoError(t, err)
-	exe, err := os.Executable()
-	require.NoError(t, err)
+	exe := testutil.BuildRsyncBridge(t)
 	require.False(t, strings.ContainsAny(exe, "'\" \t\n\r"))
 	server := exec.CommandContext(t.Context(), path, "--server", "--sender", "-lHogtpAXrxSe.iLsfxCIvu",
 		"--numeric-ids", "--protocol=31",
@@ -74,8 +40,8 @@ func rsyncCommands(t *testing.T, from, to string) (*exec.Cmd, *exec.Cmd) {
 		"--filter=+x user.*", "--filter=-x *",
 		"--hard-links", "--sparse", "--one-file-system",
 		"--exclude=/.fred-project-id", "--exclude=/_wp",
-		"--rsh="+exe+" -test.run=^TestRsyncRelayBridge$ --", "--", "source:/volume/", to+"/")
-	client.Env = []string{"LC_ALL=C", "FRED_TEST_RSYNC_BRIDGE=inherited", "GORACE=atexit_sleep_ms=0"}
+		"--rsh="+exe, "--", "source:/volume/", to+"/")
+	client.Env = []string{"LC_ALL=C"}
 	return server, client
 }
 

@@ -102,6 +102,18 @@ func TestWorkerFilterUsesExactABIAndRole(t *testing.T) {
 		if side == stagedTree {
 			roleResult = allow
 		}
+		for _, option := range []uint64{unix.SO_DOMAIN, unix.SO_TYPE, unix.SO_ACCEPTCONN} {
+			for _, fd := range []uint64{0, 1} {
+				check(roleResult, unix.SYS_GETSOCKOPT, fd, unix.SOL_SOCKET, option)
+				check(deny, unix.SYS_GETSOCKOPT, fd, unix.SOL_IP, option)
+				check(deny, unix.SYS_SETSOCKOPT, fd, unix.SOL_SOCKET, option)
+			}
+			for _, fd := range []uint64{2, 3, 4, 1<<32 - 1} {
+				check(deny, unix.SYS_GETSOCKOPT, fd, unix.SOL_SOCKET, option)
+			}
+		}
+		check(deny, unix.SYS_GETSOCKOPT, 0, unix.SOL_SOCKET, unix.SO_ERROR)
+		check(deny, unix.SYS_GETSOCKOPT, 1, unix.SOL_SOCKET, unix.SO_PEERCRED)
 		check(roleResult, unix.SYS_SOCKETPAIR, unix.AF_UNIX, unix.SOCK_STREAM)
 		check(roleResult, unix.SYS_SOCKETPAIR, unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
 		for _, nr := range []uint32{unix.SYS_MKDIRAT, unix.SYS_FCHOWNAT, unix.SYS_FCHMODAT, unix.SYS_RENAMEAT2, unix.SYS_SETXATTR, unix.SYS_UNLINKAT} {

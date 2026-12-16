@@ -3408,7 +3408,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 116
+    "distinct_states": 181
   },
   {
     "model": "migration_bridge.qnt",
@@ -3512,6 +3512,30 @@
     "invariant": "noCrashCleanup",
     "expect_violation": true,
     "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "noLateReverse",
+    "expect_violation": true,
+    "step": "healthy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "noHalfClose",
+    "expect_violation": true,
+    "step": "healthy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_bridge.qnt",
+    "variant": "migrationBridge",
+    "invariant": "bothProcesses",
+    "expect_violation": true,
+    "step": "skipReverse",
     "exhaustive": true
   },
   {

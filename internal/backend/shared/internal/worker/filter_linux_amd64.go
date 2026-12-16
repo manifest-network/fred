@@ -86,6 +86,21 @@ func workerProgram(side treeSide) []unix.SockFilter {
 		return nil
 	}
 	if side == stagedTree {
+		// The fixed helper can inspect its standard streams. Each of
+		// these three read-only options takes int fd, level and optname.
+		if !branch(unix.SYS_GETSOCKOPT, []unix.SockFilter{
+			loadWord(firstArg),
+			{Code: equal, K: 0, Jt: 2},
+			{Code: equal, K: 1, Jt: 1}, deny,
+			loadWord(secondArg),
+			{Code: equal, K: unix.SOL_SOCKET, Jt: 1}, deny,
+			loadWord(thirdArg),
+			{Code: equal, K: unix.SO_DOMAIN, Jt: 3},
+			{Code: equal, K: unix.SO_TYPE, Jt: 2},
+			{Code: equal, K: unix.SO_ACCEPTCONN, Jt: 1}, deny, allow,
+		}) {
+			return nil
+		}
 		// The client and its fixed helper may create a connected
 		// stream pair. There is no socket, connect, bind or listener.
 		if !branch(unix.SYS_SOCKETPAIR, []unix.SockFilter{

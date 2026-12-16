@@ -1,6 +1,8 @@
 // ENG-2310. One healthy protocol-31 shutdown with a final client
 // message and one outstanding sender chunk. Model the helper process
-// between the client and the two local relay pipes. A failed command,
+// between the client and the two local relay pipes. SenderExit and
+// ClientExit denote successful exits. See migration_relay.qnt for the
+// authenticated terminal exchange. A failed command,
 // broken pipe or lost link can still invalidate the entire exchange.
 module migrationBridge {
   type Event = Goodbye | Forwarded | SenderEnd | SenderExit | LastRead | LastWrite
@@ -9,16 +11,17 @@ module migrationBridge {
                         ForwardEOF, HelperExit, ClientExit, ReverseEOF, Confirmed)
   type Failure = Healthy | LinkLost | ClientLost
   type State = {
-    seen: Set[Event], status: Failure, waitBoth: bool, helperReaped: bool,
+    seen: Set[Event], status: Failure, waitBoth: bool, helperExited: bool,
   }
   var s: State
 
-  action init = s' = { seen: Set(), status: Healthy, waitBoth: false, helperReaped: false }
+  action init = s' = { seen: Set(), status: Healthy, waitBoth: false, helperExited: false }
 
   // A client can retain a reverse descriptor until it exits. Allow
-  // both early EOF after helper exit and a later EOF after client exit.
+  // both an early EOF after forwarding and a late EOF after client exit.
   // The sender can close stdout before the supervisor observes exit.
-  // Its wait for HelperExit precedes closing the helper's input pipe.
+  // The client can wait for HelperExit before closing its input to
+  // the helper. Also allow a client half-close after the last message.
   // LastWrite means the last full chunk was written into the client pipe.
   // ForwardEOF can accompany LastRead, before that write has completed.
   pure def ready(v: State, e: Event, fault: str): bool = {
@@ -36,10 +39,10 @@ module migrationBridge {
           not(v.waitBoth) or d.contains(ClientExit),
         }
       | ClientExit => d.contains(HelperExit)
-      | ReverseEOF => d.contains(HelperExit)
+      | ReverseEOF => d.contains(Forwarded)
       | Confirmed => if (fault == "helper") d.contains(HelperExit)
                      else and {
-                       d.contains(ReverseEOF),
+                       d.contains(ReverseEOF) or fault == "reverse",
                        d.contains(ClientExit) or fault == "client",
                        d.contains(SenderExit) or fault == "sender",
                      }
@@ -64,13 +67,13 @@ module migrationBridge {
   action abort(cause: Failure): bool = all {
     s.status == Healthy, not(s.seen.contains(Confirmed)),
     cause == LinkLost or (cause == ClientLost and not(s.seen.contains(ClientExit))),
-    s' = { ...s, status: cause, helperReaped: s.seen.contains(HelperExit) },
+    s' = { ...s, status: cause, helperExited: s.seen.contains(HelperExit) },
   }
-  action reap = all {
-    s.status != Healthy, not(s.helperReaped), s' = { ...s, helperReaped: true },
+  action exitAfterAbort = all {
+    s.status != Healthy, not(s.helperExited), s' = { ...s, helperExited: true },
   }
   action healthy = any { advance("normal"), s' = s }
-  action step = any { healthy, abort(ClientLost), abort(LinkLost), reap }
+  action step = any { healthy, abort(ClientLost), abort(LinkLost), exitAfterAbort }
   // Exercise long healthy prefixes without depending on a simulator
   // avoiding both possible failures for every preceding event.
   action lateLoss = any { healthy, all { s.seen.contains(ReverseEOF), abort(LinkLost) } }
@@ -92,12 +95,15 @@ module migrationBridge {
   action helperOnly = any { healthy, advance("helper") }
   action skipClient = any { healthy, advance("client") }
   action skipSender = any { healthy, advance("sender") }
+  action skipReverse = any { healthy, advance("reverse") }
   action ignoreAbort = any { step, advance("ignore") }
 
   val noSuccess = not(s.seen.contains(Confirmed))
   val noBufferedEnd = not(s.seen.contains(ForwardEOF) and not(s.seen.contains(LastWrite)))
   val noEarlyClose = not(s.seen.contains(ForwardEOF) and not(s.seen.contains(SenderExit)))
   val noEarlyReverse = not(s.seen.contains(ReverseEOF) and not(s.seen.contains(ClientExit)))
-  val noCrashCleanup = not(s.status == ClientLost and s.helperReaped and not(s.seen.contains(HelperExit)))
+  val noLateReverse = not(s.seen.contains(ClientExit) and not(s.seen.contains(ReverseEOF)))
+  val noHalfClose = not(s.seen.contains(ReverseEOF) and not(s.seen.contains(HelperExit)))
+  val noCrashCleanup = not(s.status == ClientLost and s.helperExited and not(s.seen.contains(HelperExit)))
   val noLateAbort = not(aborted and s.seen.contains(ReverseEOF))
 }
