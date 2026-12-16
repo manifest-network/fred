@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,5 +343,61 @@ func TestIntegration_XFS_ExportReservationLoss(t *testing.T) {
 		require.Equal(t, at, checks)
 		require.ErrorIs(t, err, errExportStorage)
 		require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+	}
+}
+
+// The first context check after arming runs inside the observation.
+// Release without cancelling so the storage failure cannot be hidden
+// by a context error or confused with an oversized downgrade.
+type releaseDuringSourceRead struct {
+	context.Context
+	armed atomic.Bool
+	drop  func()
+}
+
+func (c *releaseDuringSourceRead) Err() error {
+	if c.armed.Swap(false) {
+		c.drop()
+	}
+	return c.Context.Err()
+}
+
+func TestIntegration_XFS_ExportReadLoss(t *testing.T) {
+	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
+	ctx := t.Context()
+	err := f.backend.volumeAccess.mutateNamespace(ctx, f.names, func(ctx context.Context) error {
+		roots, err := f.backend.reserveManagedNamespaceRoots(ctx, f.names)
+		if err != nil {
+			return err
+		}
+		defer roots.reservation.release()
+		work := &releaseDuringSourceRead{Context: ctx, drop: roots.reservation.release}
+		r := retainedReservation{retainedManager: f.manager, reservedRoots: roots, inspectGrant: func(context.Context) error {
+			work.armed.Store(true)
+			return nil
+		}}
+		err = r.measureSource(work, f.plan, f.scope, func(heldExport) error { t.Fatal("used a released source"); return nil })
+		require.False(t, roots.stillReserved())
+		return err
+	})
+	require.ErrorIs(t, err, errExportStorage)
+	require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+
+	for _, when := range []string{"before", "during"} {
+		t.Run(when, func(t *testing.T) {
+			require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+				roots := h.sourceReservation.reservedRoots
+				work := &releaseDuringSourceRead{Context: ctx, drop: roots.reservation.release}
+				if when == "before" {
+					roots.reservation.release()
+				} else {
+					work.armed.Store(true)
+				}
+				require.ErrorIs(t, h.recheckSourceFiles(work), errExportStorage)
+				require.False(t, roots.stillReserved())
+				require.NoError(t, ctx.Err())
+				return nil
+			}))
+		})
 	}
 }

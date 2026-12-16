@@ -98,8 +98,37 @@ func (x *xfsVolumeManager) sourceProject(name managedVolumeName, parent fsidenti
 	return id, nil
 }
 
+// The namespace reservation can legitimately record an absent directory
+// for a create. Export requires the whole planned set to exist, with a
+// distinct physical lock for every name, before measuring even one root.
+func (r *managedVolumeReservation) coversRetainedVolumes(volumes []migrationVolume) bool {
+	if !r.stillReserved() || len(volumes) == 0 || len(r.identities) != len(volumes) {
+		return false
+	}
+	set := r.reservation
+	if set.owner == nil || len(set.ids) != len(volumes) || len(set.entries) != len(volumes) {
+		return false
+	}
+	remaining := make(map[fsidentity.Identity]struct{}, len(volumes))
+	for _, id := range set.ids {
+		if !id.Valid() || set.entries[id] == nil {
+			return false
+		}
+		remaining[id] = struct{}{}
+	}
+	for _, volume := range volumes {
+		id := r.identities[volume.retainedInstanceName]
+		if _, ok := remaining[id]; !ok {
+			return false
+		}
+		delete(remaining, id)
+	}
+	return r.stillReserved()
+}
+
 func (r *retainedReservation) openSourceFiles(name managedVolumeName) (*retainedFiles, error) {
-	if r == nil || r.reservedRoots == nil || r.retainedManager == nil || r.retainedManager.VerifyIdentityRoot() != nil {
+	if r == nil || !r.reservedRoots.stillReserved() || r.retainedManager == nil ||
+		r.reservedRoots.reservation.entries[r.reservedRoots.identities[name]] == nil || r.retainedManager.VerifyIdentityRoot() != nil {
 		return nil, errExportStorage
 	}
 	d, err := r.reservedRoots.openRoot(name, name.hostPath(r.retainedManager.dataPath))
@@ -261,6 +290,9 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 		return err
 	}
 	volumes := plan.plannedLayout.volumes()
+	if !r.reservedRoots.coversRetainedVolumes(volumes) {
+		return errExportStorage
+	}
 	var chosen *retainedFiles
 	defer func() {
 		if chosen != nil {
