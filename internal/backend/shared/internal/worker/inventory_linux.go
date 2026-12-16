@@ -268,6 +268,12 @@ func (w *inventoryWalk) add(base string, depth int, st unix.Stat_t) (string, err
 	if location == volumetree.Outside || (!dir && location != volumetree.Descendant) {
 		return "", errTree
 	}
+	// The comparison opens each member relative to the pinned root
+	// with a single openat2. A longer descendant still belongs to the
+	// tenant. Refuse the entire inventory before reading any payload.
+	if len(name) >= unix.PathMax {
+		return "", errTree
+	}
 	if _, duplicate := w.tree.entries[name]; duplicate {
 		return "", errTree
 	}
