@@ -374,6 +374,41 @@ func TestMigrationFitCarriesOnlyDeclaredDurableBindings(t *testing.T) {
 	}
 }
 
+func TestMigrationFitResolverUsesCanonicalSKUsAcrossServiceOrder(t *testing.T) {
+	f := migrationFitCase(t)
+	f.target[0].SKU = "web-tier"
+	cfg := validConfig()
+	cfg.MinAvgFileBytes = 4096
+	cfg.SKUProfiles["web-tier"] = SKUProfile{CPUCores: 0.25, MemoryMB: 128, DiskMB: 64}
+	cfg.SKUProfiles["new"] = SKUProfile{CPUCores: 1, MemoryMB: 1024, DiskMB: 30 * 1024}
+	resolve := cfg.MigrationSizingResolver()
+	for range 2 {
+		// With web first, target item zero has the last canonical profile.
+		// Reversing the items must not change either database project's limits.
+		booked, err := resolve(f.target)
+		require.NoError(t, err)
+		require.Len(t, booked.Profiles, 2)
+		require.Equal(t, "new", booked.Profiles[0].SKU)
+		require.Equal(t, "web-tier", booked.Profiles[1].SKU)
+		require.NotEqual(t, booked.InodesPerSKU[0], booked.InodesPerSKU[1])
+		plan, err := planMigrationVolumes(f.source, f.images, f.target, booked)
+		require.NoError(t, err)
+		require.Len(t, plan.volumes(), 2)
+		readings := fitReadings(t, plan)
+		require.Len(t, readings, 2)
+		for _, name := range f.source.RetainedVolumeNames {
+			n, err := parseManagedVolumeName(name)
+			require.NoError(t, err)
+			require.Contains(t, readings, n)
+			require.Equal(t, int64(30*migrationGiB/xfsBlockBytes), readings[n].blocks.hard)
+			require.Equal(t, int64(30*migrationGiB/4096), readings[n].inodes.hard)
+		}
+		_, err = readings.measure(t, plan)
+		require.NoError(t, err)
+		slices.Reverse(f.target)
+	}
+}
+
 func TestMigrationFitUsesBookedInodeLimitsBySKU(t *testing.T) {
 	f := migrationFitCase(t)
 	f.target[0].SKU = "aux"
