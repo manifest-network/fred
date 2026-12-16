@@ -556,6 +556,31 @@ hold. The [binding model](../models/quint/migration_binding.qnt) checks
 that a refund invalidates even a copied binding. A booking with no worker
 or staging remains refundable through an authenticated abort.
 
+The [transfer commands](../internal/migration/transfer.go) identify one
+volume by its one-based position in the ordered layout. A and B receive
+different signed requests for the same transfer digest. The digest covers
+the intent, protected generation and row, both fences, layout, volume and
+attempt. The origin digest covers either the exact retained observation
+before the pin or the entire stopped statement after an armed close.
+A retained pin advances the observed generation once. A protected close
+has already advanced to its final generation.
+
+Each [host check](../internal/backend/shared/migration_transfer.go) reads
+the current journal. A rechecks the closed lease, absence of a live
+release, actual frozen profiles and service quantities. B requires its
+original retained booking or a fully bound stopped receipt. For a retained
+booking the provider supplies A's newer fence and protected row. A must
+independently confirm them. B must freeze the pair at staging admission
+and refuse a change on retry. A signed grant or either observation alone
+cannot start a worker.
+
+The [stream model](../models/quint/migration_stream.qnt) specifies the
+remaining admission and drain requirements. Check the actual layout,
+peer, signature lifetime, ownership and epoch again at consumption.
+Consume each attempt once per role before launching. An uncertain launch
+counts as a possible surviving process. Regaining an empty in-memory
+worker table after restart cannot justify a refund or a new attempt.
+
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,
 policy wiring, source verification, staging, handoff and recovery.

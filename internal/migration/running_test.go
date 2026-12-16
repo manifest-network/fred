@@ -24,7 +24,7 @@ func exampleCloseBinding(t *testing.T) CloseBinding {
 }
 
 func TestRunningCommandTypesCannotSubstitute(t *testing.T) {
-	commands := []any{BindDestination{}, ReserveRunningDestination{}, AbortRunningDestination{}, BindStopped{}, PinRunning{}, AbortRunning{}, ArmClose{}, ExcludeClose{}, PinRetained{}, AbortSource{}, ReserveDestination{}, AbortDestination{}}
+	commands := []any{ExportGrant{}, ImportGrant{}, BindDestination{}, ReserveRunningDestination{}, AbortRunningDestination{}, BindStopped{}, PinRunning{}, AbortRunning{}, ArmClose{}, ExcludeClose{}, PinRetained{}, AbortSource{}, ReserveDestination{}, AbortDestination{}}
 	for _, a := range commands {
 		for _, b := range commands {
 			if reflect.TypeOf(a) != reflect.TypeOf(b) {

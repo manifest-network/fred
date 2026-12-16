@@ -1844,5 +1844,119 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 288
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "replay",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "forgetOnRestart",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "skipPeer",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "skipScope",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "skipExpiry",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "skipRevocation",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "skipEpoch",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "retryEarly",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "quiet",
+    "expect_violation": true,
+    "step": "refundEarly",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "neverBoth",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "neverSecond",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_stream.qnt",
+    "variant": "migrationStream",
+    "invariant": "neverReleased",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   }
 ]

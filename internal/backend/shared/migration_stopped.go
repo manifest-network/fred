@@ -161,7 +161,7 @@ func (s *CloseSettlement) BindStoppedSource(command migration.BindStopped) (Reta
 	if err != nil {
 		return none, err
 	}
-	return RetainedSourcePin{issuer: store, sourceClaim: pin}, nil
+	return RetainedSourcePin{issuer: store, sourceClaim: pin, stopBinding: request.Close}, nil
 }
 
 // Once a closed receipt exists, the retention journal is the single
