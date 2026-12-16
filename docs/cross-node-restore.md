@@ -905,6 +905,14 @@ booking inside the exclusive section and release the booking lock
 before disk work. Revoke new users on callback return and keep the
 kernel lock until an in-flight operation is finished.
 
+The [exclusive worker guard](../internal/backend/shared/internal/worker/exclusive_linux.go)
+implements this local exclusion. While a borrower is running, copies of
+the idle receipt cannot certify an empty group. Returning from the outer
+callback revokes new checks immediately and waits for the current
+borrower before closing the lock descriptor. Ending the inner callback
+revokes that borrower permanently, even on a panic. No Go mutex spans
+the operation.
+
 The model distinguishes a synchronous syscall from an unguarded helper
 that could survive its supervisor and change a project after reclamation.
 Use [descriptor-based quota operations](https://man7.org/linux/man-pages/man2/quotactl_fd.2.html)

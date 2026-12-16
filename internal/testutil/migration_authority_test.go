@@ -36,6 +36,12 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"Exclusive{}":           {"Idle.WithExclusive"},
+			"activeBorrow":          {"type Exclusive", "Idle.WithExclusive", "Exclusive.Check"},
+			"borrow{}":              {"Idle.WithExclusive"},
+			"borrower":              {"type lease", "lease.release", "Idle.Check", "borrow.begin", "borrow.finish", "Exclusive.Check"},
+			"closing":               {"type lease", "lease.release", "lease.checkLocked"},
+			"finished":              {"type borrow", "Idle.WithExclusive", "lease.release", "borrow.finish"},
 			"Comparison{}":          {"treeAnchor.compareReceived"},
 			"comparisonResult{}":    {"treeAnchor.compareReceived"},
 			"compared":              {"type Comparison", "treeAnchor.compareReceived", "Comparison.Facts"},
@@ -96,11 +102,11 @@ func bypass(){
 			"Idle{}":                {"Domain.WithIdle"},
 			"lease{}":               {"Domain.WithIdle"},
 			"assigned":              {"type Domain", "Open", "Domain.WithIdle"},
-			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check"},
+			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check", "Idle.WithExclusive"},
 			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked"},
 			"lockGroup":             {"lockGroup", "Domain.WithIdle"},
 			"openGroup":             {"openGroup", "Domain.WithIdle", "Open", "lease.checkLocked"},
-			"checkLocked":           {"lease.checkLocked", "Idle.Check"},
+			"checkLocked":           {"lease.checkLocked", "Idle.Check", "borrow.begin", "Exclusive.Check"},
 			"verifyLimits":          {"Open", "lease.checkLocked", "Policy.verifyLimits"},
 			"emptyDomain":           {"lease.checkLocked", "emptyDomain"},
 			"Flock":                 {"lockGroup"},
@@ -110,6 +116,10 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=Exclusive{activeBorrow:&borrow{}}
+    l.borrower=nil
+    l.closing=false
+    close(b.finished)
     _=Comparison{compared:&comparisonResult{}}
     _=TreeFacts{}
     _=a.compareReceived
