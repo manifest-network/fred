@@ -1,0 +1,127 @@
+package shared
+
+import (
+	"context"
+	"sync/atomic"
+
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// A guard borrows the kernel lock for the duration of one operation.
+// It carries no authority to open a volume or to launch a program.
+type workerGuard struct {
+	idleGroup    worker.Idle
+	volumeDevice worker.Device
+}
+
+// The kernel lease is scoped to this call. An escaped guard cannot
+// recheck on another device or after the descriptor has been closed.
+func withinWorkerDomain(ctx context.Context, domain worker.Domain, local migration.Peer, device worker.Device, action func(workerGuard) error) error {
+	if action == nil {
+		return ErrTransferConflict
+	}
+	return domain.WithIdle(ctx, local, device, func(idle worker.Idle) error {
+		return action(workerGuard{idleGroup: idle, volumeDevice: device})
+	})
+}
+
+func (g workerGuard) checkWorker(peer migration.Peer) (string, error) {
+	return g.idleGroup.Check(peer, g.volumeDevice)
+}
+
+// Keep roles and the exact borrowed lock separate even after commit.
+// A copied paired receipt no longer passes Current after a successful
+// claim. A launch must still check the grant and lock at point of use.
+type exportLaunch struct {
+	sendingPair PairedExport
+	launchGuard workerGuard
+	transfer    migration.Transfer
+}
+type importLaunch struct {
+	preparationSpent *atomic.Bool
+	pullingPair      PairedImport
+	launchGuard      workerGuard
+	transfer         migration.Transfer
+}
+
+func (g workerGuard) claimExport(p PairedExport) (exportLaunch, error) {
+	var none exportLaunch
+	scope, err := p.Current()
+	if err != nil {
+		return none, err
+	}
+	v := p.exportAttemptReceipt.sending
+	s := v.settlement
+	unlock := s.lockMigrationSource(v.pin.sourceClaim.Request.Intent.SourceLease)
+	defer unlock()
+	source, volumes, err := s.currentExportLocked(v.pin, v.target)
+	if err != nil {
+		return none, err
+	}
+	err = s.retentions.update(func(tx *bolt.Tx) error {
+		current, err := v.pin.exportOwner(tx)
+		if err != nil {
+			return err
+		}
+		if err := v.pin.checkExportScope(source, volumes, scope); err != nil {
+			return err
+		}
+		stamp, err := g.checkWorker(scope.Source.Intent.Source)
+		if err != nil {
+			return err
+		}
+		grant, err := stream.ConfirmExport(v.channel, s.retentions.migrationAuthority)
+		if err != nil || grant != scope {
+			return ErrTransferConflict
+		}
+		current.exportCheckpoint, err = current.exportCheckpoint.spendLaunch(scope, stamp)
+		if err != nil {
+			return err
+		}
+		return writeMigrationSource(tx.Bucket(migrationSourcesBucket), *current)
+	})
+	if err != nil {
+		return none, err
+	}
+	return exportLaunch{sendingPair: p, launchGuard: g, transfer: scope}, nil
+}
+
+func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
+	var none importLaunch
+	scope, err := p.Current()
+	if err != nil {
+		return none, err
+	}
+	v := p.importAttemptReceipt.pulling
+	s := v.store
+	err = s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
+		r, err := s.importOwner(tx, s, scope.Source.Intent.Key(), scope.DestinationFence)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.checkImportInstance(scope); err != nil {
+			return nil, err
+		}
+		stamp, err := g.checkWorker(scope.Source.Intent.Destination)
+		if err != nil {
+			return nil, err
+		}
+		grant, err := stream.ConfirmImport(v.channel, s.migrationAuthority)
+		if err != nil || grant != scope {
+			return nil, ErrTransferConflict
+		}
+		r.importCheckpoint, err = r.importCheckpoint.spendLaunch(scope, stamp)
+		if err != nil {
+			return nil, err
+		}
+		return r, nil
+	})
+	if err != nil {
+		return none, err
+	}
+	return importLaunch{preparationSpent: new(atomic.Bool), pullingPair: p, launchGuard: g, transfer: scope}, nil
+}
