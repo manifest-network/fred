@@ -688,6 +688,12 @@ listener wiring, trust distribution and firewall changes remain disabled.
 
 ### Process launch and drain
 
+The fault case `unlockAfterInspect` retains an empty observation but
+drops the lock before drain. A new launch can then race the old drain.
+Separate witnesses exercise release after a rejected fork and restart
+during preparation, creation or inspection. An abort before claim is
+insufficient evidence for any of those paths.
+
 The [launch model](../models/quint/migration_launch.qnt) follows one
 role in one epoch after pairing. The local host must durably spend the
 right to launch exactly once, under a guard shared with reconciliation.
@@ -697,12 +703,6 @@ claim, require independent evidence that the exact worker domain has no
 surviving tasks. A timeout, lost parent, empty replacement domain or exit
 status from the leader cannot provide that evidence. Keep a possibly
 dirty receiver charged through verified cleanup.
-
-The fault case `unlockAfterInspect` retains an empty observation but
-drops the lock before drain. A new launch can then race the old drain.
-Separate witnesses exercise release after a rejected fork and restart
-during preparation, creation or inspection. An abort before claim is
-insufficient evidence for any of those paths.
 
 For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
 identity in the launch claim. Place the child into that group at creation
