@@ -1416,6 +1416,9 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"lastStoppedRead":    {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
+			"followsStoppedRead": {"retainedObservation.followsStoppedRead", "retainedReservation.inspectSourceFiles", "heldExport.recheckSourceFiles"},
+			"stillReserved":      {"managedVolumeReservation.stillReserved", "managedVolumeReservation.openRoot", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
 
 			"retainedReservation{}": {},
 			"retainedManager":       {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
@@ -1427,7 +1430,7 @@ func bypass() {
 			"stoppedMarker":         {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles"},
 			"retainedIdentity":      {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
 			"sourceMarker":          {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
-			"sourceQuota":           {"type retainedObservation", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
+			"sourceQuota":           {"type retainedObservation", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "heldExport.recheckSourceFiles", "retainedObservation.followsStoppedRead"},
 			"retainedObservation{}": {"retainedReservation.inspectSourceFiles"},
 			"heldExport{}":          {"retainedReservation.measureSource"},
 			"selectedSource":        {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
@@ -1572,6 +1575,9 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+    _=x.lastStoppedRead
+    _=x.followsStoppedRead
+    _=x.stillReserved
 
 
     _=retainedReservation{}

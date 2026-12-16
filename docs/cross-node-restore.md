@@ -1768,8 +1768,12 @@ The destination must still measure its own allocation after copying.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
+Track both counts under the lock shared by all copies of the reader.
 Accept a decrease only with the same project and unchanged limits.
-Refuse a larger count. Serialize rechecks against close, including
+[Reject growth](../models/quint/migration_export_usage.qnt) above the
+last accepted count, even below the original fit. Losing the physical
+reservation is a custody failure regardless of the target tier.
+Serialize rechecks against close, including
 failure and panic. The reader remains disconnected until an owner
 establishes writer exclusion and supplies a live source guard.
 

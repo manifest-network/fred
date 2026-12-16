@@ -80,3 +80,24 @@ func TestExportStorageNoAuthority(t *testing.T) {
 	}
 	require.ErrorIs(t, (heldExport{}).recheckSourceFiles(t.Context()), errExportStorage)
 }
+
+func TestExportStorageNeedsReservationBeforeFit(t *testing.T) {
+	f := migrationFitCase(t)
+	f.profiles[0].DiskMB = 4
+	planned := planWithFitCase(t, f)
+	plan, err := planned.layout()
+	require.NoError(t, err)
+	scope := planned.scope(t)
+	released := &reservedVolumeSet{lifetime: new(volumeReservationLifetime)}
+	released.release()
+	for _, reserve := range []*reservedVolumeSet{nil, {}, released} {
+		r := retainedReservation{
+			retainedManager: &xfsVolumeManager{},
+			reservedRoots:   &managedVolumeReservation{reservation: reserve},
+			inspectGrant:    func(context.Context) error { t.Fatal("inspected without reservation"); return nil },
+		}
+		err = r.measureSource(t.Context(), plan, scope, func(heldExport) error { t.Fatal("used invalid reservation"); return nil })
+		require.ErrorIs(t, err, errExportStorage)
+		require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+	}
+}
