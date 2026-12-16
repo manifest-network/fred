@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 	"testing"
@@ -42,11 +43,12 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 	_, err := enterLoaderSpace()
 	require.ErrorIs(t, err, errIsolation)
 	fs := testutil.SetupXFSLoopback(t)
+	t.Run("failed entry", checkFailedLoaderEntry)
 	for _, tc := range []struct {
 		name string
 		side treeSide
 	}{
-		{"read-only", stoppedTree}, {"writable", stagedTree},
+		{"read-only", stoppedTree}, {"writable", stagedTree}, {"rejected loan", stoppedTree},
 		{"unexpected workspace", stagedTree}, {"changed marker", stoppedTree},
 		{"bad mask", stoppedTree}, {"missing runtime mountpoint", stagedTree},
 		{"non-xfs", stoppedTree}, {"nonempty workspace mask", stoppedTree},
@@ -135,6 +137,20 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 	}
 }
 
+func checkFailedLoaderEntry(t *testing.T) {
+	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestWorkerMountChild$", "-test.v")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWPID | unix.CLONE_NEWNET}
+	cmd.Env = []string{"FRED_TEST_MOUNT=failed entry", "GORACE=atexit_sleep_ms=0"}
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, string(output), "--- PASS: TestWorkerMountChild ")
+}
+
 // This child is the only process under test that can acquire a loader
 // thread. Always exit on setup failure. Never resume ordinary tests here.
 func TestWorkerMountChild(t *testing.T) {
@@ -142,16 +158,72 @@ func TestWorkerMountChild(t *testing.T) {
 	if scenario == "" {
 		return
 	}
+	if scenario == "failed entry" {
+		// Force the namespace switch to fail on this disposable PID 1
+		// thread. A later call must refuse even with its rights restored.
+		runtime.LockOSThread()
+		require.Equal(t, 1, unix.Getpid())
+		caps, err := callingRights()
+		require.NoError(t, err)
+		require.NotZero(t, caps[0].Effective&(1<<unix.CAP_SYS_ADMIN))
+		less := caps
+		less[0].Effective &^= 1 << unix.CAP_SYS_ADMIN
+		header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+		require.NoError(t, unix.Capset(&header, &less[0]))
+		first, err := enterLoaderSpace()
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, first)
+		require.True(t, loaderEntered.Load())
+		require.NoError(t, unix.Capset(&header, &caps[0]))
+		repeat, err := enterLoaderSpace()
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, repeat)
+		return
+	}
 	space, err := enterLoaderSpace()
 	require.NoError(t, err)
 	second, err := enterLoaderSpace()
 	require.ErrorIs(t, err, errIsolation)
 	require.Zero(t, second)
+	l := space.loaderThread
+	forged := loaderSpace{loaderThread: &isolatedThread{loaderTID: l.loaderTID, loaderMount: l.loaderMount, loaderNSDevice: l.loaderNSDevice ^ 1}}
+	require.False(t, forged.onLoaderThread())
 	encoded, err := hex.DecodeString(os.Getenv("FRED_TEST_MOUNT_EXPECT"))
 	require.NoError(t, err)
 	role, err := strconv.ParseUint(os.Getenv("FRED_TEST_MOUNT_ROLE"), 10, 8)
 	require.NoError(t, err)
 	expect := rootExpectation{loanRole: treeSide(role), loanDigest: [32]byte(encoded)}
+	if scenario == "rejected loan" {
+		// Keep the real packet queued and valid. Reject a bad digest on
+		// a duplicate endpoint before the first receive.
+		queue := []unix.PollFd{{Fd: 3, Events: unix.POLLIN}}
+		n, err := unix.Poll(queue, 10000)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.NotZero(t, queue[0].Revents&unix.POLLIN)
+		fd, err := unix.FcntlInt(3, unix.F_DUPFD_CLOEXEC, 5)
+		require.NoError(t, err)
+		empty := expect
+		empty.loanDigest = [32]byte{}
+		bad, err := space.acceptVolume(os.NewFile(uintptr(fd), "empty digest"), empty, time.Now().Add(time.Second))
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, bad)
+		require.True(t, space.loaderThread.volumeSpent.Load())
+		queue[0].Revents = 0
+		n, err = unix.Poll(queue, 0)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		require.NotZero(t, queue[0].Revents&unix.POLLIN)
+		// POLLIN can also mean EOF. Prove real data remains queued.
+		n, _, err = unix.Recvfrom(3, make([]byte, 1), unix.MSG_PEEK|unix.MSG_DONTWAIT)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+		retry, err := space.acceptVolume(os.NewFile(3, "original"), expect, time.Now().Add(10*time.Second))
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, retry)
+		require.Nil(t, space.loaderThread.receivedRoot)
+		return
+	}
 	v, err := space.acceptVolume(os.NewFile(3, "received"), expect, time.Now().Add(10*time.Second))
 	require.NoError(t, err)
 	_, err = space.acceptVolume(nil, expect, time.Now().Add(time.Second))
@@ -178,10 +250,12 @@ func TestWorkerMountChild(t *testing.T) {
 	if scenario != "read-only" && scenario != "writable" {
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, mounted)
+		require.False(t, space.loaderThread.stillMounted())
 		return
 	}
 	require.NoError(t, err)
 	require.Same(t, space.loaderThread, mounted.viewThread)
+	require.True(t, space.loaderThread.stillMounted())
 	require.Same(t, v.acceptedRoot, mounted.viewThread.receivedRoot)
 	require.Equal(t, expect.loanRole, mounted.viewThread.receivedRoot.loaderRole)
 	_, err = space.mountVolume(image, v)
@@ -207,7 +281,23 @@ func TestWorkerMountChild(t *testing.T) {
 	var stat unix.Statfs_t
 	require.NoError(t, unix.Statfs("/volume", &stat))
 	require.EqualValues(t, unix.XFS_SUPER_MAGIC, stat.Type)
-	require.EqualValues(t, unix.ST_NODEV|unix.ST_NOSUID|unix.ST_NOEXEC, stat.Flags&(unix.ST_NODEV|unix.ST_NOSUID|unix.ST_NOEXEC))
+	const base = unix.ST_NODEV | unix.ST_NOSUID
+	const data = base | unix.ST_NOEXEC | statNoSymFollow
+	const mask = data | unix.ST_RDONLY
+	assertFlags := func(path string, flags int64) {
+		t.Helper()
+		var f unix.Statfs_t
+		require.NoError(t, unix.Statfs(path, &f))
+		require.EqualValues(t, flags, f.Flags&mask, path)
+	}
+	assertFlags("/", base|unix.ST_RDONLY)
+	assertFlags(marker, mask)
+	if scenario == "read-only" {
+		assertFlags("/volume", mask)
+		assertFlags("/volume/_wp", mask)
+	} else {
+		assertFlags("/volume", data)
+	}
 	err = os.WriteFile("/volume/data/object", []byte("updated"), 0600)
 	if scenario == "writable" {
 		require.NoError(t, err)

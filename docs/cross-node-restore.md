@@ -1112,11 +1112,14 @@ a process nor verifies the XFS project, mount policy or grant itself.
 
 The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
 requires PID 1 in a fresh PID namespace with the parent’s procfs still
-visible. Reserve entry once across the process, including failed attempts.
+visible. Compare the child PID with the [PID visible in that procfs](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
+through `/proc/self`. This avoids requiring access to the host init
+process. Reserve entry once across the process, including failed attempts.
 Check namespace devices as well as inode numbers. The loader
 [locks the OS thread](https://pkg.go.dev/runtime#LockOSThread)
-for the rest of the process and isolates networking, IPC and UTS. The
-accepted loan belongs to that thread. A copy cannot substitute another
+for the rest of the process. Require new network, IPC and UTS
+namespace inodes on the original namespace device after isolation.
+The accepted loan belongs to that thread. A copy cannot substitute another
 role or root. Even failure spends the mount attempt after admission.
 
 [Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) just
@@ -1166,6 +1169,24 @@ or administrative authority](https://man7.org/linux/man-pages/man2/seccomp.2.htm
 The model checks both exec boundaries, including entry to the trusted
 helper with the receiver's rights. It makes no claim that the helper
 subsequently drops those rights.
+
+The [credential check](../internal/backend/shared/internal/worker/credentials_linux.go)
+requires matching real, effective, saved and filesystem IDs and no
+supplementary groups.
+The bootstrap must already hold the data rights and
+`CAP_SYS_ADMIN`. The sender retains only `CAP_DAC_OVERRIDE` on its
+read-only view. The receiver additionally retains `CAP_CHOWN`,
+`CAP_FOWNER` and `CAP_FSETID` for the private stage. This last right
+allows restoring directories with group inheritance. The separate
+metadata policy still refuses set-ID files before transfer and before
+acceptance. A host lacking these rights cannot launch the receiver.
+
+Set no-new-privileges and lower the permitted, inheritable and
+effective sets on the locked thread. Read back both capability words,
+the required ambient bits and the privilege lock. Linux keeps ambient
+rights within both the permitted and inheritable sets. Checking those
+sets exactly excludes any other ambient bits. The resulting value
+cannot authorize a process start. Abort the entire loader on failure.
 
 The handles in this model are those inherited from the loader. They
 exclude new pipes between rsync and its local helper. A close-on-exec

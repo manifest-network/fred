@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +29,8 @@ type isolatedThread struct {
 	receivedRoot   *acceptedRoot
 	volumeSpent    atomic.Bool
 	viewSpent      atomic.Bool
+	viewMounted    atomic.Bool
+	reductionSpent atomic.Bool
 }
 
 // A loader process owns one irreversible entry. Even failure after the
@@ -42,14 +45,40 @@ func enterLoaderSpace() (loaderSpace, error) {
 		return none, errIsolation
 	}
 	runtime.LockOSThread()
-	var self, initPID, before, after, mounts unix.Stat_t
-	if unix.Stat("/proc/self/ns/pid", &self) != nil || unix.Stat("/proc/1/ns/pid", &initPID) != nil ||
-		self.Ino == 0 || self.Dev != initPID.Dev || self.Ino == initPID.Ino ||
-		unix.Stat("/proc/thread-self/ns/mnt", &mounts) != nil || mounts.Ino == 0 || mounts.Dev != self.Dev ||
-		unix.Stat("/proc/thread-self/ns/net", &before) != nil || before.Ino == 0 || before.Dev != mounts.Dev ||
-		unix.Unshare(unix.CLONE_NEWNET|unix.CLONE_NEWIPC|unix.CLONE_NEWUTS) != nil ||
-		unix.Stat("/proc/thread-self/ns/net", &after) != nil || after.Dev != before.Dev || after.Ino == 0 || after.Ino == before.Ino {
+	// /proc/self uses the PID namespace of the procfs mount. A child
+	// which is PID 1 here must have a distinct PID there. Do not require
+	// access to another process's /proc/1/ns/pid or CAP_SYS_PTRACE.
+	var fs unix.Statfs_t
+	outer, err := os.Readlink("/proc/self")
+	if err != nil || unix.Statfs("/proc", &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
 		return none, errIsolation
+	}
+	pid, err := strconv.ParseUint(outer, 10, 31)
+	var self, mounts unix.Stat_t
+	if err != nil || pid <= 1 || strconv.FormatUint(pid, 10) != outer ||
+		unix.Stat("/proc/thread-self/ns/pid", &self) != nil || self.Ino == 0 || self.Dev == 0 ||
+		unix.Stat("/proc/thread-self/ns/mnt", &mounts) != nil || mounts.Ino == 0 || mounts.Dev != self.Dev {
+		return none, errIsolation
+	}
+	// All three switches are required. Read back each namespace on
+	// this locked thread, using the original nsfs device as the anchor.
+	paths := [...]string{"/proc/thread-self/ns/net", "/proc/thread-self/ns/ipc", "/proc/thread-self/ns/uts"}
+	var observed [len(paths)]uint64
+	for i, path := range paths {
+		var before unix.Stat_t
+		if unix.Stat(path, &before) != nil || before.Ino == 0 || before.Dev != self.Dev {
+			return none, errIsolation
+		}
+		observed[i] = before.Ino
+	}
+	if unix.Unshare(unix.CLONE_NEWNET|unix.CLONE_NEWIPC|unix.CLONE_NEWUTS) != nil {
+		return none, errIsolation
+	}
+	for i, path := range paths {
+		var after unix.Stat_t
+		if unix.Stat(path, &after) != nil || after.Dev != self.Dev || after.Ino == 0 || after.Ino == observed[i] {
+			return none, errIsolation
+		}
 	}
 	return loaderSpace{loaderThread: &isolatedThread{loaderTID: unix.Gettid(), loaderMount: mounts.Ino, loaderNSDevice: mounts.Dev}}, nil
 }
@@ -57,7 +86,7 @@ func enterLoaderSpace() (loaderSpace, error) {
 func (s loaderSpace) onLoaderThread() bool {
 	l := s.loaderThread
 	var here unix.Stat_t
-	return l != nil && unix.Getpid() == 1 && l.loaderTID == unix.Gettid() && l.loaderMount != 0 &&
+	return l != nil && unix.Getpid() == 1 && l.loaderTID == unix.Gettid() && l.loaderMount != 0 && l.loaderNSDevice != 0 &&
 		unix.Stat("/proc/thread-self/ns/mnt", &here) == nil && here.Dev == l.loaderNSDevice && here.Ino == l.loaderMount
 }
 
@@ -304,6 +333,7 @@ func (s loaderSpace) mountVolume(image *os.File, v loaderVolume) (mountedView, e
 		unix.PivotRoot(".", ".") != nil || unix.Unmount(".", unix.MNT_DETACH) != nil || unix.Chdir("/") != nil {
 		return none, errIsolation
 	}
+	s.loaderThread.viewMounted.Store(true)
 	return mountedView{viewThread: s.loaderThread}, nil
 }
 
