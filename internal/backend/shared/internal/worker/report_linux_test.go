@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"sync"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -97,6 +98,61 @@ func TestReportOrderedOnce(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrClosed)
 }
 
+func TestReportConcurrentReservation(t *testing.T) {
+	d, _, want := openLoan(t, stoppedTree)
+	var attempts [16]struct {
+		cmd   *exec.Cmd
+		inbox reportInbox
+		port  *os.File
+		err   error
+	}
+	start := make(chan struct{})
+	var ready, done sync.WaitGroup
+	ready.Add(len(attempts))
+	for i := range attempts {
+		a := &attempts[i]
+		a.cmd = exec.CommandContext(t.Context(), "/bin/true")
+		loan := d
+		done.Go(func() {
+			ready.Done()
+			<-start
+			a.inbox, a.port, a.err = loan.prepareReport(a.cmd)
+		})
+	}
+	ready.Wait()
+	close(start)
+	done.Wait()
+
+	var winners []int
+	for i, a := range attempts {
+		if a.err != nil {
+			require.ErrorIs(t, a.err, errRootLoan)
+			require.Zero(t, a.inbox)
+			require.Nil(t, a.port)
+			continue
+		}
+		require.NotNil(t, a.port)
+		defer a.port.Close()
+		defer a.inbox.abandonReport()
+		winners = append(winners, i)
+	}
+	require.Len(t, winners, 1)
+
+	// The only reservation must work with the original loan and its own command.
+	a := attempts[winners[0]]
+	root, err := d.submitLoan(want)
+	require.NoError(t, err)
+	scope := d.pendingLoan.loanPacket.Scope
+	source := reportFixture(t, scope)
+	body, err := source.encodeDescription(scope)
+	require.NoError(t, err)
+	require.NoError(t, source.sendReport(a.port, scope, want))
+	require.NoError(t, a.cmd.Run())
+	got, err := a.inbox.collectReport(a.cmd, root, scope)
+	require.NoError(t, err)
+	require.Equal(t, body, got)
+}
+
 func TestReportBeforeDispatch(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "/bin/true")
 	refuse := func(d rootDelivery, cmd *exec.Cmd) {
@@ -119,6 +175,11 @@ func TestReportBeforeDispatch(t *testing.T) {
 	refuse(sender, cmd)
 	inbox.abandonReport()
 	require.ErrorIs(t, reportFixture(t, sender.pendingLoan.loanPacket.Scope).sendReport(port, sender.pendingLoan.loanPacket.Scope, want), errRootLoan)
+	submitted, _, target := openLoan(t, stoppedTree)
+	_, err = submitted.submitLoan(target)
+	require.NoError(t, err)
+	refuse(submitted, cmd)
+	require.False(t, submitted.pendingLoan.reportReserved.Load())
 	unused, _, expected := openLoan(t, stoppedTree)
 	unused.abandonLoan()
 	refuse(unused, cmd)
@@ -263,6 +324,79 @@ func TestReportRefusesSubstitution(t *testing.T) {
 			require.Equal(t, scenario != "failed command", f.inbox.pendingReport.reportSpent.Load())
 		})
 	}
+}
+
+func TestReportRefusesEmptyPacketWithDescriptor(t *testing.T) {
+	for _, position := range []string{"first", "after report"} {
+		t.Run(position, func(t *testing.T) {
+			f := newInspectionFixture(t, true)
+			if position == "after report" {
+				// Keep the original writer open to append a packet to a valid report.
+				fd, err := unix.FcntlInt(f.send.Fd(), unix.F_DUPFD_CLOEXEC, 3)
+				require.NoError(t, err)
+				port := os.NewFile(uintptr(fd), "report writer")
+				require.NoError(t, reportFixture(t, f.scope).sendReport(port, f.scope, f.expect))
+			}
+
+			var pipe [2]int
+			require.NoError(t, unix.Pipe2(pipe[:], unix.O_NONBLOCK|unix.O_CLOEXEC))
+			defer unix.Close(pipe[0])
+			writer := os.NewFile(uintptr(pipe[1]), "descriptor witness")
+			defer writer.Close()
+
+			// unix.Sendmsg adds a dummy byte to empty SOCK_SEQPACKET
+			// messages with control data. Send SCM_RIGHTS with no iovec.
+			rights := unix.UnixRights(int(writer.Fd()))
+			msg := unix.Msghdr{Control: &rights[0]}
+			msg.SetControllen(len(rights))
+			sent, _, errno := unix.Syscall(unix.SYS_SENDMSG, f.send.Fd(),
+				uintptr(unsafe.Pointer(&msg)), unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL) // #nosec G103 -- test-only Linux msghdr
+			require.Zero(t, errno)
+			require.Zero(t, sent)
+			require.NoError(t, writer.Close())
+			require.NoError(t, f.send.Close())
+
+			// The queued packet now holds the only pipe writer.
+			var b [1]byte
+			_, err := unix.Read(pipe[0], b[:])
+			require.ErrorIs(t, err, unix.EAGAIN)
+			if position == "first" {
+				fd := int(f.inbox.pendingReport.reportSocket.Fd())
+				n, _, flags, _, err := unix.Recvmsg(fd, b[:], nil, unix.MSG_PEEK|unix.MSG_DONTWAIT)
+				require.NoError(t, err)
+				require.Zero(t, n)
+				require.NotZero(t, flags&unix.MSG_CTRUNC)
+			}
+
+			require.NoError(t, f.cmd.Run())
+			got, err := f.inbox.collectReport(f.cmd, f.submission, f.scope)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Nil(t, got)
+			require.True(t, f.inbox.pendingReport.reportSpent.Load())
+
+			// EOF before fixture cleanup proves the rejected right was released.
+			n, err := unix.Read(pipe[0], b[:])
+			require.NoError(t, err)
+			require.Zero(t, n)
+		})
+	}
+}
+
+func TestReportRejectsPollError(t *testing.T) {
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	require.NoError(t, err)
+	defer unix.Close(pair[0])
+	// Closing the peer with unread data reports both a hangup and an error.
+	err = unix.Sendmsg(pair[0], []byte{1}, nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
+	require.NoError(t, unix.Close(pair[1]))
+	require.NoError(t, err)
+	poll := []unix.PollFd{{Fd: int32(pair[0]), Events: unix.POLLIN}}
+	n, err := unix.Poll(poll, 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.NotZero(t, poll[0].Revents&unix.POLLHUP)
+	require.NotZero(t, poll[0].Revents&unix.POLLERR)
+	require.False(t, reportEnded(pair[0]))
 }
 
 func TestReportNonblockingLocalPacketOnly(t *testing.T) {
