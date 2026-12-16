@@ -828,6 +828,22 @@ This exchange establishes matching admissions. Neither side can infer
 simultaneous starts or successful copying. A split selection, timeout or
 lost reply must follow the same drain protocol as an interrupted transfer.
 
+The [relay model](../models/quint/migration_relay.qnt) starts after
+pairing. Carry the rsync protocol in both directions, including B's
+requests to A. Charge every payload before forwarding. Each direction
+ends explicitly after its last output. Deliver every byte to the local
+pipe before closing it, even if the peer's process exited earlier.
+A transport disconnect cannot stand in for an end record.
+
+Only A sends a terminal success notice. It requires the reverse stream
+to finish, local output to end and the sender process to exit cleanly.
+B must receive that notice on this connection after the forward stream
+ends. Require B's own process to exit cleanly and the local attempt to
+remain live at acceptance. A failure after EOF, a lost notice or an
+unwritten suffix leaves B without a successful transport observation.
+Even success leaves the worker claim and the staging charge in place.
+Prove drain, stable storage and content independently.
+
 The TLS implementation lives inside the custody owner's Go `internal`
 boundary. Code outside `backend/shared` cannot import the package to
 write a readiness message on its own. The owner must first check the
