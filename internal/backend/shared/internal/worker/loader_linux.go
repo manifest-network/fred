@@ -114,6 +114,13 @@ func inheritedLoader(side treeSide) bool {
 // table only after checking the required slots so a missing slot cannot
 // be filled by opening the proc directory itself.
 func onlyLoaderSlots(last uint64) bool {
+	if last != 5 && last != 6 {
+		return false
+	}
+	// Require positive evidence for every fixed descriptor and the
+	// directory itself, even if procfs returns a truncated listing.
+	remaining := uint64(1)<<(last+1) - 1
+	seenDir := false
 	fd, err := openProcDescriptors()
 	if err != nil {
 		return false
@@ -123,7 +130,7 @@ func onlyLoaderSlots(last uint64) bool {
 	for {
 		names, err := dir.Readdirnames(16)
 		if err == io.EOF {
-			return true
+			return remaining == 0 && seenDir
 		}
 		if err != nil {
 			return false
@@ -137,6 +144,12 @@ func onlyLoaderSlots(last uint64) bool {
 			inherited := flags&unix.FD_CLOEXEC == 0
 			if err != nil || inherited != (slot <= last) {
 				return false
+			}
+			if slot <= last {
+				remaining &^= 1 << slot
+			}
+			if int(slot) == fd {
+				seenDir = true
 			}
 		}
 	}
