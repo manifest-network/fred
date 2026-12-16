@@ -139,6 +139,12 @@ func checkWorkerFilter(t *testing.T, sealed sealedView, receiver bool) {
 	require.True(t, filtered.filteredOnThread())
 	_, err = sealed.restrictSyscalls()
 	require.ErrorIs(t, err, errIsolation)
+	// Credential probes run before sealing. Even an invalid proposed
+	// filesystem ID must be rejected by the installed filter.
+	_, err = unix.SetfsuidRetUid(-1)
+	require.ErrorIs(t, err, unix.EPERM)
+	_, err = unix.SetfsgidRetGid(-1)
+	require.ErrorIs(t, err, unix.EPERM)
 	_, err = unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	require.ErrorIs(t, err, unix.EPERM)
 	_, err = unix.MemfdCreate("refuse", unix.MFD_CLOEXEC)

@@ -1166,7 +1166,10 @@ privilege out of the loader. The filter requires [no new privileges
 or administrative authority](https://man7.org/linux/man-pages/man2/seccomp.2.html).
 The model checks both exec boundaries, including entry to the trusted
 helper with the receiver's rights. It makes no claim that the helper
-subsequently drops those rights.
+subsequently drops those rights. Each fault changes one assumption.
+The root-ID cases retain the no-new-privileges lock, so they test
+identity rejection independently of the bounding set. The model does
+not combine a root ID with removal of that lock.
 
 The [credential check](../internal/backend/shared/internal/worker/credentials_linux.go)
 requires matching real, effective, saved and filesystem IDs and no
@@ -1191,14 +1194,15 @@ exclude new pipes between rsync and its local helper. A close-on-exec
 sweep on a shared descriptor table can miss a concurrent open.
 [Unshare the table](https://man7.org/linux/man-pages/man2/close_range.2.html)
 on the locked thread before sweeping it, even within a single syscall.
+Inspect and redirect the protocol streams only on the private table.
 The [descriptor check](../internal/backend/shared/internal/worker/descriptors_linux.go)
 checks for distinct anonymous blocking pipes, the expected access
 modes, and a write-only `/dev/null` for diagnostics. The trusted
 [relay](../internal/backend/shared/internal/stream/pump.go) creates both
 pipes locally with `os.Pipe` and controls their other ends. The read end
 cannot reveal packet mode on the write end. A short read in packet
-mode can discard data. Never substitute an externally supplied pipe. Require the original loan and runtime
-slots to be vacant. Mark all slots above standard error close-on-exec
+mode can discard data. Never substitute an externally supplied pipe.
+Require the original loan and runtime slots to be vacant. Mark all slots above standard error close-on-exec
 in the same operation that makes the table private.
 
 The sender keeps protocol input and output as standard streams. On
