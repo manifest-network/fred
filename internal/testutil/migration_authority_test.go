@@ -40,6 +40,7 @@ func bypass(){
 			"comparisonResult{}":    {"treeAnchor.compareReceived"},
 			"compared":              {"type Comparison", "treeAnchor.compareReceived", "Comparison.Facts"},
 			"TreeFacts{}":           {"treeAnchor.compareReceived", "Comparison.Facts"},
+			"recheckReceived":       {"treeAnchor.recheckReceived"},
 			"compareReceived":       {"treeAnchor.compareReceived"},
 			"stageDigest":           {"treeSummary.stageDigest", "treeAnchor.compareReceived", "treeAnchor.recheckReceived"},
 			"flushReceived":         {"treeAnchor.flushReceived", "treeAnchor.compareReceived"},
@@ -122,6 +123,7 @@ func bypass(){
     _=Comparison{compared:&comparisonResult{}}
     _=TreeFacts{}
     _=a.compareReceived
+    _=a.recheckReceived
     _=s.stageDigest
     _=a.flushReceived
     _=unix.Fsync
