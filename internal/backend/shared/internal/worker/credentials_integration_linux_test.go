@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -42,6 +43,11 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 		{"sender", stoppedTree}, {"receiver", stagedTree}, {"root", stagedTree},
 		{"extra group", stoppedTree}, {"duplicate group", stoppedTree}, {"extra capability", stoppedTree}, {"incomplete", stagedTree},
 		{"lost ambient right", stoppedTree},
+		{"pipes sender", stoppedTree}, {"pipes receiver", stagedTree},
+		{"pipes occupied", stagedTree}, {"pipes occupied output", stagedTree},
+		{"pipes same", stoppedTree}, {"pipes swapped", stagedTree},
+		{"pipes fifo", stagedTree}, {"pipes readwrite", stoppedTree}, {"pipes diagnostic", stoppedTree},
+		{"pipes file", stoppedTree}, {"pipes nonblock", stagedTree}, {"pipes packet", stoppedTree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(fs, tc.name)
@@ -80,6 +86,35 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 				"FRED_CREDENTIAL_EXPECT=" + hex.EncodeToString(want.loanDigest[:]), "GORACE=atexit_sleep_ms=0"}
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output
+			streams := strings.HasPrefix(tc.name, "pipes ")
+			if streams {
+				cmd.Args = cmd.Args[:2]
+				cmd.ExtraFiles = append(cmd.ExtraFiles, exe)
+				cmd.Stderr = nil
+				if tc.name == "pipes diagnostic" {
+					// Use a distinct pipe. Instrumented test binaries may
+					// also write coverage diagnostics on exit.
+					cmd.Stderr = new(bytes.Buffer)
+				}
+				cmd.Stdin = strings.NewReader("x")
+				if tc.name == "pipes fifo" || tc.name == "pipes readwrite" {
+					path := filepath.Join(fs, tc.name+"-named")
+					require.NoError(t, unix.Mkfifo(path, 0o600))
+					mode := unix.O_RDONLY
+					if tc.name == "pipes readwrite" {
+						mode = unix.O_RDWR
+					}
+					fd, err := unix.Open(path, mode|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+					require.NoError(t, err)
+					require.NoError(t, unix.SetNonblock(fd, false))
+					fifo := os.NewFile(uintptr(fd), path)
+					defer fifo.Close()
+					cmd.Stdin = fifo
+				}
+				if tc.name == "pipes file" {
+					cmd.Stdin = exe
+				}
+			}
 			require.NoError(t, cmd.Start())
 			require.NoError(t, endpoint.Close())
 			if err := loan.submitLoan(want); err != nil {
@@ -89,7 +124,15 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 			}
 			err = cmd.Wait()
 			require.NoError(t, err, "%s", output.String())
-			require.Contains(t, output.String(), "--- PASS: TestWorkerCredentialChild ")
+			if streams {
+				if tc.name == "pipes sender" || tc.name == "pipes receiver" {
+					require.Equal(t, "sealed", output.String())
+				} else {
+					require.Equal(t, "refused", output.String())
+				}
+			} else {
+				require.Contains(t, output.String(), "--- PASS: TestWorkerCredentialChild ")
+			}
 			body, err := os.ReadFile(filepath.Join(dir, "object"))
 			require.NoError(t, err)
 			require.Equal(t, "original", string(body))
@@ -111,9 +154,9 @@ func TestWorkerCredentialChild(t *testing.T) {
 	if scenario == "" {
 		return
 	}
-	require.NoError(t, unix.Close(5))
 	space, err := enterLoaderSpace()
 	require.NoError(t, err)
+	require.NoError(t, unix.Close(5))
 	digest, err := hex.DecodeString(os.Getenv("FRED_CREDENTIAL_EXPECT"))
 	require.NoError(t, err)
 	role, err := strconv.ParseUint(os.Getenv("FRED_CREDENTIAL_ROLE"), 10, 8)
@@ -147,6 +190,11 @@ func TestWorkerCredentialChild(t *testing.T) {
 	require.ErrorIs(t, replay, errIsolation)
 	after, readErr := callingRights()
 	require.NoError(t, readErr)
+	if strings.HasPrefix(scenario, "pipes ") {
+		require.NoError(t, err)
+		checkSealedStreams(t, scenario, reduced)
+		os.Exit(0)
+	}
 	if scenario != "sender" && scenario != "receiver" {
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, reduced)

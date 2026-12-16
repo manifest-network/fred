@@ -31,6 +31,7 @@ type isolatedThread struct {
 	viewSpent      atomic.Bool
 	viewMounted    atomic.Bool
 	reductionSpent atomic.Bool
+	sealSpent      atomic.Bool
 }
 
 // A loader process owns one irreversible entry. Even failure after the

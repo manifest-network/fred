@@ -38,12 +38,31 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"sealedView{}":            {"reducedView.sealStreams"},
+			"pipeIdentity{}":          {"reducedView.sealStreams", "sealedView.sealedStreams", "pipeSlot"},
+			"sealedInput":             {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"sealedOutput":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"sealedThread":            {"type sealedView", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"pipeDevice":              {"type pipeIdentity", "pipeSlot"},
+			"pipeInode":               {"type pipeIdentity", "pipeSlot"},
+			"sealSpent":               {"type isolatedThread", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"sealStreams":             {"reducedView.sealStreams"},
+			"sealedStreams":           {"sealedView.sealedStreams", "reducedView.sealStreams"},
+			"pipeSlot":                {"pipeSlot", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"nullSlot":                {"nullSlot", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"streamMode":              {"streamMode", "pipeSlot", "nullSlot"},
+			"vacantSlot":              {"vacantSlot", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"CloseRange":              {"reducedView.sealStreams"},
+			"Dup3":                    {"reducedView.sealStreams"},
+			"Dup2":                    {},
+			"Dup":                     {},
+			"SetNonblock":             {},
 			"ambientIncludes":         {"ambientIncludes", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
 			"reducedView{}":           {"mountedView.reducePrivileges"},
-			"reducedThread":           {"type reducedView", "mountedView.reducePrivileges"},
+			"reducedThread":           {"type reducedView", "mountedView.reducePrivileges", "reducedView.sealStreams"},
 			"reductionSpent":          {"type isolatedThread", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
 			"reducePrivileges":        {"mountedView.reducePrivileges"},
-			"restrictedRights":        {"mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"restrictedRights":        {"mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"callingRights":           {"callingRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
 			"serviceCredential":       {"serviceCredential", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
 			"bootstrapFor":            {"capabilitySets.bootstrapFor", "mountedView.reducePrivileges"},
@@ -86,12 +105,12 @@ func bypass(){
 			"loaderThread":            {"type loaderSpace", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts"},
 			"loaderTID":               {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderMount":             {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
-			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"volumeSpent":             {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
 			"viewSpent":               {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderAnchor":            {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate"},
 			"loaderTransfer":          {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted"},
-			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
 			"acceptedRoot":            {"type acceptedRoot", "type loaderVolume", "type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
 			"viewThread":              {"type mountedView", "loaderSpace.mountVolume", "mountedView.reducePrivileges"},
 			"mountThread":             {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
@@ -155,7 +174,7 @@ func bypass(){
 			"Sendmsg":                 {},
 			"UnixRights":              {"rootDelivery.submitLoan"},
 			"ParseUnixRights":         {"takeLoanDescriptor"},
-			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount"},
+			"FcntlInt":                {"takeLoanDescriptor", "duplicateMount", "streamMode", "vacantSlot"},
 			"NewFile":                 {"treeAnchor.prepareLoan", "takeLoanDescriptor", "openGroup", "identify", "readControl", "treeAnchor.checkRoot", "blankDirectory"},
 			"Control":                 {"rootPacket.pinPacket", "rootDelivery.submitLoan", "treeAnchor.checkRoot", "treeAnchor.rootNamesMatch", "inventoryWalk.Entry", "duplicateMount"},
 			"comparisonDescription":   {"type comparisonDescription", "stoppedObservation.encodeDescription", "parseDescription", "comparisonDescription.matches", "comparisonDescription.descriptionCount", "stoppedObservation.describeTree"},
@@ -265,6 +284,25 @@ func bypass(){
 		},
 		violation: `package worker
 func bypass(){
+    _=sealedView{}
+    _=pipeIdentity{}
+    _=x.sealedInput
+    _=x.sealedOutput
+    _=x.sealedThread
+    _=x.pipeDevice
+    _=x.pipeInode
+    _=x.sealSpent
+    _=x.sealStreams
+    _=x.sealedStreams
+    _=x.pipeSlot
+    _=x.nullSlot
+    _=x.streamMode
+    _=x.vacantSlot
+    _=sys.CloseRange
+    _=sys.Dup3
+    _=sys.Dup2
+    _=sys.Dup
+    _=sys.SetNonblock
     _=ambientIncludes
     _=reducedView{}
     _=x.reducedThread
