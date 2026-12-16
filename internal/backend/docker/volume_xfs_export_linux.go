@@ -30,6 +30,7 @@ type retainedFiles struct {
 	filesLock        sync.Mutex
 	stoppedDirectory *os.File
 	stoppedMarker    *os.File
+	lastStoppedRead  retainedObservation
 }
 
 type retainedObservation struct {
@@ -148,6 +149,18 @@ func (q linuxProjectQuota) stoppedUsage(v migrationVolume) (int64, error) {
 	return int64(q.blockCount * xfsQuotaBasicBlock), nil
 }
 
+// The same project may shrink as XFS reclaims an unlinked file.
+// Neither count may rise, even if both stay under the initial fit.
+func (next retainedObservation) followsStoppedRead(prior retainedObservation) bool {
+	if next.sourceQuota.blockCount > prior.sourceQuota.blockCount ||
+		next.sourceQuota.inodeCount > prior.sourceQuota.inodeCount {
+		return false
+	}
+	next.sourceQuota.blockCount = prior.sourceQuota.blockCount
+	next.sourceQuota.inodeCount = prior.sourceQuota.inodeCount
+	return next == prior
+}
+
 // Serialize raw descriptor operations against callback return. Check
 // the current namespace through a mount-confined lookup. A same-device
 // bind can preserve the inode numbers of both pinned files.
@@ -161,8 +174,7 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name manag
 	x := r.retainedManager
 	owned := r.reservedRoots
 	dir, marker := files.stoppedDirectory, files.stoppedMarker
-	if dir == nil || marker == nil || owned.reservation == nil || owned.reservation.lifetime == nil ||
-		owned.reservation.lifetime.released.Load() || x.VerifyIdentityRoot() != nil {
+	if dir == nil || marker == nil || !owned.stillReserved() || x.VerifyIdentityRoot() != nil {
 		return none, errExportStorage
 	}
 	if err := ctx.Err(); err != nil {
@@ -211,7 +223,20 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name manag
 	if err != nil || current != id || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
 		return none, errExportStorage
 	}
-	return retainedObservation{retainedIdentity: identity, sourceMarker: ino, sourceQuota: q}, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return none, err
+	}
+	if !owned.stillReserved() {
+		return none, errExportStorage
+	}
+	// All copies of heldExport share these exact files. Advance the
+	// ceiling inside the same critical section as the quota read.
+	got := retainedObservation{retainedIdentity: identity, sourceMarker: ino, sourceQuota: q}
+	if prior := files.lastStoppedRead; prior.sourceMarker != 0 && !got.followsStoppedRead(prior) {
+		return none, errExportStorage
+	}
+	files.lastStoppedRead = got
+	return got, nil
 }
 
 func (h heldExport) recheckSourceFiles(ctx context.Context) error {
@@ -220,23 +245,14 @@ func (h heldExport) recheckSourceFiles(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// XFS can finish reclaiming previously unlinked files after stop.
-	// Allow a smaller charge only on the original project, with all
-	// limits unchanged. A growing charge requires a fresh inspection.
-	before, after := h.sourceFacts.sourceQuota, got.sourceQuota
-	if _, err := after.stoppedUsage(v); err != nil || after.blockCount > before.blockCount || after.inodeCount > before.inodeCount {
-		return errExportStorage
-	}
-	got.sourceQuota.blockCount = before.blockCount
-	got.sourceQuota.inodeCount = before.inodeCount
-	if got != h.sourceFacts {
+	if _, err := got.sourceQuota.stoppedUsage(v); err != nil || !got.followsStoppedRead(h.sourceFacts) {
 		return errExportStorage
 	}
 	return nil
 }
 
 func (r *retainedReservation) measureSource(ctx context.Context, plan transferPlan, t migration.Transfer, use func(heldExport) error) error {
-	if r == nil || r.retainedManager == nil || r.reservedRoots == nil || r.inspectGrant == nil ||
+	if r == nil || r.retainedManager == nil || !r.reservedRoots.stillReserved() || r.inspectGrant == nil ||
 		util.IsNilInterface(ctx) || use == nil {
 		return errExportStorage
 	}
@@ -261,6 +277,9 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 		v := volumes[n]
 		n++
 		lost = r.inspectGrant(ctx)
+		if lost == nil && !r.reservedRoots.stillReserved() {
+			lost = errExportStorage
+		}
 		if lost != nil {
 			return 0, lost
 		}
@@ -285,6 +304,11 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 	if lost != nil {
 		return lost
 	}
+	// A release during an observation is a loss of custody, even if
+	// the fit checker sanitized the read error for a smaller tier.
+	if !r.reservedRoots.stillReserved() {
+		return errExportStorage
+	}
 	if err != nil {
 		return err
 	}
@@ -297,6 +321,9 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 	}
 	if err := r.inspectGrant(ctx); err != nil {
 		return err
+	}
+	if !r.reservedRoots.stillReserved() {
+		return errExportStorage
 	}
 	return use(h)
 }
