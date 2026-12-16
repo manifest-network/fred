@@ -84,6 +84,8 @@ func bypass(){
 			"readContentAt":         {"readContentAt", "contentReader.hashData"},
 			"logicalLeft":           {"type contentReader", "newContentReader", "contentReader.readRegular"},
 			"holesLeft":             {"type contentReader", "newContentReader", "contentReader.readRegular", "contentReader.readHoles"},
+			"attrBytesLeft":         {"type attributeReader", "newAttributeReader", "attributeReader.readMetadata"},
+			"nameBytesLeft":         {"type inventoryWalk", "treeAnchor.inventory", "inventoryWalk.add"},
 			"readHoles":             {"contentReader.readRegular", "contentReader.readHoles"},
 			"hashData":              {"contentReader.hashData", "contentReader.readRegular"},
 			"Domain{}":              {"Open"},
@@ -146,6 +148,8 @@ func bypass(){
     _=r.hashData
     _=r.logicalLeft
     _=r.holesLeft
+    _=r.attrBytesLeft
+    _=w.nameBytesLeft
     _=readContentAt
     _=unix.Pread
     _=unix.Seek
