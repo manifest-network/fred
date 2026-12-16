@@ -144,13 +144,16 @@ func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, pl
 			}
 			// Keep the reservation and original handles until the backend
 			// and the selected project have also passed their return checks.
-			if err := q.surveyBackend(ctx); err != nil {
+			if err := q.checkSurvey(ctx); err != nil {
 				return err
 			}
 			if err := b.requireStorageIdentity(ctx); err != nil {
 				return err
 			}
-			return h.recheckSourceFiles(ctx)
+			if err := h.recheckSourceFiles(ctx); err != nil {
+				return err
+			}
+			return q.checkSurvey(ctx)
 		})
 	})
 }

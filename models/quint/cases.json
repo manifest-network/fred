@@ -5712,7 +5712,23 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 172
+    "distinct_states": 256
+  },
+  {
+    "model": "migration_writers.qnt",
+    "variant": "migrationWriters",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "skipFinal",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_writers.qnt",
+    "variant": "migrationWriters",
+    "invariant": "noRevokedList",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
   },
   {
     "model": "migration_writers.qnt",

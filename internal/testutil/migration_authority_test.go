@@ -1425,7 +1425,7 @@ func bypass() {
 			"sourceStore":          {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey"},
 			"sourceDevice":         {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey"},
 			"surveyTransfer":       {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey"},
-			"surveyBackend":        {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey"},
+			"surveyBackend":        {"type sourceSurvey", "newExportReader", "sourceSurvey.checkSurvey"},
 			"checkSurvey":          {"sourceSurvey.checkSurvey", "Backend.withStoppedExport"},
 			"withStoppedExport":    {"newExportReader", "Backend.withStoppedExport"},
 			"CheckReservations":    {"Backend.withStoppedExport"},

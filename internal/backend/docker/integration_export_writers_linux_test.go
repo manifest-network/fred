@@ -27,7 +27,7 @@ func TestIntegration_XFS_ExportWriters(t *testing.T) {
 	root := f.manager.HostPath(last)
 	old := f.manager.HostPath(canonicalFromRetained(last))
 	nested := filepath.Join(root, "data")
-	require.NoError(t, os.MkdirAll(nested, 0700))
+	require.NoError(t, os.MkdirAll(filepath.Join(nested, "child"), 0700))
 	// A Docker mount recorded before retention can still use the old
 	// inode even after another directory appears at its reported path.
 	require.NoError(t, os.Mkdir(old, 0700))
@@ -78,12 +78,35 @@ func TestIntegration_XFS_ExportWriters(t *testing.T) {
 		writer := func(kind, source string, ro bool) ContainerInfo {
 			return ContainerInfo{ContainerID: "candidate", Mounts: []ContainerMount{{Type: kind, Source: source, ReadOnly: ro}}}
 		}
+		// Resolve once, then replace a classified ordinary path or one
+		// of its ancestors before the mount inspection.
+		for _, leaf := range []bool{true, false} {
+			dir, err := os.MkdirTemp(unrelated, "observed-")
+			require.NoError(t, err)
+			path := filepath.Join(dir, "child")
+			require.NoError(t, os.Mkdir(path, 0700))
+			resolved, affected, err := classifyWriterSource(w.rootsByName, path)
+			require.NoError(t, err)
+			require.False(t, affected)
+			require.Equal(t, path, resolved)
+			replace, target := dir, nested
+			if leaf {
+				replace, target = path, root
+			}
+			require.NoError(t, os.Rename(replace, replace+"-old"))
+			require.NoError(t, os.Symlink(target, replace))
+			_, _, err = inspectWriterMount(resolved)
+			require.ErrorIs(t, err, errExportStorage)
+		}
 		disjoint := writer("bind", unrelated, false)
 		require.NoError(t, w.checkWriters(ctx, []ContainerInfo{disjoint, writer("bind", root, true), writer("tmpfs", "", false), writer("volume", nested, true)}))
 		for _, bad := range []ContainerInfo{
 			{}, {ContainerID: "same", LeaseUUID: lease},
 			writer("bind", root, false), writer("bind", nested, false), writer("volume", nested, false),
 			writer("bind", filepath.Dir(root), false), writer("bind", link, false), writer("bind", alias, false), writer("bind", parent, false),
+			// This path is below the second mount. Only the mount ID
+			// distinguishes it from an unrelated directory on this device.
+			writer("bind", filepath.Join(alias, "child"), false),
 			writer("bind", old, false), writer("bind", previous, false), writer("bind", missing, false),
 			writer("bind", "relative", false), writer("volume", "", false), writer("unknown", unrelated, false),
 		} {
