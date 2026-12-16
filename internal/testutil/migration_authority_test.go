@@ -39,8 +39,10 @@ func bypass(){
 			"Exclusive{}":           {"Idle.WithExclusive"},
 			"activeBorrow":          {"type Exclusive", "Idle.WithExclusive", "Exclusive.Check"},
 			"borrow{}":              {"Idle.WithExclusive"},
-			"borrower":              {"type lease", "lease.release", "Idle.Check", "borrow.begin", "borrow.finish", "Exclusive.Check"},
+			"borrower":              {"type lease", "lease.release", "lease.checkLocked", "borrow.begin", "borrow.finish"},
 			"closing":               {"type lease", "lease.release", "lease.checkLocked"},
+			"begin":                 {"Idle.WithExclusive", "borrow.begin"},
+			"finish":                {"Idle.WithExclusive", "borrow.finish"},
 			"finished":              {"type borrow", "Idle.WithExclusive", "lease.release", "borrow.finish"},
 			"Comparison{}":          {"treeAnchor.compareReceived"},
 			"comparisonResult{}":    {"treeAnchor.compareReceived"},
@@ -128,6 +130,8 @@ func bypass(){
     _=Exclusive{activeBorrow:&borrow{}}
     l.borrower=nil
     l.closing=false
+    _=b.begin
+    b.finish()
     close(b.finished)
     _=Comparison{compared:&comparisonResult{}}
     _=TreeFacts{}
