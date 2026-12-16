@@ -82,7 +82,7 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 		{"read-only", stoppedTree}, {"writable", stagedTree}, {"rejected loan", stoppedTree},
 		{"unexpected workspace", stagedTree}, {"changed marker", stoppedTree},
 		{"bad mask", stoppedTree}, {"missing runtime mountpoint", stagedTree},
-		{"non-xfs", stoppedTree}, {"nonempty workspace mask", stoppedTree},
+		{"non-xfs", stoppedTree}, {"noexec image", stoppedTree}, {"nonempty workspace mask", stoppedTree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			image := testRuntimeRoot(t)
@@ -216,6 +216,20 @@ func TestWorkerMountChild(t *testing.T) {
 	require.NoError(t, err)
 	expect := rootExpectation{loanRole: treeSide(role), loanDigest: [32]byte(encoded)}
 	image := mockRuntime(t, space, expect.loanRole)
+	wrong := image
+	if expect.loanRole == stoppedTree {
+		wrong.imageRole = stagedTree
+	} else {
+		wrong.imageRole = stoppedTree
+	}
+	dup, err := unix.FcntlInt(3, unix.F_DUPFD_CLOEXEC, 5)
+	require.NoError(t, err)
+	rejected, err := space.acceptVolume(wrong, os.NewFile(uintptr(dup), "other role"), expect, time.Now().Add(time.Second))
+	require.ErrorIs(t, err, errIsolation)
+	require.Zero(t, rejected)
+	require.False(t, space.loaderThread.volumeSpent.Load())
+	_, err = unix.FcntlInt(uintptr(dup), unix.F_GETFD, 0)
+	require.ErrorIs(t, err, unix.EBADF)
 	_, err = space.acceptVolume(privateRuntime{}, nil, expect, time.Now().Add(time.Second))
 	require.ErrorIs(t, err, errIsolation)
 	require.False(t, space.loaderThread.volumeSpent.Load())
@@ -271,8 +285,11 @@ func TestWorkerMountChild(t *testing.T) {
 	foreign.imageRole = 0
 	_, err = space.mountVolume(foreign, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
+	if scenario == "noexec image" {
+		require.NoError(t, unix.MountSetattr(int(image.imageRoot.Fd()), "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_NOEXEC}))
+	}
 	mounted, err := space.mountVolume(image, inspectedVolume{forMount: v})
-	if scenario == "non-xfs" {
+	if scenario == "non-xfs" || scenario == "noexec image" {
 		require.True(t, space.onLoaderThread())
 		require.True(t, space.loaderThread.viewSpent.Load())
 		_, repeat := space.mountVolume(image, inspectedVolume{forMount: v})

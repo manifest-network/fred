@@ -66,7 +66,7 @@ func bypass(){
 			"MemfdCreate":      {"stoppedObservation.sealReport"},
 			"F_ADD_SEALS":      {"stoppedObservation.sealReport"},
 			"F_GET_SEALS":      {"readSealedReport"},
-			"Fchmod":           {"stoppedObservation.sealReport"},
+			"Fchmod":           {"stoppedObservation.sealReport", "runtimeDraft.runtimeFile"},
 			"ProcessState":     {"rootDelivery.prepareReport", "reportInbox.collectReport"},
 			"Process":          {"rootDelivery.prepareReport", "reportInbox.collectReport"},
 
@@ -84,6 +84,9 @@ func bypass(){
 			"buildRuntime":            {"loaderSpace.buildRuntime"},
 			"runtimeMount":            {"loaderSpace.runtimeMount", "loaderSpace.buildRuntime"},
 			"populateRuntime":         {"runtimeDraft.populateRuntime", "loaderSpace.buildRuntime"},
+			"Fchmodat":                {"runtimeDraft.populateRuntime"},
+			"runtimeRestricted":       {"runtimeRestricted", "runtimeDraft.freezeRuntime", "loaderSpace.mountVolume"},
+			"runtimeCharge":           {"runtimeCharge", "runtimeDraft.populateRuntime"},
 			"freezeRuntime":           {"runtimeDraft.freezeRuntime", "loaderSpace.buildRuntime"},
 			"runtimeFile":             {"runtimeDraft.runtimeFile", "runtimeDraft.populateRuntime", "runtimeDraft.copyAsset"},
 			"runtimePath":             {"runtimePath", "runtimeDraft.populateRuntime"},
@@ -394,6 +397,9 @@ func bypass(){
     _=sys.F_ADD_SEALS
     _=sys.F_GET_SEALS
     _=sys.Fchmod
+    _=sys.Fchmodat
+    _=x.runtimeRestricted
+    _=x.runtimeCharge
     _=sys.ProcessState
     _=sys.Process
 

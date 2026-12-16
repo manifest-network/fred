@@ -1245,8 +1245,9 @@ not combine a root ID with removal of that lock.
 The [credential check](../internal/backend/shared/internal/worker/credentials_linux.go)
 requires matching real, effective, saved and filesystem IDs and no
 supplementary groups.
-The bootstrap must already hold the data rights and
-`CAP_SYS_ADMIN`. The sender retains only `CAP_DAC_OVERRIDE` on its
+Both roles require exactly the same five capabilities to build the
+private image. The loader checks `CAP_SYS_ADMIN`, `CAP_DAC_OVERRIDE`,
+`CAP_CHOWN`, `CAP_FOWNER` and `CAP_FSETID` before construction. The sender retains only `CAP_DAC_OVERRIDE` on its
 read-only view. The receiver additionally retains `CAP_CHOWN`,
 `CAP_FOWNER` and `CAP_FSETID` for the private stage. This last right
 allows restoring directories with group inheritance. The separate
@@ -1363,14 +1364,16 @@ binaries.
 
 The [runtime builder](../internal/backend/shared/internal/worker/runtime_linux.go)
 uses one detached tmpfs per loader, with at most 64 input files and
-64 MiB of file data. Budget this memory in the transfer cgroup before
-launch. Refuse a bundle that is not a flat, root-owned directory or
+64 MiB of file data, charging each file in whole pages. Budget this
+memory and filesystem overhead in the transfer cgroup before launch. Refuse a bundle that is not a flat, root-owned directory or
 allows group or world writes. Require single-link regular files owned
 by root, without set-ID or group or world write bits. On Linux amd64,
 require `rsync`, `bridge`, `ld-linux-x86-64.so.2` and `libc.so.6`.
 Only additional versioned library names in the permitted alphabet
 can enter the copy. Create directories, masks, ownership and modes
-locally. Inherit no executable metadata from the bundle.
+locally. Set modes after ownership changes even under a restrictive
+service umask. Recheck mount restrictions on the detached root before
+attachment. Inherit no executable metadata from the bundle.
 
 For qualification, hash the following bytes with SHA-256. Numbers
 are unsigned 64-bit big endian. Each field is its byte length as

@@ -299,6 +299,7 @@ func (s loaderSpace) mountVolume(image privateRuntime, ready inspectedVolume) (m
 	var fs unix.Statfs_t
 	var st unix.Stat_t
 	if unix.Fstat(root, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0022 != 0 ||
+		unix.Fstatfs(root, &fs) != nil || !runtimeRestricted(fs) ||
 		unix.Fstatfs(source, &fs) != nil || fs.Type != unix.XFS_SUPER_MAGIC ||
 		unix.Fstat(source, &st) != nil || !sameObservation(st, a.root) {
 		return none, errIsolation
