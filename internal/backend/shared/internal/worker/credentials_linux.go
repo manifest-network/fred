@@ -79,7 +79,7 @@ func (v mountedView) reducePrivileges() (reducedView, error) {
 	if !l.stillMounted() || !l.reductionSpent.CompareAndSwap(false, true) || !serviceCredential() {
 		return none, errIsolation
 	}
-	side := l.receivedRoot.loaderRole
+	side := l.receivedRoot.loaderCommitment.loanRole
 	before, err := callingRights()
 	if err != nil || !before.bootstrapFor(side) || !ambientIncludes(side.dataRights()) {
 		return none, errIsolation
@@ -105,7 +105,7 @@ func (l *isolatedThread) restrictedRights() bool {
 	if err != nil || locked != 1 {
 		return false
 	}
-	mask := l.receivedRoot.loaderRole.dataRights()
+	mask := l.receivedRoot.loaderCommitment.loanRole.dataRights()
 	actual, err := callingRights()
 	if err != nil || mask == 0 || actual != (capabilitySets{{Effective: mask, Permitted: mask, Inheritable: mask}}) {
 		return false

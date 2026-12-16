@@ -1111,6 +1111,14 @@ of the sender's seek position. Parse the entire bounded description
 against the exact transfer. The supervisor still owes both successful
 pumps before publishing it. The channel alone cannot certify a relay.
 
+[Inspect the accepted root](../internal/backend/shared/internal/worker/inspection_linux.go)
+on the loader thread before mounting it. Check XFS and the root identity
+again. For the stopped source, require a complete inventory and submission
+on the loan's report channel. For the destination, reopen the directory at
+offset zero. Require a private mode-0700 stage with two directory links
+and exactly the expected marker inode. Admission spends the inspection
+attempt even on failure. Only the inspected loan can enter the mount step.
+
 The [mount loader](../internal/backend/shared/internal/worker/mount_linux.go)
 requires PID 1 in a fresh PID namespace with the parent’s procfs still
 visible. Compare the child PID with the [PID visible in that procfs](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)

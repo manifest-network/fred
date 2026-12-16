@@ -70,7 +70,7 @@ func (r reducedView) sealStreams() (sealedView, error) {
 	if in == (pipeIdentity{}) || out == (pipeIdentity{}) || in == out {
 		return none, errIsolation
 	}
-	switch l.receivedRoot.loaderRole {
+	switch l.receivedRoot.loaderCommitment.loanRole {
 	case stoppedTree:
 		// The sender speaks directly on stdin and stdout.
 	case stagedTree:
@@ -96,7 +96,7 @@ func (v sealedView) sealedStreams() bool {
 		v.sealedInput == (pipeIdentity{}) || v.sealedOutput == (pipeIdentity{}) || v.sealedInput == v.sealedOutput {
 		return false
 	}
-	switch l.receivedRoot.loaderRole {
+	switch l.receivedRoot.loaderCommitment.loanRole {
 	case stoppedTree:
 		return vacantSlot(3) && vacantSlot(4) && pipeSlot(0, unix.O_RDONLY) == v.sealedInput && pipeSlot(1, unix.O_WRONLY) == v.sealedOutput
 	case stagedTree:

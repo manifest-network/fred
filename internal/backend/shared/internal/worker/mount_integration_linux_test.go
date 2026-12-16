@@ -43,7 +43,25 @@ func mockRuntime(t *testing.T, space loaderSpace, role treeSide) privateRuntime 
 	require.NoError(t, raw.Close())
 	require.NoError(t, unix.MountSetattr(fd, "", unix.AT_EMPTY_PATH, &unix.MountAttr{Attr_set: mountRuntime, Propagation: unix.MS_PRIVATE}))
 	space.loaderThread.imageSpent.Store(true)
+	space.loaderThread.inspectionSpent.Store(true)
 	return privateRuntime{imageRoot: os.NewFile(uintptr(fd), "fixture"), imageOwner: space.loaderThread, imageRole: role}
+}
+
+// Keep refusal coverage independent of the host's test directory.
+func nonXFSFixture(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	var stat unix.Statfs_t
+	require.NoError(t, unix.Statfs(base, &stat))
+	if stat.Type == unix.XFS_SUPER_MAGIC {
+		ram, err := os.MkdirTemp("/dev/shm", "fred-mount-")
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(ram)) })
+		base = ram
+		require.NoError(t, unix.Statfs(base, &stat))
+		require.NotEqualValues(t, unix.XFS_SUPER_MAGIC, stat.Type)
+	}
+	return filepath.Join(base, "volume")
 }
 
 func TestIntegration_WorkerMountBoundary(t *testing.T) {
@@ -68,16 +86,7 @@ func TestIntegration_WorkerMountBoundary(t *testing.T) {
 			image := testRuntimeRoot(t)
 			dir := filepath.Join(fs, tc.name)
 			if tc.name == "non-xfs" {
-				dir = filepath.Join(t.TempDir(), "volume")
-				var stat unix.Statfs_t
-				require.NoError(t, unix.Statfs(filepath.Dir(dir), &stat))
-				if stat.Type == unix.XFS_SUPER_MAGIC {
-					// Keep the negative fixture independent of the host test filesystem.
-					ram, err := os.MkdirTemp("/dev/shm", "fred-mount-")
-					require.NoError(t, err)
-					t.Cleanup(func() { require.NoError(t, os.RemoveAll(ram)) })
-					dir = filepath.Join(ram, "volume")
-				}
+				dir = nonXFSFixture(t)
 			}
 			require.NoError(t, os.Mkdir(dir, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, volumetree.ProjectMarker), []byte("17"), 0600))
@@ -173,21 +182,21 @@ func TestWorkerMountChild(t *testing.T) {
 	if scenario == "changed marker" {
 		require.NoError(t, unix.Fchmodat(int(v.loaderAnchor.volume.Fd()), volumetree.ProjectMarker, 0400, 0))
 	}
-	_, err = (loaderSpace{}).mountVolume(image, v)
+	_, err = (loaderSpace{}).mountVolume(image, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
 	other := *v.acceptedRoot
-	other.loaderRole = stagedTree
-	_, err = space.mountVolume(image, loaderVolume{&other})
+	other.loaderCommitment.loanRole = stagedTree
+	_, err = space.mountVolume(image, inspectedVolume{forMount: loaderVolume{&other}})
 	require.ErrorIs(t, err, errIsolation)
 	foreign := image
 	foreign.imageOwner = new(isolatedThread)
-	_, err = space.mountVolume(foreign, v)
+	_, err = space.mountVolume(foreign, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
 	foreign = image
 	foreign.imageRole = 0
-	_, err = space.mountVolume(foreign, v)
+	_, err = space.mountVolume(foreign, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
-	mounted, err := space.mountVolume(image, v)
+	mounted, err := space.mountVolume(image, inspectedVolume{forMount: v})
 	require.NoError(t, image.imageRoot.Close())
 	require.NoError(t, v.loaderAnchor.volume.Close())
 	if scenario != "read-only" && scenario != "writable" {
@@ -198,8 +207,8 @@ func TestWorkerMountChild(t *testing.T) {
 	require.NoError(t, err)
 	require.Same(t, space.loaderThread, mounted.viewThread)
 	require.Same(t, v.acceptedRoot, mounted.viewThread.receivedRoot)
-	require.Equal(t, expect.loanRole, mounted.viewThread.receivedRoot.loaderRole)
-	_, err = space.mountVolume(image, v)
+	require.Equal(t, expect.loanRole, mounted.viewThread.receivedRoot.loaderCommitment.loanRole)
+	_, err = space.mountVolume(image, inspectedVolume{forMount: v})
 	require.ErrorIs(t, err, errIsolation)
 	require.NoDirExists(t, "/proc")
 	require.NoDirExists(t, "/tmp")

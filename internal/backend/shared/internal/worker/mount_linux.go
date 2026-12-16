@@ -23,16 +23,17 @@ var errIsolation = errors.New("cannot isolate migration worker")
 // process must either exec after dropping privilege or terminate.
 type loaderSpace struct{ loaderThread *isolatedThread }
 type isolatedThread struct {
-	loaderTID      int
-	loaderMount    uint64
-	receivedRoot   *acceptedRoot
-	imageSpent     atomic.Bool
-	volumeSpent    atomic.Bool
-	viewSpent      atomic.Bool
-	reductionSpent atomic.Bool
-	sealSpent      atomic.Bool
-	filterSpent    atomic.Bool
-	execSpent      atomic.Bool
+	loaderTID       int
+	loaderMount     uint64
+	receivedRoot    *acceptedRoot
+	imageSpent      atomic.Bool
+	volumeSpent     atomic.Bool
+	inspectionSpent atomic.Bool
+	viewSpent       atomic.Bool
+	reductionSpent  atomic.Bool
+	sealSpent       atomic.Bool
+	filterSpent     atomic.Bool
+	execSpent       atomic.Bool
 }
 
 // No namespace fallback. In particular, never change propagation before
@@ -75,9 +76,9 @@ func (s loaderSpace) onLoaderThread() bool {
 // the child's role attached to the accepted loan throughout.
 type loaderVolume struct{ *acceptedRoot }
 type acceptedRoot struct {
-	loaderAnchor   treeAnchor
-	loaderTransfer migration.Transfer
-	loaderRole     treeSide
+	loaderAnchor     treeAnchor
+	loaderTransfer   migration.Transfer
+	loaderCommitment rootExpectation
 }
 
 func (s loaderSpace) acceptVolume(image privateRuntime, endpoint *os.File, want rootExpectation, by time.Time) (loaderVolume, error) {
@@ -92,7 +93,7 @@ func (s loaderSpace) acceptVolume(image privateRuntime, endpoint *os.File, want 
 	if err != nil {
 		return loaderVolume{}, errIsolation
 	}
-	s.loaderThread.receivedRoot = &acceptedRoot{loaderAnchor: a, loaderTransfer: t, loaderRole: want.loanRole}
+	s.loaderThread.receivedRoot = &acceptedRoot{loaderAnchor: a, loaderTransfer: t, loaderCommitment: want}
 	return loaderVolume{acceptedRoot: s.loaderThread.receivedRoot}, nil
 }
 
@@ -212,7 +213,7 @@ func (s privateMounts) hidePrivate(root, data int, v loaderVolume) error {
 		return errIsolation
 	}
 	defer func() { _ = unix.Close(scratch) }()
-	if v.loaderRole != stoppedTree {
+	if v.loaderCommitment.loanRole != stoppedTree {
 		return errIsolation
 	}
 	blank, err := mountEntry(root, "empty-dir", true)
@@ -240,10 +241,11 @@ func blankDirectory(pin int) bool {
 // Attach the loader's private runtime over a fixed mount point visible
 // only in the new namespace, with no host bundle lookup. This
 // method borrows both descriptors. The loader still owes their closure.
-func (s loaderSpace) mountVolume(image privateRuntime, v loaderVolume) (mountedView, error) {
+func (s loaderSpace) mountVolume(image privateRuntime, ready inspectedVolume) (mountedView, error) {
 	var none mountedView
-	if !s.onLoaderThread() || !s.loaderThread.volumeSpent.Load() || v.acceptedRoot == nil ||
-		!image.belongsTo(s, v.loaderRole) || v.acceptedRoot != s.loaderThread.receivedRoot || v.loaderAnchor.volume == nil ||
+	v := ready.forMount
+	if !s.onLoaderThread() || !s.loaderThread.inspectionSpent.Load() || v.acceptedRoot == nil ||
+		!image.belongsTo(s, v.loaderCommitment.loanRole) || v.acceptedRoot != s.loaderThread.receivedRoot || v.loaderAnchor.volume == nil ||
 		v.loaderTransfer.Validate() != nil ||
 		!s.loaderThread.viewSpent.CompareAndSwap(false, true) {
 		return none, errIsolation
@@ -272,7 +274,7 @@ func (s loaderSpace) mountVolume(image privateRuntime, v loaderVolume) (mountedV
 		return none, errIsolation
 	}
 	attrs := uint64(mountData)
-	if v.loaderRole == stoppedTree {
+	if v.loaderCommitment.loanRole == stoppedTree {
 		attrs = mountMask
 	}
 	data, err := cloneRestricted(source, attrs)

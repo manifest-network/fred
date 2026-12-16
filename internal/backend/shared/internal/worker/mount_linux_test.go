@@ -29,8 +29,8 @@ func TestLoaderRefusesUnassignedRoots(t *testing.T) {
 		_, err = socket.Stat()
 		require.ErrorIs(t, err, os.ErrClosed)
 		require.NoError(t, writer.Close())
-		for _, loan := range []loaderVolume{{}, {&acceptedRoot{loaderAnchor: treeAnchor{volume: dir}, loaderRole: stagedTree, loaderTransfer: sampleTransfer(t)}}} {
-			view, err := s.mountVolume(privateRuntime{imageRoot: dir}, loan)
+		for _, loan := range []loaderVolume{{}, {&acceptedRoot{loaderAnchor: treeAnchor{volume: dir}, loaderCommitment: rootExpectation{loanRole: stagedTree}, loaderTransfer: sampleTransfer(t)}}} {
+			view, err := s.mountVolume(privateRuntime{imageRoot: dir}, inspectedVolume{forMount: loan})
 			require.ErrorIs(t, err, errIsolation)
 			require.Zero(t, view)
 		}
