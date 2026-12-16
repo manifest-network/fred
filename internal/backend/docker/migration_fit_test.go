@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -310,4 +311,40 @@ func TestMigrationFitRequiresUnambiguousProjectMapBeforeReads(t *testing.T) {
 	require.Error(t, err)
 	require.Zero(t, result)
 	require.Zero(t, reader.calls)
+}
+
+func TestMigrationFitCarriesOnlyDeclaredDurableBindings(t *testing.T) {
+	f := migrationFitCase(t)
+	base := f.plan(t)
+	for _, v := range base.volumes {
+		require.Equal(t, []string{"config", "data"}, v.durableBindings.Targets())
+		require.Equal(t, []string{"config", "data"}, v.durableBindings.Roots())
+	}
+	for _, path := range []string{"/.fred-project-id", "/.fred-project-id/sub", "/data/.fred-project-id", "/data/_wp"} {
+		t.Run(path, func(t *testing.T) {
+			cli := &mockDockerClient{InspectImageFn: func(context.Context, string) (*ImageInfo, error) {
+				return &ImageInfo{Volumes: map[string]struct{}{path: {}}}, nil
+			}}
+			img, err := cli.AdmitImage(t.Context(), "db:1")
+			require.NoError(t, err)
+			f.images.services["db"] = admittedImageSetup{image: img}
+			layout, err := planMigrationVolumes(f.source, f.images, f.target, f.profiles, 1024)
+			if strings.HasPrefix(path, "/.fred-project-id") {
+				require.ErrorIs(t, err, backend.ErrInvalidState)
+				require.Zero(t, layout)
+				_, err = layout.measureStopped(t.Context(), func(context.Context, string) (int64, error) {
+					t.Fatal("invalid root triggered a volume lookup")
+					return 0, nil
+				})
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.NotEqual(t, base.layoutDigest, layout.layoutDigest)
+			for _, v := range layout.volumes {
+				require.Equal(t, []string{"data"}, v.durableBindings.Roots())
+				require.Equal(t, []string{path[1:]}, v.durableBindings.Targets())
+			}
+		})
+	}
 }

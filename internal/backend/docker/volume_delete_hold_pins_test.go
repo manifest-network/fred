@@ -189,6 +189,9 @@ var deleteHoldPins = []deleteHoldPin{
 	{"quota row resource assigned", assignedField("quotaResource"), nil},
 	// A raw observation cannot establish whole-set fit. As for the quota
 	// rows, guard keyed/elided composites and subsequent assignments too.
+	{"migration volume literal", typedLiteral("migrationVolume"), []string{"planMigrationVolumes"}},
+	{"migration volume bindings", keyedField("durableBindings"), []string{"planMigrationVolumes"}},
+	{"migration volume bindings assigned", assignedField("durableBindings"), nil},
 	{"migration layout", typedLiteral("migrationLayout"), []string{"planMigrationVolumes"}},
 	{"migration layout digest", keyedField("layoutDigest"), []string{"planMigrationVolumes"}},
 	{"migration layout digest assigned", assignedField("layoutDigest"), nil},
@@ -365,6 +368,8 @@ func misuse(v condemnedXFSVolume, x *xfsVolumeManager, row xfsProjectQuotaRow, f
 	_ = xfsProjectQuotaRow{parsedFromReport: true, quotaResource: xfsQuotaBlocks}
 	row.parsedFromReport = true
 	row.quotaResource = xfsQuotaBlocks
+	v1 := migrationVolume{durableBindings:bindings}
+	v1.durableBindings = other
 	layout := migrationLayout{layoutDigest: digest}
 	stopped := stoppedVolumeFit{stoppedLayout: digest}
 	received := receivedVolumeFit{receivedLayout: digest}

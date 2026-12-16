@@ -288,6 +288,15 @@ dropping or applying them. Validate the received tree independently against
 the stopped set. Recheck actual block and inode usage on B. A successful
 rsync exit alone cannot issue the seal.
 
+Use the [declared image bindings](../internal/backend/internal/volumetree/bindings.go)
+on each host to identify durable trees. Two disjoint targets under
+`/var` share one top-level directory. Require each intermediate and
+declared directory and reject unexplained siblings. Fred's `_wp`
+directory at the root is ephemeral. The destination recreates it
+through the ordinary launch path. A nested tenant directory named
+`_wp` remains durable. Refuse any binding that overlaps either the root
+marker or Fred's writable-path directory.
+
 The [fidelity model](../models/quint/migration_fidelity.qnt) makes one
 instance comparison precise. Match the exact set of relative names,
 including a tenant's nested `.fred-project-id`. Authenticate the local
