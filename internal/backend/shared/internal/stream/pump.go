@@ -144,7 +144,7 @@ func (p *processPipes) supervise(ctx context.Context, s *session, cmd *exec.Cmd,
 	defer cancel()
 	detach := context.AfterFunc(s.lease.ctx, cancel)
 	defer detach()
-	restore, err := s.monitorPipes(work, cancel)
+	join, restore, err := s.monitorPipes(work, cancel)
 	if err != nil {
 		p.abortLaunch()
 		return none, errRelay
@@ -181,14 +181,12 @@ func (p *processPipes) supervise(ctx context.Context, s *session, cmd *exec.Cmd,
 		cancel()
 	}
 	pumps.Wait()
-	if !restore() {
-		cancel()
-	}
+	join()
 	if !stopAbort() {
 		<-stopped
 		return none, errRelay
 	}
-	if waitErr != nil || work.Err() != nil || !s.runLive() {
+	if waitErr != nil || work.Err() != nil || !s.runLive() || restore() != nil {
 		_ = s.close()
 		return none, errRelay
 	}

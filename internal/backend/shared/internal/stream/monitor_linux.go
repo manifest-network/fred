@@ -16,15 +16,16 @@ import (
 //
 // During the pumps, an abort must discard queued output. Otherwise a
 // full peer receive window could hide our FIN behind unsent data. Join
-// the watcher and restore normal close before sending a terminal record.
-func (s *session) monitorPipes(ctx context.Context, cancel context.CancelFunc) (func() bool, error) {
+// the watcher first. Keep abortive close until the Wait owner accepts
+// both pumps and retires its cancellation callback.
+func (s *session) monitorPipes(ctx context.Context, cancel context.CancelFunc) (join func(), restore func() error, err error) {
 	conn, ok := s.link.NetConn().(*net.TCPConn)
 	if !ok {
-		return nil, errRelay
+		return nil, nil, errRelay
 	}
 	raw, err := conn.SyscallConn()
 	if err != nil || conn.SetLinger(0) != nil {
-		return nil, errRelay
+		return nil, nil, errRelay
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -56,9 +57,10 @@ func (s *session) monitorPipes(ctx context.Context, cancel context.CancelFunc) (
 			}
 		}
 	}()
-	return func() bool {
-		close(stop)
-		<-done
-		return ctx.Err() == nil && conn.SetLinger(-1) == nil
-	}, nil
+	return func() {
+			close(stop)
+			<-done
+		}, func() error {
+			return conn.SetLinger(-1)
+		}, nil
 }
