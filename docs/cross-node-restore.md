@@ -1612,8 +1612,9 @@ observation alone grants no mutation or publication rights.
 The [storage bracket](../internal/backend/docker/storage_mutation_guard_import_linux.go)
 binds one destination store, backend identity and XFS manager. It supplies
 a [private allocator](../internal/backend/docker/volume_xfs_import_setup_linux.go)
-with the exact selected instance and the single-use permit. Reject an
-inheriting parent or a default ACL before creating anything. Reserve
+with the exact selected instance and the single-use permit. Reject a
+parent with project inheritance, a setgid bit or a default ACL before
+creating anything. Reserve
 the transfer commitment in both allocator indexes and probe the pinned
 filesystem for collisions. After registration, keep that reservation
 even when exclusive directory creation fails. A live allocation cannot
