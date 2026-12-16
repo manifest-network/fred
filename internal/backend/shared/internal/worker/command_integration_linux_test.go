@@ -4,7 +4,6 @@ package worker
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -23,29 +22,12 @@ import (
 // change controls in the new empty cgroup created for this test.
 func commandDomain(t *testing.T, local migration.Peer, a treeAnchor) (Domain, Device) {
 	t.Helper()
-	dir := testutil.PrivateWorkerGroup(t)
 	dev := Device{Major: unix.Major(a.root.Dev), Minor: unix.Minor(a.root.Dev)}
 	p := Policy{
-		Group: filepath.Base(dir), Device: dev,
+		Group: testutil.NewRsyncTestGroup(t, a.root.Dev), Device: dev,
 		MilliCPU: 1000, MemoryBytes: 256 << 20, Tasks: 48,
 		ReadBytesPerSecond: 16 << 20, WriteBytesPerSecond: 16 << 20,
 		ReadIOPS: 1024, WriteIOPS: 1024,
-	}
-	root, err := os.OpenRoot(dir)
-	require.NoError(t, err)
-	defer root.Close()
-	for control, limit := range map[string]string{
-		"cpu.max":         "100000 100000",
-		"memory.max":      "268435456",
-		"memory.swap.max": "0",
-		"pids.max":        "48",
-		"io.max":          dev.name() + " rbps=16777216 wbps=16777216 riops=1024 wiops=1024",
-	} {
-		f, err := root.OpenFile(control, os.O_WRONLY, 0)
-		require.NoError(t, err)
-		_, err = f.WriteString(limit + "\n")
-		require.NoError(t, f.Close())
-		require.NoError(t, err)
 	}
 	d, err := Open(local, p)
 	require.NoError(t, err)
@@ -54,21 +36,13 @@ func commandDomain(t *testing.T, local migration.Peer, a treeAnchor) (Domain, De
 
 func commandRelease(t *testing.T, role treeSide) loaderInstall {
 	t.Helper()
-	dir := t.TempDir()
-	data, err := os.ReadFile(testutil.BuildRsyncLoader(t))
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "loader"), data, 0555))
-	image := filepath.Join(dir, "runtime")
-	require.NoError(t, os.Rename(rsyncTestImage(t), image))
-	digest, err := hex.DecodeString(testRuntimeDigest(t, image, role, ""))
-	require.NoError(t, err)
-	root, err := os.Open(dir)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = root.Close() })
+	root, loader := testutil.NewRsyncTestRelease(t)
+	image := filepath.Join(root.Name(), "runtime")
+	digest := testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestRole(role), "")
 	return loaderInstall{
 		releaseDir:     root,
-		staticRelease:  loaderRelease{loaderSHA256: sha256.Sum256(data)},
-		qualifiedImage: runtimeTarget{imageRole: role, imageDigest: [32]byte(digest)},
+		staticRelease:  loaderRelease{loaderSHA256: loader},
+		qualifiedImage: runtimeTarget{imageRole: role, imageDigest: digest},
 		serviceUID:     64731, serviceGID: 64731,
 	}
 }
