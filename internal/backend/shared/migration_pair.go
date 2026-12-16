@@ -34,9 +34,13 @@ func (e ExportAttempt) Pair(ctx context.Context) (PairedExport, error) {
 		return none, err
 	}
 	paired := PairedExport{exportAttemptReceipt: e, senderLink: link}
-	if _, err := paired.Current(); err != nil || ctx.Err() != nil {
+	if _, err := paired.Current(); err != nil {
 		_ = v.channel.Close()
-		return none, ErrTransferConflict
+		return none, err
+	}
+	if ctx.Err() != nil {
+		_ = v.channel.Close()
+		return none, stream.ErrPair
 	}
 	return paired, nil
 }
@@ -52,9 +56,13 @@ func (i ImportAttempt) Pair(ctx context.Context) (PairedImport, error) {
 		return none, err
 	}
 	paired := PairedImport{importAttemptReceipt: i, receiverLink: link}
-	if _, err := paired.Current(); err != nil || ctx.Err() != nil {
+	if _, err := paired.Current(); err != nil {
 		_ = v.channel.Close()
-		return none, ErrTransferConflict
+		return none, err
+	}
+	if ctx.Err() != nil {
+		_ = v.channel.Close()
+		return none, stream.ErrPair
 	}
 	return paired, nil
 }

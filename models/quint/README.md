@@ -126,7 +126,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_capacity](migration_capacity.qnt) | Three requests of the same shape on one host under four resource conditions. Recheck the entire stack and full remote charge at admission. Keep holds, ownership and cleanup funded across restart and pool conversion. | 1,647 |
 | [migration_booking](migration_booking.qnt) | One migration and two ordinary units. A stale quote, inventory rebuild or lost commit result cannot make the same capacity available twice. Recovery uses the frozen price even if the configured price changes. | 126 |
 | [migration_pool](migration_pool.qnt) | One free and one paid request compete on a host changing roles. Stale quotes cannot mix classes. Held, live and retained work all block conversion and removal of a needed profile. | 324 |
-| [migration_launch](migration_launch.qnt) | One admitted role. Process creation, supervisor crash, surviving descendants, group identity and durable drain. A dirty receiver stays charged. | 32 |
+| [migration_launch](migration_launch.qnt) | One admitted role. Process creation, supervisor crash, surviving descendants, group identity and durable drain. A dirty receiver stays charged. Witnesses distinguish release after failed creation and crashes in preparation, creation or inspection. | 82 |
 | [migration_pair](migration_pair.qnt) | Two channels, one grant per role. Local admission can split across connections. A worker requires the peer’s admission on this connection, a current local session and single use. | 108 |
 | [migration_stream](migration_stream.qnt) | One volume and two attempts, with independent exporter and importer. Launch consumes the current grant once, even across restart. A missing handle cannot prove a surviving process has drained. | 288 |
 | [migration_epoch](migration_epoch.qnt) | Two hosts, two issued transfers and independently delayed grants. Retire even an unused epoch on both hosts before retry. A worker exit alone leaves the staging charge in place. | 381 |
@@ -134,7 +134,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_stage](migration_stage.qnt) | One XFS import, a competing allocation and a stale attempt. Check independent marker, inheritance and quota readbacks. Keep private names reserved across restart and distinguish both crash outcomes for rename and removal. | 224 |
 | [migration_import](migration_import.qnt) | Two instances, one worker and two transfer epochs. Revoke and drain before checking or discarding. Only synchronized, complete data survives a host crash and only a whole adoption can be published. | 230 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
-| [migration_target](migration_target.qnt) | One creation transaction, one competing upload and three possible observations of a created target. A late transaction still needs resolution after abort. Upload and target binding exclude each other. | 142 |
+| [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
@@ -172,8 +172,10 @@ make setup-models-lean
 make test-models-lean
 ```
 
-The default installation under `results/lean-cli/` uses Quint 0.35.0 and
-Lean 4.35.0. To reuse an existing installation, set `QUINT_LEAN` to the
+The [separate npm lockfile](lean-cli/package-lock.json) pins Quint 0.35.0
+and its dependencies. The CLI selects Veil revision
+`57447722e7f25f06c75cff8735d10d41697afc14` with Lean 4.35.0. Their
+caches live under `results/lean-cli/`. To reuse an existing installation, set `QUINT_LEAN` to the
 absolute CLI path and point `QUINT_HOME` and `ELAN_HOME` to its caches.
 The target omits `--trust-smt`. The proofs use induction on reachable states.
 
