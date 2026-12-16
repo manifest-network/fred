@@ -14,10 +14,10 @@ import (
 // real loader or volume. They have no recorded local worker claim.
 type noCustody struct{}
 
-func (noCustody) CheckExportClaim(stream.SenderLink, migration.Transfer, string) error {
+func (noCustody) CheckExportClaim(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
 	return ErrDomain
 }
-func (noCustody) CheckImportClaim(stream.ReceiverLink, migration.Transfer, string) error {
+func (noCustody) CheckImportClaim(stream.ReceiverLink, migration.Transfer, LaunchAttempt) error {
 	return ErrDomain
 }
 

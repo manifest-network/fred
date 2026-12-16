@@ -1286,6 +1286,15 @@ request and a parent-death signal. A preparation failure closes the
 private sockets and all descriptors intended for inheritance. No volume
 descriptor goes into the command.
 
+A [launch claim](../internal/backend/shared/internal/worker/claim_linux.go)
+retains the original open lock. At the first custody check, bind every
+copy to the exact command whose creation attempt was spent. Keep this
+binding even if the fork fails. Each later check must see that command
+on the same live borrow, peer and device. The [attempt model](../models/quint/migration_attempt.qnt)
+covers two successive borrows, including a new opening of the same
+group with an identical journal stamp. Checking custody alone proves
+neither group emptiness nor the identity of a running child.
+
 The [launch sequence](../internal/backend/shared/internal/worker/launch_linux.go)
 keeps a private command with its own unbound pipe receipt. Recheck the
 role-specific claim, XFS anchors, cgroup limits and original signed
