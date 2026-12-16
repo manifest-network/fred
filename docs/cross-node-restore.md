@@ -325,6 +325,28 @@ file can exceed its quota in apparent size. A refusal must keep custody
 and every reservation intact. Operational admission still needs measured
 limits on verification, memory, I/O and elapsed time.
 
+Version 1 [file and directory metadata](../internal/backend/shared/internal/worker/metadata_linux.go)
+includes type, numeric UID and GID, permissions and modification time
+through nanoseconds. Access, change and creation times are local.
+Keep group inheritance on directories. Reject set-UID objects and
+set-GID files. Compare Linux POSIX access and default directory ACLs
+and `user.*` attributes as exact bytes. Reject `user.rsync.*`,
+`user.overlay.*` and all other namespaces. Do not log tenant values.
+
+[Privileged XFS listings](https://github.com/torvalds/linux/blob/v5.15/fs/xfs/xfs_xattr.c#L136-L175)
+can include `trusted.SGI_ACL_FILE` and `trusted.SGI_ACL_DEFAULT` for
+the [same ACLs](https://github.com/torvalds/linux/blob/v5.15/fs/xfs/xfs_acl.c#L120-L160).
+Recognize each alias only on a verified XFS descriptor with the matching
+POSIX name. Count both names against the budget. Read and compare the
+POSIX representation alone. Refuse all other trusted attributes.
+
+Refuse ambiguous reads, more than 256 attributes on one inode or more
+than 64 MiB of names and values per walk. Full visibility is a separate
+host requirement. For example, [Linux](https://man7.org/linux/man-pages/man7/xattr.7.html)
+can omit trusted attributes for an unprivileged caller. The inspector
+must establish that visibility before relying on a listing. Do not give
+the rsync process the inspector's host privileges.
+
 Reserve and rate-limit transfer work at **both** endpoints, including
 verification, sync, retries and cleanup. Bound concurrent streams,
 temporary space, disk I/O, CPU and network use. Deny new transfers when
