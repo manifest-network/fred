@@ -102,12 +102,14 @@ func TestImportQuotaExactProjectUsageAndLimits(t *testing.T) {
 			require.ErrorIs(t, v.checkImportQuota(id, bad), backend.ErrInvalidState)
 		})
 	}
-	for _, over := range []uint64{1, math.MaxUint64 - blocks} {
+	for _, count := range []uint64{q.blockHard + 1, math.MaxUint64} {
 		bad := q
-		bad.blockCount += over
+		bad.blockCount = count
 		require.ErrorIs(t, v.checkImportQuota(id, bad), backend.ErrDemoteDataExceedsTier)
-		bad = q
-		bad.inodeCount += over
+	}
+	for _, count := range []uint64{q.inodeHard + 1, math.MaxUint64} {
+		bad := q
+		bad.inodeCount = count
 		require.ErrorIs(t, v.checkImportQuota(id, bad), backend.ErrDemoteDataExceedsTier)
 	}
 	for _, reserved := range []uint32{0, math.MaxUint32} {
