@@ -68,6 +68,7 @@ type LostResponse struct {
 // is told to deliver them again.
 type LostRequests struct {
 	link      *Link
+	method    string
 	operation string
 	lost      bool
 }
@@ -146,7 +147,17 @@ func (l *Link) LoseResponse(operation string, settled func() bool) *LostResponse
 // It is every request and not one, because a caller that got no answer sends
 // the request again when it likes.
 func (l *Link) LoseRequests(operation string) *LostRequests {
-	lost := &LostRequests{link: l, operation: operation}
+	return l.loseRequestsFor(http.MethodPost, operation)
+}
+
+// LoseRetentionInventory drops only the retention listing. A sweep may
+// still find a lease in the same backend's provision listing.
+func (l *Link) LoseRetentionInventory() *LostRequests {
+	return l.loseRequestsFor(http.MethodGet, "retentions")
+}
+
+func (l *Link) loseRequestsFor(method, operation string) *LostRequests {
+	lost := &LostRequests{link: l, method: method, operation: operation}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.loseRequests = lost
@@ -158,7 +169,7 @@ func (l *Link) drops(r *http.Request) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	lost := l.loseRequests
-	if lost == nil || r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/"+lost.operation) {
+	if lost == nil || r.Method != lost.method || !strings.HasSuffix(r.URL.Path, "/"+lost.operation) {
 		return false
 	}
 	lost.lost = true
