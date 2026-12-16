@@ -666,6 +666,15 @@ independently confirm them. B must freeze the pair at staging admission
 and refuse a change on retry. A signed grant or either observation alone
 cannot start a worker.
 
+Each host also constructs a [local transfer plan](../internal/backend/docker/migration_plan.go).
+Recompute the protected row digest, requested service order, source
+profiles and exact destination quote. Derive the durable set from the
+admitted images. Select an instance only if the transfer names the same
+protected source and layout. A valid service quantity is an upper bound.
+An image with no declared volumes contributes no durable ordinal. The
+selected instance is a description. A live launch must still check the
+original authorization, destination fence and current epoch.
+
 The [stream model](../models/quint/migration_stream.qnt) specifies the
 remaining admission and drain requirements. Check the actual layout,
 peer, signature lifetime, ownership and epoch again at consumption.
