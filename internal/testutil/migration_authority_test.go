@@ -40,7 +40,8 @@ func bypass(){
 		allowed: map[string][]string{
 			"filteredView{}":          {"sealedView.restrictSyscalls"},
 			"filteredStreams":         {"type filteredView", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
-			"filterSpent":             {"type isolatedThread", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
+			"filterSpent":             {"type isolatedThread", "sealedView.restrictSyscalls"},
+			"filterInstalled":         {"type isolatedThread", "sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
 			"workerProgram":           {"workerProgram", "sealedView.restrictSyscalls"},
 			"restrictSyscalls":        {"sealedView.restrictSyscalls"},
 			"filteredOnThread":        {"sealedView.restrictSyscalls", "filteredView.filteredOnThread"},
@@ -303,6 +304,7 @@ func bypass(){
     _=filteredView{}
     _=x.filteredStreams
     _=x.filterSpent
+    _=x.filterInstalled
     _=x.workerProgram
     _=x.restrictSyscalls
     _=x.filteredOnThread

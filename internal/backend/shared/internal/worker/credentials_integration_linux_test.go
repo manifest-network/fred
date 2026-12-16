@@ -49,6 +49,7 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 		{"pipes occupied", stagedTree}, {"pipes occupied output", stagedTree},
 		{"pipes same", stoppedTree}, {"pipes swapped", stagedTree},
 		{"pipes fifo", stagedTree}, {"pipes readwrite", stoppedTree}, {"pipes diagnostic", stoppedTree},
+		{"pipes readwrite diagnostic", stagedTree},
 		{"pipes file", stoppedTree}, {"pipes nonblock", stagedTree}, {"pipes packet", stoppedTree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,6 +98,12 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 				cmd.Args = cmd.Args[:2]
 				cmd.ExtraFiles = append(cmd.ExtraFiles, exe)
 				cmd.Stderr = nil
+				if tc.name == "pipes readwrite diagnostic" {
+					rw, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+					require.NoError(t, err)
+					defer rw.Close()
+					cmd.Stderr = rw
+				}
 				if tc.name == "pipes diagnostic" {
 					// Use a distinct pipe. Instrumented test binaries may
 					// also write coverage diagnostics on exit.

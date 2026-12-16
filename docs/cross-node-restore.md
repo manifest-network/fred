@@ -1220,7 +1220,9 @@ is installed only on that thread after sealing. The
 checks the [audit architecture and syscall ABI](https://man7.org/linux/man-pages/man2/seccomp.2.html)
 and denies unlisted calls. Other architectures refuse setup. Deny
 new namespaces, access to other processes’ memory, device controls,
-credential changes and network sockets. The receiver can create a
+credential changes and network sockets. Resource limit queries require
+a null proposed limit. Check both words of the pointer and the full
+ambient capability selector. The receiver can create a
 local stream pair for its helper. Only the receiver needs the metadata
 mutation calls. The private mounts remain responsible for the path
 boundary, including write access through ordinary open calls.

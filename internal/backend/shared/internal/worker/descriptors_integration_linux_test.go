@@ -18,7 +18,15 @@ func checkSealedStreams(t *testing.T, scenario string, view reducedView) {
 	before, err := unix.FcntlInt(host, unix.F_GETFD, 0)
 	require.NoError(t, err)
 	require.Zero(t, before)
-	reply := 1
+	// Keep one CLOEXEC handle for a refusal or diagnostics after a remap.
+	reply, err := unix.FcntlInt(1, unix.F_DUPFD_CLOEXEC, 32)
+	require.NoError(t, err)
+	defer func() {
+		if t.Failed() {
+			_ = unix.Dup3(reply, 1, 0)
+		}
+		_ = unix.Close(reply)
+	}()
 	switch scenario {
 	case "pipes occupied output":
 		require.NoError(t, unix.Dup3(host, 4, 0))
@@ -29,8 +37,6 @@ func checkSealedStreams(t *testing.T, scenario string, view reducedView) {
 		require.False(t, streamMode(0, unix.O_RDONLY))
 		require.False(t, streamMode(0, unix.O_WRONLY))
 	case "pipes same", "pipes swapped":
-		reply, err = unix.FcntlInt(1, unix.F_DUPFD_CLOEXEC, 32)
-		require.NoError(t, err)
 		var pair [2]int
 		require.NoError(t, unix.Pipe2(pair[:], unix.O_CLOEXEC))
 		if scenario == "pipes swapped" {
@@ -105,7 +111,7 @@ func checkSealedStreams(t *testing.T, scenario string, view reducedView) {
 	otherThread := make(chan bool, 1)
 	go func() { otherThread <- sealed.sealedStreams() }()
 	require.False(t, <-otherThread)
-	checkWorkerFilter(t, sealed, scenario == "pipes receiver")
+	filtered := checkWorkerFilter(t, sealed, scenario == "pipes receiver")
 	in, out := 0, 1
 	if scenario == "pipes receiver" {
 		in, out = 3, 4
@@ -125,20 +131,36 @@ func checkSealedStreams(t *testing.T, scenario string, view reducedView) {
 	// A replaced stream must fail the final pre-exec recheck.
 	require.NoError(t, unix.Dup3(2, in, 0))
 	require.False(t, sealed.sealedStreams())
+	require.False(t, filtered.filteredOnThread())
 }
 
-func checkWorkerFilter(t *testing.T, sealed sealedView, receiver bool) {
+func checkWorkerFilter(t *testing.T, sealed sealedView, receiver bool) filteredView {
 	t.Helper()
+	offThread := make(chan error, 1)
+	go func() {
+		_, err := sealed.restrictSyscalls()
+		offThread <- err
+	}()
+	require.ErrorIs(t, <-offThread, errIsolation)
+	require.False(t, sealed.sealedThread.filterSpent.Load())
+	require.False(t, sealed.sealedThread.filterInstalled.Load())
 	filtered, err := sealed.restrictSyscalls()
 	if runtime.GOARCH != "amd64" {
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, filtered)
-		return
+		require.False(t, sealed.sealedThread.filterInstalled.Load())
+		return filtered
 	}
 	require.NoError(t, err)
 	require.True(t, filtered.filteredOnThread())
 	_, err = sealed.restrictSyscalls()
 	require.ErrorIs(t, err, errIsolation)
+	var limit unix.Rlimit
+	require.NoError(t, unix.Prlimit(0, unix.RLIMIT_NOFILE, nil, &limit))
+	require.ErrorIs(t, unix.Prlimit(0, unix.RLIMIT_NOFILE, &limit, nil), unix.EPERM)
+	sealed.sealedThread.filterInstalled.Store(false)
+	require.False(t, filtered.filteredOnThread())
+	sealed.sealedThread.filterInstalled.Store(true)
 	// Credential probes run before sealing. Even an invalid proposed
 	// filesystem ID must be rejected by the installed filter.
 	_, err = unix.SetfsuidRetUid(-1)
@@ -162,6 +184,7 @@ func checkWorkerFilter(t *testing.T, sealed sealedView, receiver bool) {
 		require.ErrorIs(t, unix.Mkdir("/volume/forbidden", 0700), unix.EPERM)
 	}
 	require.True(t, filtered.filteredOnThread())
+	return filtered
 }
 
 // O_DIRECT belongs to the writer. A loader inspecting the reader
