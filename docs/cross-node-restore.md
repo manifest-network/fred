@@ -1574,7 +1574,24 @@ store, transfer and filesystem device. Recheck the paired session,
 original signed grant, charged booking, next instance, claimed epoch
 and kernel identity at each mutation boundary. Disk failure, cancellation
 or a panic still leaves the claim charged and requires reconciliation.
+Recheck after successful disk work, before returning a stage receipt.
 The permit has no launch, cleanup or publication methods.
+
+The [custody checks](../internal/backend/shared/migration_custody_linux.go)
+keep the two roles separate. Only the completed setup for that exact
+claim can supply the receiving worker's local owner. The storage owner
+keeps the receipt with the observations of the new stage. Reopening
+the stage still requires independent XFS identity and quota checks.
+
+Before admitting a child or a volume loan, match the original connection
+and transfer. On the source, reread the pin and stopped generation under
+the source lock. On the destination, match the live charge, booking and
+next volume under the pool lock. In each case require the same claimed
+epoch, set, volume and domain, then check the live command against the
+original lock. Repeat the destination checks for the reader. Keep the
+exclusive borrow across those steps. Release the journal and pool locks
+before process creation or a network wait. The stream owner checks the
+original grant for launch and the remaining session window for reading.
 
 The model distinguishes a synchronous syscall from an unguarded helper
 that could survive its supervisor and change a project after reclamation.

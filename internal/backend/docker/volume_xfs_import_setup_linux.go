@@ -22,9 +22,10 @@ var errImportSetup = fmt.Errorf("%w: cannot establish private XFS import stage",
 // freshImport describes the exact empty stage at setup completion.
 // No file handle or authority to run, publish or remove a stage escapes.
 type freshImport struct {
-	freshName   xfsImportName
-	freshRoot   fsidentity.Identity
-	freshMarker uint64
+	freshName    xfsImportName
+	freshRoot    fsidentity.Identity
+	freshMarker  uint64
+	setupReceipt shared.StageReceipt
 }
 
 // Private to one synchronous WithStage callback. Only the volume owner
@@ -57,7 +58,7 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 	defer func() { _ = dir.Close() }()
 	device := parent.Identity().Device
 	var stage freshImport
-	err = permit.WithStage(ctx, store, t, device, func(guard shared.StageGuard) error {
+	receipt, err := permit.WithStage(ctx, store, t, device, func(guard shared.StageGuard) error {
 		work := xfsImportWork{importManager: x, selectedImport: selected, importRoot: root, importParent: parent, importDevice: dir,
 			recheckGrant: func() error { return guard.Check(store, t, device) }}
 		var setupErr error
@@ -67,6 +68,7 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 	if err != nil {
 		return none, err
 	}
+	stage.setupReceipt = receipt
 	return stage, nil
 }
 
