@@ -41,7 +41,7 @@ func TestIntegration_TreeComparisonAfterRsync(t *testing.T) {
 		"--recursive", "--links", "--perms", "--times", "--owner", "--group",
 		"--numeric-ids", "--modify-window=-1", "--acls", "--xattrs",
 		"--filter=+x user.*", "--filter=-x *",
-		"--hard-links", "--sparse", "--one-file-system",
+		"--hard-links", "--sparse", "--one-file-system", "--fsync",
 		"--exclude=/.fred-project-id", "--exclude=/_wp", "--", from+"/", to+"/")
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.WaitDelay = 5 * time.Second

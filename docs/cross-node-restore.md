@@ -459,7 +459,10 @@ restart. A comparison grants no right to publish or clean up.
 The [durable receipt model](../models/quint/migration_durable_receipt.qnt)
 separates a successful comparison from permission to report a locally
 durable volume. Require the [receiver's own file syncs](https://download.samba.org/pub/rsync/rsync.1)
-as well as the independent reader's flush. Keep the same private
+as well as the independent reader's flush. The [fixed receiver arguments](../internal/backend/shared/internal/worker/rsync_linux.go)
+select `--fsync`. Keep failures on the writer's file descriptor visible
+to the receiving process. A successful exit supplies no proof of
+directory durability or of the final storage check. Keep the same private
 directory and project marker open across the storage step. Match the
 exact attempt, setup, project and layout before changing any metadata.
 

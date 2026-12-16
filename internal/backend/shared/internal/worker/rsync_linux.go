@@ -17,11 +17,13 @@ func (side treeSide) rsyncArguments() []string {
 		// The receiver has ambient capabilities and a nonzero uid.
 		// --super makes it attempt numeric ownership restoration. No
 		// --devices, --specials, --inplace or partial-data fallback.
+		// Require a flush on the writing descriptor. The independent
+		// reader cannot reproduce every writeback error after reopen.
 		return []string{"/rsync", "--protocol=31", "--blocking-io", "--quiet",
 			"--recursive", "--links", "--perms", "--times", "--owner", "--group",
 			"--super", "--numeric-ids", "--modify-window=-1", "--acls", "--xattrs",
 			"--filter=+x user.*", "--filter=-x *",
-			"--hard-links", "--sparse", "--one-file-system",
+			"--hard-links", "--sparse", "--one-file-system", "--fsync",
 			"--exclude=/.fred-project-id", "--exclude=/_wp",
 			"--rsh=/bridge", "--", "source:/volume/", "/volume/"}
 	default:
