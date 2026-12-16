@@ -115,10 +115,23 @@ func TestParseDirentsReadsRealGetdentsOutput(t *testing.T) {
 	d := openDir(t, dir)
 	fd := int(d.Fd())
 	buf := make([]byte, direntBufSize)
-	n, err := unix.Getdents(fd, buf)
-	require.NoError(t, err)
-	entries, _, err := parseDirents(buf[:n], batchSize, nil)
-	require.NoError(t, err)
+	readRest := func() []dirent {
+		t.Helper()
+		var entries []dirent
+		// Each nonempty read must consume at least one record.
+		for range len(names) + 3 {
+			n, err := getdents(fd, buf)
+			require.NoError(t, err)
+			if n == 0 {
+				return entries
+			}
+			entries, _, err = parseDirents(buf[:n], batchSize, entries)
+			require.NoError(t, err)
+		}
+		t.Fatal("directory listing did not end")
+		return nil
+	}
+	entries := readRest()
 	var got []string
 	for _, entry := range entries {
 		got = append(got, entry.name)
@@ -127,10 +140,7 @@ func TestParseDirentsReadsRealGetdentsOutput(t *testing.T) {
 
 	for i, entry := range entries {
 		require.NoError(t, seekDir(fd, entry.off))
-		n, err := unix.Getdents(fd, buf)
-		require.NoError(t, err)
-		rest, _, err := parseDirents(buf[:n], batchSize, nil)
-		require.NoError(t, err)
+		rest := readRest()
 		if want := entries[i+1:]; len(want) > 0 {
 			require.Equal(t, want, rest, "resuming after %q", entry.name)
 		} else {
@@ -187,6 +197,28 @@ func TestReaderSizes(t *testing.T) {
 	require.Equal(t, direntBufSize, reader.size)
 }
 
+// Both fixtures contain two short names. Force one record per read to
+// exercise continuation even on filesystems that usually return both.
+func twoEntries[T any](t *testing.T, read func(*Reader, int64) ([]T, int64, bool, error)) []T {
+	t.Helper()
+	reader := NewReader()
+	reader.size = 24
+	var got []T
+	for off := int64(0); ; {
+		part, next, eof, err := read(&reader, off)
+		require.NoError(t, err)
+		if eof {
+			break
+		}
+		require.Len(t, part, 1)
+		got = append(got, part...)
+		require.LessOrEqual(t, len(got), 2)
+		off = next
+	}
+	require.Len(t, got, 2)
+	return got
+}
+
 // ReadBatch binds every entry to the directory it read, for both sides, and
 // reports a directory removed while held as ENOENT.
 func TestReadBatchBindsEntriesToTheirDirectory(t *testing.T) {
@@ -195,11 +227,7 @@ func TestReadBatchBindsEntriesToTheirDirectory(t *testing.T) {
 	writeFile(t, filepath.Join(parentPath, "dir", "a"), "")
 	writeFile(t, filepath.Join(parentPath, "dir", "b"), "")
 	d := openOwned(t, parentPath, "dir")
-	reader := NewReader()
-
-	listed, _, eof, err := d.ReadBatch(&reader, 0)
-	require.NoError(t, err)
-	require.False(t, eof)
+	listed := twoEntries(t, d.ReadBatch)
 	var names []string
 	for _, entry := range listed {
 		require.Same(t, d, entry.dir)
@@ -207,19 +235,17 @@ func TestReadBatchBindsEntriesToTheirDirectory(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"a", "b"}, names)
 
-	viewed, next, eof, err := d.View().ReadBatch(&reader, 0)
-	require.NoError(t, err)
-	require.False(t, eof)
-	require.Len(t, viewed, 2)
+	viewed := twoEntries(t, d.View().ReadBatch)
+	names = nil
 	for _, entry := range viewed {
 		require.Same(t, d, entry.dir)
+		names = append(names, entry.String())
 	}
-	_, _, eof, err = d.View().ReadBatch(&reader, next)
-	require.NoError(t, err)
-	require.True(t, eof)
+	require.ElementsMatch(t, []string{"a", "b"}, names)
 
 	require.NoError(t, os.RemoveAll(filepath.Join(parentPath, "dir")))
-	_, _, _, err = d.ReadBatch(&reader, 0)
+	reader := NewReader()
+	_, _, _, err := d.ReadBatch(&reader, 0)
 	require.ErrorIs(t, err, unix.ENOENT)
 }
 
