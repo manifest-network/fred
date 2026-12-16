@@ -31,6 +31,7 @@ type isolatedThread struct {
 	viewSpent      atomic.Bool
 	viewMounted    atomic.Bool
 	reductionSpent atomic.Bool
+	rightsReduced  atomic.Bool
 	sealSpent      atomic.Bool
 	filterSpent    atomic.Bool
 }

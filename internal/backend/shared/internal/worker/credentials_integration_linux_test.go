@@ -43,6 +43,8 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 		{"sender", stoppedTree}, {"receiver", stagedTree}, {"root", stagedTree},
 		{"extra group", stoppedTree}, {"duplicate group", stoppedTree}, {"extra capability", stoppedTree}, {"incomplete", stagedTree},
 		{"lost ambient right", stoppedTree},
+		{"wrong fsuid", stoppedTree}, {"wrong fsgid", stoppedTree},
+		{"saved uid", stoppedTree}, {"saved gid", stoppedTree},
 		{"pipes sender", stoppedTree}, {"pipes receiver", stagedTree},
 		{"pipes occupied", stagedTree}, {"pipes occupied output", stagedTree},
 		{"pipes same", stoppedTree}, {"pipes swapped", stagedTree},
@@ -76,6 +78,10 @@ func TestIntegration_WorkerCredentialBoundary(t *testing.T) {
 				cmd.SysProcAttr.Credential.Groups = []uint32{0}
 			case "duplicate group":
 				cmd.SysProcAttr.Credential.Groups = []uint32{cmd.SysProcAttr.Credential.Gid}
+			case "wrong fsuid", "saved uid":
+				cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_SETUID)
+			case "wrong fsgid", "saved gid":
+				cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_SETGID)
 			case "extra capability":
 				cmd.SysProcAttr.AmbientCaps = append(cmd.SysProcAttr.AmbientCaps, unix.CAP_KILL)
 			case "incomplete":
@@ -169,6 +175,36 @@ func TestWorkerCredentialChild(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, image.Close())
 	require.NoError(t, v.loaderAnchor.volume.Close())
+	switch scenario {
+	case "wrong fsuid", "wrong fsgid", "saved uid", "saved gid":
+		// Alter only the proposed credential in this disposable child.
+		// Remove the test-only right before evaluating the bootstrap.
+		const foreign = 64111
+		switch scenario {
+		case "wrong fsuid":
+			_, err = unix.SetfsuidRetUid(foreign)
+		case "wrong fsgid":
+			_, err = unix.SetfsgidRetGid(foreign)
+		case "saved uid":
+			err = unix.Setresuid(-1, -1, foreign)
+		case "saved gid":
+			err = unix.Setresgid(-1, -1, foreign)
+		}
+		require.NoError(t, err)
+		header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+		expected := capabilitySets{{Permitted: loaderRights, Effective: loaderRights, Inheritable: loaderRights}}
+		require.NoError(t, unix.Capset(&header, &expected[0]))
+		actual, err := callingRights()
+		require.NoError(t, err)
+		require.True(t, actual.bootstrapFor(stoppedTree))
+		if scenario == "wrong fsuid" || scenario == "wrong fsgid" {
+			require.True(t, serviceCredential())
+			require.False(t, matchingFilesystemIDs())
+		} else {
+			require.False(t, serviceCredential())
+			require.True(t, matchingFilesystemIDs())
+		}
+	}
 	if scenario == "lost ambient right" {
 		require.NoError(t, unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_LOWER, unix.CAP_DAC_OVERRIDE, 0, 0))
 	}
@@ -188,6 +224,7 @@ func TestWorkerCredentialChild(t *testing.T) {
 	reduced, err := view.reducePrivileges()
 	_, replay := view.reducePrivileges()
 	require.ErrorIs(t, replay, errIsolation)
+	require.True(t, view.viewThread.reductionSpent.Load())
 	after, readErr := callingRights()
 	require.NoError(t, readErr)
 	if strings.HasPrefix(scenario, "pipes ") {
@@ -202,6 +239,16 @@ func TestWorkerCredentialChild(t *testing.T) {
 		lockAfter, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
 		require.NoError(t, err)
 		require.Equal(t, lockBefore, lockAfter)
+		require.False(t, view.viewThread.rightsReduced.Load())
+		if scenario == "wrong fsuid" || scenario == "wrong fsgid" {
+			// Matching syscall readback alone cannot repair failed reduction.
+			header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+			lower := capabilitySets{{Permitted: exportRights, Effective: exportRights, Inheritable: exportRights}}
+			require.NoError(t, unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+			require.NoError(t, unix.Capset(&header, &lower[0]))
+			require.True(t, view.viewThread.readReducedRights())
+			require.False(t, view.viewThread.restrictedRights())
+		}
 		return
 	}
 	require.NoError(t, err)

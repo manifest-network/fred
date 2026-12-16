@@ -69,20 +69,24 @@ func bypass(){
 			"Dup2":                    {},
 			"Dup":                     {},
 			"SetNonblock":             {},
-			"ambientIncludes":         {"ambientIncludes", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"ambientIncludes":         {"ambientIncludes", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
 			"reducedView{}":           {"mountedView.reducePrivileges"},
 			"reducedThread":           {"type reducedView", "mountedView.reducePrivileges", "reducedView.sealStreams"},
-			"reductionSpent":          {"type isolatedThread", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"SyscallNoError":          {},
+			"RawSyscallNoError":       {},
+			"rightsReduced":           {"type isolatedThread", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"readReducedRights":       {"mountedView.reducePrivileges", "isolatedThread.readReducedRights", "isolatedThread.restrictedRights"},
+			"reductionSpent":          {"type isolatedThread", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
 			"reducePrivileges":        {"mountedView.reducePrivileges"},
-			"restrictedRights":        {"mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
-			"callingRights":           {"callingRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
-			"serviceCredential":       {"serviceCredential", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"restrictedRights":        {"isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams"},
+			"callingRights":           {"callingRights", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
+			"serviceCredential":       {"serviceCredential", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
 			"bootstrapFor":            {"capabilitySets.bootstrapFor", "mountedView.reducePrivileges"},
-			"stillMounted":            {"isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
-			"dataRights":              {"capabilitySets.bootstrapFor", "treeSide.dataRights", "mountedView.reducePrivileges", "isolatedThread.restrictedRights"},
+			"stillMounted":            {"isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
+			"dataRights":              {"capabilitySets.bootstrapFor", "treeSide.dataRights", "mountedView.reducePrivileges", "isolatedThread.readReducedRights"},
 			"Readlink":                {"enterLoaderSpace"},
 			"Prctl":                   {"mountedView.reducePrivileges"},
-			"PrctlRetInt":             {"isolatedThread.restrictedRights", "ambientIncludes", "filteredView.filteredOnThread"},
+			"PrctlRetInt":             {"isolatedThread.readReducedRights", "ambientIncludes", "filteredView.filteredOnThread"},
 			"Capset":                  {"mountedView.reducePrivileges"},
 			"Capget":                  {"callingRights"},
 			"Setuid":                  {},
@@ -117,12 +121,12 @@ func bypass(){
 			"loaderThread":            {"type loaderSpace", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts"},
 			"loaderTID":               {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderMount":             {"type isolatedThread", "enterLoaderSpace", "loaderSpace.onLoaderThread", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
-			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls"},
+			"receivedRoot":            {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls"},
 			"volumeSpent":             {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
 			"viewSpent":               {"type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "loaderSpace.unshareMounts", "privateMounts.attachClone", "isolatedThread.stillMounted"},
 			"loaderAnchor":            {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate"},
 			"loaderTransfer":          {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "isolatedThread.stillMounted"},
-			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.restrictedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls"},
+			"loaderRole":              {"type acceptedRoot", "loaderSpace.acceptVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls"},
 			"acceptedRoot":            {"type acceptedRoot", "type loaderVolume", "type isolatedThread", "loaderSpace.acceptVolume", "loaderSpace.mountVolume"},
 			"viewThread":              {"type mountedView", "loaderSpace.mountVolume", "mountedView.reducePrivileges"},
 			"mountThread":             {"type privateMounts", "loaderSpace.unshareMounts", "privateMounts.attachClone"},
@@ -330,6 +334,10 @@ func bypass(){
     _=ambientIncludes
     _=reducedView{}
     _=x.reducedThread
+    _=sys.SyscallNoError
+    _=sys.RawSyscallNoError
+    _=x.rightsReduced
+    _=x.readReducedRights
     _=x.reductionSpent
     _=x.reducePrivileges
     _=x.restrictedRights

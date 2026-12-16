@@ -89,9 +89,10 @@ func (v mountedView) reducePrivileges() (reducedView, error) {
 	after := capabilitySets{{Effective: mask, Permitted: mask, Inheritable: mask}}
 	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	if unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil ||
-		unix.Capset(&header, &after[0]) != nil || !l.restrictedRights() {
+		unix.Capset(&header, &after[0]) != nil || !l.readReducedRights() || !matchingFilesystemIDs() {
 		return none, errIsolation
 	}
+	l.rightsReduced.Store(true)
 	return reducedView{reducedThread: l}, nil
 }
 
@@ -99,6 +100,12 @@ func (v mountedView) reducePrivileges() (reducedView, error) {
 // permitted and inheritable. Once those are exact, only the required
 // ambient bits can remain.
 func (l *isolatedThread) restrictedRights() bool {
+	return l != nil && l.rightsReduced.Load() && l.readReducedRights()
+}
+
+// The filesystem ID probes are only permitted before the filter.
+// Later callers require proof of the complete successful transition.
+func (l *isolatedThread) readReducedRights() bool {
 	if !l.stillMounted() || !l.reductionSpent.Load() || !serviceCredential() {
 		return false
 	}
