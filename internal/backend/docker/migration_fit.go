@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
@@ -32,14 +33,24 @@ type migrationVolume struct {
 	index           int
 	bytes           int64
 	inodes          int64
+	demotion        bool
 }
 
 // migrationLayout is a read-only sizing result. It proves neither that the
 // source is still pinned nor that the destination has capacity. The digest
 // lets both participants compare the exact layout before using observations.
 type migrationLayout struct {
-	layoutDigest [sha256.Size]byte
-	volumes      []migrationVolume
+	layoutDigest         [sha256.Size]byte
+	copyMigrationVolumes func() []migrationVolume
+}
+
+// Keep the backing slice private to the planner. Each reader gets a detached
+// copy, including when an observer re-enters a measurement callback.
+func (layout migrationLayout) volumes() []migrationVolume {
+	if layout.copyMigrationVolumes == nil || layout.layoutDigest == ([sha256.Size]byte{}) {
+		return nil
+	}
+	return layout.copyMigrationVolumes()
 }
 
 // planMigrationVolumes derives the expected set independently of the names
@@ -157,7 +168,7 @@ func planMigrationVolumes(
 			delete(remaining, name)
 			volumes = append(volumes, migrationVolume{
 				source: parsed, durableBindings: bindingsForService, service: svc, index: index, bytes: limit,
-				inodes: inodes[byService[svc].SKU],
+				inodes: inodes[byService[svc].SKU], demotion: diskMB < old.DiskMB,
 			})
 		}
 	}
@@ -186,7 +197,10 @@ func planMigrationVolumes(
 	if err != nil {
 		return none, fmt.Errorf("%w: encode migration layout: %w", backend.ErrInvalidState, err)
 	}
-	return migrationLayout{layoutDigest: sha256.Sum256(binding), volumes: volumes}, nil
+	return migrationLayout{
+		layoutDigest:         sha256.Sum256(binding),
+		copyMigrationVolumes: func() []migrationVolume { return slices.Clone(volumes) },
+	}, nil
 }
 
 // A measurement is never a seal, a transfer grant or a right to launch.
@@ -196,10 +210,11 @@ type stoppedVolumeFit struct{ stoppedLayout [sha256.Size]byte }
 type receivedVolumeFit struct{ receivedLayout [sha256.Size]byte }
 
 func (layout migrationLayout) measureStopped(ctx context.Context, usage func(context.Context, string) (int64, error)) (stoppedVolumeFit, error) {
-	if layout.layoutDigest == ([sha256.Size]byte{}) || len(layout.volumes) == 0 || usage == nil {
+	volumes := layout.volumes()
+	if len(volumes) == 0 || usage == nil {
 		return stoppedVolumeFit{}, errors.New("stopped measurement requires a complete layout and reader")
 	}
-	for _, volume := range layout.volumes {
+	for _, volume := range volumes {
 		if err := ctx.Err(); err != nil {
 			return stoppedVolumeFit{}, err
 		}
@@ -208,7 +223,12 @@ func (layout migrationLayout) measureStopped(ctx context.Context, usage func(con
 			return stoppedVolumeFit{}, cause
 		}
 		if err != nil || used < 0 {
-			// A reader error can contain paths and raw quota output.
+			// Preserve the local smaller-tier refusal contract. A failure
+			// measuring a promotion or lateral move is a backend error.
+			// Never disclose a path or command output in either case.
+			if !volume.demotion {
+				return stoppedVolumeFit{}, fmt.Errorf("%w: service %q: cannot verify source usage", backend.ErrInvalidState, volume.service)
+			}
 			return stoppedVolumeFit{}, fmt.Errorf("%w: service %q: unable to verify retained data fits the requested tier",
 				backend.ErrDemoteDataExceedsTier, volume.service)
 		}
@@ -228,26 +248,31 @@ type migrationQuotaReader interface {
 }
 
 func (layout migrationLayout) measureReceived(
-	ctx context.Context, stopped stoppedVolumeFit, projects map[managedVolumeName]uint32, reader migrationQuotaReader,
+	ctx context.Context, projects map[managedVolumeName]uint32, reader migrationQuotaReader,
 ) (receivedVolumeFit, error) {
 	var none receivedVolumeFit
-	if layout.layoutDigest == ([sha256.Size]byte{}) || stopped.stoppedLayout != layout.layoutDigest ||
-		len(layout.volumes) == 0 || len(projects) != len(layout.volumes) || reader == nil {
-		return none, errors.New("received measurement requires the exact stopped layout")
+	// A and B are separate processes. Each measures its own detached
+	// layout. The coordinator must authenticate both observations and
+	// compare their digests before accepting the pair.
+	volumes := layout.volumes()
+	if len(volumes) == 0 || len(projects) != len(volumes) || reader == nil {
+		return none, errors.New("received measurement requires a complete local layout")
 	}
+	ids := make([]uint32, len(volumes))
 	seen := make(map[uint32]struct{}, len(projects))
-	for _, volume := range layout.volumes {
+	for i, volume := range volumes {
 		id := projects[volume.source]
 		if _, duplicate := seen[id]; duplicate || id == 0 {
 			return none, errors.New("missing or reused staging project")
 		}
 		seen[id] = struct{}{}
+		ids[i] = id
 	}
-	for _, volume := range layout.volumes {
+	for i, volume := range volumes {
 		if err := ctx.Err(); err != nil {
 			return none, err
 		}
-		id := projects[volume.source]
+		id := ids[i]
 		blocks, blockErr := reader.readProjectQuotaRow(ctx, id, xfsQuotaBlocks)
 		inodes, inodeErr := reader.readProjectQuotaRow(ctx, id, xfsQuotaInodes)
 		if err := ctx.Err(); err != nil {
@@ -259,7 +284,7 @@ func (layout migrationLayout) measureReceived(
 			!inodes.parsedFromReport || inodes.quotaResource != xfsQuotaInodes || inodes.projID != id ||
 			!inodes.found || !inodes.limitsKnown || inodes.hard != volume.inodes || inodes.used < 0 {
 			return none, fmt.Errorf("%w: service %q: cannot verify destination usage and quotas",
-				backend.ErrDemoteDataExceedsTier, volume.service)
+				backend.ErrInvalidState, volume.service)
 		}
 		if used > volume.bytes || inodes.used > volume.inodes {
 			return none, fmt.Errorf("%w: service %q: instance %d exceeds the destination disk or inode limit",
