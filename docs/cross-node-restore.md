@@ -1104,18 +1104,18 @@ Compare the directory and marker again on receipt. Refuse truncated or
 extra rights and close any descriptors installed by the kernel. The
 132 KiB bound covers the 32 KiB canonical transfer, up to 96 KiB of
 JSON-escaped targets and 4 KiB of framing and local metadata. Check
-the private send buffer
-against the [Linux size limit](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2022-L2025)
+the private send buffer against the [Linux size limit](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2022-L2025)
 before starting a child. Increase it locally if needed, without changing
-host limits. No host path crosses this
-channel. A digest alone authorizes nothing. The codec neither creates
+host limits. No host path crosses this channel. A digest alone authorizes nothing. The codec neither creates
 a process nor verifies the XFS project, mount policy or grant itself.
 
-Before parsing the tenant stream, make mount propagation private.
-[Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) only
-the intended tree without submounts. [Restrict the mount](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
+[Clone](https://man7.org/linux/man-pages/man2/open_tree.2.html) the
+pinned trees without submounts in the original namespace. While the
+copies are detached, [restrict the data mount](https://man7.org/linux/man-pages/man2/mount_setattr.2.html)
 to prevent device use, privilege changes and code execution. Make the
-source read-only. Only the destination stage can be writable. Hide the
+source read-only. Only the destination stage can be writable. Enter and
+verify a new mount namespace, make propagation private there, then attach
+the copies. A later refusal cannot undo a host mount change. Hide the
 actual project marker and any source workspace under read-only masks.
 Leave only a trusted, read-only runtime and the one data view. Remove
 access to the [old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html)
