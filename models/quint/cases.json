@@ -2861,7 +2861,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 186
+    "distinct_states": 256
   },
   {
     "model": "migration_confinement.qnt",
@@ -2999,8 +2999,25 @@
     "variant": "migrationConfinement",
     "invariant": "contained",
     "expect_violation": true,
-    "step": "sharedMount",
+    "step": "hostPropagation",
     "exhaustive": true
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "contained",
+    "expect_violation": true,
+    "step": "hostMount",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_confinement.qnt",
+    "variant": "migrationConfinement",
+    "invariant": "contained",
+    "expect_violation": true,
+    "step": "sharedMount",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_confinement.qnt",

@@ -4,7 +4,7 @@
 // A cancellation may race a delivery already admitted by the kernel.
 module migrationConfinement {
   type Role = Send | Receive
-  type Phase = Claimed | Waiting | Bound | Queued | Assigned | Mounted | Restricted | Running | Refused
+  type Phase = Claimed | Waiting | Bound | Queued | Assigned | Detached | Namespaced | Private | Mounted | Restricted | Running | Refused
   type Object = Origin | Stage | Other | Host | Project | Scratch | Submount | Runtime | Mask
   type Binding = Unbound | Exact | OtherChild | OtherSession | OtherSocket
   type Flag = NoDev | NoSuid | NoExec | NoFollow
@@ -13,7 +13,8 @@ module migrationConfinement {
     binding: Binding, loans: int, lateReceipt: bool,
     flags: Set[Flag], noNewPrivs: bool,
     view: Set[Object], writable: Set[Object], openFds: Set[Object],
-    admin: bool, independentNet: bool, propagated: bool, bounded: bool,
+    admin: bool, independentNet: bool, mountNs: bool, changedMounts: bool,
+    propagated: bool, bounded: bool,
   }
   var s: State
 
@@ -25,7 +26,8 @@ module migrationConfinement {
       role: role, phase: Claimed, grant: true, session: true, invalid: false,
       binding: Unbound, loans: 0, lateReceipt: false, flags: Set(), noNewPrivs: false,
       view: Set(Host), writable: Set(Host), openFds: Set(),
-      admin: true, independentNet: false, propagated: false, bounded: false,
+      admin: true, independentNet: false, mountNs: false, changedMounts: false,
+      propagated: false, bounded: false,
     }
   }
 
@@ -74,9 +76,23 @@ module migrationConfinement {
     s.phase != Running, s' = { ...s, phase: Refused },
   }
 
-  // A nonrecursive clone excludes nested mounts. Private propagation
-  // must precede any changes. Only the receiver's one stage is writable.
-  // The trusted runtime contains no credentials or host control files.
+  // The pinned sources are still in the original namespace. Prepare
+  // detached clones there. Creating them does not change the host view.
+  action detach = all {
+    s.phase == Assigned, s' = { ...s, phase: Detached },
+  }
+  action unshare = all {
+    s.phase == Detached, s' = { ...s, phase: Namespaced, mountNs: true },
+  }
+  // Changing propagation is itself a mount mutation. Both this and a
+  // direct attachment must be safe even if the loader refuses later.
+  action privatize(check: bool): bool = all {
+    s.phase == Namespaced or (not(check) and s.phase == Detached),
+    s' = { ...s, phase: Private, changedMounts: true },
+  }
+
+  // A nonrecursive clone excludes nested mounts. Only the receiver's
+  // one stage is writable. The trusted runtime contains no host secrets.
   action attach(fault: str): bool = {
     // Each flag represents its presence on every applicable mount.
     // Runtime needs nodev and nosuid. Data and masks need all four.
@@ -90,9 +106,10 @@ module migrationConfinement {
     val objects = s.openFds.union(Set(Project, Runtime)).union(extra)
     val data = if (s.role == Send) objects.union(Set(Scratch)) else objects
     all {
-      s.phase == Assigned,
-      s' = { ...s, phase: Mounted, view: data.union(Set(Host)),
-             openFds: s.openFds.union(Set(Host)), propagated: fault == "shared",
+      s.phase == Private or (s.phase == Namespaced and fault == "shared")
+        or (s.phase == Detached and fault == "host"),
+      s' = { ...s, phase: Mounted, view: data.union(Set(Host)), changedMounts: true,
+             openFds: s.openFds.union(Set(Host)), propagated: s.phase != Private,
              flags: Set(NoDev, NoSuid, NoExec, NoFollow).exclude(omitted),
              writable: otherWrites.union(if (s.role == Receive or fault == "write") s.openFds else Set()) },
     }
@@ -119,11 +136,12 @@ module migrationConfinement {
     s' = { ...s, phase: Running },
   }
   action step = any {
-    spawn("ok"), bind("ok"), lendRoot("ok"), receive("ok"), attach("ok"), isolate("ok"), execute(true),
+    spawn("ok"), bind("ok"), lendRoot("ok"), receive("ok"), detach, unshare,
+    privatize(true), attach("ok"), isolate("ok"), execute(true),
     expire, refuse, s' = s,
   }
 
-  val contained = not(s.propagated) and
+  val contained = (s.changedMounts implies s.mountNs) and not(s.propagated) and
     ((s.phase != Claimed and s.phase != Refused) implies (s.bounded and s.independentNet))
   val granted = and {
     not(s.invalid), s.loans <= 1,
@@ -153,6 +171,8 @@ module migrationConfinement {
   action closedLoan = any { step, lendRoot("closed") }
   action lateLoan = any { step, lendRoot("late") }
   action reopenPath = any { step, receive("path") }
+  action hostPropagation = any { step, privatize(false) }
+  action hostMount = any { step, attach("host") }
   action sharedMount = any { step, attach("shared") }
   action recursive = any { step, attach("recursive") }
   action writableSender = any { step, attach("write") }
