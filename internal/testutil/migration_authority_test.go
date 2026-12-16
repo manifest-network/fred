@@ -201,6 +201,25 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
+			"sendFrames":           {"Limits.sendFrames"},
+			"receiveFrames":        {"Limits.receiveFrames"},
+			"chargeRelay":          {"TrafficBudget.chargeRelay", "TrafficBudget.sendRecord", "Limits.receiveFrames"},
+			"sendRecord":           {"TrafficBudget.sendRecord", "Limits.sendFrames"},
+			"readRelayBytes":       {"readRelayBytes", "Limits.receiveFrames"},
+			"NewLimiter":           {"NewTrafficBudget"},
+			"relayMeter":           {"type TrafficBudget", "NewTrafficBudget", "Limits.hasTrafficBudget", "TrafficBudget.chargeRelay"},
+			"WaitN":                {"TrafficBudget.chargeRelay"},
+			"TrafficBudget{}":      {"NewTrafficBudget"},
+			"PayloadBytes":         {"type Limits", "Limits.hasTrafficBudget", "Limits.sendFrames", "Limits.receiveFrames"},
+			"Traffic":              {"type Limits", "Limits.hasTrafficBudget", "Limits.sendFrames", "Limits.receiveFrames"},
+			"sentEnd":              {"type sentEnd", "Limits.sendFrames"},
+			"sentEnd{}":            {"Limits.sendFrames"},
+			"sentDirection":        {"type sentEnd", "Limits.sendFrames"},
+			"sentPayload":          {"type sentEnd", "Limits.sendFrames"},
+			"deliveredEnd":         {"type deliveredEnd", "Limits.receiveFrames"},
+			"deliveredEnd{}":       {"Limits.receiveFrames"},
+			"deliveredDirection":   {"type deliveredEnd", "Limits.receiveFrames"},
+			"deliveredPayload":     {"type deliveredEnd", "Limits.receiveFrames"},
 			"SenderLink{}":         {"PairExport"},
 			"ReceiverLink{}":       {"PairImport"},
 			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport"},
@@ -241,6 +260,16 @@ func bypass(){
 		},
 		violation: `package stream
 func bypass() {
+    _=l.sendFrames
+    _=l.receiveFrames
+    _=b.chargeRelay
+    _=b.sendRecord
+    _=readRelayBytes
+    _=b.relayMeter.WaitN
+    _=TrafficBudget{relayMeter:rate.NewLimiter(1,1)}
+    _=Limits{PayloadBytes:1,Traffic:b}
+    _=sentEnd{sentDirection:senderData,sentPayload:1}
+    _=deliveredEnd{deliveredDirection:receiverData,deliveredPayload:1}
     _=SenderLink{readySender:s}
     _=ReceiverLink{readyReceiver:s}
     _=s.pairing

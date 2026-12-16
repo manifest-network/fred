@@ -1,0 +1,280 @@
+package stream
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"math"
+	"sync"
+	"testing"
+	"testing/iotest"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+type relaySink struct {
+	bytes.Buffer
+	closes   int
+	closeErr error
+}
+
+func (w *relaySink) Close() error { w.closes++; return w.closeErr }
+
+func frameLimits(t *testing.T, maximum uint64) Limits {
+	t.Helper()
+	b, err := NewTrafficBudget(1 << 30)
+	require.NoError(t, err)
+	return Limits{PayloadBytes: maximum, Traffic: b}
+}
+
+func TestRelayRejectsMissingLimits(t *testing.T) {
+	f := newPair(t)
+	for _, n := range []uint64{0, 1<<53 + 1, math.MaxUint64} {
+		meter, err := NewTrafficBudget(n)
+		require.ErrorIs(t, err, errRelay)
+		require.Zero(t, meter)
+	}
+	for _, change := range []func(*Limits){
+		func(l *Limits) { l.Traffic = TrafficBudget{} },
+		func(l *Limits) { l.PayloadBytes = 0 },
+		func(l *Limits) { l.PayloadBytes = math.MaxUint64 },
+	} {
+		l := f.limits
+		change(&l)
+		_, err := NewDestination(f.b, f.route, f.client, l)
+		require.Error(t, err)
+		wire := new(bytes.Buffer)
+		end, err := l.sendFrames(t.Context(), senderData, bytes.NewReader([]byte("x")), wire)
+		require.ErrorIs(t, err, errRelay)
+		require.Zero(t, end)
+		require.Zero(t, wire.Len())
+		sink := new(relaySink)
+		got, err := l.receiveFrames(t.Context(), senderData, bytes.NewReader([]byte("x")), sink)
+		require.ErrorIs(t, err, errRelay)
+		require.Zero(t, got)
+		require.Zero(t, sink.closes)
+		require.Zero(t, sink.Len())
+	}
+}
+
+func TestRelaySharedTrafficMeter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Consume the one initial burst. Copies and competing streams share
+		// the rate even when they originate on different goroutines.
+		b, err := NewTrafficBudget(100)
+		require.NoError(t, err)
+		ctx := t.Context()
+		require.ErrorIs(t, b.chargeRelay(ctx, relayBurst+1), errRelay)
+		require.NoError(t, b.chargeRelay(ctx, relayBurst))
+		copied := b
+		start := time.Now()
+		var wg sync.WaitGroup
+		results := make(chan error, 2)
+		wg.Go(func() { results <- b.chargeRelay(ctx, 100) })
+		wg.Go(func() { results <- copied.chargeRelay(ctx, 100) })
+		wg.Wait()
+		require.NoError(t, <-results)
+		require.NoError(t, <-results)
+		require.Equal(t, 2*time.Second, time.Since(start))
+
+		short, cancel := context.WithTimeout(ctx, time.Millisecond)
+		defer cancel()
+		require.ErrorIs(t, b.chargeRelay(short, 100), errRelay)
+		stop, now := context.WithCancel(ctx)
+		wg.Go(func() { results <- b.chargeRelay(stop, 100) })
+		synctest.Wait()
+		now()
+		require.ErrorIs(t, <-results, errRelay)
+		wg.Wait()
+		require.Equal(t, 2*time.Second, time.Since(start))
+	})
+}
+
+func relayHeaderBytes(tag byte, n uint64) []byte {
+	return binary.BigEndian.AppendUint64([]byte{tag}, n)
+}
+
+func TestRelayFramingAndExactBudget(t *testing.T) {
+	for _, d := range []relayDirection{senderData, receiverData} {
+		for _, n := range []int{1, relayChunk - 1, relayChunk, relayChunk + 1, 2*relayChunk + 5} {
+			data := bytes.Repeat([]byte{0xff}, n)
+			l := frameLimits(t, uint64(n))
+			var wire bytes.Buffer
+			sent, err := l.sendFrames(t.Context(), d, iotest.DataErrReader(bytes.NewReader(data)), &wire)
+			require.NoError(t, err)
+			require.Equal(t, sentEnd{d, uint64(n)}, sent)
+			extra := []byte("next record")
+			wire.Write(extra)
+			sink := new(relaySink)
+			got, err := l.receiveFrames(t.Context(), d, iotest.OneByteReader(&wire), sink)
+			require.NoError(t, err)
+			require.Equal(t, deliveredEnd{d, uint64(n)}, got)
+			require.Equal(t, data, sink.Bytes())
+			require.Equal(t, 1, sink.closes)
+			require.Equal(t, extra, wire.Bytes(), "leave the terminal notice to its separate decoder")
+		}
+	}
+	l := frameLimits(t, 3)
+	var wire bytes.Buffer
+	_, err := l.sendFrames(t.Context(), senderData, bytes.NewReader([]byte("abc")), &wire)
+	require.NoError(t, err)
+	exact := append(relayHeaderBytes(0x11, 3), []byte("abc")...)
+	exact = append(exact, relayHeaderBytes(0x12, 3)...)
+	require.Equal(t, exact, wire.Bytes())
+	_, err = l.sendFrames(t.Context(), senderData, bytes.NewReader([]byte("abcd")), new(bytes.Buffer))
+	require.ErrorIs(t, err, errRelay)
+}
+
+func TestRelayRejectsTruncationAndUnpayableLengths(t *testing.T) {
+	l := frameLimits(t, 3)
+	a := append(relayHeaderBytes(0x21, 2), 'a', 'b')
+	b := append(relayHeaderBytes(0x21, 1), 'c')
+	msg := bytes.Join([][]byte{a, b, relayHeaderBytes(0x22, 3)}, nil)
+	refuse := func(d relayDirection, raw []byte) *relaySink {
+		t.Helper()
+		sink := new(relaySink)
+		end, err := l.receiveFrames(t.Context(), d, bytes.NewReader(raw), sink)
+		require.ErrorIs(t, err, errRelay)
+		require.Zero(t, end)
+		require.Zero(t, sink.closes)
+		return sink
+	}
+	for i := 0; i < len(msg); i++ {
+		refuse(receiverData, msg[:i])
+	}
+	for _, d := range []relayDirection{senderData, 0, 0x22, 0xff} {
+		require.Zero(t, refuse(d, msg).Len())
+	}
+	for _, bad := range [][]byte{
+		relayHeaderBytes(0x22, 0), relayHeaderBytes(0, 2), relayHeaderBytes(0x21, 0),
+		relayHeaderBytes(0x21, 4), relayHeaderBytes(0x21, relayChunk+1), relayHeaderBytes(0x21, math.MaxUint64),
+	} {
+		require.Zero(t, refuse(receiverData, bad).Len())
+	}
+	for _, tag := range []byte{0x22, 0x12, 0x21} {
+		bad := bytes.Join([][]byte{a, b, relayHeaderBytes(tag, 2)}, nil)
+		require.Equal(t, "abc", refuse(receiverData, bad).String())
+	}
+	// Refuse the excess before consuming any of its body.
+	excess := bytes.NewBuffer(bytes.Join([][]byte{a, a}, nil))
+	sink := new(relaySink)
+	_, err := l.receiveFrames(t.Context(), receiverData, excess, sink)
+	require.ErrorIs(t, err, errRelay)
+	require.Equal(t, "ab", excess.String())
+	require.Equal(t, "ab", sink.String())
+	require.Zero(t, sink.closes)
+}
+
+type relayBadWrite struct {
+	err   error
+	short bool
+}
+
+func (w relayBadWrite) Write(b []byte) (int, error) {
+	if w.short {
+		return len(b) - 1, w.err
+	}
+	return len(b), w.err
+}
+func (w relayBadWrite) Close() error { return nil }
+
+type relayReadFunc func([]byte) (int, error)
+
+func (f relayReadFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestRelayFailedIOCannotIssueEnd(t *testing.T) {
+	ctx := t.Context()
+	l := frameLimits(t, 2)
+	failure := errors.New("private diagnostic")
+	var wire bytes.Buffer
+	_, err := l.sendFrames(ctx, senderData, bytes.NewBufferString("ab"), &wire)
+	require.NoError(t, err)
+	raw := wire.Bytes()
+	for _, bad := range []relayBadWrite{{short: true}, {err: failure}, {short: true, err: failure}} {
+		sent, err := l.sendFrames(ctx, senderData, bytes.NewBufferString("ab"), bad)
+		require.ErrorIs(t, err, errRelay)
+		require.NotErrorIs(t, err, failure)
+		require.Zero(t, sent)
+		got, err := l.receiveFrames(ctx, senderData, bytes.NewReader(raw), bad)
+		require.ErrorIs(t, err, errRelay)
+		require.Zero(t, got)
+	}
+	var typedNil *bytes.Reader
+	for _, r := range []io.Reader{nil, typedNil, bytes.NewReader(nil), iotest.ErrReader(failure),
+		relayReadFunc(func([]byte) (int, error) { return 0, nil }),
+		relayReadFunc(func(p []byte) (int, error) { return len(p) + 1, nil }),
+		relayReadFunc(func([]byte) (int, error) { return -1, nil }),
+		relayReadFunc(func(p []byte) (int, error) { return copy(p, raw), failure }),
+		io.MultiReader(bytes.NewReader(raw[:len(raw)-relayHeader]), relayReadFunc(func(p []byte) (int, error) {
+			return copy(p, raw[len(raw)-relayHeader:]), failure
+		})),
+	} {
+		sink := new(relaySink)
+		end, err := l.receiveFrames(ctx, senderData, r, sink)
+		require.ErrorIs(t, err, errRelay)
+		require.Zero(t, end)
+		require.Zero(t, sink.closes)
+	}
+	for _, r := range []io.Reader{typedNil, bytes.NewReader(nil), iotest.ErrReader(failure),
+		relayReadFunc(func([]byte) (int, error) { return 0, nil }),
+		relayReadFunc(func(p []byte) (int, error) { return copy(p, "ab"), failure }),
+		io.MultiReader(bytes.NewBufferString("ab"), iotest.ErrReader(failure)),
+		io.MultiReader(bytes.NewBufferString("ab"), bytes.NewBufferString("c")),
+	} {
+		var out bytes.Buffer
+		sent, err := l.sendFrames(ctx, senderData, r, &out)
+		require.ErrorIs(t, err, errRelay)
+		require.Zero(t, sent)
+		require.LessOrEqual(t, out.Len(), relayHeader+2, "no terminal record on failed output")
+	}
+	sink := &relaySink{closeErr: failure}
+	got, err := l.receiveFrames(ctx, senderData, bytes.NewReader(raw), sink)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, got)
+	require.Equal(t, 1, sink.closes)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	sent, err := l.sendFrames(canceled, senderData, bytes.NewBufferString("ab"), io.Discard)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, sent)
+	untouched := bytes.NewReader(raw)
+	_, err = l.receiveFrames(canceled, senderData, untouched, sink)
+	require.ErrorIs(t, err, errRelay)
+	require.Equal(t, len(raw), untouched.Len())
+}
+
+func TestRelayChargesBothDirectionsAndHeaders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		b, err := NewTrafficBudget(1000)
+		require.NoError(t, err)
+		l := Limits{PayloadBytes: 2, Traffic: b}
+		require.NoError(t, b.chargeRelay(ctx, relayBurst))
+		start := time.Now()
+		for _, d := range []relayDirection{senderData, receiverData} {
+			wire := new(bytes.Buffer)
+			_, err = l.sendFrames(ctx, d, bytes.NewBufferString("ab"), wire)
+			require.NoError(t, err)
+			_, err = l.receiveFrames(ctx, d, wire, new(relaySink))
+			require.NoError(t, err)
+		}
+		require.Equal(t, 4*(2+2*relayHeader)*time.Millisecond, time.Since(start))
+	})
+}
+
+func TestRelayFrameLimitIndependentOfTransferCap(t *testing.T) {
+	l := frameLimits(t, math.MaxInt64)
+	wire := bytes.NewBuffer(relayHeaderBytes(0x11, relayChunk+1))
+	wire.WriteByte('x')
+	sink := new(relaySink)
+	end, err := l.receiveFrames(t.Context(), senderData, wire, sink)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, end)
+	require.Equal(t, "x", wire.String())
+	require.Zero(t, sink.Len())
+	require.Zero(t, sink.closes)
+}
