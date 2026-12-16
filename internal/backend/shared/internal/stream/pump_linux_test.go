@@ -16,7 +16,7 @@ import (
 // These pump tests use a synthetic, precomputed report. Production
 // collects the real report only after JoinSender.
 func (r senderRun) finishSender(ctx context.Context, pipes *processPipes, description []byte) error {
-	bound := BoundSender{sendingRun: r, sendingPipes: pipes}
+	bound := BoundSender{sendingRun: r, sendingPipes: SenderPipes{wiredExport: pipes}}
 	exit, err := bound.JoinSender(ctx)
 	if err != nil {
 		return err

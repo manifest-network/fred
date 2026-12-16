@@ -49,11 +49,11 @@ func (p ReceiverPipes) Discard() { p.wiredImport.discardPipes() }
 // No later phase can select a different role, session or verifier.
 type BoundSender struct {
 	sendingRun   senderRun
-	sendingPipes *processPipes
+	sendingPipes SenderPipes
 }
 type BoundReceiver struct {
 	pullingRun   receiverRun
-	pullingPipes *processPipes
+	pullingPipes ReceiverPipes
 }
 
 func (p SenderPipes) BindSender() (BoundSender, error) {
@@ -64,7 +64,7 @@ func (p SenderPipes) BindSender() (BoundSender, error) {
 	if err != nil {
 		return BoundSender{}, err
 	}
-	return BoundSender{sendingRun: run, sendingPipes: p.wiredExport}, nil
+	return BoundSender{sendingRun: run, sendingPipes: p}, nil
 }
 
 func (p ReceiverPipes) BindReceiver() (BoundReceiver, error) {
@@ -75,7 +75,7 @@ func (p ReceiverPipes) BindReceiver() (BoundReceiver, error) {
 	if err != nil {
 		return BoundReceiver{}, err
 	}
-	return BoundReceiver{pullingRun: run, pullingPipes: p.wiredImport}, nil
+	return BoundReceiver{pullingRun: run, pullingPipes: p}, nil
 }
 
 // SenderExit joins both pumps and a successful Wait. Only now can the
@@ -90,7 +90,7 @@ type senderCompletion struct {
 
 func (r BoundSender) JoinSender(ctx context.Context) (SenderExit, error) {
 	run := r.sendingRun
-	exit, err := r.sendingPipes.supervise(ctx, run.senderSession, run.senderCommand, senderData)
+	exit, err := r.sendingPipes.wiredExport.supervise(ctx, run.senderSession, run.senderCommand, senderData)
 	if err != nil {
 		return SenderExit{}, errRelay
 	}
@@ -136,7 +136,7 @@ type Delivery struct {
 }
 
 func (r BoundReceiver) JoinReceiver(ctx context.Context) (Delivery, error) {
-	got, err := r.pullingRun.finishReceiver(ctx, r.pullingPipes)
+	got, err := r.pullingRun.finishReceiver(ctx, r.pullingPipes.wiredImport)
 	if err != nil {
 		return Delivery{}, errRelay
 	}
