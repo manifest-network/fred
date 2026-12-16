@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,95 @@ func openLoan(t *testing.T, side treeSide) (rootDelivery, *os.File, rootExpectat
 	require.NoError(t, err)
 	t.Cleanup(func() { d.abandonLoan(); _ = child.Close() })
 	return d, child, d.pendingLoan.loanExpected
+}
+
+func TestRootLoanMaximumEncodedInputs(t *testing.T) {
+	d, _, _ := openLoan(t, stoppedTree)
+	p := d.pendingLoan.loanPacket
+	// Make the transfer as large as the signed envelope permits.
+	encoded, err := json.Marshal(p.Scope)
+	require.NoError(t, err)
+	p.Scope.Source.Intent.Tenant += strings.Repeat("a", migration.MaxTransferCommandBytes-len(encoded))
+	encoded, err = json.Marshal(p.Scope)
+	require.NoError(t, err)
+	require.Len(t, encoded, migration.MaxTransferCommandBytes)
+	// Sixteen sorted paths of four 255-byte components. All bytes
+	// except separators require six-byte JSON escaping.
+	p.Targets = nil
+	total := 0
+	for i := range 16 {
+		var path string
+		for bit := 3; bit >= 0; bit-- {
+			ch := "&"
+			if i&(1<<bit) != 0 {
+				ch = "<"
+			}
+			path += "/" + strings.Repeat(ch, 255)
+		}
+		p.Targets = append(p.Targets, path)
+		total += len(path)
+	}
+	require.Len(t, p.Targets, volumetree.MaxVolumes)
+	require.Equal(t, volumetree.MaxVolumeBytes, total)
+	bindings, err := p.validatePacket()
+	require.NoError(t, err)
+	wire, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.Greater(t, len(wire), 128<<10)
+	require.LessOrEqual(t, len(wire), maxRootPacket)
+
+	// Budget the longest decimal encodings, even for values this
+	// filesystem cannot produce. Only use real identities on the wire.
+	const minimum = -1 << (strconv.IntSize - 1)
+	longest := unix.Timespec{Sec: minimum, Nsec: minimum}
+	wide := p
+	wide.Directory = inodeSnapshot{Device: math.MaxUint64, Inode: math.MaxUint64, Links: math.MaxUint64,
+		Mode: math.MaxUint32&^unix.S_IFMT | unix.S_IFDIR, UID: math.MaxUint32, GID: math.MaxUint32,
+		Size: math.MinInt64, Modified: longest, Changed: longest}
+	wide.Marker = wide.Directory
+	wide.Marker.Inode--
+	wide.Marker.Mode = math.MaxUint32&^unix.S_IFMT | unix.S_IFREG
+	wide.Marker.Links = 1
+	_, err = wide.validatePacket()
+	require.NoError(t, err)
+	largest, err := json.Marshal(wide)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(largest), maxRootPacket)
+
+	// Probe a separate socket. The actual sender must arrange its own
+	// space, including on a host with a smaller default buffer.
+	requireLoanRoom(t, d, len(wire))
+	a := d.pendingLoan.loanAnchor
+	a.bindings = bindings
+	large, child, err := a.prepareLoan(p.Scope, p.Role)
+	require.NoError(t, err)
+	defer large.abandonLoan()
+	defer child.Close()
+	want := large.pendingLoan.loanExpected
+	require.Equal(t, sha256.Sum256(wire), want.loanDigest)
+	require.NoError(t, large.submitLoan(want))
+	got, scope, err := receiveLoan(child, want, time.Now().Add(time.Second))
+	require.NoError(t, err)
+	defer got.volume.Close()
+	require.Equal(t, p.Scope, scope)
+	require.Equal(t, bindings.Targets(), got.bindings.Targets())
+	require.True(t, sameObservation(a.root, got.root))
+	require.True(t, sameObservation(a.marker, got.marker))
+}
+
+func requireLoanRoom(t *testing.T, d rootDelivery, size int) {
+	t.Helper()
+	fd := int(d.pendingLoan.loanSocket.Fd())
+	room, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF)
+	require.NoError(t, err)
+	if room < size+rootPacketOverhead {
+		_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, maxRootPacket)
+		room, err = unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF)
+		require.NoError(t, err)
+	}
+	if room < size+rootPacketOverhead {
+		t.Skipf("host cannot queue %d bytes after increasing the private send buffer", size)
+	}
 }
 
 func TestRootLoanIdentityAndOneSpend(t *testing.T) {
@@ -280,17 +370,7 @@ func TestRootLoanRefusesMalformedAndClosesAllRights(t *testing.T) {
 			case "truncated rights":
 				count = 8
 			case "truncated body":
-				fd := int(d.pendingLoan.loanSocket.Fd())
-				room, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF)
-				require.NoError(t, err)
-				if room < maxRootPacket+1+rootPacketOverhead {
-					_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, maxRootPacket)
-					room, err = unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF)
-					require.NoError(t, err)
-				}
-				if room < maxRootPacket+1+rootPacketOverhead {
-					t.Skip("host cannot queue an oversized packet even after increasing the private send buffer")
-				}
+				requireLoanRoom(t, d, maxRootPacket+1)
 				wire = append(wire, make([]byte, maxRootPacket+1-len(wire))...)
 			case "regular":
 				file, err = os.Open(filepath.Join(a.volume.Name(), volumetree.ProjectMarker))
