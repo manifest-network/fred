@@ -925,8 +925,8 @@ It treats a reachable peer abort as a visible hangup, and permits a
 partition to stay silent. A negative control leaves a FIN behind queued
 data in a full window. Other controls miss the hangup while blocked,
 fail to interrupt the input pump, confuse TLS end with disconnect,
-ignore expiry, abandon outstanding work or keep abortive close for a
-terminal write. The model assumes no scheduling bound. It checks the
+ignore expiry, abandon outstanding work, restore normal close before
+accepting the joined pumps or retain abortive close for a terminal write. The model assumes no scheduling bound. It checks the
 requests to stop and the conditions for returning, without promising
 when a kernel operation will finish.
 
