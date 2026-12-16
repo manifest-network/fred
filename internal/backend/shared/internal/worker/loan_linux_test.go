@@ -276,7 +276,9 @@ func TestRootLoanNoImplicitAccess(t *testing.T) {
 				require.NoError(t, child.Close())
 			}
 			if test != "expired" && test != "timeout" {
-				require.ErrorIs(t, d.testSubmission(want), errRootLoan)
+				submitted, err := d.submitLoan(want)
+				require.ErrorIs(t, err, errRootLoan)
+				require.Zero(t, submitted)
 				require.True(t, d.pendingLoan.loanSpent.Load())
 				require.ErrorIs(t, d.testSubmission(want), errRootLoan)
 			}
