@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/testutil"
 )
 
 func TestRsyncExecRequiresFilteredWorker(t *testing.T) {
@@ -17,7 +19,7 @@ func TestRsyncExecRequiresFilteredWorker(t *testing.T) {
 func TestRsyncArgumentsBoundToRole(t *testing.T) {
 	require.Nil(t, treeSide(255).rsyncArguments())
 	for side, want := range map[treeSide][]string{
-		stoppedTree: {"/rsync", "--server", "--sender", "-lHogtpAXrxSe.iLsfxCIvu",
+		stoppedTree: {"/rsync", "--server", "--sender", "-" + testutil.RsyncSenderOptions,
 			"--numeric-ids", "--protocol=31", "--filter=+x user.*", "--filter=-x *",
 			"--exclude=/.fred-project-id", "--exclude=/_wp", ".", "/volume/"},
 		stagedTree: {"/rsync", "--protocol=31", "--blocking-io", "--quiet",
