@@ -1819,8 +1819,11 @@ Only the attached source can answer a sender's custody check. Check
 the journal, live borrow and issued command before inspecting storage.
 Require the original open directory and marker, unchanged observations,
 sender role, exact transfer and targets, and an unspent loan. A storage
-check can block. Check the journal again after it, before the stream
-owner checks the grant and session. Creation and root submission each
+check can block. Keep both descriptors open under writer exclusion,
+mount, quota and project custody until the worker returns. After each
+storage wait compare both handles with the worker's own snapshot and
+loan again, then check the journal before the stream owner checks the
+grant and session. Creation and root submission each
 require these checks. Only the loader can read tenant data.
 
 The reader and the attachment are still separate. An implementation
