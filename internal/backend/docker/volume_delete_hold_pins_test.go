@@ -637,6 +637,7 @@ func bypass(layout migrationLayout, v migrationVolume) struct{ receivedLayout [s
     (layout.layoutDigest)[1]++
     alias := layout.layoutDigest[:]
     alias[0] = 1
+    *root.condemnedDir = os.Root{}
     hold.footprint.mb = 0
     _ = &(holds[i].footprint).mb
 }
@@ -650,4 +651,5 @@ func bypass(layout migrationLayout, v migrationVolume) struct{ receivedLayout [s
 	}
 	require.Len(t, violations["migration layout digest assigned"], 2)
 	require.Len(t, violations["hold footprint assigned"], 2)
+	require.Len(t, violations["condemned root directory assigned"], 1)
 }
