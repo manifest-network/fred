@@ -1,5 +1,5 @@
 // Command fred-rsync-loader runs only in a disposable child. Exit
-// immediately on every return including a failed final exec.
+// immediately after local verification or a failed rsync exec.
 package main
 
 import (
@@ -10,6 +10,12 @@ import (
 )
 
 func main() {
+	if inv, ok := bootstrap.CurrentVerification(); ok {
+		if worker.RunStageReader(inv) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	worker.RunRsyncLoader(bootstrap.Current())
 	os.Exit(1)
 }

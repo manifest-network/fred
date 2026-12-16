@@ -43,9 +43,11 @@ func pipeSlot(slot uintptr, mode int) pipeIdentity {
 	return pipeIdentity{pipeDevice: st.Dev, pipeInode: st.Ino}
 }
 
-func nullSlot(slot uintptr) bool {
+func nullSlot(slot uintptr) bool { return nullDevice(slot, unix.O_WRONLY) }
+
+func nullDevice(slot uintptr, mode int) bool {
 	var st unix.Stat_t
-	return streamMode(slot, unix.O_WRONLY) && unix.Fstat(int(slot), &st) == nil &&
+	return streamMode(slot, mode) && unix.Fstat(int(slot), &st) == nil &&
 		st.Mode&unix.S_IFMT == unix.S_IFCHR && st.Rdev == unix.Mkdev(1, 3)
 }
 
