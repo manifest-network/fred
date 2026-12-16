@@ -19,14 +19,14 @@ func TestSourceInspectionRequiresLiveBinding(t *testing.T) {
 	}
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
-	require.ErrorIs(t, r.inspectRetainedFiles(stopped), context.Canceled)
+	require.ErrorIs(t, r.inspectRetainedFiles(stopped, shared.SourcePin{}), context.Canceled)
 	r.finishInspection()
 	r.finishInspection()
-	require.ErrorIs(t, r.inspectRetainedFiles(ctx), errExportStorage)
-	require.ErrorIs(t, (*retainedCheck)(nil).inspectRetainedFiles(ctx), errExportStorage)
-	require.ErrorIs(t, (&retainedCheck{sourceLocal: fail}).inspectRetainedFiles(ctx), errExportStorage)
-	require.ErrorIs(t, (&retainedCheck{refreshSource: fail}).inspectRetainedFiles(ctx), errExportStorage)
-	deliver := func(pinnedExport) error { calls++; return nil }
+	require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
+	require.ErrorIs(t, (*retainedCheck)(nil).inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
+	require.ErrorIs(t, (&retainedCheck{sourceLocal: fail}).inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
+	require.ErrorIs(t, (&retainedCheck{refreshSource: fail}).inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
+	deliver := func(shared.SourcePin, pinnedExport) error { calls++; return nil }
 	require.ErrorIs(t, (heldExport{}).withSourcePin(ctx, sourceSurvey{}, fail, deliver), errExportStorage)
 	require.Zero(t, calls)
 }
