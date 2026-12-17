@@ -5,12 +5,15 @@ package docker
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/fsidentity"
@@ -21,13 +24,23 @@ import (
 // inspect the files and fail the call. It cannot issue a send receipt.
 var errInspectionComplete = errors.New("stopped after successful source inspection")
 
-func (p transferTrial) inspectSource(local func(context.Context) error, use func(context.Context, shared.SourcePin, pinnedExport) error) error {
+func (p transferTrial) inspectSource(t *testing.T, local func(context.Context) error, use func(context.Context, shared.SourcePin, pinnedExport) error) error {
+	t.Helper()
 	b := p.source.backend
 	dev := p.retained.scannedVolumeRoot.Device
 	return p.runExport(func(ctx context.Context, scope migration.Transfer, permit shared.SendPermit) (shared.PublishedSource, error) {
 		return permit.WithSender(ctx, b.retentionStore, scope, dev, func(g shared.ExportGuard, _ shared.SourceSender) (shared.SentSource, error) {
 			q := sourceSurvey{sourceGuard: g, sourceStore: b.retentionStore, sourceDevice: dev, surveyTransfer: scope, surveyBackend: local}
 			err := b.withStoppedExport(ctx, p.retained, p.sourcePlan, q, func(pin shared.SourcePin, v pinnedExport) error {
+				// Capture both originals before the test can copy the reader.
+				files := v.exportCheck.sourceObservation.sourceFiles
+				dir, marker := files.stoppedDirectory, files.stoppedMarker
+				t.Cleanup(func() {
+					for _, f := range []*os.File{dir, marker} {
+						_, err := f.Stat()
+						require.ErrorIs(t, err, os.ErrClosed)
+					}
+				})
 				return use(ctx, pin, v)
 			})
 			if err == nil {
@@ -46,7 +59,7 @@ func TestIntegration_XFS_SourcePinLifetime(t *testing.T) {
 	var foreign shared.SourcePin
 	var old pinnedExport
 	stop := errors.New("stop during source use")
-	err := first.inspectSource(context.Context.Err, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+	err := first.inspectSource(t, context.Context.Err, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
 		foreign, old = pin, v
 		require.True(t, pin != (shared.SourcePin{}))
 		require.NoError(t, v.CheckRetainedExport(ctx, pin))
@@ -72,7 +85,7 @@ func TestIntegration_XFS_SourcePinLifetime(t *testing.T) {
 				calls++
 				return ctx.Err()
 			}
-			err := p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+			err := p.inspectSource(t, local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
 				saved, current = v, pin
 				require.True(t, pin != (shared.SourcePin{}) && pin != foreign)
 				canceled, cancel := context.WithCancel(ctx)
@@ -119,7 +132,7 @@ func TestIntegration_XFS_SourcePinRetirement(t *testing.T) {
 			var saved pinnedExport
 			var current shared.SourcePin
 			after := 0
-			err := p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+			err := p.inspectSource(t, local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
 				saved, current = v, pin
 				require.NoError(t, saved.CheckRetainedExport(ctx, pin))
 				before := calls
@@ -170,7 +183,7 @@ func TestIntegration_XFS_SourcePinCallerPanic(t *testing.T) {
 		return ctx.Err()
 	}
 	require.PanicsWithValue(t, stop, func() {
-		_ = p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+		_ = p.inspectSource(t, local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
 			saved, current = v, pin
 			require.NoError(t, v.CheckRetainedExport(ctx, pin))
 			panic(stop)
@@ -188,26 +201,56 @@ func TestIntegration_XFS_SourcePinReturn(t *testing.T) {
 	var saved pinnedExport
 	var current shared.SourcePin
 	returning := false
-	checked := false
+	checks := 0
 	local := func(ctx context.Context) error {
 		if returning {
 			// The owner's final check runs privately, after revocation.
 			require.True(t, saved.exportCheck.inspectionClosing.Load())
 			require.ErrorIs(t, saved.CheckRetainedExport(ctx, current), errExportStorage)
-			checked = true
-			return lost
+			// The reservation also runs a survey before release. A single
+			// observation there must not stand in for the two calls that
+			// surround the private refresh and file reads.
+			checks++
+			if checks == 2 {
+				return lost
+			}
 		}
 		return ctx.Err()
 	}
-	err := p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+	err := p.inspectSource(t, local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
 		saved, current = v, pin
 		require.NoError(t, v.CheckRetainedExport(ctx, pin))
 		returning = true
 		return nil
 	})
 	require.ErrorIs(t, err, lost)
-	require.True(t, checked)
+	require.Equal(t, 2, checks)
 	require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
+	p.unchanged(t)
+}
+
+func TestIntegration_XFS_SourcePinFinalMarker(t *testing.T) {
+	p := newTransferRig(t).prepare(t, 4, 32)
+	marker := filepath.Join(p.retained.HostPath(p.names[p.scope.Volume-1].value()), projectIDFile)
+	before, err := os.Stat(marker)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0600), before.Mode().Perm())
+	restore := sync.OnceFunc(func() { require.NoError(t, os.Chmod(marker, before.Mode().Perm())) })
+	defer restore()
+
+	changed := false
+	err = p.inspectSource(t, context.Context.Err, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+		require.NoError(t, v.CheckRetainedExport(ctx, pin))
+		// Leave the same device, inode, contents and grant in place. Only
+		// a fresh inspection of the selected XFS marker can see the loss.
+		require.NoError(t, os.Chmod(marker, 0400))
+		changed = true
+		return nil
+	})
+	require.True(t, changed)
+	require.ErrorIs(t, err, errExportStorage)
+	require.NoError(t, p.ctx.Err())
+	restore()
 	p.unchanged(t)
 }
 
@@ -235,28 +278,31 @@ func TestIntegration_XFS_SourceInspectionDrain(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := rig.prepare(t, 4, 32)
 			entered, release := make(chan struct{}), make(chan struct{})
+			var group sync.WaitGroup
+			defer group.Wait()
 			resume := sync.OnceFunc(func() { close(release) })
 			defer resume()
 			pending, result := make(chan error, 1), make(chan error, 1)
 			var saved pinnedExport
 			var current shared.SourcePin
-			var block atomic.Bool
+			var block, resumed atomic.Bool
 			local := func(ctx context.Context) error {
 				if block.Swap(false) {
 					close(entered)
 					select {
 					case <-release:
+						resumed.Store(true)
 					case <-ctx.Done():
 						return ctx.Err()
 					}
 				}
 				return ctx.Err()
 			}
-			go func() {
-				result <- p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+			group.Go(func() {
+				err := p.inspectSource(t, local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
 					saved, current = v, pin
 					block.Store(true)
-					go func() { pending <- v.CheckRetainedExport(ctx, pin) }()
+					group.Go(func() { pending <- v.CheckRetainedExport(ctx, pin) })
 					select {
 					case <-entered:
 						return tc.callback
@@ -264,7 +310,11 @@ func TestIntegration_XFS_SourceInspectionDrain(t *testing.T) {
 						return ctx.Err()
 					}
 				})
-			}()
+				if !resumed.Load() {
+					err = errors.New("source released before the in-flight storage check resumed")
+				}
+				result <- err
+			})
 			select {
 			case <-entered:
 			case err := <-result:
@@ -276,12 +326,12 @@ func TestIntegration_XFS_SourceInspectionDrain(t *testing.T) {
 			// even while the first still holds the inspection lock.
 			require.Eventually(t, saved.exportCheck.inspectionClosing.Load, 10*time.Second, time.Millisecond)
 			retry := make(chan error, 1)
-			go func() { retry <- saved.CheckRetainedExport(p.ctx, current) }()
+			group.Go(func() { retry <- saved.CheckRetainedExport(p.ctx, current) })
 			require.ErrorIs(t, p.awaitSource(t, retry), errExportStorage)
 			select {
 			case err := <-result:
 				t.Fatalf("source returned during the in-flight recheck: %v", err)
-			default:
+			case <-time.After(50 * time.Millisecond):
 			}
 			resume()
 			require.ErrorIs(t, p.awaitSource(t, pending), errExportStorage)
@@ -306,19 +356,23 @@ func TestIntegration_XFS_SourceWaitLoss(t *testing.T) {
 			access := &b.volumeAccess
 			id, err := fsidentity.InspectDirectory(p.retained.HostPath(p.names[1].value()))
 			require.NoError(t, err)
-			var release func()
+			var group sync.WaitGroup
+			defer group.Wait()
+			// Keep the physical reservation blocked as well. A missing
+			// namespace recheck would now enter a second wait and could
+			// otherwise be hidden by the survey after that wait.
+			var releaseNamespace func()
 			if gate == "namespace" {
-				release, err = access.retainNamespace(p.ctx, p.names)
+				releaseNamespace, err = access.retainNamespace(p.ctx, p.names)
 				require.NoError(t, err)
-			} else {
-				held, err := access.reserve(p.ctx, []fsidentity.Identity{id})
-				require.NoError(t, err)
-				release = held.release
+				defer releaseNamespace()
 			}
-			defer release()
+			held, err := access.reserve(p.ctx, []fsidentity.Identity{id})
+			require.NoError(t, err)
+			defer held.release()
 			result := make(chan error, 1)
-			go func() { result <- p.runSender() }()
-			require.Eventually(t, func() bool {
+			group.Go(func() { result <- p.runSender() })
+			waiting := func() bool {
 				access.mu.Lock()
 				defer access.mu.Unlock()
 				if gate == "namespace" {
@@ -327,15 +381,35 @@ func TestIntegration_XFS_SourceWaitLoss(t *testing.T) {
 				}
 				entry := access.active[id]
 				return entry != nil && entry.users == 2
-			}, 10*time.Second, 5*time.Millisecond)
-			// A rescan no longer identifies the root captured at admission.
-			// The original context is live, so cancellation cannot mask a
-			// missing survey between the wait and the inventory read.
+			}
+			tick := time.NewTicker(5 * time.Millisecond)
+			defer tick.Stop()
+			deadline := time.After(10 * time.Second)
+			for !waiting() {
+				select {
+				case err := <-result:
+					t.Fatalf("sender returned before the %s wait: %v", gate, err)
+				case <-deadline:
+					t.Fatalf("sender did not reach the %s wait", gate)
+				case <-tick.C:
+				}
+			}
 			p.retained.mu.Lock()
 			p.retained.scannedVolumeRoot = p.staging.scannedVolumeRoot
 			p.retained.mu.Unlock()
-			release()
-			require.ErrorIs(t, p.awaitSource(t, result), errExportStorage)
+			if gate == "namespace" {
+				releaseNamespace()
+			} else {
+				held.release()
+			}
+			select {
+			case err := <-result:
+				require.ErrorIs(t, err, errExportStorage)
+				require.NotErrorIs(t, err, fsidentity.ErrDirectoryIdentityChanged)
+			case <-time.After(5 * time.Second):
+				t.Fatalf("sender kept waiting after the %s survey lost authority", gate)
+			}
+			held.release()
 			require.NoError(t, p.ctx.Err())
 			require.False(t, listed.Load())
 			p.unchanged(t)
@@ -373,7 +447,21 @@ func TestIntegration_XFS_SourceLateLaunch(t *testing.T) {
 		})
 		return nil, nil
 	}}
+	// Reaching measurement would open the first volume's project marker.
+	// Exercise the watch once, then demand no further opens by the sender.
+	marker := filepath.Join(p.retained.HostPath(p.names[0].value()), projectIDFile)
+	watcher, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	require.NoError(t, err)
+	defer func() { _ = unix.Close(watcher) }()
+	watch, err := unix.InotifyAddWatch(watcher, marker, unix.IN_OPEN)
+	require.NoError(t, err)
+	watched := map[int]string{watch: marker}
+	control, err := os.Open(marker)
+	require.NoError(t, err)
+	require.NoError(t, control.Close())
+	require.Equal(t, map[string]bool{marker: true}, openedVolumeRoots(t, watcher, watched))
 	err = p.runSender()
+	require.Empty(t, openedVolumeRoots(t, watcher, watched))
 	require.True(t, started, "sender returned %v", err)
 	require.ErrorIs(t, err, shared.ErrTransferBusy)
 	pending, err = journal.PendingCount()

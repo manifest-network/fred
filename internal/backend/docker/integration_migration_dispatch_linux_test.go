@@ -202,6 +202,12 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 		},
 		unchanged: func(t *testing.T) {
 			t.Helper()
+			access := &a.backend.volumeAccess
+			access.mu.Lock()
+			scopes, roots := len(access.scopes), len(access.active)
+			access.mu.Unlock()
+			require.Zero(t, scopes, "source namespace still reserved")
+			require.Zero(t, roots, "source directories still reserved")
 			stillHeld, err := a.backend.retentionStore.PinnedSource(pin)
 			require.NoError(t, err)
 			require.Equal(t, retained, stillHeld)
