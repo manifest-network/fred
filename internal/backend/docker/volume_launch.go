@@ -362,7 +362,7 @@ func (v protectedVolume) writerIdentity() fsidentity.Identity { return v.root.Id
 
 // protectedVolumesAffectWriter reports whether a writable mount of one
 // inventoried container reaches a protected volume. Both inventory paths
-// use classifyWriterSource after discarding a managed tenant's path tail.
+// use protectedVolumesAffectSource after discarding a managed tenant's path tail.
 func protectedVolumesAffectWriter[V writerBoundary](volumes map[string]V, writer ContainerInfo) (bool, error) {
 	for _, mount := range writer.Mounts {
 		if (mount.Type != "bind" && mount.Type != "volume") || mount.ReadOnly {
@@ -426,40 +426,29 @@ func volumeWriterMountEvidence(leaseUUID, source string) string {
 }
 
 func protectedVolumesAffectSource[V writerBoundary](volumes map[string]V, source string) (bool, error) {
-	_, affected, err := classifyWriterSource(volumes, source)
-	return affected, err
-}
-
-// Return the path actually classified for the mount check. A missing
-// source can still have a protected parent, but has no resolved path.
-func classifyWriterSource[V writerBoundary](volumes map[string]V, source string) (string, bool, error) {
 	if source == "" || !filepath.IsAbs(source) {
-		return "", false, errors.New("container bind source is not an absolute path")
+		return false, errors.New("container bind source is not an absolute path")
 	}
 	for _, volume := range volumes {
 		if volume.writerOverlaps(source) {
-			return "", true, nil
+			return true, nil
 		}
 	}
 	// Docker accepts links and non-directory leaves as bind sources. Resolve a
 	// link before classifying it: skipping it could hide a writer inside a
 	// protected root. Missing leaves are checked through their existing parents.
 	resolved, err := filepath.EvalSymlinks(source)
-	switch {
-	case err == nil:
+	if err == nil {
 		source = resolved
 		for _, volume := range volumes {
 			if volume.writerOverlaps(source) {
-				return "", true, nil
+				return true, nil
 			}
 		}
-	case errors.Is(err, os.ErrNotExist):
-		resolved = ""
-	default:
-		return "", false, err
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
 	}
-	affected, err := writerSharesBoundary(volumes, source)
-	return resolved, affected, err
+	return writerSharesBoundary(volumes, source)
 }
 
 func writerSharesBoundary[V writerBoundary](volumes map[string]V, source string) (bool, error) {
