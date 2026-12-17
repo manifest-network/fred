@@ -4001,6 +4001,14 @@
   {
     "model": "migration_report_admission.qnt",
     "variant": "migrationReportAdmission",
+    "invariant": "readySender",
+    "expect_violation": true,
+    "step": "beforeAllocation",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_report_admission.qnt",
+    "variant": "migrationReportAdmission",
     "invariant": "sameLaunch",
     "expect_violation": true,
     "step": "switchSender",

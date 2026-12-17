@@ -1257,9 +1257,10 @@ Even an expired grant can leave the loader holding a volume or running
 under the original session. If the session expires first, the child
 can still receive the queued root and execute before interruption.
 The separate window model bounds success and the drain model covers
-retirement. Refusal after receipt, including loss of an
-acknowledgment, leaves the descriptor outstanding until independent
-drain.
+retirement. A parent abort after submission cannot retract a queued
+descriptor. The loader can still receive it. In this model a refusal
+ends the loader's attempt. Even a refusal or a lost acknowledgment
+leaves custody outstanding until an independent drain.
 
 Build the [disposable command](../internal/backend/shared/internal/worker/cmd/fred-rsync-loader/main_linux.go)
 statically. Its private startup parameters consist of the fixed executable
@@ -1477,8 +1478,9 @@ and code execution. Check the detached mount flags, including the
 [Linux symlink restriction](https://github.com/torvalds/linux/blob/v5.15/include/linux/statfs.h#L42),
 before attachment. Make the source read-only. Only the destination
 stage can be writable. [Unshare](https://man7.org/linux/man-pages/man2/unshare.2.html)
-the mount namespace, verify the new identity and make propagation
-private before attaching anything. Cover the actual project marker
+the mount namespace and verify the new identity. Make propagation
+private recursively with `MS_REC | MS_PRIVATE` on `/` before attaching
+anything, including beneath an existing submount. Cover the project marker
 and any source workspace with empty read-only mounts. Reject a
 workspace on the stage. Pivot into the read-only runtime with its one
 data view and [detach the old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html).
