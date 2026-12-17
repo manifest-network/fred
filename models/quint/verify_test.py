@@ -19,6 +19,41 @@ def running(pid):
         return False
 
 
+class CaseResultsTests(unittest.TestCase):
+    progress = {"temporal": "finishCommit", "expect_violation": False, "distinct_states": 3072}
+    blocked = {"temporal": "missingCustody", "expect_violation": True}
+    broken = {"expect_violation": True}
+    checked = "Checking temporal properties for the complete state space with 3072 total distinct states\n"
+    completed = "Model checking completed. No error has been found.\n"
+    violation = "[violation] Found an issue\n"
+    invariant = "Error: Invariant q_inv is violated.\n" + violation
+    temporal = (
+        "Error: Temporal property q_temporalProps was violated.\n"
+        "Error: The following behavior constitutes a counter-example:\n"
+        "State 1: <Initial predicate>\n"
+    )
+
+    def test_completion_needs_the_temporal_pass_and_state_count(self):
+        output = self.checked + self.completed
+        self.assertTrue(verify.matches(self.progress, output, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, self.completed, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, self.checked, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, output, -1, 3072))
+        self.assertFalse(verify.matches(self.progress, output, 0, 3071))
+
+    def test_only_a_temporal_counterexample_satisfies_a_stall_control(self):
+        for edge in ("State 2: Stuttering", "Back to state 1: <readDecision>"):
+            output = self.temporal + edge + "\n" + self.violation
+            self.assertTrue(verify.matches(self.blocked, output, 1, 3072))
+            self.assertFalse(verify.matches(self.broken, output, 1, 3072))
+            self.assertFalse(verify.matches(self.blocked, output, -1, 3072))
+        self.assertTrue(verify.matches(self.broken, self.invariant, 1, 1))
+        for output in (self.invariant, self.violation, self.temporal + self.violation,
+                       "Error: Deadlock reached.\n" + self.violation, "error: error\n"):
+            with self.subTest(output=output):
+                self.assertFalse(verify.matches(self.blocked, output, 1, 1))
+
+
 class RunCheckerTests(unittest.TestCase):
     def wait_for_exit(self, child, deadline):
         # Observe the deadline first. A stall between calls cannot

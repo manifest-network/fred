@@ -596,6 +596,18 @@ to drop data. Recovery needs surviving durable storage, one active provider
 authority, eventual communication, repeated reconciliation and a cooperative
 client for chain actions. A permanent partition can block progress indefinitely.
 
+The [temporal checks](../models/quint/README.md#conditional-progress)
+cover two distinct obligations. Before transfer, an abort can revoke B's
+booking even while the client owes evidence about a possible close. Keep A
+protected until that uncertainty and any pinned close resolve. After a
+transfer decision, keep retrying each unfinished effect across restarts.
+For example, a controller can return A on abort and then repeatedly restart
+after rereading the decision, leaving B's stage allocated indefinitely.
+Test a restart in that window, resume with stable hosts and controller,
+and check that the matching stage is eventually discarded. On commit,
+retry custody acknowledgment before deleting A, even if B failed to start.
+Neither path can infer completion from a timeout.
+
 ### Inventory, compatibility and rollout
 
 Keep A's original placement for diagnostics with an explicit migration fence.
