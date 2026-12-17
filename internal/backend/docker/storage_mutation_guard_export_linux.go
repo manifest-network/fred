@@ -76,12 +76,8 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 		_, err := plan.selectInstance(scope)
 		return err
 	}
-	open := func(ctx context.Context, plan transferPlan, scope migration.Transfer, guard shared.ExportGuard, use usePinnedSource) error {
-		q := sourceSurvey{sourceGuard: guard, sourceStore: store, sourceDevice: scanned.Device, surveyTransfer: scope, surveyBackend: live}
-		if err := b.requireStorageIdentity(ctx); err != nil {
-			return err
-		}
-		return b.withStoppedExport(ctx, x, plan, q, use)
+	survey := func(guard shared.ExportGuard, scope migration.Transfer) sourceSurvey {
+		return sourceSurvey{sourceGuard: guard, sourceStore: store, sourceDevice: scanned.Device, surveyTransfer: scope, surveyBackend: live}
 	}
 	return exportReader{
 		inspectRetained: func(ctx context.Context, plan transferPlan, scope migration.Transfer, permit shared.ExportPermit, use usePinnedSource) error {
@@ -92,7 +88,7 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 				return err
 			}
 			return permit.WithSource(ctx, store, scope, scanned.Device, func(guard shared.ExportGuard) error {
-				return open(ctx, plan, scope, guard, use)
+				return b.withStoppedExport(ctx, x, plan, survey(guard, scope), use)
 			})
 		},
 		senderFor: func(plan transferPlan) shared.SendRetained {
@@ -109,29 +105,58 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 					defer stop()
 				}
 				return permit.WithSender(work, store, scope, scanned.Device, func(g shared.ExportGuard, sender shared.SourceSender) (shared.SentSource, error) {
-					var sent shared.SentSource
-					err := open(work, plan, scope, g, func(pin shared.SourcePin, v pinnedExport) error {
-						var err error
-						sent, err = sender.SendSource(pin, v)
-						return err
-					})
-					if err != nil {
-						return shared.SentSource{}, err
-					}
-					return sent, nil
+					return b.sendStoppedExport(work, x, plan, survey(g, scope), sender)
 				})
 			}
 		},
 	}, nil
 }
 
+// An inspection returns the unused borrow. Check it before releasing the
+// source, and again in WithSource after storage cleanup.
+func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, plan transferPlan, q sourceSurvey, use usePinnedSource) error {
+	if use == nil {
+		return errExportStorage
+	}
+	return b.reserveStoppedExport(ctx, x, plan, q, func(h heldExport) error {
+		if err := h.withSourcePin(ctx, q, b.requireStorageIdentity, use); err != nil {
+			return err
+		}
+		return q.checkSurvey(ctx)
+	})
+}
+
+// A send spends the borrow. Only the receipt from the original sender can
+// confirm the completed command after the private storage recheck.
+func (b *Backend) sendStoppedExport(ctx context.Context, x *xfsVolumeManager, plan transferPlan, q sourceSurvey, sender shared.SourceSender) (shared.SentSource, error) {
+	var sent shared.SentSource
+	err := b.reserveStoppedExport(ctx, x, plan, q, func(h heldExport) error {
+		err := h.withSourcePin(ctx, q, b.requireStorageIdentity, func(pin shared.SourcePin, v pinnedExport) error {
+			var err error
+			sent, err = sender.SendSource(pin, v)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		return q.sourceGuard.CheckSentSource(sent)
+	})
+	if err != nil {
+		return shared.SentSource{}, err
+	}
+	return sent, nil
+}
+
 // Enter only while holding the exclusive worker borrow. Reserve every
 // identity before listing Docker. A previously accepted launch can still
 // arrive after the list, so reject overlapping journal debt first.
 // Never hold a journal transaction or source lock while waiting for I/O.
-func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, plan transferPlan, q sourceSurvey, use usePinnedSource) error {
+func (b *Backend) reserveStoppedExport(ctx context.Context, x *xfsVolumeManager, plan transferPlan, q sourceSurvey, use func(heldExport) error) error {
 	if b == nil || x == nil || use == nil {
 		return errExportStorage
+	}
+	if err := b.requireStorageIdentity(ctx); err != nil {
+		return err
 	}
 	if err := q.checkSurvey(ctx); err != nil {
 		return err
@@ -178,13 +203,6 @@ func (b *Backend) withStoppedExport(ctx context.Context, x *xfsVolumeManager, pl
 		if err := b.requireStorageIdentity(ctx); err != nil {
 			return err
 		}
-		return r.measureSource(ctx, plan, scope, func(h heldExport) error {
-			if err := h.withSourcePin(ctx, q, b.requireStorageIdentity, use); err != nil {
-				return err
-			}
-			// This inspection cannot spend the command. Confirm the borrow
-			// before the file and namespace reservations are released.
-			return q.checkSurvey(ctx)
-		})
+		return r.measureSource(ctx, plan, scope, use)
 	})
 }
