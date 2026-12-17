@@ -1105,8 +1105,10 @@ A failed pipe setup cannot restore the reservation.
 The [worker](../internal/backend/shared/internal/worker/relay_linux.go)
 checks each private endpoint against the original loan before wiring
 the command. The source must also present the matching report socket.
-Each loan can reserve one relay. A different loan of the same tree
-cannot finish it. After the receiver joins, validate the authenticated
+Each loan can reserve one relay. Different loans have independent locks.
+First compare the fixed inheritance slots against the loan. This rejects
+a foreign loan before inspecting stream or process fields that its own
+lock cannot protect. After the receiver joins, validate the authenticated
 description against the transfer before retaining it together with the
 local loan. These checks issue comparison input only. Leave the flush
 and tree scan to a separately bounded process after excluding writers.

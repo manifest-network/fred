@@ -37,22 +37,23 @@ type receiverWiring struct {
 func (l *loanState) reserveRelay(cmd *exec.Cmd, report *reportState) bool {
 	l.relayMu.Lock()
 	defer l.relayMu.Unlock()
-	if l.relayReserved || l.loanSpent.Load() || cmd == nil ||
-		cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil ||
-		cmd.Process != nil || cmd.ProcessState != nil {
+	if l.relayReserved || l.loanSpent.Load() || cmd == nil {
 		return false
 	}
-	// Keep all inspection of the private command behind the reservation
-	// check, including the shape of its inheritance list.
+	// A different loan has its own mutex. Reject it using the immutable
+	// inheritance slots before reading any stream or process field.
 	if report != nil {
-		if l.loanPacket.Role != stoppedTree || report.reportLoan != l || report.reportCommand != cmd ||
+		if l.loanPacket.Role != stoppedTree || report.reportSpent.Load() ||
+			report.reportLoan != l || report.reportCommand != cmd ||
 			len(cmd.ExtraFiles) != 4 || cmd.ExtraFiles[3] != report.reportOutlet {
 			return false
 		}
 	} else if l.loanPacket.Role != stagedTree || len(cmd.ExtraFiles) != 3 {
 		return false
 	}
-	if cmd.ExtraFiles[0] != l.loanEndpoint {
+	if cmd.ExtraFiles[0] != l.loanEndpoint ||
+		cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil ||
+		cmd.Process != nil || cmd.ProcessState != nil {
 		return false
 	}
 	for index, file := range cmd.ExtraFiles {
