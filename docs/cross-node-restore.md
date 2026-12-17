@@ -1925,6 +1925,12 @@ descendants and occupancy, then checks the terminal write against
 the original session and caller. The ordinary unused-borrow check
 rejects both spent slots and previously bound claims.
 
+Before entering the birth callback, verify the original directory,
+the marker handle and its name. A stale reservation leaves the borrow
+unspent. Recheck the same files after each custody callback and before
+starting the sender or submitting the root. A successful claim check
+alone cannot replace either file.
+
 The result retains the exact source reservation. Before accepting it,
 recheck both read handles and the command’s root and marker commitments.
 Even a second capture of the same two files cannot replace the original pin.
