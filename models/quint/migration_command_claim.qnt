@@ -3,7 +3,7 @@
 // already-bound claim before entering withBirth so a fresh borrow stays
 // unspent. Wrap the custody callback so after it returns nil, a read-only
 // check under claimLease.mu confirms the caller's exact claim bound the
-// current command, failing before cmd.Start, lendRoot and publishReport.
+// current command, failing before cmd.Start, submitLoan and publishReport.
 module migrationCommandClaim {
   type Claim = ClaimA | ClaimB
   type Command = NoCmd | Cmd1 | Cmd2
@@ -179,7 +179,8 @@ module migrationCommandClaim {
   }
 
   // The wrapper is read-only. WrapperBinds instead writes a forward
-  // binding after a nil callback, bypassing reciprocal ownership.
+  // binding after a nil callback and lets start bypass the reciprocal
+  // ownership check. A forward write alone still violates uniqueBinding.
   action checkBeforeStart(fault: Fault): bool = {
     val cmd = s.currentCmd
     val afterOwner = custody(s, s.owner, fault)
@@ -267,11 +268,12 @@ module migrationCommandClaim {
     checkReturn(claimedBy, fault)
   }
 
+  val closedBorrow = { ...s, stage: Idle, borrowClean: true, currentCmd: NoCmd,
+                       preBirthInBorrow: false, commandOwner: Free,
+                       publishedCmd: NoCmd, accepted: false }
   action closeBorrow = all {
     s.stage == Borrowed or s.stage == Returned,
-    s' = { ...s, stage: Idle, borrowClean: true, currentCmd: NoCmd,
-           preBirthInBorrow: false, commandOwner: Free,
-           publishedCmd: NoCmd, accepted: false },
+    s' = closedBorrow,
   }
 
   action advance = any {
@@ -343,13 +345,14 @@ module migrationCommandClaim {
     s' = { ...s, stage: Birth },
   }
   action starveBorrow = any { step, retryRefusedBirth }
-  action clearBindingOnClose = all {
-    s.stage == Returned, s.boundA != NoCmd,
-    s' = { ...s, stage: Idle, borrowClean: true, currentCmd: NoCmd,
-           preBirthInBorrow: false, commandOwner: Free,
-           publishedCmd: NoCmd, accepted: false, boundA: NoCmd, ownerBoundA: NoCmd },
+  // Each control must detect loss of its own claim independently.
+  action clearBindingOnClose(c: Claim): bool = all {
+    s.stage == Returned, boundOf(s, c) != NoCmd,
+    s' = if (c == ClaimA) { ...closedBorrow, boundA: NoCmd, ownerBoundA: NoCmd }
+         else { ...closedBorrow, boundB: NoCmd, ownerBoundB: NoCmd },
   }
-  action resetOnClose = any { step, clearBindingOnClose }
+  action resetOnClose = any { step, clearBindingOnClose(ClaimA) }
+  action resetBOnClose = any { step, clearBindingOnClose(ClaimB) }
 
   // Require a fair infinite counterexample for the mutant. TLC can
   // refute unconditional bindingSticky with just a finite prefix.

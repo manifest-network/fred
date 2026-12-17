@@ -161,7 +161,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
-| [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `lendRoot` and `publishReport`. | 554 |
+| [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. | 554 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
 
 The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
@@ -226,9 +226,9 @@ Both orders of two checks within one callback and a change of claim
 between start and root loan are possible. A callback that propagates
 the competing check's failure denies the effect. Ignoring the losing
 check leaves the winning binding intact. If neither binds, the wrapper
-sees the same state as an omitted check. The
-read-only wrapper requires that pair at start and loan. Return checks
-use reciprocal ownership after teardown. An independent invariant
+sees the same state as an omitted check. The read-only wrapper requires
+that pair at start and inside `lendRoot` before `submitLoan`. Return
+checks use reciprocal ownership after teardown. An independent invariant
 compares the accepted claimant with the caller. Restoring the old
 one-way check admits a second claimant and a wrong return. The
 `noInvalidReturn` control requires that wrong claimant to succeed.
@@ -236,9 +236,10 @@ A wrapper writing the forward pointer or calling `CheckAttempt` itself
 can never replace a missing owner check.
 
 The positive `bindingSticky` check covers every behavior, even a stuck
-birth. The reset-on-close mutant must show a violation on a fair
-infinite behavior (`stickyOnFairTrace`). This demands a loop in addition
-to the finite prefix that already demonstrates a lost binding.
+birth. Separate controls clear only A or only B on close. Each must
+show a violation on a fair infinite behavior (`stickyOnFairTrace`).
+This demands a loop in addition to the finite prefix that already
+demonstrates a lost binding.
 
 This model fixes the peer, device and lease, and only enters on a clean
 borrow. The [attempt model](migration_attempt.qnt) separately covers

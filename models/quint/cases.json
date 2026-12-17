@@ -7367,6 +7367,16 @@
     "model": "migration_command_claim.qnt",
     "variant": "migrationCommandClaim",
     "invariant": "safe",
+    "temporal": "stickyOnFairTrace",
+    "expect_violation": true,
+    "step": "resetBOnClose",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "safe",
     "temporal": "neverFairComplete",
     "expect_violation": true,
     "step": "step",
