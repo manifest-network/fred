@@ -1897,11 +1897,15 @@ A refused, returned or completed attempt grants neither another launch
 nor a refund. Independent drain and reconciliation still own the claim.
 
 The [sender return check](../internal/backend/shared/internal/worker/export_return_linux.go)
-requires the command that bound the claim, the exact exclusive borrow
-and its finished callback. It reopens the configured group, checks
-limits, descendants and occupancy, then checks the terminal write
-against the original session and caller. The ordinary unused-borrow
-check continues to reject this spent slot.
+rejects an already-bound claim before entering the birth callback so a
+fresh exclusive borrow stays unspent, and verifies after the custody
+callback returns nil that the caller's exact claim bound the current
+command before starting the loader, lending the root or publishing a
+terminal notice. After teardown it requires the command that bound the
+claim, the exact exclusive borrow and its finished callback. It reopens
+the configured group, checks limits, descendants and occupancy, then
+checks the terminal write against the original session and caller. The
+ordinary unused-borrow check continues to reject this spent slot.
 
 The reader does not invoke the worker yet. Keep both reservations
 until the child has drained.

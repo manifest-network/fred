@@ -24,6 +24,36 @@ type publishedExport struct {
 	exportUntil   time.Time
 }
 
+// Require the caller's custody callback to bind this exact LaunchClaim
+// before starting the loader or lending the root. Keep this check
+// read-only: an owner that omits CheckAttempt or binds a competing claim
+// on the same lease must fail before cmd.Start, lendRoot or publishReport.
+type claimedExportCustody struct {
+	expectedClaim LaunchClaim
+	innerOwner    exportCustody
+}
+
+func (c claimedExportCustody) CheckExportClaim(link stream.SenderLink, scope migration.Transfer, attempt LaunchAttempt) error {
+	if util.IsNilInterface(c.innerOwner) {
+		return ErrDomain
+	}
+	if err := c.innerOwner.CheckExportClaim(link, scope, attempt); err != nil {
+		return err
+	}
+	claim, cmd := c.expectedClaim.claimBinding, attempt.checkingCommand
+	if claim == nil || claim.claimLease == nil || cmd == nil {
+		return ErrDomain
+	}
+	l := claim.claimLease
+	l.mu.Lock()
+	matched := claim.boundCommand == cmd
+	l.mu.Unlock()
+	if !matched {
+		return ErrDomain
+	}
+	return nil
+}
+
 // The launch owner alone bridges the birth callback. Neither an empty
 // cgroup nor a successful wait produces an ExportReturn on its own.
 func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device, link stream.SenderLink, session stream.ExportSession,
@@ -40,10 +70,18 @@ func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device,
 	if _, err = v.CheckBorrow(x, local, device); err != nil {
 		return none, err
 	}
+	claim := v.claimBinding
+	l := claim.claimLease
+	l.mu.Lock()
+	alreadyBound := claim.boundCommand != nil
+	l.mu.Unlock()
+	if alreadyBound {
+		return none, ErrDomain
+	}
 	var result *publishedExport
 	err = x.withBirth(local, device, func(s birthSlot) error {
 		var runErr error
-		result, runErr = s.runExport(ctx, link, session, issuer, owner, installed, a)
+		result, runErr = s.runExport(ctx, link, session, issuer, claimedExportCustody{expectedClaim: v, innerOwner: owner}, installed, a)
 		return runErr
 	})
 	if err != nil {
