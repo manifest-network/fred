@@ -103,15 +103,32 @@ class CaseSelectionTests(unittest.TestCase):
 
     def test_schedules_follow_the_selected_model(self):
         self.assertIs(verify.run_schedules, run.run_schedules)
-        case = dict(model="migration_export_inspection.qnt")
+        required = (
+            ("migration_export_inspection.qnt", "migrationExportInspectionTests", "migration_export_inspection_test.qnt"),
+            ("migration_command_claim.qnt", "migrationCommandClaimTests", "migration_command_claim_test.qnt"),
+        )
+        for schedule in required:
+            self.assertIn(schedule, run.SCHEDULES)
+        with mock.patch.object(run.subprocess, "run") as invoke:
+            cases = [dict(model=model) for model, _, _ in required]
+            run.run_schedules("cli", cases + cases)
+            self.assertEqual(invoke.call_count, len(required))
+            invoke.assert_has_calls([
+                mock.call(["cli", "test", "--backend=typescript", f"--main={main}",
+                           str(run.ROOT / file)], check=True, timeout=600)
+                for _, main, file in required
+            ], any_order=True)
         with mock.patch.object(run.subprocess, "run") as invoke:
             run.run_schedules("cli", [dict(model="migration_reservation.qnt")])
             invoke.assert_not_called()
-            run.run_schedules("cli", [case, case])
-            invoke.assert_called_once_with(
-                ["cli", "test", "--backend=typescript", "--main=migrationExportInspectionTests",
-                 str(run.ROOT / "migration_export_inspection_test.qnt")], check=True, timeout=600,
-            )
+            for model, main_module, test_file in run.SCHEDULES:
+                invoke.reset_mock()
+                case = dict(model=model)
+                run.run_schedules("cli", [case, case])
+                invoke.assert_called_once_with(
+                    ["cli", "test", "--backend=typescript", f"--main={main_module}",
+                     str(run.ROOT / test_file)], check=True, timeout=600,
+                )
 
     def test_both_runners_reject_invalid_temporal_cases(self):
         self.assertIs(run.load_cases, verify.load_cases)
