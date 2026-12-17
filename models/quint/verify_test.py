@@ -1,5 +1,6 @@
 """Regression checks for the exhaustive runner; no Quint or Java needed."""
 
+import json
 from pathlib import Path
 import tempfile
 import time
@@ -52,6 +53,46 @@ class CaseResultsTests(unittest.TestCase):
                        "Error: Deadlock reached.\n" + self.violation, "error: error\n"):
             with self.subTest(output=output):
                 self.assertFalse(verify.matches(self.blocked, output, 1, 1))
+
+    def test_negative_control_can_fail_in_the_initial_state(self):
+        output = "Error: Invariant q_inv is violated by the initial state:\nx = 0\n" + self.violation
+        self.assertTrue(verify.matches(self.broken, output, 1, 1))
+        self.assertFalse(verify.matches(self.blocked, output, 1, 1))
+        self.assertFalse(verify.matches(self.broken, self.violation, 1, 1))
+
+    def test_unpinned_count_still_requires_a_completed_search(self):
+        case = dict(self.progress, distinct_states=None)
+        output = self.checked + self.completed
+        self.assertTrue(verify.matches(case, output, 0, 3072))
+        self.assertFalse(verify.matches(case, output, 0, None))
+
+
+class CaseSelectionTests(unittest.TestCase):
+    def test_both_runners_reject_invalid_temporal_cases(self):
+        case = dict(temporal="recover", sample=False, exhaustive=True)
+        for bad in ({"temporal": None}, {"temporal": 1}, {"temporal": "a,b"}, {"temporal": ""},
+                    {"sample": True}, {"sample": None}, {"exhaustive": False}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "temporal cases"):
+                verify.load_cases(mock.Mock(read_text=lambda: json.dumps([case | bad])))
+
+    def test_temporal_only_keeps_the_safety_check_and_labels_the_log(self):
+        base = dict(model="recover.qnt", variant="protocol", step="step", invariant="safe",
+                    exhaustive=True, expect_violation=False)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "cases.json").write_text(json.dumps([base, dict(base, sample=False, temporal="drains")]))
+            (root / "recover.qnt").write_text("module protocol {}\n")
+            output = CaseResultsTests.checked + CaseResultsTests.completed + "3072 distinct states found\n"
+            command = ["verify.py", "--temporal-only", "--out", folder]
+            with (mock.patch.object(verify, "ROOT", root), mock.patch.object(verify.sys, "argv", command),
+                  mock.patch.object(verify.shutil, "which", return_value="java"),
+                  mock.patch.object(verify.subprocess, "run", return_value=mock.Mock(stdout=verify.VERSION)),
+                  mock.patch.object(verify, "run_checker", return_value=(output, 0)) as check):
+                self.assertEqual(verify.main(), 0)
+            check.assert_called_once()
+            self.assertIn("--temporal=drains", check.call_args.args[0])
+            self.assertIn("--invariant=safe", check.call_args.args[0])
+            self.assertEqual((root / "00-recover-protocol-drains.log").read_text(), output)
 
 
 class RunCheckerTests(unittest.TestCase):

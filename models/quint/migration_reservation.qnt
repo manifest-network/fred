@@ -219,11 +219,11 @@ module reservationProgress {
   action resolveSubmitted = all { aborting, s.client == InFlight, beginClose }
   action retainClosing = all { aborting, s.pin == Held, finishClose }
   temporal revoke = weakFair(revokeDestination, s)
-  temporal releaseAndSettle = and {
+  temporal settle = and {
     weakFair(releaseSource, s),
     weakFair(settleAbort, s),
-    weakFair(retainClosing, s),
   }
+  temporal releaseAndSettle = settle and weakFair(retainClosing, s)
   temporal reconcile = releaseAndSettle and revoke
   temporal clientResponds = weakFair(proveNoSubmission, s)
   temporal chainResponds = weakFair(resolveSubmitted, s)
@@ -238,6 +238,8 @@ module reservationProgress {
   temporal unknownClose = (reconcile and clientResponds) implies (aborting leadsTo settled)
   temporal missingRevocation = (releaseAndSettle and clientResponds and chainResponds)
     implies ((aborting and s.dest == Booked) leadsTo (s.dest == Revoked))
+  temporal missingRetention = (settle and revoke and clientResponds and chainResponds)
+    implies ((aborting and s.pin == Held and s.lease == Closing) leadsTo settled)
   temporal neverFairRelease = cooperative implies always(not(settled and s.pin == Released))
   temporal neverFairRecovery = cooperative implies always(not(settled and s.pin == Recovery))
 }

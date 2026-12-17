@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from run import ROOT, VERSION
+from run import ROOT, VERSION, load_cases
 
 MODULE = re.compile(r"^module (\w+) \{")
 DISTINCT = re.compile(r"(\d+) distinct states found")
@@ -74,7 +74,8 @@ def matches(case, output, code, states):
         if code != 1 or "[violation]" not in output:
             return False
         if not temporal:
-            return "Error: Invariant q_inv is violated." in output
+            return ("Error: Invariant q_inv is violated." in output
+                    or "Error: Invariant q_inv is violated by the initial state:" in output)
         # A broken safety invariant, deadlock or translation error is never
         # evidence for a temporal counterexample. TLC prints the loop edge
         # explicitly, including a one-state loop for an infinite stutter.
@@ -87,7 +88,7 @@ def matches(case, output, code, states):
         return False
     if temporal and "Checking temporal properties for the complete state space" not in output:
         return False
-    return states is not None and case.get("distinct_states", states) == states
+    return states is not None and case.get("distinct_states") in (None, states)
 
 
 def main():
@@ -106,13 +107,10 @@ def main():
         parser.error(f"expected Quint {VERSION}, got {version}")
     if shutil.which("java") is None:
         parser.error("no java on PATH: the exhaustive check runs TLC, which needs a Java runtime")
-    every_case = json.loads((ROOT / "cases.json").read_text())
-    for case in every_case:
-        if "temporal" in case and (
-            not case.get("exhaustive") or case.get("sample", True)
-            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", case["temporal"])
-        ):
-            parser.error("temporal cases need one named property, exhaustive=true and sample=false")
+    try:
+        every_case = load_cases(ROOT / "cases.json")
+    except ValueError as err:
+        parser.error(str(err))
     cases = [case for case in every_case if case.get("exhaustive")]
     if args.temporal_only:
         cases = [case for case in cases if "temporal" in case]
@@ -131,6 +129,8 @@ def main():
     for index, case in enumerate(cases):
         path = (ROOT / case["model"]).resolve()
         name = f"{index:02d}-{path.stem}-{case['variant']}"
+        if "temporal" in case:
+            name += f"-{case['temporal']}"
         source = path.read_text()
         checked = path
         # A model that imports another file is checked whole, where it is.

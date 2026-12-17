@@ -213,12 +213,20 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
 | `migration_reservation` | Cancellation begins | Cancellation settles. A releases the pin or hands it directly to protected recovery. | Both hosts fairly process cancellation, including finishing a pinned close. The client eventually submits or proves no submission if still authorized. An in-flight close eventually takes effect in this model. |
 
-The four `neverFair…` counterexamples witness each outcome under its
-assumptions. Seven other controls remove individual assumptions. For
+The decision can also reach either host independently. With the same
+controller and retry assumptions for the local command alone, A can
+return an aborted source while B is down. B can discard an aborted
+stage or adopt a committed generation while A is down. These three
+checks make no promise about completing work on the unavailable host.
+
+The seven `neverFair…` counterexamples witness each outcome under its
+assumptions. Eight other controls remove individual assumptions. For
 example, after abort the controller can read the decision, return A,
 then repeatedly restart and reread the decision before discarding B.
 Both hosts stay up. Discard keeps becoming disabled, so weak fairness
-alone allows this cycle. See the `controllerChurn` log.
+alone allows this cycle. See `results/exhaustive/*-controllerChurn.log`.
+The `missingRetention` trace keeps a pinned generation in the middle
+of close forever. Revoking B cannot make that generation safe to release.
 
 These checks start at an existing decision or cancellation. They give no
 deadline and do not require a decision, service activation, loss of a

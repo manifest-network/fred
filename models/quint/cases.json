@@ -752,6 +752,69 @@
     "exhaustive": true
   },
   {
+    "model": "cross_node_restore.qnt",
+    "variant": "migrationProgress",
+    "invariant": "safe",
+    "temporal": "abortAtA",
+    "expect_violation": false,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true,
+    "distinct_states": 3072
+  },
+  {
+    "model": "cross_node_restore.qnt",
+    "variant": "migrationProgress",
+    "invariant": "safe",
+    "temporal": "abortAtB",
+    "expect_violation": false,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true,
+    "distinct_states": 3072
+  },
+  {
+    "model": "cross_node_restore.qnt",
+    "variant": "migrationProgress",
+    "invariant": "safe",
+    "temporal": "adoptAtB",
+    "expect_violation": false,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true,
+    "distinct_states": 3072
+  },
+  {
+    "model": "cross_node_restore.qnt",
+    "variant": "migrationProgress",
+    "invariant": "safe",
+    "temporal": "neverFairAOnly",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "cross_node_restore.qnt",
+    "variant": "migrationProgress",
+    "invariant": "safe",
+    "temporal": "neverFairBOnly",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "cross_node_restore.qnt",
+    "variant": "migrationProgress",
+    "invariant": "safe",
+    "temporal": "neverFairAdoption",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
     "model": "migration_reservation.qnt",
     "variant": "reservation",
     "invariant": "safe",
@@ -902,6 +965,16 @@
     "variant": "reservationProgress",
     "invariant": "safe",
     "temporal": "neverFairRecovery",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_reservation.qnt",
+    "variant": "reservationProgress",
+    "invariant": "safe",
+    "temporal": "missingRetention",
     "expect_violation": true,
     "step": "step",
     "sample": false,
