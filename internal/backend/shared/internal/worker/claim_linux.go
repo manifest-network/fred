@@ -11,6 +11,12 @@ type launchBinding struct {
 	boundCommand *loaderCommand // protected by claimLease.mu
 }
 
+// The claim and command are paired once under the same lease mutex.
+// Checking a copy must never complete a missing half of that pairing.
+func (b *launchBinding) ownsCommandLocked(c *loaderCommand) bool {
+	return b != nil && c != nil && b.boundCommand == c && c.boundClaim == b
+}
+
 // LaunchAttempt lets the durable owner recheck the command currently
 // requesting an effect. It exposes neither the child nor a root.
 type LaunchAttempt struct{ checkingCommand *loaderCommand }
@@ -55,10 +61,10 @@ func (v LaunchClaim) CheckAttempt(a LaunchAttempt, local migration.Peer, device 
 		c.commandStamp == "" || c.commandStamp != l.owner.stamp || l.ctx.Err() != nil {
 		return "", ErrDomain
 	}
-	if b.boundCommand == nil {
-		b.boundCommand = c
+	if b.boundCommand == nil && c.boundClaim == nil {
+		b.boundCommand, c.boundClaim = c, b
 	}
-	if b.boundCommand != c {
+	if !b.ownsCommandLocked(c) {
 		return "", ErrDomain
 	}
 	return c.commandStamp, nil
