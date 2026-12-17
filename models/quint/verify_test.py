@@ -103,6 +103,8 @@ class CaseSelectionTests(unittest.TestCase):
 
     def test_schedules_follow_the_selected_model(self):
         self.assertIs(verify.run_schedules, run.run_schedules)
+        self.assertIn(("migration_command_claim.qnt", "migrationCommandClaimTests",
+                       "migration_command_claim_test.qnt"), run.SCHEDULES)
         with mock.patch.object(run.subprocess, "run") as invoke:
             run.run_schedules("cli", [dict(model="migration_reservation.qnt")])
             invoke.assert_not_called()
