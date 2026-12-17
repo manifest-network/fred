@@ -96,17 +96,30 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 				if err := check(ctx, plan, scope); err != nil {
 					return shared.PublishedSource{}, err
 				}
-				// Keep the session deadline and also stop an active read
-				// on local shutdown. The file checks observe stopCtx directly.
+				// The shutdown callback can run late. Observe local authority
+				// synchronously after registration and again after detaching,
+				// when the journal and storage postchecks have both returned.
 				work, cancel := context.WithCancel(ctx)
 				defer cancel()
-				if b.stopCtx != nil {
-					stop := context.AfterFunc(b.stopCtx, cancel)
-					defer stop()
+				pub, err := func() (shared.PublishedSource, error) {
+					if b.stopCtx != nil {
+						stop := context.AfterFunc(b.stopCtx, cancel)
+						defer stop()
+						if err := live(work); err != nil {
+							return shared.PublishedSource{}, err
+						}
+					}
+					return permit.WithSender(work, store, scope, scanned.Device, func(g shared.ExportGuard, sender shared.SourceSender) (shared.SentSource, error) {
+						return b.sendStoppedExport(work, x, plan, survey(g, scope), sender)
+					})
+				}()
+				if err != nil {
+					return shared.PublishedSource{}, err
 				}
-				return permit.WithSender(work, store, scope, scanned.Device, func(g shared.ExportGuard, sender shared.SourceSender) (shared.SentSource, error) {
-					return b.sendStoppedExport(work, x, plan, survey(g, scope), sender)
-				})
+				if err := live(work); err != nil {
+					return shared.PublishedSource{}, err
+				}
+				return pub, nil
 			}
 		},
 	}, nil
@@ -139,7 +152,10 @@ func (b *Backend) sendStoppedExport(ctx context.Context, x *xfsVolumeManager, pl
 		if err != nil {
 			return err
 		}
-		return q.sourceGuard.CheckSentSource(sent)
+		if err := q.sourceGuard.CheckSentSource(sent); err != nil {
+			return err
+		}
+		return q.surveyBackend(ctx)
 	})
 	if err != nil {
 		return shared.SentSource{}, err
