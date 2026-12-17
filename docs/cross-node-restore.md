@@ -1090,8 +1090,12 @@ keeps separate sender and receiver handles. Preparation fixes the
 command, original channel and verifier. Bind the same command once after
 start. Join the sender before collecting its sealed description. Defer
 abandoning publication so a missing report closes the connection. A
-competing copy cannot cancel a publication already in progress. A
-receiver can read a detached copy of the authenticated comparison input
+competing copy cannot cancel a publication already in progress. Only a
+successful terminal write returns a publication tied to that sender,
+command and transfer. After waiting for the worker group to empty, the
+sender checks the original session deadline and cancellation again.
+Publication proves neither receipt nor acceptance by the destination.
+A receiver can read a detached copy of the authenticated comparison input
 only for the original command, link and transfer. This remains evidence
 of the exchange after the connection closes. Storage verification,
 drain and adoption require separate checks.
@@ -1867,10 +1871,45 @@ loan again, then check the journal before the stream owner checks the
 grant and session. Creation and root submission each
 require these checks. Only the loader can read tenant data.
 
-The reader and the attachment are still separate. An implementation
-that invokes the loader must keep the reader's reservations until the
-child has drained. The pre-launch check for an unused borrow cannot
-attest a completed command.
+The [XFS reader](../internal/backend/docker/volume_xfs_export_pins_linux.go)
+pins the selected directory and marker after admitting the whole set
+and excluding writers. Only the matching pin can recheck the local
+backend, storage identity and open files. Reject an absent or mismatched
+pin before taking the shared view. It cannot retire the live owner's
+inspection, even when its own context is canceled. Repeat the check before
+passing the pin and recheck together to the caller and again on a
+successful return. A failed, panicked or closing matched recheck retires all
+copies before releasing the lock. Block new rechecks before waiting
+for any in-flight recheck, clear the pin and all backend references
+under the same lock, and fail the return if any copy failed or
+overlapped closure before closing either handle or releasing storage.
+
+The [sender return model](../models/quint/migration_export_return.qnt)
+separates the unused borrow from a completed command. Starting the
+worker spends the borrow. Check the signed grant at creation and again
+when submitting the root. It may expire while the admitted relay runs.
+The original session deadline and cancellation still govern the run.
+
+Join both pumps and wait for the child. All three must succeed before
+validating the private report and writing the authenticated terminal
+notice. A descendant could still occupy the group at publication.
+A later drain must preserve any concurrent loss of the session,
+journal or storage identity. The model records occupancy at the write
+and requires a path from that write to successful drain and return.
+It records authority when each action runs. A loss after a valid
+check cannot hide the same loss just before a check. Separate traces
+require a drain after loss of the journal, session or storage identity.
+Wait for the same group to become an empty leaf, then let the launch
+callback finish cleanup. An empty group after a failed command proves
+no success. Record a separate storage inspection after cleanup. A
+returned command without that inspection cannot complete. Recheck the
+same empty leaf, original sender link, lease, borrow, command, session
+and journal after the storage wait.
+A refused, returned or completed attempt grants neither another launch
+nor a refund. Independent drain and reconciliation still own the claim.
+
+The reader does not invoke the worker yet. Keep both reservations
+until the child has drained.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch

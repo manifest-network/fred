@@ -102,27 +102,29 @@ func (w receiverWiring) bindInput() (receivingWorker, error) {
 
 // Only the winner of the join can collect the private inspection.
 // Neither a foreign submission nor a losing copy can consume its inbox.
-func (w sendingWorker) publishReport(ctx context.Context, grant submittedRoot) error {
+func (w sendingWorker) publishReport(ctx context.Context, grant submittedRoot) (stream.Publication, error) {
+	var none stream.Publication
 	i := w.senderSetup.localInbox
 	r := i.pendingReport
 	if r == nil || grant.submittedLoan == nil || grant.submittedLoan != r.reportLoan {
-		return errRootLoan
+		return none, errRootLoan
 	}
 	exit, err := w.boundOutput.JoinSender(ctx)
 	if err != nil {
-		return errRootLoan
+		return none, errRootLoan
 	}
 	defer exit.Abandon()
 	scope := r.reportLoan.loanPacket.Scope
 	raw, err := i.collectReport(r.reportCommand, grant, scope)
 	if err != nil {
-		return errRootLoan
+		return none, errRootLoan
 	}
 	defer clear(raw)
-	if exit.PublishDescription(ctx, r.reportCommand, scope, raw) != nil {
-		return errRootLoan
+	published, err := exit.PublishDescription(ctx, r.reportCommand, scope, raw)
+	if err != nil {
+		return none, errRootLoan
 	}
-	return nil
+	return published, nil
 }
 
 // This receipt only associates an authenticated, canonical description
