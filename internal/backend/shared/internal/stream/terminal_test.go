@@ -379,9 +379,9 @@ func TestPublicationRejectsLostWindow(t *testing.T) {
 				pub, err := exit.PublishDescription(ctx, left, f.transfer, []byte("active"))
 				require.ErrorIs(t, err, errRelay)
 				require.Zero(t, pub)
+				require.False(t, a.outbound.terminalSpent.Load())
 				if peer != nil {
 					require.Error(t, a.outbound.lease.ctx.Err())
-					require.False(t, a.outbound.terminalSpent.Load())
 					require.ErrorIs(t, <-peer, errRelay)
 					require.Equal(t, before, time.Now())
 				}
