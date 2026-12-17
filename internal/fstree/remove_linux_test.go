@@ -771,10 +771,23 @@ func TestRemoveBeneathFailsInsteadOfSpinning(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, opened)
 
-		ghosts, _, eof, err := r.cur.ReadBatch(&r.dir, 0)
-		require.NoError(t, err)
-		require.False(t, eof)
+		// A successful directory read can return just one of the ghosts.
+		// Copy each batch before the reader reuses its backing slice.
+		var ghosts []at.Listed
+		for off := int64(0); ; {
+			batch, next, eof, err := r.cur.ReadBatch(&r.dir, off)
+			require.NoError(t, err)
+			if eof {
+				require.Empty(t, batch)
+				break
+			}
+			require.NotEmpty(t, batch)
+			ghosts = append(ghosts, batch...)
+			require.LessOrEqual(t, len(ghosts), 2)
+			off = next
+		}
 		require.Len(t, ghosts, 2)
+		require.ElementsMatch(t, []string{"ghost-1", "ghost-2"}, []string{ghosts[0].String(), ghosts[1].String()})
 		require.NoError(t, os.Remove(filepath.Join(anchor, "ghost-1")))
 		require.NoError(t, os.Remove(filepath.Join(anchor, "ghost-2")))
 
