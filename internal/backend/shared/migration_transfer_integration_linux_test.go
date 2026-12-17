@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
+	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
 )
@@ -86,8 +88,14 @@ func (w journalWorker) borrow(ctx context.Context, f func(workerGuard) error) er
 func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, after := range []string{"accepted", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
+	for _, after := range []string{"accepted", "grant-expired", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
 		t.Run(after, func(t *testing.T) {
+			if after == "grant-expired" {
+				synctest.Test(t, func(t *testing.T) {
+					checkJournalTransfer(t, release, from, to, after)
+				})
+				return
+			}
 			checkJournalTransfer(t, release, from, to, after)
 		})
 	}
@@ -102,7 +110,22 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 	require.NotEqual(t, a.dev, b.dev)
 	require.NoError(t, os.Mkdir(filepath.Join(a.root.Name(), "data"), 0750))
 	require.NoError(t, os.WriteFile(filepath.Join(a.root.Name(), "data", "file"), []byte("retained bytes"), 0640))
-	x, y := p.paired(t)
+	var x PairedExport
+	var y PairedImport
+	var grant migration.ExportGrant
+	if after == "grant-expired" {
+		req, body := p.signer().signed(t, p.scope, migration.ExportPath)
+		stamp := time.Now().Add(-4*time.Minute - 50*time.Second)
+		req.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(migrationSecret, req.Method, req.URL.RequestURI(), body, stamp))
+		var err error
+		grant, err = p.a.verifier.VerifyExport(req, body)
+		require.NoError(t, err)
+		send, receive := p.peers.connect(t, t.Context(), grant, p.b.receive(t, p.scope))
+		left, right := p.admit(t, send, receive)
+		x, y = pairAdmitted(t, left, right)
+	} else {
+		x, y = p.paired(t)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	require.NoError(t, a.borrow(ctx, func(left workerGuard) error {
@@ -163,6 +186,9 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			postcheck := errors.New("storage completion failed")
 			var sentOK, receivedOK bool
 			var published PublishedSource
+			var original ExportGuard
+			var completed SentSource
+			var revoked error
 			done := make(chan error, 1)
 			go func() {
 				s := p.a.stores.retentions
@@ -179,6 +205,18 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					sent, err := v.SendSource(pin, source)
 					if err != nil {
 						return SentSource{}, err
+					}
+					original, completed = g, sent
+					if after == "grant-expired" {
+						// Completion remains valid in the original session after
+						// the start grant can no longer authorize new work.
+						if _, err := s.migrationAuthority.Export(grant); err != nil {
+							return SentSource{}, err
+						}
+						time.Sleep(11 * time.Second)
+						if _, err := s.migrationAuthority.Export(grant); err == nil {
+							return SentSource{}, errors.New("start grant did not expire")
+						}
 					}
 					// The command has consumed the unused loan. Only the original
 					// receipt and opening can attest its return inside storage.
@@ -210,8 +248,10 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 						return SentSource{}, nil
 					case "caller-ended":
 						stopSend()
+						revoked = g.CheckSentSource(sent)
 					case "session-ended":
 						_ = x.exportAttemptReceipt.sending.channel.Close()
+						revoked = g.CheckSentSource(sent)
 					}
 					return sent, nil
 				})
@@ -248,6 +288,12 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			})
 			sendErr := <-done
 			require.True(t, sentOK && receivedOK, "send %v, receive %v", sendErr, recvErr)
+			if after == "caller-ended" || after == "session-ended" {
+				require.Error(t, revoked, "accepted the publication after revocation")
+			}
+			// Even a matching guard and receipt must stop working with
+			// the borrowed worker. Neither session has been replaced.
+			require.Error(t, original.CheckSentSource(completed))
 			again, err := out.WithSender(ctx, p.a.stores.retentions, p.scope, a.dev, func(ExportGuard, SourceSender) (SentSource, error) {
 				t.Fatal("retired source opened twice")
 				return SentSource{}, nil
@@ -259,7 +305,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			require.Equal(t, 4, source.calls)
 			require.Equal(t, 3, stage.emptyChecks)
 			require.Equal(t, 4, stage.deliveredChecks)
-			if after != "accepted" {
+			if after != "accepted" && after != "grant-expired" {
 				require.Error(t, sendErr)
 				require.Zero(t, published)
 				require.Error(t, recvErr)
