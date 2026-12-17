@@ -40,6 +40,7 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 		{canceled, p.sender, noCustody{}},
 		{t.Context(), other.sender, noCustody{}},
 		{t.Context(), p.sender, nil},
+		{t.Context(), p.sender, funcExportCustody(nil)},
 		{t.Context(), p.sender, noCustody{}},
 	} {
 		got, err := c.sendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, loaderInstall{}, source)
@@ -59,7 +60,7 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	l := &lease{}
 	claim := LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
 	competing := LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
-	cmd1 := &loaderCommand{}
+	cmd1 := &loaderCommand{commandBirth: &birthLease{birthOwner: &borrow{slot: l}}}
 	cmd2 := &loaderCommand{}
 	attempt := LaunchAttempt{checkingCommand: cmd1}
 
@@ -126,6 +127,16 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	// Only the original bidirectional binding passes.
 	original := claimedExportCustody{expectedClaim: competing, innerOwner: noop}
 	require.NoError(t, original.CheckExportClaim(p.sender, scope, attempt))
+
+	// A reverse link alone cannot confer ownership. Neither can a
+	// complete pair presented under another lease.
+	competing.claimBinding.boundCommand = nil
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	require.Nil(t, competing.claimBinding.boundCommand)
+	competing.claimBinding.boundCommand = cmd1
+	cmd1.commandBirth.birthOwner.slot = &lease{}
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	cmd1.commandBirth.birthOwner.slot = l
 
 	// Zero claim or nil command still fails even if the inner owner returns nil.
 	require.ErrorIs(t, claimedExportCustody{expectedClaim: LaunchClaim{}, innerOwner: noop}.CheckExportClaim(p.sender, scope, attempt), ErrDomain)

@@ -44,7 +44,8 @@ func (c claimedExportCustody) CheckExportClaim(link stream.SenderLink, scope mig
 		return err
 	}
 	claim, cmd := c.expectedClaim.claimBinding, attempt.checkingCommand
-	if claim == nil || claim.claimLease == nil || cmd == nil {
+	if claim == nil || claim.claimLease == nil || cmd == nil || cmd.commandBirth == nil ||
+		cmd.commandBirth.birthOwner == nil || cmd.commandBirth.birthOwner.slot != claim.claimLease {
 		return ErrDomain
 	}
 	l := claim.claimLease
@@ -73,14 +74,6 @@ func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device,
 	local := scope.Source.Intent.Source
 	if _, err = v.CheckBorrow(x, local, device); err != nil {
 		return none, err
-	}
-	claim := v.claimBinding
-	l := claim.claimLease
-	l.mu.Lock()
-	alreadyBound := claim.boundCommand != nil
-	l.mu.Unlock()
-	if alreadyBound {
-		return none, ErrDomain
 	}
 	var result *publishedExport
 	err = x.withBirth(local, device, func(s birthSlot) error {
@@ -146,9 +139,14 @@ func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source Source
 	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
 		return "", err
 	}
+	// This leaf check reads the session window and joined exit without
+	// taking a stream lock or calling back into the worker.
 	if r.exportNotice.CheckSenderWindow(link, c.privateCommand, scope) != nil ||
-		l.ctx.Err() != nil || util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
+		util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
 		return "", ErrDomain
+	}
+	if err := l.ctx.Err(); err != nil {
+		return "", err
 	}
 	return c.commandStamp, nil
 }

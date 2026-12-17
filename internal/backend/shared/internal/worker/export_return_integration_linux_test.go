@@ -16,6 +16,23 @@ import (
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
+// Join the receiver before releasing the test mounts, even on FailNow.
+// A normal receive consumes the one result and cleanup observes close.
+func runExportPeer(t *testing.T, ctx context.Context, peer *launchFixture) <-chan error {
+	t.Helper()
+	work, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- peer.run(work)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return done
+}
+
 // Keep the source borrow open after a real send. A second launch and a
 // return check have different preconditions on this exact same lock.
 func TestIntegration_WorkerExportReturn(t *testing.T) {
@@ -27,8 +44,7 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 	right := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- right.run(ctx) }()
+	done := runExportPeer(t, ctx, right)
 	err := left.domain.WithIdle(ctx, left.local, left.dev, func(i Idle) error {
 		claim, stamp, err := i.ReserveLaunch(left.local, left.dev)
 		require.NoError(t, err)
@@ -190,8 +206,7 @@ func TestIntegration_WorkerExportSourceChanges(t *testing.T) {
 	right := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- right.run(ctx) }()
+	done := runExportPeer(t, ctx, right)
 	err := left.withLaunchBorrow(ctx, func(x Exclusive) error {
 		claim := left.custody.claim
 		sent, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
@@ -327,9 +342,9 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 		right2 := newLaunchFixture(t, scope, p2, stagedTree, to2, recvRelease)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		done1 := make(chan error, 1)
-		go func() { done1 <- right1.run(ctx) }()
-		done2 := make(chan error, 1)
+		done1 := runExportPeer(t, ctx, right1)
+		var done2 <-chan error
+		var sent ExportReturn
 		err := left.domain.WithIdle(ctx, left.local, left.dev, func(i Idle) error {
 			first, stamp, err := i.ReserveLaunch(left.local, left.dev)
 			require.NoError(t, err)
@@ -338,7 +353,7 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 			require.Equal(t, stamp, same)
 			left.custody.claim = first
 			err = i.WithExclusive(left.local, left.dev, func(x1 Exclusive) error {
-				sent, err := first.sendExport(ctx, x1, left.dev, p1.sender, p1.source, p1.a, left.custody, left.install, left.source)
+				sent, err = first.sendExport(ctx, x1, left.dev, p1.sender, p1.source, p1.a, left.custody, left.install, left.source)
 				require.NoError(t, err)
 				require.NotZero(t, sent)
 				left.plan = sent.returnedExport.exportCommand
@@ -360,13 +375,17 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, stamp, gotStamp)
 
-				go func() { done2 <- right2.run(ctx) }()
+				done2 = runExportPeer(t, ctx, right2)
 				sent2, err := second.sendExport(ctx, x2, left.dev, p2.sender, p2.source, p2.a, secondCustody, left.install, left.source)
 				require.NoError(t, err)
 				require.NotZero(t, sent2)
 				gotStamp, err = second.CheckExportReturn(x2, sent2, left.source, p2.sender, scope, left.dev)
 				require.NoError(t, err)
 				require.Equal(t, stamp, gotStamp)
+				_, err = first.CheckExportReturn(x2, sent2, left.source, p2.sender, scope, left.dev)
+				require.ErrorIs(t, err, ErrDomain)
+				_, err = second.CheckExportReturn(x2, sent, left.source, p2.sender, scope, left.dev)
+				require.ErrorIs(t, err, ErrDomain)
 				return nil
 			})
 		})
@@ -394,8 +413,7 @@ func TestIntegration_WorkerExportReturnRefusesLostAuthority(t *testing.T) {
 			defer cancel()
 			idleCtx, cancelIdle := context.WithCancel(ctx)
 			defer cancelIdle()
-			done := make(chan error, 1)
-			go func() { done <- right.run(ctx) }()
+			done := runExportPeer(t, ctx, right)
 			err := left.domain.WithIdle(idleCtx, left.local, left.dev, func(i Idle) error {
 				claim, stamp, err := i.ReserveLaunch(left.local, left.dev)
 				require.NoError(t, err)

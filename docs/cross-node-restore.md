@@ -1905,13 +1905,15 @@ checks race or the owner changes between creation and submission.
 The worker verifies the exact pair after the custody callback before
 starting the loader and again before lending the root. A rejected
 attempt cannot publish a terminal notice. After teardown it requires the
-command that bound the claim, the exact exclusive borrow and its finished callback. It reopens
-the configured group, checks limits, descendants and occupancy, then
-checks the terminal write against the original session and caller. The
-ordinary unused-borrow check continues to reject this spent slot.
-The result retains the exact source reservation. Before accepting it, recheck both read handles and
-the command’s root and marker commitments. Even a second capture of the
-same two files cannot substitute for the original pin.
+command that bound the claim, the exact exclusive borrow and its
+finished callback. It reopens the configured group, checks limits,
+descendants and occupancy, then checks the terminal write against
+the original session and caller. The ordinary unused-borrow check
+rejects both spent slots and previously bound claims.
+
+The result retains the exact source reservation. Before accepting it,
+recheck both read handles and the command’s root and marker commitments.
+Even a second capture of the same two files cannot replace the original pin.
 
 The reader does not invoke the worker yet. Keep both reservations
 until the child has drained.
