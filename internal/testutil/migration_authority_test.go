@@ -41,6 +41,7 @@ func bypass(){
 			"relayMu":                   {"type loanState", "loanState.reserveRelay", "loanState.hasRelay"},
 			"reserveRelay":              {"loanState.reserveRelay", "reportInbox.attachSender", "rootDelivery.attachReceiver"},
 			"hasRelay":                  {"loanState.hasRelay", "deliveredStage.sealVerification", "LaunchClaim.CheckExportReturn"},
+			"SenderDeadline":            {"loaderCommand.publicationDeadline"},
 			"completedLocked":           {"launchBinding.completedLocked", "LaunchClaim.returnDomain", "LaunchClaim.importDomain"},
 			"ReceiveImport":             {"LaunchClaim.ReceiveImport"},
 			"ImportReturn{}":            {"LaunchClaim.ReceiveImport"},
@@ -129,7 +130,7 @@ func bypass(){
 			"readerHandle":       {"type readerCommand", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
 			"inReaderWindow":     {"deliveredStage.inReaderWindow", "birthSlot.prepareReader", "birthSlot.inspectDelivery", "birthSlot.runImport"},
 			"CheckReaderWindow":  {"deliveredStage.inReaderWindow", "LaunchClaim.importDomain"},
-			"CheckSenderWindow":  {"loaderCommand.publicationDeadline", "LaunchClaim.returnDomain"},
+			"CheckSenderWindow":  {"LaunchClaim.returnDomain"},
 			"reserveReader":      {"birthSlot.reserveReader", "birthSlot.prepareReader"},
 			"prepareReader":      {"birthSlot.prepareReader", "birthSlot.inspectDelivery"},
 			"closeReaderFiles":   {"readerCommand.closeReaderFiles", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
@@ -651,6 +652,7 @@ func bypass(){
     _=x.relayMu
     _=x.reserveRelay
     _=x.hasRelay
+    _=sys.SenderDeadline
     _=x.completedLocked
     _=x.ReceiveImport
     _=ImportReturn{}
@@ -1222,6 +1224,7 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
+			"SenderDeadline": {"Publication.SenderDeadline"},
 
 			"CheckReaderWindow":    {"Delivery.CheckReaderWindow"},
 			"deliveryFor":          {"Delivery.deliveryFor", "Delivery.ReadDelivery", "Delivery.CheckReaderWindow"},
@@ -1232,7 +1235,7 @@ func bypass(){
 			"CheckSenderLoan":      {"BoundSender.CheckSenderLoan"},
 			"CheckReceiverLoan":    {"BoundReceiver.CheckReceiverLoan"},
 			"loaderContext":        {"session.loaderContext", "SenderLink.ExportContext", "ReceiverLink.ImportContext"},
-			"lease":                {"type session", "admission.attach", "session.shutdown", "session.authenticate", "session.ready", "session.startPair", "session.finishPair", "session.validFor", "session.runLive", "relayExit.completed", "session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise", "session.loaderContext"},
+			"lease":                {"type session", "admission.attach", "session.shutdown", "session.authenticate", "session.ready", "session.startPair", "session.finishPair", "session.validFor", "session.runLive", "relayExit.completed", "session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise", "session.loaderContext", "Publication.SenderDeadline"},
 			"SenderPipes{}":        {"SenderLink.PrepareSender"},
 			"ReceiverPipes{}":      {"ReceiverLink.PrepareReceiver"},
 			"BoundSender{}":        {"SenderPipes.BindSender"},
@@ -1240,7 +1243,7 @@ func bypass(){
 			"SenderExit{}":         {"BoundSender.JoinSender"},
 			"Publication{}":        {"SenderExit.PublishDescription"},
 			"sentNotice":           {"type Publication", "SenderExit.PublishDescription", "Publication.CheckSenderWindow"},
-			"CheckSenderWindow":    {"Publication.CheckSenderWindow"},
+			"CheckSenderWindow":    {"Publication.CheckSenderWindow", "Publication.SenderDeadline"},
 			"senderCompletion{}":   {"BoundSender.JoinSender"},
 			"Delivery{}":           {"BoundReceiver.JoinReceiver"},
 			"wiredExport":          {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender", "SenderPipes.DiscardSender", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan", "BoundSender.JoinSender"},
@@ -1365,7 +1368,7 @@ func bypass(){
 			"deliveredPayload":     {"type deliveredEnd", "Limits.receiveFrames", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"SenderLink{}":         {"PairExport"},
 			"ReceiverLink{}":       {"PairImport"},
-			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport", "SenderLink.bindSender", "SenderLink.senderPipes", "SenderLink.ExportContext", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan", "Publication.CheckSenderWindow"},
+			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport", "SenderLink.bindSender", "SenderLink.senderPipes", "SenderLink.ExportContext", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan", "Publication.CheckSenderWindow", "Publication.SenderDeadline"},
 			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport", "ReceiverLink.bindReceiver", "ReceiverLink.receiverPipes", "Delivery.deliveryFor", "ReceiverLink.ImportContext", "ReceiverPipes.CheckReceiverStart", "BoundReceiver.CheckReceiverLoan"},
 			"pairing":              {"type session", "session.startPair"},
 			"startPair":            {"session.startPair", "PairExport", "PairImport"},
@@ -1403,6 +1406,7 @@ func bypass(){
 		},
 		violation: `package stream
 func bypass() {
+    _=sys.SenderDeadline
 
     _=sys.CheckReaderWindow
     _=sys.CheckSenderWindow
@@ -2763,7 +2767,7 @@ func TestMigrationTransportRequiresOwner(t *testing.T) {
 func TestMigrationRelayNeedsWorker(t *testing.T) {
 	const stream = "internal/backend/shared/internal/stream"
 	const worker = "internal/backend/shared/internal/worker"
-	names := []string{"PrepareSender", "PrepareReceiver", "DiscardSender", "DiscardReceiver", "AbandonPublication", "BindSender", "BindReceiver", "JoinSender", "JoinReceiver", "PublishDescription", "ReadDelivery", "CheckReaderWindow", "CheckSenderWindow"}
+	names := []string{"PrepareSender", "PrepareReceiver", "DiscardSender", "DiscardReceiver", "AbandonPublication", "BindSender", "BindReceiver", "JoinSender", "JoinReceiver", "PublishDescription", "ReadDelivery", "CheckReaderWindow", "CheckSenderWindow", "SenderDeadline"}
 	requireMigrationOwners(t, stream, worker, names)
 	requireMigrationOwners(t, "internal/backend/shared", worker, []string{"SendExport", "ReceiveImport"})
 }
