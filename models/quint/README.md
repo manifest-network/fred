@@ -159,6 +159,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
+| [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
 
 The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
@@ -190,6 +191,27 @@ above. To inspect one group, run
 per-case logs in `results/exhaustive/`.
 The cases that require a specific long interleaving run only under TLC.
 
+### Retained source inspections
+
+The [pin model](migration_export_inspection.qnt) starts after the worker
+has bound the retained files to the source. Copies share one inspection
+slot. An empty or foreign pin records a rejected probe without touching
+the slot. A matched failure or panic permanently retires it. On return,
+the owner stops admitting checks, waits for any active copy and uses a
+private final observation. The model abstracts the mutex and the contents
+of the XFS checks. It assumes that a running check can finish.
+
+Both `make test-models` and `make test-models-exhaustive` check the CLI
+version before running five [fixed schedules](migration_export_inspection_test.qnt).
+One follows a rejected pin through a successful matching check and
+return. This deep witness also runs under TLC because random sampling
+can miss it. To reproduce just these checks from the repository root, run
+
+```sh
+python3 models/quint/run.py --model migration_export_inspection
+python3 models/quint/verify.py --model migration_export_inspection
+```
+
 ### Conditional progress
 
 ```sh
@@ -211,6 +233,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 
 | Model | Trigger | Required progress | Assumptions |
 | --- | --- | --- | --- |
+| `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Admitting new copies after return and restoring the slot on their release can starve the owner. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |

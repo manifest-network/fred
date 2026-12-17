@@ -815,6 +815,181 @@
     "exhaustive": true
   },
   {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 99
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "bound",
+    "expect_violation": true,
+    "step": "foreignPin",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "bound",
+    "expect_violation": true,
+    "step": "consumeForeign",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "retryContext",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "retryBackend",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "retryStorage",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "retryFiles",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "recoverPanic",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "terminal",
+    "expect_violation": true,
+    "step": "ignoreOverlap",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "attested",
+    "expect_violation": true,
+    "step": "skipFinal",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "drained",
+    "expect_violation": true,
+    "step": "skipDrain",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "atomicReturn",
+    "expect_violation": true,
+    "step": "splitReturn",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "neverConcurrent",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "neverResumed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "safe",
+    "temporal": "drains",
+    "expect_violation": false,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true,
+    "distinct_states": 99
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "safe",
+    "temporal": "drains",
+    "expect_violation": true,
+    "step": "noGate",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "safe",
+    "temporal": "stuckReader",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "safe",
+    "temporal": "neverDrained",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "safe",
+    "temporal": "neverDrainedPanic",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_inspection.qnt",
+    "variant": "migrationExportInspection",
+    "invariant": "safe",
+    "temporal": "neverOverlapped",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
     "model": "migration_reservation.qnt",
     "variant": "reservation",
     "invariant": "safe",
