@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 )
@@ -31,18 +32,21 @@ func TestImportReturnRefusesIncompleteAuthority(t *testing.T) {
 		link   stream.ReceiverLink
 		owner  importCustody
 		target StageRoot
+		want   error
 	}{
-		{nil, p.receiver, noCustody{}, stage},
-		{canceled, p.receiver, noCustody{}, stage},
-		{t.Context(), other.receiver, noCustody{}, stage},
-		{t.Context(), p.receiver, nil, stage},
-		{t.Context(), p.receiver, noCustody{}, StageRoot{}},
-		{t.Context(), p.receiver, noCustody{}, stage},
+		{nil, p.receiver, noCustody{}, stage, errRootLoan},
+		{canceled, p.receiver, noCustody{}, stage, errRootLoan},
+		{t.Context(), other.receiver, noCustody{}, stage, errRootLoan},
+		{t.Context(), p.receiver, nil, stage, errRootLoan},
+		{t.Context(), p.receiver, noCustody{}, StageRoot{}, errRootLoan},
+		{t.Context(), p.receiver, noCustody{}, stage, ErrDomain},
 	} {
 		got, err := claim.ReceiveImport(tc.ctx, x, Device{}, tc.link, p.target, p.b, tc.owner, tc.target)
-		require.Error(t, err)
+		require.ErrorIs(t, err, tc.want)
 		require.Zero(t, got)
 	}
+	var missing claimedImportCustody
+	require.ErrorIs(t, missing.CheckImportClaim(p.receiver, scope, LaunchAttempt{}), ErrDomain)
 	for _, proof := range []ImportReturn{{}, {returnedImport: &comparedImport{}}, {returnedStage: stage.stagedPins, returnedImport: &comparedImport{importCommand: &loaderCommand{}, importReader: &readerCommand{}}}} {
 		checked, err := claim.CheckImportReturn(x, proof, stage, p.receiver, scope, Device{})
 		require.ErrorIs(t, err, ErrDomain)
@@ -98,6 +102,9 @@ func TestImportReturnChecksBothStageLoans(t *testing.T) {
 	reader.pendingLoan.loanSpent.Store(false)
 	require.ErrorIs(t, check(), errRootLoan)
 	reader.pendingLoan.loanSpent.Store(true)
+	reader.pendingLoan.verificationReserved.Store(true)
+	require.ErrorIs(t, check(), errRootLoan, "a consumed writer cannot be the reader")
+	reader.pendingLoan.verificationReserved.Store(false)
 
 	for _, scenario := range []string{"scope", "device", "root", "marker", "digest"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -122,4 +129,55 @@ func TestImportReturnChecksBothStageLoans(t *testing.T) {
 	require.NoError(t, check())
 	require.NoError(t, os.Mkdir(filepath.Join(a.volume.Name(), "late"), 0700))
 	require.ErrorIs(t, check(), errRootLoan, "the compared directory changed")
+}
+
+// Keep every stat field unchanged. A stale empty snapshot must not be
+// the reason that aliasing the writer loan fails.
+func TestImportReturnNeedsSeparateReaderLoan(t *testing.T) {
+	scope := sampleTransfer(t)
+	a, marker := emptyPins(t)
+	stage, err := CaptureStage(scope, a.root.Dev, a.volume, marker, a.bindings)
+	require.NoError(t, err)
+	loan, peer, err := a.prepareLoan(scope, stagedTree)
+	require.NoError(t, err)
+	defer peer.Close()
+	defer loan.abandonLoan()
+	_, err = loan.submitLoan(loan.pendingLoan.loanExpected)
+	require.NoError(t, err)
+	loan.pendingLoan.verificationReserved.Store(true)
+	digest, err := scope.Digest()
+	require.NoError(t, err)
+	facts := TreeFacts{Device: a.root.Dev, RootInode: a.root.Ino, MarkerInode: a.marker.Ino}
+	facts.TreeSHA256[0] = 1
+	r := comparedImport{
+		importCommand:    &loaderCommand{commandLoan: loan},
+		importReader:     &readerCommand{readerLoan: loan},
+		importComparison: Comparison{compared: &comparisonResult{scope: digest, facts: facts}},
+	}
+	phase, err := stage.PhaseAt(LaunchAttempt{checkingCommand: r.importCommand}, scope)
+	require.NoError(t, err)
+	require.Equal(t, StageDelivered, phase)
+	require.ErrorIs(t, r.checkComparedStage(stage, scope), errRootLoan)
+}
+
+func TestStageIdentityAfterDelivery(t *testing.T) {
+	initial := unix.Stat_t{Dev: 1, Ino: 8, Mode: unix.S_IFDIR | 0700, Uid: 5, Gid: 6, Nlink: 2}
+	current := initial
+	current.Nlink++
+	current.Mtim.Sec++
+	current.Ctim.Sec++
+	current.Size++
+	require.True(t, sameStageIdentity(initial, current))
+	for _, change := range []func(*unix.Stat_t){
+		func(s *unix.Stat_t) { s.Dev++ },
+		func(s *unix.Stat_t) { s.Ino++ },
+		func(s *unix.Stat_t) { s.Mode ^= 0100 },
+		func(s *unix.Stat_t) { s.Uid++ },
+		func(s *unix.Stat_t) { s.Gid++ },
+		func(s *unix.Stat_t) { s.Nlink = 1 },
+	} {
+		other := current
+		change(&other)
+		require.False(t, sameStageIdentity(initial, other))
+	}
 }
