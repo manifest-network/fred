@@ -1557,8 +1557,8 @@ func bypass() {
 			"senderFor":             {"type exportReader", "newExportReader"},
 			"SendRetained":          {"type exportReader", "newExportReader"},
 			"SendPermit":            {"newExportReader"},
-			"SourceSender":          {"newExportReader"},
-			"SentSource":            {"newExportReader"},
+			"SourceSender":          {"newExportReader", "Backend.sendStoppedExport"},
+			"SentSource":            {"newExportReader", "Backend.sendStoppedExport"},
 			"PublishedSource":       {"newExportReader"},
 			"receiverFor":           {"importPreparer.receiverFor"},
 			"receivePrivate":        {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
@@ -1574,12 +1574,13 @@ func bypass() {
 			"RunSender":             {},
 			"RunReceiver":           {},
 			"WithSender":            {"newExportReader"},
-			"SendSource":            {"newExportReader"},
+			"SendSource":            {"Backend.sendStoppedExport"},
+			"CheckSentSource":       {"Backend.sendStoppedExport"},
 			"WithReceiver":          {"newImportPreparer"},
 			"ReceiveStage":          {"newImportPreparer"},
 			"Preparation":           {"importPreparer.receiverFor"},
-			"withSourcePin":         {"Backend.withStoppedExport", "heldExport.withSourcePin"},
-			"SourcePin":             {"type usePinnedSource", "newExportReader", "type retainedCheck", "pinnedExport.CheckRetainedExport", "retainedCheck.inspectRetainedFiles", "retainedCheck.finishInspection", "heldExport.withSourcePin"},
+			"withSourcePin":         {"Backend.withStoppedExport", "Backend.sendStoppedExport", "heldExport.withSourcePin"},
+			"SourcePin":             {"type usePinnedSource", "Backend.sendStoppedExport", "type retainedCheck", "pinnedExport.CheckRetainedExport", "retainedCheck.inspectRetainedFiles", "retainedCheck.finishInspection", "heldExport.withSourcePin"},
 			"usePinnedSource":       {"type usePinnedSource", "type exportReader", "newExportReader", "Backend.withStoppedExport", "heldExport.withSourcePin"},
 			"exportCheck":           {"type pinnedExport", "heldExport.withSourcePin", "pinnedExport.CheckRetainedExport"},
 			"pinnedExport{}":        {"heldExport.withSourcePin"},
@@ -1599,37 +1600,39 @@ func bypass() {
 			"sourceSurvey{}":        {"newExportReader"},
 			"WithSource":            {"newExportReader"},
 			"inspectRetained":       {"type exportReader", "newExportReader"},
-			"sourceGuard":           {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
-			"sourceStore":           {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
-			"sourceDevice":          {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
-			"surveyTransfer":        {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"sourceGuard":           {"type sourceSurvey", "newExportReader", "Backend.reserveStoppedExport", "Backend.sendStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"sourceStore":           {"type sourceSurvey", "newExportReader", "Backend.reserveStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"sourceDevice":          {"type sourceSurvey", "newExportReader", "Backend.reserveStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"surveyTransfer":        {"type sourceSurvey", "newExportReader", "Backend.reserveStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
 			"surveyBackend":         {"type sourceSurvey", "newExportReader", "heldExport.withSourcePin", "sourceSurvey.checkSurvey"},
-			"checkSurvey":           {"sourceSurvey.checkSurvey", "Backend.withStoppedExport", "heldExport.withSourcePin"},
+			"checkSurvey":           {"sourceSurvey.checkSurvey", "Backend.reserveStoppedExport", "Backend.withStoppedExport", "heldExport.withSourcePin"},
 			"withStoppedExport":     {"newExportReader", "Backend.withStoppedExport"},
-			"CheckReservations":     {"Backend.withStoppedExport"},
+			"sendStoppedExport":     {"newExportReader", "Backend.sendStoppedExport"},
+			"reserveStoppedExport":  {"Backend.withStoppedExport", "Backend.sendStoppedExport", "Backend.reserveStoppedExport"},
+			"CheckReservations":     {"Backend.reserveStoppedExport"},
 			"writerMountIdentity{}": {"inspectWriterMount"},
 			"writerInventory{}":     {"retainedReservation.writerInventory"},
 			"retainedWriterRoot{}":  {"retainedReservation.writerInventory"},
 			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriterMount", "writerInventory.checkWriters", "writerInventory.formerSource"},
 			"dataMount":             {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount"},
 			"dataDevice":            {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount"},
-			"physicalIDs":           {"type writerInventory", "retainedReservation.writerInventory", "Backend.withStoppedExport"},
+			"physicalIDs":           {"type writerInventory", "retainedReservation.writerInventory", "Backend.reserveStoppedExport"},
 			"retainedPath":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerPath", "retainedWriterRoot.writerOverlaps"},
 			"canonicalPath":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerOverlaps", "writerInventory.formerSource"},
 			"physicalRoot":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerIdentity"},
 			"formerSource":          {"writerInventory.checkWriterMount", "writerInventory.formerSource"},
 			"checkWriterMount":      {"writerInventory.checkWriters", "writerInventory.checkWriterMount"},
-			"checkWriters":          {"Backend.withStoppedExport", "writerInventory.checkWriters"},
+			"checkWriters":          {"Backend.reserveStoppedExport", "writerInventory.checkWriters"},
 			"inspectWriterMount":    {"inspectWriterMount", "retainedReservation.writerInventory", "writerInventory.checkWriterMount"},
 			"coversRetainedVolumes": {"managedVolumeReservation.coversRetainedVolumes", "retainedReservation.measureSource"},
 			"lastStoppedRead":       {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
 			"followsStoppedRead":    {"retainedObservation.followsStoppedRead", "retainedReservation.inspectSourceFiles"},
 			"stillReserved":         {"managedVolumeReservation.stillReserved", "managedVolumeReservation.openRoot", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "managedVolumeReservation.coversRetainedVolumes", "retainedReservation.openSourceFiles"},
 
-			"retainedReservation{}": {"Backend.withStoppedExport"},
-			"retainedManager":       {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "Backend.withStoppedExport", "retainedReservation.writerInventory"},
-			"reservedRoots":         {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "Backend.withStoppedExport", "retainedReservation.writerInventory"},
-			"inspectGrant":          {"type retainedReservation", "retainedReservation.measureSource", "Backend.withStoppedExport"},
+			"retainedReservation{}": {"Backend.reserveStoppedExport"},
+			"retainedManager":       {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "Backend.reserveStoppedExport", "retainedReservation.writerInventory"},
+			"reservedRoots":         {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "Backend.reserveStoppedExport", "retainedReservation.writerInventory"},
+			"inspectGrant":          {"type retainedReservation", "retainedReservation.measureSource", "Backend.reserveStoppedExport"},
 			"retainedFiles{}":       {"retainedReservation.openSourceFiles"},
 			"filesLock":             {"type retainedFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
 			"stoppedDirectory":      {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
@@ -1650,7 +1653,7 @@ func bypass() {
 			"stoppedUsage":          {"linuxProjectQuota.stoppedUsage", "retainedReservation.measureSource", "retainedReservation.inspectSourceFiles"},
 			"inspectSourceFiles":    {"retainedReservation.inspectSourceFiles", "heldExport.recheckSourceFiles", "retainedReservation.measureSource"},
 			"recheckSourceFiles":    {"heldExport.recheckSourceFiles", "retainedReservation.measureSource", "retainedCheck.inspectRetainedFiles"},
-			"measureSource":         {"retainedReservation.measureSource", "Backend.withStoppedExport"},
+			"measureSource":         {"retainedReservation.measureSource", "Backend.reserveStoppedExport"},
 			"checkProjectMarker":    {"checkProjectMarker", "xfsImportName.confirmImportMarker", "retainedReservation.inspectSourceFiles"},
 			"pinLock":               {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles"},
 			"pinsReturned":          {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles"},
@@ -1750,7 +1753,7 @@ func bypass() {
 			"transferPlan{}":                   {"planTransfer"},
 			"plannedInstance{}":                {"transferPlan.selectInstance"},
 			"plannedSource":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
-			"plannedLayout":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance", "retainedReservation.measureSource", "Backend.withStoppedExport"},
+			"plannedLayout":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance", "retainedReservation.measureSource", "Backend.reserveStoppedExport"},
 			"instanceScope":                    {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.checkLiveImport", "newImportPreparer", "heldExport.withSourcePin"},
 			"instanceVolume":                   {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "heldExport.recheckSourceFiles", "heldExport.withSourcePin"},
 			"ValidateTransfer":                 {"planTransfer"},
@@ -1801,6 +1804,7 @@ func repriceOnRestart() {
     _=x.RunReceiver
     _=x.WithSender
     _=x.SendSource
+    _=x.CheckSentSource
     _=x.WithReceiver
     _=x.ReceiveStage
     _=x.Preparation
@@ -1832,6 +1836,8 @@ func repriceOnRestart() {
     _=x.surveyBackend
     _=x.checkSurvey
     _=x.withStoppedExport
+    _=x.sendStoppedExport
+    _=x.reserveStoppedExport
     _=sys.CheckReservations
     _=writerMountIdentity{}
     _=writerInventory{}
@@ -2116,12 +2122,13 @@ func bypass(v Verifier,a AbortSource) {
 			"SourceSender{}":                  {"SendPermit.WithSender"},
 			"sendingOpening":                  {"type SourceSender", "SendPermit.WithSender", "SourceSender.SendSource"},
 			"SentSource{}":                    {"SourceSender.SendSource"},
-			"sentOpening":                     {"type SentSource", "SourceSender.SendSource", "SendPermit.WithSender"},
-			"sentDomain":                      {"type SentSource", "SourceSender.SendSource", "SendPermit.WithSender"},
+			"sentOpening":                     {"type SentSource", "SourceSender.SendSource", "ExportGuard.CheckSentSource"},
+			"sentDomain":                      {"type SentSource", "SourceSender.SendSource", "ExportGuard.CheckSentSource"},
 			"WithSender":                      {"SendPermit.WithSender"},
 			"SendSource":                      {"SourceSender.SendSource"},
+			"CheckSentSource":                 {"SendPermit.WithSender", "ExportGuard.CheckSentSource"},
 			"SendExport":                      {"SourceSender.SendSource"},
-			"confirmSender":                   {"sourceOpening.confirmSender", "sourceBinding.checkReturnedOwner", "SendPermit.WithSender"},
+			"confirmSender":                   {"sourceOpening.confirmSender", "sourceBinding.checkReturnedOwner", "ExportGuard.CheckSentSource"},
 			"receivePermit":                   {"importLaunch.receivePermit", "PairedImport.RunReceiver"},
 			"ReceivePermit{}":                 {"importLaunch.receivePermit"},
 			"setupPermit":                     {"type ReceivePermit", "importLaunch.receivePermit", "ReceivePermit.Preparation", "ReceivePermit.WithReceiver", "PairedImport.RunReceiver"},
@@ -2190,7 +2197,7 @@ func bypass(v Verifier,a AbortSource) {
 			"exportPermit":                    {"exportLaunch.exportPermit", "exportLaunch.sendPermit"},
 			"claimedExport":                   {"type ExportPermit", "exportLaunch.exportPermit", "ExportPermit.borrowSource", "ExportPermit.attachSource", "SourceSender.SendSource", "PairedExport.RunSender", "SendPermit.WithSender"},
 			"matchesSource":                   {"exportLaunch.matchesSource", "ExportPermit.borrowSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner"},
-			"activeSource":                    {"type ExportGuard", "ExportPermit.borrowSource", "ExportGuard.Check", "ExportGuard.CheckReservations", "ExportGuard.PinSource", "ExportPermit.attachSource", "SendPermit.WithSender"},
+			"activeSource":                    {"type ExportGuard", "ExportPermit.borrowSource", "ExportGuard.Check", "ExportGuard.CheckReservations", "ExportGuard.PinSource", "ExportPermit.attachSource", "ExportGuard.CheckSentSource", "SendPermit.WithSender"},
 			"sourceOpening{}":                 {"ExportPermit.borrowSource"},
 			"ExportGuard{}":                   {"ExportPermit.borrowSource", "ExportPermit.attachSource"},
 			"WithSource":                      {"ExportPermit.WithSource"},
@@ -2418,6 +2425,7 @@ func bypass(store *RetentionStore) {
     _=x.sentDomain
     _=x.WithSender
     _=x.SendSource
+    _=x.CheckSentSource
     _=x.SendExport
     _=x.confirmSender
     _=x.receivePermit
