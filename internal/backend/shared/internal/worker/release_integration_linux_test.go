@@ -3,10 +3,16 @@
 package worker
 
 import (
+	"context"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/testutil"
 )
 
 func TestIntegration_WorkerReleaseBinding(t *testing.T) {
@@ -64,5 +70,155 @@ func TestIntegration_WorkerReleaseBinding(t *testing.T) {
 		require.NotSame(t, first.assigned, second.assigned)
 		check(frozen, sampleRelease())
 	})
-	claim(second, func(next LaunchClaim) { check(next, pins) })
+	var escaped LaunchClaim
+	claim(second, func(next LaunchClaim) {
+		check(next, pins)
+		escaped = next
+	})
+	got, err := escaped.releaseFor(stoppedTree)
+	require.ErrorIs(t, err, errIsolation)
+	require.Zero(t, got)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, second.WithIdle(ctx, local, dev, func(i Idle) error {
+		locked, _, err := i.ReserveLaunch(local, dev)
+		require.NoError(t, err)
+		cancel()
+		got, err := locked.releaseFor(stagedTree)
+		require.ErrorIs(t, err, errIsolation)
+		require.Zero(t, got)
+		return nil
+	}))
+}
+
+func TestIntegration_WorkerReleaseRoots(t *testing.T) {
+	bare, _, _ := exclusiveDomain(t)
+	for name, flags := range map[string]int{
+		"path-only":   unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		"inheritable": unix.O_RDONLY | unix.O_DIRECTORY,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := t.TempDir()
+			fd, err := unix.Open(path, flags, 0)
+			require.NoError(t, err)
+			dir := os.NewFile(uintptr(fd), path)
+			defer dir.Close()
+			got, err := bare.BindRelease(dir, sampleRelease())
+			require.ErrorIs(t, err, errIsolation)
+			require.Zero(t, got)
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+		uid  int
+	}{
+		{"untrusted-owner", 0755, 60001},
+		{"group-writable", 0720, 0},
+		{"world-writable", 0702, 0},
+		{"regular", 0600, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := t.TempDir()
+			if tc.name == "regular" {
+				path = filepath.Join(path, "file")
+				require.NoError(t, os.WriteFile(path, nil, 0600))
+			}
+			require.NoError(t, os.Chown(path, tc.uid, 0))
+			require.NoError(t, os.Chmod(path, tc.mode))
+			dir, err := os.Open(path)
+			require.NoError(t, err)
+			defer dir.Close()
+			got, err := bare.BindRelease(dir, sampleRelease())
+			require.ErrorIs(t, err, errIsolation)
+			require.Zero(t, got)
+		})
+	}
+}
+
+func TestIntegration_WorkerExportRelease(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	scope := sampleTransfer(t)
+	for _, name := range []string{"bare", "rotated", "closed"} {
+		t.Run(name, func(t *testing.T) {
+			p := pairWorkers(t, scope)
+			install := commandRelease(t, stoppedTree)
+			left := newLaunchFixture(t, scope, p, stoppedTree, from, install)
+			bare, err := Open(left.local, left.domain.assigned.policy)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			d := left.domain
+			if name == "bare" {
+				d = bare
+			}
+			var right *launchFixture
+			var done <-chan error
+			if name == "rotated" {
+				to := freshTestStage(t, testutil.SetupXFSLoopback(t))
+				right = newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
+				done = runExportPeer(t, ctx, right)
+			}
+			err = d.WithIdle(ctx, left.local, left.dev, func(i Idle) error {
+				claim, _, err := i.ReserveLaunch(left.local, left.dev)
+				require.NoError(t, err)
+				left.custody.claim = claim
+				switch name {
+				case "rotated":
+					// A newer assignment for the same cgroup has deliberately
+					// unusable loader bytes. It cannot replace an earlier claim.
+					wrong := releaseFixturePins(t, install)
+					wrong.LoaderSHA256[0] ^= 1
+					path := filepath.Clean(install.releaseDir.Name())
+					require.NoError(t, os.Rename(path, filepath.Join(t.TempDir(), "original")))
+					require.NoError(t, os.Mkdir(path, 0700))
+					replacement, err := os.Open(path)
+					require.NoError(t, err)
+					defer replacement.Close()
+					next, err := bare.BindRelease(replacement, wrong)
+					require.NoError(t, err)
+					require.Equal(t, d.assigned.stamp, next.assigned.stamp)
+				case "closed":
+					require.NoError(t, install.releaseDir.Close())
+				}
+				return i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
+					got, err := claim.SendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
+					if name == "rotated" {
+						require.NoError(t, err)
+						require.NotZero(t, got)
+						left.plan = got.returnedExport.exportCommand
+						return nil
+					}
+					require.ErrorIs(t, err, errIsolation)
+					require.Zero(t, got)
+					require.NoError(t, ctx.Err())
+					require.Nil(t, claim.claimBinding.boundCommand)
+					require.Zero(t, left.custody.checks)
+					if name == "bare" {
+						require.Nil(t, x.activeBorrow.birth)
+						_, err := claim.CheckBorrow(x, left.local, left.dev)
+						require.NoError(t, err)
+					} else {
+						// A closed release fails during command preparation,
+						// before the child can start or receive a descriptor.
+						require.NotNil(t, x.activeBorrow.birth)
+						cmd := x.activeBorrow.birth.issuedCommand
+						require.NotNil(t, cmd)
+						require.False(t, cmd.creationSpent)
+						if cmd.privateCommand != nil {
+							require.Nil(t, cmd.privateCommand.Process)
+						}
+					}
+					return nil
+				})
+			})
+			require.NoError(t, err)
+			if name == "rotated" {
+				require.NoError(t, <-done)
+				left.checkExit(t, true)
+				right.checkExit(t, true)
+			}
+		})
+	}
 }
