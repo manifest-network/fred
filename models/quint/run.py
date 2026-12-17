@@ -28,13 +28,21 @@ def load_cases(path):
     return cases
 
 
+SCHEDULES = (
+    ("migration_export_inspection.qnt", "migrationExportInspectionTests", "migration_export_inspection_test.qnt"),
+    ("migration_command_claim.qnt", "migrationCommandClaimTests", "migration_command_claim_test.qnt"),
+)
+
+
 def run_schedules(quint, cases):
     """Run deterministic schedules for selected models with the same verified CLI."""
-    if any(case["model"] == "migration_export_inspection.qnt" for case in cases):
-        subprocess.run(
-            [quint, "test", "--backend=typescript", "--main=migrationExportInspectionTests",
-             str(ROOT / "migration_export_inspection_test.qnt")], check=True, timeout=600,
-        )
+    selected = {case["model"] for case in cases}
+    for model, main_module, test_file in SCHEDULES:
+        if model in selected:
+            subprocess.run(
+                [quint, "test", "--backend=typescript", f"--main={main_module}",
+                 str(ROOT / test_file)], check=True, timeout=600,
+            )
 
 
 def main():

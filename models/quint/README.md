@@ -160,6 +160,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
+| [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and two successive borrows. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `lendRoot` and `publishReport`. | 320 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
 
 The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
@@ -212,6 +213,27 @@ python3 models/quint/run.py --model migration_export_inspection
 python3 models/quint/verify.py --model migration_export_inspection
 ```
 
+### Competing launch claims
+
+The [command claim model](migration_command_claim.qnt) models two
+`LaunchClaim`s reserved on one open `Idle` lease across up to two
+successive exclusive borrows. An already-bound claim is rejected before
+`withBirth`, leaving a fresh borrow clean and usable by another claim.
+Inside `withBirth`, a read-only custody wrapper checks after the owner's
+callback returns nil that the caller's exact claim bound the current
+command before `cmd.Start`, `lendRoot` and `publishReport`. A mutating
+wrapper, omitted `CheckAttempt`, competing claim binding, loan custody
+loss or premature return each breaks its corresponding invariant.
+
+Both `make test-models` and `make test-models-exhaustive` run five
+[fixed schedules](migration_command_claim_test.qnt) after checking the
+CLI version. To run just this model from the repository root:
+
+```sh
+python3 models/quint/run.py --model migration_command_claim
+python3 models/quint/verify.py --model migration_command_claim
+```
+
 ### Conditional progress
 
 ```sh
@@ -234,6 +256,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | Model | Trigger | Required progress | Assumptions |
 | --- | --- | --- | --- |
 | `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Admitting new copies after return and restoring the slot on their release can starve the owner. |
+| `migration_command_claim` | Birth starts or exclusive borrow opens | A started birth settles to `Returned`, an open borrow releases to `Idle`, and claim bindings remain sticky forever. | `advance` and `closeBorrow` are weakly fair. Re-entering `Birth` from a refused `Returned` state starves `closeBorrow`; clearing a bound claim on borrow close violates `bindingSticky` while preserving single-state invariants. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
