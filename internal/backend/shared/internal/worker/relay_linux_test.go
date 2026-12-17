@@ -192,12 +192,32 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			q, err := b.root.attachReceiver(pair.receiver, pair.target, pair.b, b.cmd, noCustody{})
 			require.NoError(t, err)
 			defer q.discardReceiver()
+			// Contend for the same commands during Start and inheritance
+			// cleanup. Use fresh links so a spent session cannot hide a
+			// read of a command already owned by the winning relay.
+			competing := pairWorkers(t, scope)
+			var contenders sync.WaitGroup
+			contenders.Go(func() {
+				out, err := a.inbox.attachSender(competing.sender, competing.source, competing.a, noCustody{})
+				defer out.discardSender()
+				if err != errRootLoan || !reflect.ValueOf(out).IsZero() {
+					t.Error("second sender attached to running command")
+				}
+			})
+			contenders.Go(func() {
+				in, err := b.root.attachReceiver(competing.receiver, competing.target, competing.b, b.cmd, noCustody{})
+				defer in.discardReceiver()
+				if err != errRootLoan || !reflect.ValueOf(in).IsZero() {
+					t.Error("second receiver attached to running command")
+				}
+			})
 			require.NoError(t, a.cmd.Start())
 			closeRelayEnds(a.cmd)
 			sender, err := p.bindOutput()
 			require.NoError(t, err)
 			require.NoError(t, b.cmd.Start())
 			closeRelayEnds(b.cmd)
+			contenders.Wait()
 			receiver, err := q.bindInput()
 			require.NoError(t, err)
 			export, err := a.root.submitLoan(a.root.pendingLoan.loanExpected)
@@ -388,7 +408,9 @@ func TestRelayReservationRejectsDirtyCommands(t *testing.T) {
 	require.ErrorIs(t, err, errRootLoan)
 	reject := func(c relayChild) {
 		t.Helper()
-		if c.cmd == left.cmd {
+		l := c.root.pendingLoan
+		spent := l.loanSpent.Load()
+		if l.loanPacket.Role == stoppedTree {
 			got, err := c.inbox.attachSender(p.sender, p.source, p.a, noCustody{})
 			require.ErrorIs(t, err, errRootLoan)
 			require.Zero(t, got)
@@ -397,7 +419,8 @@ func TestRelayReservationRejectsDirtyCommands(t *testing.T) {
 			require.ErrorIs(t, err, errRootLoan)
 			require.Zero(t, got)
 		}
-		require.False(t, c.root.pendingLoan.hasRelay())
+		require.False(t, l.hasRelay())
+		require.Equal(t, spent, l.loanSpent.Load())
 	}
 	for _, c := range []relayChild{left, right} {
 		cmd := c.cmd
@@ -433,10 +456,24 @@ func TestRelayReservationRejectsDirtyCommands(t *testing.T) {
 		reject(c)
 		cmd.ProcessState = nil
 	}
-	left.inbox.abandonReport()
-	reject(left)
-	for _, c := range []relayChild{prepareRelayChild(t, scope, stoppedTree, ""), right} {
+	// Both originals can still attach to the original session.
+	out, err := left.inbox.attachSender(p.sender, p.source, p.a, noCustody{})
+	require.NoError(t, err)
+	defer out.discardSender()
+	in, err := right.root.attachReceiver(p.receiver, p.target, p.b, right.cmd, noCustody{})
+	require.NoError(t, err)
+	defer in.discardReceiver()
+
+	// Keep both sessions and commands fresh. Each refusal must be
+	// attributable to the specific abandoned resource.
+	p = pairWorkers(t, scope)
+	abandoned := prepareRelayChild(t, scope, stoppedTree, "")
+	abandoned.inbox.abandonReport()
+	reject(abandoned)
+	for _, c := range []relayChild{prepareRelayChild(t, scope, stoppedTree, ""), prepareRelayChild(t, scope, stagedTree, "")} {
+		require.False(t, c.root.pendingLoan.loanSpent.Load())
 		c.root.abandonLoan()
+		require.True(t, c.root.pendingLoan.loanSpent.Load())
 		reject(c)
 		require.Nil(t, c.cmd.Stdin)
 		require.Nil(t, c.cmd.Stdout)

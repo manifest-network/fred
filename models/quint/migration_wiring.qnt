@@ -46,8 +46,11 @@ module migrationWiring {
     nondet loss = Set(LoanSpent, ReportSpent).oneOf()
     all { s.loss == None, s' = { ...s, loss: loss } }
   }
-  // Only the original reservation proceeds to pipe preparation. A
-  // subsequent loss is checked again by the launch and loan owners.
+  // prepare denotes the final spend observations under relayMu. With
+  // monotone spends, two successful loads witness a joint live instant.
+  // Wiring includes the gap after these loads and the unlocked pipe
+  // call. Loss there does not refund the slot or authorize launch.
+  // Launch and submission enforce their own checks.
   action prepare(c: Candidate, fault: str): bool = {
     val admit = s.loss == None or (s.loss == LoanSpent and fault == "loan")
                 or (s.loss == ReportSpent and fault == "report")
