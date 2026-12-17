@@ -54,7 +54,7 @@ func TestCaptureSource(t *testing.T) {
 }
 
 func TestSourceRootCommand(t *testing.T) {
-	for _, scenario := range []string{"reopen", "foreign", "closed root", "closed marker", "marker", "changed", "version", "role", "scope", "targets", "anchor", "spent", "verification", "packet"} {
+	for _, scenario := range []string{"reopen", "foreign", "closed root", "closed marker", "root mode", "marker mode", "marker", "changed", "version", "role", "scope", "targets", "anchor", "spent", "verification", "packet"} {
 		t.Run(scenario, func(t *testing.T) {
 			a, m := stoppedPins(t)
 			scope := sampleTransfer(t)
@@ -82,6 +82,10 @@ func TestSourceRootCommand(t *testing.T) {
 				require.NoError(t, a.volume.Close())
 			case "closed marker":
 				require.NoError(t, m.Close())
+			case "root mode":
+				require.NoError(t, a.volume.Chmod(0711))
+			case "marker mode":
+				require.NoError(t, m.Chmod(0400))
 			case "marker":
 				require.NoError(t, os.WriteFile(m.Name(), []byte("different"), 0600))
 			case "changed":
