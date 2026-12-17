@@ -9,11 +9,11 @@ module migrationExportReturn {
              | NonLeaf | Storage
   // All alternative proofs can carry the same peer, scope and stamp.
   type Proof = Mine | OtherLease | PreviousBorrow | OtherCommand | OtherLink
-  type Fault = Enforce | LateStart | LateLoan | Reuse | NoValidation | NoNotice
+  type Fault = Enforce | LateStart | LateLoan | Reuse | NoValidation | NoNotice | SkipInspection
              | Trust(Proof) | Ignore(Drift) | IgnoreOccupants | RestoreAfterDrain
   type State = {
     phase: Phase, drift: Drift, expired: bool, spent: bool, startedLate: bool,
-    pending: Set[Part], validated: bool, notice: bool, empty: bool, returned: bool,
+    pending: Set[Part], validated: bool, notice: bool, empty: bool, returned: bool, inspected: bool,
     occupied: bool, publishedOccupied: bool, drainedLoss: Drift,
     lost: Drift, staleEffect: bool, occupiedCheck: bool,
     failed: bool, result: Proof, charged: bool, retry: bool,
@@ -21,7 +21,7 @@ module migrationExportReturn {
   var s: State
   action init = s' = {
     phase: Open, drift: Live, expired: false, spent: false, startedLate: false,
-    pending: Set(Child, Outbound, Inbound), validated: false, notice: false, empty: false, returned: false,
+    pending: Set(Child, Outbound, Inbound), validated: false, notice: false, empty: false, returned: false, inspected: false,
     occupied: false, publishedOccupied: false, drainedLoss: Live,
     lost: Live, staleEffect: false, occupiedCheck: false,
     failed: false, result: Mine, charged: true, retry: false,
@@ -109,16 +109,17 @@ module migrationExportReturn {
   }
   action inspect(from: Phase, fault: Fault): bool = all {
     s.phase == from, live(fault), emptyLeaf(fault),
-    s' = { ...emptyCheck, phase: Inspecting },
+    s' = { ...emptyCheck, phase: Inspecting, inspected: true },
   }
   // The final XFS check may block. Check again after it with the same
   // proof and the original session. There is no new admission here.
   action accept(fault: Fault): bool = {
     nondet candidate = Set(Mine, OtherLease, PreviousBorrow, OtherCommand, OtherLink).oneOf()
     all {
-      s.phase == Inspecting, candidate == Mine or fault == Trust(candidate),
+      s.phase == Inspecting or (s.phase == Returned and fault == SkipInspection),
+      candidate == Mine or fault == Trust(candidate),
       live(fault), emptyLeaf(fault),
-      s' = { ...s, phase: Complete, result: candidate },
+      s' = { ...emptyCheck, phase: Complete, result: candidate },
     }
   }
   action progress = any {
@@ -139,7 +140,7 @@ module migrationExportReturn {
   }
   val sent = s.phase == Reported implies s.notice
   val successful = completed implies (not(s.failed) and s.pending.size() == 0 and s.validated
-    and s.notice and s.empty and s.returned)
+    and s.notice and s.empty and s.returned and s.inspected)
   val charged = s.charged
   val authority = not(s.staleEffect)
   val vacant = not(s.occupiedCheck)
@@ -174,6 +175,7 @@ module migrationExportReturn {
   action onlyValidated = any { step, inspect(Validated, Enforce) }
   action onlyReport = any { step, inspect(Reported, Enforce) }
   action stillInside = any { step, inspect(Vacant, Enforce) }
+  action skipInspection = any { step, accept(SkipInspection) }
   action sameStamp = any { step, accept(Trust(OtherLease)) }
   action sameLease = any { step, accept(Trust(PreviousBorrow)) }
   action copyCommand = any { step, accept(Trust(OtherCommand)) }
