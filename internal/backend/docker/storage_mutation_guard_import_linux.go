@@ -44,7 +44,7 @@ func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstan
 	view := heldImport{setupFacts: stage, observeImport: func(ctx context.Context, phase importContents) error {
 		return p.importInspection.checkHeldImport(ctx, selected, stage, files, phase)
 	}}
-	return use(importDelivery{deliveryView: view, receiveAndSync: func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+	return use(importDelivery{deliveryView: view, receiveAndSync: func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
 		return p.importInspection.receiveImport(bound, selected, stage, files, receiver)
 	}})
 }
@@ -75,9 +75,9 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}
 		h := delivery.deliveryView
 		pin := h.setupFacts.stageBinding
-		return permit.WithReceiver(ctx, h.setupFacts.setupReceipt, pin, h, func(v shared.StageReceiver) (shared.ReceivedStage, error) {
-			var none shared.ReceivedStage
-			var got syncedImport
+		return permit.WithReceiver(ctx, h.setupFacts.setupReceipt, pin, h, func(v shared.StageReceiver) (shared.SyncedStage, error) {
+			var none shared.SyncedStage
+			var got shared.SyncedStage
 			const operation = "receive private XFS import"
 			result := substratemutation.RunStep(ctx, operation, b.authorizeStorageMutation, b.completeStorageMutation, func(bound context.Context) error {
 				var err error
@@ -95,7 +95,7 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 			if err := h.CheckDeliveredImport(ctx, pin); err != nil {
 				return none, err
 			}
-			return got.syncedComparison, nil
+			return got, nil
 		})
 	}
 	return importPreparer{importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
