@@ -6473,7 +6473,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 814
+    "distinct_states": 870
   },
   {
     "model": "migration_export_return.qnt",
@@ -6764,6 +6764,15 @@
   {
     "model": "migration_export_return.qnt",
     "variant": "migrationExportReturn",
+    "invariant": "successful",
+    "expect_violation": true,
+    "step": "skipInspection",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
     "invariant": "original",
     "expect_violation": true,
     "step": "sameStamp",
@@ -6809,6 +6818,15 @@
   {
     "model": "migration_export_return.qnt",
     "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "late",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
     "invariant": "liveReturn",
     "expect_violation": true,
     "step": "ignoreCancel",
@@ -6846,6 +6864,15 @@
     "model": "migration_export_return.qnt",
     "variant": "migrationExportReturn",
     "invariant": "liveReturn",
+    "expect_violation": true,
+    "step": "repopulate",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "vacant",
     "expect_violation": true,
     "step": "repopulate",
     "exhaustive": true,
