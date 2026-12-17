@@ -17,8 +17,8 @@ import (
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
-// Exercise the XFS callback below the opaque shared pin. Authority
-// checks on the pin itself run with the paired sessions in shared.
+// Exercise the XFS callback before the worker supplies a nonzero pin.
+// Only an unpublished check may inspect the source without a pin.
 func TestIntegration_XFS_ExportInspection(t *testing.T) {
 	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
 	ctx := t.Context()
@@ -34,7 +34,12 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 		// An empty external pin cannot consume the unpublished observation.
 		unpublished := &retainedCheck{sourceObservation: &h, sourceLocal: context.Context.Err, refreshSource: context.Context.Err}
 		view := pinnedExport{exportCheck: unpublished}
-		require.ErrorIs(t, view.CheckRetainedExport(ctx, shared.SourcePin{}), errExportStorage)
+		stopped, stop := context.WithCancel(ctx)
+		stop()
+		type nilContext struct{ context.Context }
+		for _, probe := range []context.Context{ctx, stopped, nil, (*nilContext)(nil)} {
+			require.ErrorIs(t, view.CheckRetainedExport(probe, shared.SourcePin{}), errExportStorage)
+		}
 		require.NoError(t, unpublished.inspectRetainedFiles(ctx, shared.SourcePin{}))
 		require.NoError(t, unpublished.finishInspection())
 
