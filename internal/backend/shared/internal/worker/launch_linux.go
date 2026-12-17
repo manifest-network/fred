@@ -159,49 +159,52 @@ func (v startedLoader) lendRoot(ctx context.Context, s birthSlot, bound boundLoa
 // fallback Wait owner until supervision takes over. The domain stays
 // locked even when reaping or the final empty-group check fails.
 func (s birthSlot) runExport(ctx context.Context, link stream.SenderLink, session stream.ExportSession, issuer migration.Authority,
-	owner exportCustody, installed loaderInstall, a treeAnchor) error {
+	owner exportCustody, installed loaderInstall, a treeAnchor) (*publishedExport, error) {
 	work, release, err := link.ExportContext(ctx, session, issuer)
 	if err != nil {
-		return errRootLoan
+		return nil, errRootLoan
 	}
 	defer release()
 	scope, err := stream.ConfirmExport(session, issuer)
 	if err != nil || util.IsNilInterface(owner) {
-		return errRootLoan
+		return nil, errRootLoan
 	}
 	c, err := s.prepareCommand(work, installed, stoppedTree, scope, a)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer c.discardCommand()
 	w, err := c.commandInbox.attachSender(link, session, issuer, owner)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer w.discardSender()
 	child, err := s.startLoader(work, c, w)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	bound, err := w.bindOutput()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	submitted, err := child.lendRoot(work, s, bound)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	published, err := bound.publishReport(work, submitted)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.afterChild(work, c); err != nil {
-		return err
+		return nil, err
 	}
-	_, err = c.publicationDeadline(work, link, scope, published)
-	return err
+	by, err := c.publicationDeadline(work, link, scope, published)
+	if err != nil {
+		return nil, err
+	}
+	return &publishedExport{exportCommand: c, exportNotice: published, exportCaller: ctx, exportUntil: by}, nil
 }
 
 // Cleanup can outlast either the caller or the authenticated session.

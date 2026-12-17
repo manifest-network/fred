@@ -68,6 +68,7 @@ type launchFixture struct {
 	install loaderInstall
 	tree    treeAnchor
 	plan    *loaderCommand
+	sent    ExportReturn
 	stage   Comparison
 	reader  *readerCommand
 }
@@ -86,26 +87,38 @@ func newLaunchFixture(t *testing.T, scope migration.Transfer, pair relayPair, ro
 	}
 }
 
-func (f *launchFixture) withLaunchSlot(ctx context.Context, run func(birthSlot) error) error {
+func (f *launchFixture) withLaunchBorrow(ctx context.Context, run func(Exclusive) error) error {
 	return f.domain.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
 		claim, stamp, err := i.ReserveLaunch(f.local, f.dev)
 		if err != nil || stamp != f.custody.stamp {
 			return ErrDomain
 		}
 		f.custody.claim = claim
-		return i.WithExclusive(f.local, f.dev, func(x Exclusive) error {
-			return x.withBirth(f.local, f.dev, run)
-		})
+		return i.WithExclusive(f.local, f.dev, run)
+	})
+}
+
+func (f *launchFixture) withLaunchSlot(ctx context.Context, run func(birthSlot) error) error {
+	return f.withLaunchBorrow(ctx, func(x Exclusive) error {
+		return x.withBirth(f.local, f.dev, run)
 	})
 }
 
 func (f *launchFixture) run(ctx context.Context) error {
+	p := f.custody.pair
+	if f.custody.role == stoppedTree {
+		return f.withLaunchBorrow(ctx, func(x Exclusive) error {
+			var err error
+			f.sent, err = f.custody.claim.sendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.install, f.tree)
+			if birth := x.activeBorrow.birth; birth != nil {
+				f.plan = birth.issuedCommand
+				f.reader = birth.issuedReader
+			}
+			return err
+		})
+	}
 	return f.withLaunchSlot(ctx, func(s birthSlot) error {
 		defer func() { f.plan = s.retainedBirth.issuedCommand; f.reader = s.retainedBirth.issuedReader }()
-		p := f.custody.pair
-		if f.custody.role == stoppedTree {
-			return s.runExport(ctx, p.sender, p.source, p.a, f.custody, f.install, f.tree)
-		}
 		var err error
 		f.stage, err = s.runImport(ctx, p.receiver, p.target, p.b, f.custody, f.install, f.tree)
 		return err
@@ -166,6 +179,7 @@ func TestIntegration_WorkerPairedLaunch(t *testing.T) {
 	require.NoError(t, ctx.Err())
 	require.NoError(t, sendErr, "receiver error %v", recvErr)
 	require.NoError(t, recvErr)
+	require.NotZero(t, left.sent)
 	require.Equal(t, 2, left.custody.checks)
 	require.Equal(t, 5, right.custody.checks)
 	left.checkExit(t, true)
@@ -246,6 +260,7 @@ func TestIntegration_WorkerPairedRefusals(t *testing.T) {
 				}
 				require.Error(t, f.run(ctx))
 				require.Zero(t, f.stage)
+				require.Zero(t, f.sent)
 				require.NotNil(t, f.plan)
 				if tc.name == "foreign-claim" {
 					require.Zero(t, f.custody.checks)

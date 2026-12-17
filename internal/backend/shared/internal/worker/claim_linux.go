@@ -11,6 +11,12 @@ type launchBinding struct {
 	boundCommand *loaderCommand // protected by claimLease.mu
 }
 
+// The claim and command are paired once under the same lease mutex.
+// Checking a copy must never complete a missing half of that pairing.
+func (b *launchBinding) ownsCommandLocked(c *loaderCommand) bool {
+	return b != nil && c != nil && b.boundCommand == c && c.boundClaim == b
+}
+
 // LaunchAttempt lets the durable owner recheck the command currently
 // requesting an effect. It exposes neither the child nor a root.
 type LaunchAttempt struct{ checkingCommand *loaderCommand }
@@ -26,9 +32,9 @@ func (i Idle) ReserveLaunch(local migration.Peer, device Device) (LaunchClaim, s
 	return LaunchClaim{claimBinding: &launchBinding{claimLease: i.idleLease}}, stamp, nil
 }
 
-// CheckBorrow is for storage work before or after a birth. The stable
-// domain digest alone cannot distinguish two openings of the same lock.
-// An active loader still requires CheckAttempt and its exact command.
+// CheckBorrow applies to a borrow that has never admitted a birth.
+// Even after the command exits, a spent borrow cannot pass this check.
+// A successful export has its own command-bound CheckExportReturn.
 func (v LaunchClaim) CheckBorrow(x Exclusive, local migration.Peer, device Device) (string, error) {
 	b, a := v.claimBinding, x.activeBorrow
 	if b == nil || a == nil || b.claimLease == nil || a.slot != b.claimLease {
@@ -55,10 +61,10 @@ func (v LaunchClaim) CheckAttempt(a LaunchAttempt, local migration.Peer, device 
 		c.commandStamp == "" || c.commandStamp != l.owner.stamp || l.ctx.Err() != nil {
 		return "", ErrDomain
 	}
-	if b.boundCommand == nil {
-		b.boundCommand = c
+	if b.boundCommand == nil && c.boundClaim == nil {
+		b.boundCommand, c.boundClaim = c, b
 	}
-	if b.boundCommand != c {
+	if !b.ownsCommandLocked(c) {
 		return "", ErrDomain
 	}
 	return c.commandStamp, nil
