@@ -7265,6 +7265,51 @@
   {
     "model": "migration_command_claim.qnt",
     "variant": "migrationCommandClaim",
+    "invariant": "noMismatchedStart",
+    "expect_violation": true,
+    "step": "lostFirstOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noMismatchedLoan",
+    "expect_violation": true,
+    "step": "lostFirstOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noMismatchedPublish",
+    "expect_violation": true,
+    "step": "lostFirstOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noInvalidReturn",
+    "expect_violation": true,
+    "step": "lostFirstOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noInvalidReturn",
+    "expect_violation": true,
+    "step": "leakAfterFailure",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
     "invariant": "noInvalidReturn",
     "expect_violation": true,
     "step": "shareCommand",

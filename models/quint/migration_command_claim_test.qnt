@@ -177,4 +177,32 @@ module migrationCommandClaimTests {
     .expect(safe)
     .then(checkReturn(ClaimA, ReturnOtherClaim))
     .expect(s.accepted and uniqueBinding and not(originalClaimant) and not(exactReturn))
+
+  run reclaimedPointerCannotHideFirstOwnerTest = init
+    .then(openBorrow)
+    .then(beginExport(ClaimA, BindBA, Enforce))
+    .then(attach)
+    .then(spend)
+    .then(checkBeforeStart(ShareCommand))
+    .expect(s.firstOwner == HeldB and s.commandOwner == HeldA and not(noMismatchedStart))
+    .then(checkBeforeLoan(BindA, Enforce))
+    .expect(not(noMismatchedLoan))
+    .then(publish)
+    .expect(not(noMismatchedPublish))
+    .then(finishBirth)
+    .then(checkReturn(ClaimA, Enforce))
+    .expect(s.accepted and originalClaimant and not(noInvalidReturn))
+
+  run leakedPublicationAfterFailureTest = init
+    .then(openBorrow)
+    .then(beginExport(ClaimB, BindB, Enforce))
+    .then(attach)
+    .then(spend)
+    .then(checkBeforeStart(Enforce))
+    .then(checkBeforeLoan(BindB, Enforce))
+    .then(publish)
+    .then(abortBirth(true))
+    .expect(s.lastRefusal == EffectFailed and not(failedResultHidden) and noInvalidReturn)
+    .then(checkReturn(ClaimB, Enforce))
+    .expect(s.accepted and originalClaimant and uniqueBinding and not(noInvalidReturn))
 }

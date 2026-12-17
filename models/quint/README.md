@@ -233,7 +233,11 @@ compares the accepted claimant with the caller. Restoring the old
 one-way check admits a second claimant and a wrong return. The
 `originalClaimant` control demands that wrong return. Separately,
 `lostCommand` lets the original caller return after a second claim
-takes the reverse pointer. This must violate `noInvalidReturn`.
+takes the reverse pointer. Only the caller can return in this control.
+In `lostFirstOwner`, the caller takes the reverse pointer from the
+first winner and retains it through return. The oracle records the
+first winner independently and checks start, loan, publication and
+return. Both controls must violate `noInvalidReturn`.
 
 The read-only wrapper must preserve the owner's bindings. A pure forward
 write can burn an unbound claim even when the reverse check denies start.
@@ -241,6 +245,7 @@ write can burn an unbound claim even when the reverse check denies start.
 check, and `wrapperCalls` binds a pair after an omitted owner check.
 Preparation, start, publication and teardown can fail independently.
 Failure withholds the publication while preserving every spent claim.
+Separate controls catch leaking a failed result and accepting that leak.
 
 The positive `bindingSticky` check covers every behavior, even a stuck
 birth. Four controls clear one claim and command pair on close. Each must
@@ -254,7 +259,7 @@ unspent and spent attempts, closing and reopening with an identical stamp, and
 checks after return. Lease, peer and device mismatches are Go guard checks
 outside this model.
 
-Both `make test-models` and `make test-models-exhaustive` run twelve
+Both `make test-models` and `make test-models-exhaustive` run fourteen
 [fixed schedules](migration_command_claim_test.qnt) after checking the
 CLI version. To run just this model from the repository root:
 

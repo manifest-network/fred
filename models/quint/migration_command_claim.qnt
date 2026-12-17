@@ -22,6 +22,7 @@ module migrationCommandClaim {
     caller: Claim,
     owner: Owner,
     commandOwner: Binding,
+    firstOwner: Binding,
     boundA: Command,
     boundB: Command,
     ownerBoundA: Command,
@@ -49,7 +50,7 @@ module migrationCommandClaim {
     borrowClean: true,
     caller: ClaimA,
     owner: BindA,
-    commandOwner: Free,
+    commandOwner: Free, firstOwner: Free,
     boundA: NoCmd,
     boundB: NoCmd,
     ownerBoundA: NoCmd,
@@ -77,6 +78,12 @@ module migrationCommandClaim {
     st.currentCmd != NoCmd and boundOf(st, c) == st.currentCmd
       and (st.commandOwner == holder(c) or fault == ShareCommand)
 
+  // The oracle remembers who first acquired this command even if the
+  // faulty implementation subsequently overwrites its reverse pointer.
+  def faithful(st: State, c: Claim): bool =
+    st.firstOwner == holder(c) and owns(st, c, Enforce)
+      and ownerBoundOf(st, c) == st.currentCmd
+
   def bindClaim(st: State, c: Claim, cmd: Command, byOwner: bool): State =
     if (c == ClaimA)
       { ...st,
@@ -97,8 +104,9 @@ module migrationCommandClaim {
   def attempt(st: State, c: Claim, fault: Fault, byOwner: bool): State = {
     val freshClaim = boundOf(st, c) == NoCmd or fault == RebindClaim
     val freshCommand = st.commandOwner == Free or fault == ShareCommand
+    val first = if (st.firstOwner == Free) holder(c) else st.firstOwner
     if (freshClaim and freshCommand)
-      bindClaim(st.with("commandOwner", holder(c)), c, st.currentCmd, byOwner)
+      bindClaim({ ...st, commandOwner: holder(c), firstOwner: first }, c, st.currentCmd, byOwner)
     else st
   }
 
@@ -127,7 +135,7 @@ module migrationCommandClaim {
     s.stage == Idle,
     s.nextCmd != NoCmd,
     s' = { ...s, stage: Borrowed, borrowClean: true, currentCmd: NoCmd,
-           preBirthInBorrow: false, commandOwner: Free,
+           preBirthInBorrow: false, commandOwner: Free, firstOwner: Free,
            publishedCmd: NoCmd, accepted: false },
   }
 
@@ -196,7 +204,7 @@ module migrationCommandClaim {
       else if (ok and fault == WrapperCalls) attempt(afterOwner, s.caller, fault, false)
       else afterOwner
     val allowStart = ok and (owns(checked, s.caller, fault) or (forge and fault == WrapperBinds) or fault == SkipWrapper)
-    val trueMatch = ownerBoundOf(checked, s.caller) == cmd and owns(checked, s.caller, Enforce)
+    val trueMatch = faithful(checked, s.caller)
     val reason = if (not(ok)) OwnerDenied else if (s.owner == OmitBind) Omitted else Competing
     all {
       s.stage == Spent,
@@ -212,8 +220,7 @@ module migrationCommandClaim {
   action checkBeforeLoan(o: Owner, fault: Fault): bool = {
     val checked = custody(s, o, fault)
     val ok = ownerOK(checked, o, fault)
-    val trueMatch = ok and ownerBoundOf(checked, s.caller) == s.currentCmd
-      and owns(checked, s.caller, Enforce)
+    val trueMatch = ok and faithful(checked, s.caller)
     val allowLoan = (ok and (owns(checked, s.caller, fault) or fault == SkipWrapper))
       or fault == SkipLoanCheck
     all {
@@ -232,7 +239,7 @@ module migrationCommandClaim {
 
   action publish = {
     val cmd = s.currentCmd
-    val trueMatch = ownerBoundOf(s, s.caller) == cmd and owns(s, s.caller, Enforce)
+    val trueMatch = faithful(s, s.caller)
     all {
       s.stage == Lent,
       s' = { ...s, stage: Published, publishedCmd: cmd,
@@ -270,7 +277,7 @@ module migrationCommandClaim {
     // Only the independent safety oracle can see the original caller.
     val exact = s.stage == Returned and claimedBy == s.caller
       and s.publishedCmd == cmd and cmd != NoCmd
-      and owns(s, claimedBy, Enforce) and ownerBoundOf(s, claimedBy) == cmd
+      and faithful(s, claimedBy)
       and s.lastRefusal != EffectFailed
     all {
       validStage,
@@ -292,7 +299,7 @@ module migrationCommandClaim {
   }
 
   val closedBorrow = { ...s, stage: Idle, borrowClean: true, currentCmd: NoCmd,
-                       preBirthInBorrow: false, commandOwner: Free,
+                       preBirthInBorrow: false, commandOwner: Free, firstOwner: Free,
                        publishedCmd: NoCmd, accepted: false }
   action closeBorrow = all {
     s.stage == Borrowed or s.stage == Returned,
@@ -320,7 +327,7 @@ module migrationCommandClaim {
   val failedResultHidden = s.lastRefusal == EffectFailed implies s.publishedCmd == NoCmd
   val exactReturn = noInvalidReturn
     and (s.accepted implies (s.stage == Returned and s.publishedCmd == s.currentCmd
-      and owns(s, s.caller, Enforce) and ownerBoundOf(s, s.caller) == s.currentCmd))
+      and faithful(s, s.caller)))
   val safe = and {
     noPreBoundBirth, noMismatchedStart, noMismatchedLoan, noMismatchedPublish,
     uniqueBinding, ownerWritesOnly, originalClaimant, exactReturn, failedResultHidden,
@@ -340,7 +347,22 @@ module migrationCommandClaim {
   action shareCommand = any { shareAtStart, loanStep(ShareCommand), acceptReturn(ShareCommand) }
   // Isolate a return by the original caller after losing the reverse
   // pointer from a return by a different claimant.
-  action lostCommand = any { shareAtLoan, checkReturn(s.caller, ShareCommand) }
+  // Neither control includes step, which would allow the other claimant
+  // to return through acceptReturn(Enforce) and mask a broken oracle.
+  action lostCommand = any {
+    openBorrow, enterSend(Enforce), advance, loanStep(ShareCommand),
+    checkReturn(s.caller, ShareCommand), closeBorrow, s' = s,
+  }
+  // Here the caller has the reverse pointer at return but lost the
+  // first race. Require all effects to recognize that original winner.
+  action lostFirstOwner = any {
+    openBorrow, enterSend(Enforce), advance,
+    all {
+      (s.owner == BindBA and s.caller == ClaimA) or (s.owner == BindAB and s.caller == ClaimB),
+      checkBeforeStart(ShareCommand),
+    },
+    checkReturn(s.caller, Enforce), closeBorrow, s' = s,
+  }
   action returnOtherClaim = any {
     step, checkReturn(if (s.caller == ClaimA) ClaimB else ClaimA, ReturnOtherClaim),
   }
