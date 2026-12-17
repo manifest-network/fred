@@ -104,6 +104,7 @@ class CaseSelectionTests(unittest.TestCase):
     def test_schedules_follow_the_selected_model(self):
         self.assertIs(verify.run_schedules, run.run_schedules)
         required = (
+            ("migration_sync_window.qnt", "migrationSyncWindowTests", "migration_sync_window_test.qnt"),
             ("migration_export_inspection.qnt", "migrationExportInspectionTests", "migration_export_inspection_test.qnt"),
             ("migration_command_claim.qnt", "migrationCommandClaimTests", "migration_command_claim_test.qnt"),
         )

@@ -7513,5 +7513,291 @@
     "step": "step",
     "sample": false,
     "exhaustive": true
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 2649
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "failedReturn",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "expired",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "contended",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "skipped",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "rebuilt",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "substituted",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "omitted",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "callbackError",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "panicReturn",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "authentic",
+    "expect_violation": true,
+    "step": "revoked",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "validIssue",
+    "expect_violation": true,
+    "step": "suppressed",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "validIssue",
+    "expect_violation": true,
+    "step": "lateIssue",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "validIssue",
+    "expect_violation": true,
+    "step": "staleIssue",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "detached",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "retried",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "concurrent",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "reissued",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "closingStart",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "wrongPin",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "closedStart",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "revokedStart",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "neverDiscarded",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "neverLate",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "neverCleaned",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "neverAccepted",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "neverJoined",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "neverStale",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "retires",
+    "sample": false,
+    "distinct_states": 2649
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noFinishFairness",
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noSignalFairness",
+    "sample": false
+  },
+  {
+    "model": "migration_sync_window.qnt",
+    "variant": "migrationSyncWindow",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noJoinFairness",
+    "sample": false
   }
 ]
