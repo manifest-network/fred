@@ -177,6 +177,21 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 // The child and relay have succeeded and the borrow and session are
 // still live. A later storage change must invalidate that same receipt.
 func TestIntegration_WorkerExportSourceChanges(t *testing.T) {
+	checkExportRevocation(t, func(left *launchFixture, _ relayPair) {
+		require.NoError(t, os.WriteFile(left.source.sourcePins.sourceReference.Name(), []byte("changed"), 0600))
+	}, errRootLoan)
+}
+
+// Both workers have finished and the caller still owns the original
+// borrow and unchanged files. Closing the session alone revokes the return.
+func TestIntegration_WorkerExportSessionClosed(t *testing.T) {
+	checkExportRevocation(t, func(_ *launchFixture, p relayPair) {
+		require.NoError(t, p.source.Close())
+	}, ErrDomain)
+}
+
+func checkExportRevocation(t *testing.T, revoke func(*launchFixture, relayPair), want error) {
+	t.Helper()
 	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
 	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
 	scope := sampleTransfer(t)
@@ -187,11 +202,22 @@ func TestIntegration_WorkerExportSourceChanges(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- right.run(ctx) }()
-	err := left.withLaunchBorrow(ctx, func(x Exclusive) error {
+	original, release, err := p.sender.ExportContext(ctx, p.source, p.a)
+	require.NoError(t, err)
+	sessionEnd, ok := original.Deadline()
+	require.True(t, ok)
+	release()
+	callerEnd, ok := ctx.Deadline()
+	require.True(t, ok)
+	require.True(t, sessionEnd.Before(callerEnd))
+
+	err = left.withLaunchBorrow(ctx, func(x Exclusive) error {
 		claim := left.custody.claim
 		sent, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 		require.NoError(t, err)
 		left.plan = sent.returnedExport.exportCommand
+		require.NoError(t, <-done)
+		require.Equal(t, sessionEnd, sent.returnedExport.exportUntil)
 		check := func() (string, error) {
 			observed, err := claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
 			if err != nil {
@@ -202,15 +228,29 @@ func TestIntegration_WorkerExportSourceChanges(t *testing.T) {
 		stamp, err := check()
 		require.NoError(t, err)
 		require.Equal(t, left.custody.stamp, stamp)
-		require.NoError(t, os.WriteFile(left.source.sourcePins.sourceReference.Name(), []byte("changed"), 0600))
+		verified, err := claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
+		require.NoError(t, err)
+		revoke(left, p)
 		stamp, err = check()
-		require.ErrorIs(t, err, errRootLoan)
+		require.ErrorIs(t, err, want)
 		require.Empty(t, stamp)
-		require.NoError(t, sent.returnedExport.exportNotice.CheckSenderWindow(p.sender, left.plan.privateCommand, scope))
+		require.NoError(t, ctx.Err())
+		require.True(t, time.Now().Before(sessionEnd))
+		stamp, err = verified.CheckReturnedDomain()
+		if want == ErrDomain {
+			require.ErrorIs(t, err, ErrDomain)
+			require.Empty(t, stamp)
+			by, err := left.plan.publicationDeadline(ctx, p.sender, scope, sent.returnedExport.exportNotice)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, by)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, left.custody.stamp, stamp)
+			require.NoError(t, sent.returnedExport.exportNotice.CheckSenderWindow(p.sender, left.plan.privateCommand, scope))
+		}
 		return nil
 	})
 	require.NoError(t, err)
-	require.NoError(t, <-done)
 	left.checkExit(t, true)
 	right.checkExit(t, true)
 }
