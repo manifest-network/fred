@@ -11,7 +11,7 @@ module migrationCommandClaim {
   type Binding = Free | HeldA | HeldB
   type Stage = Idle | Borrowed | Birth | Attached | Spent | Started | Lent | Published | Returned
   type Refusal = NoRefusal | PreBirth | Competing | Omitted | OwnerDenied | LoanDenied
-  type Fault = Enforce | SkipPreBirth | SkipWrapper | WrapperBinds | SkipLoanCheck
+  type Fault = Enforce | SkipPreBirth | SkipWrapper | WrapperBinds | WrapperCalls | SkipLoanCheck
              | ShareCommand | RebindClaim | ReturnOtherClaim | ReturnBeforeExit
 
   type State = {
@@ -32,7 +32,6 @@ module migrationCommandClaim {
     preBirthInBorrow: bool,
     reusedCleanBorrow: bool,
     preBoundEntered: bool,
-    preBoundAttached: bool,
     mismatchedStart: bool,
     mismatchedLoan: bool,
     mismatchedPublish: bool,
@@ -60,7 +59,6 @@ module migrationCommandClaim {
     preBirthInBorrow: false,
     reusedCleanBorrow: false,
     preBoundEntered: false,
-    preBoundAttached: false,
     mismatchedStart: false,
     mismatchedLoan: false,
     mismatchedPublish: false,
@@ -94,23 +92,23 @@ module migrationCommandClaim {
   // Linearize CheckAttempt under lease.mu. Only the active command can
   // be presented. Closed commands are unreachable but each claim keeps
   // its binding. ShareCommand reproduces the old one-way check.
-  def attempt(st: State, c: Claim, fault: Fault): State = {
+  def attempt(st: State, c: Claim, fault: Fault, byOwner: bool): State = {
     val freshClaim = boundOf(st, c) == NoCmd or fault == RebindClaim
     val freshCommand = st.commandOwner == Free or fault == ShareCommand
     if (freshClaim and freshCommand)
-      bindClaim(st.with("commandOwner", holder(c)), c, st.currentCmd, true)
+      bindClaim(st.with("commandOwner", holder(c)), c, st.currentCmd, byOwner)
     else st
   }
 
   // Both orders cover competing callers under the lock. A callback can
   // propagate the second denial, or ignore it and return nil. The latter
-  // is equivalent to checking the winner alone when the loser is fresh.
+  // is equivalent to checking just the winner (or omitting both if neither binds).
   def custody(st: State, o: Owner, fault: Fault): State =
     match o {
-      | BindA => attempt(st, ClaimA, fault)
-      | BindB => attempt(st, ClaimB, fault)
-      | BindAB => attempt(attempt(st, ClaimA, fault), ClaimB, fault)
-      | BindBA => attempt(attempt(st, ClaimB, fault), ClaimA, fault)
+      | BindA => attempt(st, ClaimA, fault, true)
+      | BindB => attempt(st, ClaimB, fault, true)
+      | BindAB => attempt(attempt(st, ClaimA, fault, true), ClaimB, fault, true)
+      | BindBA => attempt(attempt(st, ClaimB, fault, true), ClaimA, fault, true)
       | _ => st
     }
 
@@ -172,8 +170,7 @@ module migrationCommandClaim {
   // Model prepareCommand and attachSender inside withBirth.
   action attach = all {
     s.stage == Birth,
-    s' = { ...s, stage: Attached,
-           preBoundAttached: s.preBoundAttached or s.preBoundEntered },
+    s' = { ...s, stage: Attached },
   }
 
   action spend = all {
@@ -188,7 +185,12 @@ module migrationCommandClaim {
     val afterOwner = custody(s, s.owner, fault)
     val ok = ownerOK(afterOwner, s.owner, fault)
     val forge = ok and fault == WrapperBinds and boundOf(afterOwner, s.caller) == NoCmd
-    val checked = if (forge) bindClaim(afterOwner, s.caller, cmd, false) else afterOwner
+    // Calling CheckAttempt here would create a real pair but still
+    // could not establish that the owner checked it.
+    val checked =
+      if (forge) bindClaim(afterOwner, s.caller, cmd, false)
+      else if (ok and fault == WrapperCalls) attempt(afterOwner, s.caller, fault, false)
+      else afterOwner
     val allowStart = ok and (owns(checked, s.caller, fault) or forge or fault == SkipWrapper)
     val trueMatch = ownerBoundOf(checked, s.caller) == cmd and owns(checked, s.caller, Enforce)
     val reason = if (not(ok)) OwnerDenied else if (s.owner == OmitBind) Omitted else Competing
@@ -281,13 +283,14 @@ module migrationCommandClaim {
   }
 
   // Safety invariants.
-  val noPreBoundBirth = not(s.preBoundEntered) and not(s.preBoundAttached)
+  val noPreBoundBirth = not(s.preBoundEntered)
   val noMismatchedStart = not(s.mismatchedStart)
   val noMismatchedLoan = not(s.mismatchedLoan)
   val noMismatchedPublish = not(s.mismatchedPublish)
   val uniqueBinding = not(s.dualBound) and not(s.rebound)
     and ((s.boundA != NoCmd and s.boundB != NoCmd) implies s.boundA != s.boundB)
-  val exactReturn = not(s.invalidReturn)
+  val noInvalidReturn = not(s.invalidReturn)
+  val exactReturn = noInvalidReturn
     and (s.accepted implies (s.stage == Returned and s.publishedCmd == s.currentCmd
       and owns(s, s.caller, Enforce) and ownerBoundOf(s, s.caller) == s.currentCmd))
   val safe = and {
@@ -299,6 +302,7 @@ module migrationCommandClaim {
   action skipPreBirth = any { step, enterSend(SkipPreBirth) }
   action skipWrapper = any { step, checkBeforeStart(SkipWrapper), loanStep(SkipWrapper) }
   action wrapperBinds = any { step, checkBeforeStart(WrapperBinds) }
+  action wrapperCalls = any { step, checkBeforeStart(WrapperCalls) }
   action skipLoanCheck = any { step, loanStep(SkipLoanCheck) }
   action rebindClaim = any { step, checkBeforeStart(RebindClaim) }
   action shareAtStart = any { step, checkBeforeStart(ShareCommand) }
@@ -346,6 +350,10 @@ module migrationCommandClaim {
            publishedCmd: NoCmd, accepted: false, boundA: NoCmd, ownerBoundA: NoCmd },
   }
   action resetOnClose = any { step, clearBindingOnClose }
+
+  // Require a fair infinite counterexample for the mutant. TLC can
+  // refute unconditional bindingSticky with just a finite prefix.
+  temporal stickyOnFairTrace = fairBorrow implies bindingSticky
 
   // Fair-trace reachability witnesses.
   temporal neverFairComplete = fairBorrow implies always(not(s.accepted))

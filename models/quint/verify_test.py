@@ -103,8 +103,21 @@ class CaseSelectionTests(unittest.TestCase):
 
     def test_schedules_follow_the_selected_model(self):
         self.assertIs(verify.run_schedules, run.run_schedules)
-        self.assertIn(("migration_command_claim.qnt", "migrationCommandClaimTests",
-                       "migration_command_claim_test.qnt"), run.SCHEDULES)
+        required = (
+            ("migration_export_inspection.qnt", "migrationExportInspectionTests", "migration_export_inspection_test.qnt"),
+            ("migration_command_claim.qnt", "migrationCommandClaimTests", "migration_command_claim_test.qnt"),
+        )
+        for schedule in required:
+            self.assertIn(schedule, run.SCHEDULES)
+        with mock.patch.object(run.subprocess, "run") as invoke:
+            cases = [dict(model=model) for model, _, _ in required]
+            run.run_schedules("cli", cases + cases)
+            self.assertEqual(invoke.call_count, len(required))
+            invoke.assert_has_calls([
+                mock.call(["cli", "test", "--backend=typescript", f"--main={main}",
+                           str(run.ROOT / file)], check=True, timeout=600)
+                for _, main, file in required
+            ], any_order=True)
         with mock.patch.object(run.subprocess, "run") as invoke:
             run.run_schedules("cli", [dict(model="migration_reservation.qnt")])
             invoke.assert_not_called()

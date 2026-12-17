@@ -225,16 +225,25 @@ Each `CheckAttempt` pairs the claim and command under the lease mutex.
 Both orders of two checks within one callback and a change of claim
 between start and root loan are possible. A callback that propagates
 the competing check's failure denies the effect. Ignoring the losing
-check on a fresh competitor leaves just the winning binding. The
+check leaves the winning binding intact. If neither binds, the wrapper
+sees the same state as an omitted check. The
 read-only wrapper requires that pair at start and loan. Return checks
 use reciprocal ownership after teardown. An independent invariant
 compares the accepted claimant with the caller. Restoring the old
-one-way check admits a second claimant and a wrong return.
+one-way check admits a second claimant and a wrong return. The
+`noInvalidReturn` control requires that wrong claimant to succeed.
+A wrapper writing the forward pointer or calling `CheckAttempt` itself
+can never replace a missing owner check.
+
+The positive `bindingSticky` check covers every behavior, even a stuck
+birth. The reset-on-close mutant must show a violation on a fair
+infinite behavior (`stickyOnFairTrace`). This demands a loop in addition
+to the finite prefix that already demonstrates a lost binding.
 
 This model fixes the peer, device and lease, and only enters on a clean
 borrow. The [attempt model](migration_attempt.qnt) separately covers
-spent attempts, closing and reopening with an identical stamp, and
-checks after return. Peer and device mismatch are Go guard checks
+unspent and spent attempts, closing and reopening with an identical stamp, and
+checks after return. Lease, peer and device mismatches are Go guard checks
 outside this model.
 
 Both `make test-models` and `make test-models-exhaustive` run eight

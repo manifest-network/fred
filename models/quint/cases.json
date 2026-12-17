@@ -7181,6 +7181,14 @@
   {
     "model": "migration_command_claim.qnt",
     "variant": "migrationCommandClaim",
+    "invariant": "noMismatchedStart",
+    "expect_violation": true,
+    "step": "wrapperCalls",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
     "invariant": "uniqueBinding",
     "expect_violation": true,
     "step": "wrapperBinds",
@@ -7221,7 +7229,7 @@
   {
     "model": "migration_command_claim.qnt",
     "variant": "migrationCommandClaim",
-    "invariant": "exactReturn",
+    "invariant": "noInvalidReturn",
     "expect_violation": true,
     "step": "shareCommand",
     "exhaustive": true,
@@ -7349,7 +7357,7 @@
     "model": "migration_command_claim.qnt",
     "variant": "migrationCommandClaim",
     "invariant": "safe",
-    "temporal": "bindingSticky",
+    "temporal": "stickyOnFairTrace",
     "expect_violation": true,
     "step": "resetOnClose",
     "sample": false,
