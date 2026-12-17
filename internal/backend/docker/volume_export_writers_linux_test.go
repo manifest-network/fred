@@ -48,7 +48,7 @@ func TestExportReaderRequiresScannedLocalAuthority(t *testing.T) {
 	plan.plannedSource = scope.Source
 	_, err = plan.selectInstance(scope)
 	require.NoError(t, err)
-	reject := func(pinnedExport) error { t.Fatal("reached source"); return nil }
+	reject := func(shared.SourcePin, pinnedExport) error { t.Fatal("reached source"); return nil }
 	var permit shared.ExportPermit
 	ctx := t.Context()
 	other := scope

@@ -5,6 +5,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,65 +19,195 @@ import (
 
 // Stop at the pin handoff inside a real source borrow. The test can
 // inspect the files and fail the call. It cannot issue a send receipt.
-func (p transferTrial) inspectSource(use func(context.Context, shared.SourcePin, pinnedExport) error) error {
+var errInspectionComplete = errors.New("stopped after successful source inspection")
+
+func (p transferTrial) inspectSource(local func(context.Context) error, use func(context.Context, shared.SourcePin, pinnedExport) error) error {
 	b := p.source.backend
 	dev := p.retained.scannedVolumeRoot.Device
 	return p.runExport(func(ctx context.Context, scope migration.Transfer, permit shared.SendPermit) (shared.PublishedSource, error) {
 		return permit.WithSender(ctx, b.retentionStore, scope, dev, func(g shared.ExportGuard, _ shared.SourceSender) (shared.SentSource, error) {
-			q := sourceSurvey{sourceGuard: g, sourceStore: b.retentionStore, sourceDevice: dev, surveyTransfer: scope, surveyBackend: context.Context.Err}
-			err := b.withStoppedExport(ctx, p.retained, p.sourcePlan, q, func(v pinnedExport) error {
-				return use(ctx, v.exportCheck.exportBinding, v)
+			q := sourceSurvey{sourceGuard: g, sourceStore: b.retentionStore, sourceDevice: dev, surveyTransfer: scope, surveyBackend: local}
+			err := b.withStoppedExport(ctx, p.retained, p.sourcePlan, q, func(pin shared.SourcePin, v pinnedExport) error {
+				return use(ctx, pin, v)
 			})
 			if err == nil {
-				err = errors.New("source inspection unexpectedly completed")
+				err = errInspectionComplete
 			}
 			return shared.SentSource{}, err
 		})
 	})
 }
 
+type nilPinContext struct{ context.Context }
+
 func TestIntegration_XFS_SourcePinLifetime(t *testing.T) {
 	rig := newTransferRig(t)
 	first := rig.prepare(t, 4, 32)
 	var foreign shared.SourcePin
+	var old pinnedExport
 	stop := errors.New("stop during source use")
-	err := first.inspectSource(func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
-		foreign = pin
+	err := first.inspectSource(context.Context.Err, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+		foreign, old = pin, v
 		require.True(t, pin != (shared.SourcePin{}))
 		require.NoError(t, v.CheckRetainedExport(ctx, pin))
 		return stop
 	})
 	require.ErrorIs(t, err, stop)
+	require.ErrorIs(t, old.CheckRetainedExport(first.ctx, foreign), errExportStorage)
 	first.unchanged(t)
 
-	p := rig.prepare(t, 4, 32)
-	lost := errors.New("storage lost on return from source use")
+	for _, tc := range []struct {
+		name  string
+		other shared.SourcePin
+	}{
+		{"empty", shared.SourcePin{}},
+		{"foreign", foreign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := rig.prepare(t, 4, 32)
+			var saved pinnedExport
+			var current shared.SourcePin
+			calls := 0
+			local := func(ctx context.Context) error {
+				calls++
+				return ctx.Err()
+			}
+			err := p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+				saved, current = v, pin
+				require.True(t, pin != (shared.SourcePin{}) && pin != foreign)
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+				// An unrelated caller cannot run a storage check or consume the
+				// owner's view, even by presenting an unusable context.
+				for _, probe := range []context.Context{ctx, canceled, nil, (*nilPinContext)(nil)} {
+					before := calls
+					require.ErrorIs(t, v.CheckRetainedExport(probe, tc.other), errExportStorage)
+					require.Equal(t, before, calls)
+					require.NoError(t, saved.CheckRetainedExport(ctx, current))
+					require.Greater(t, calls, before)
+				}
+				return nil
+			})
+			require.ErrorIs(t, err, errInspectionComplete)
+			before := calls
+			require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
+			require.Equal(t, before, calls)
+			p.unchanged(t)
+		})
+	}
+}
+
+func TestIntegration_XFS_SourcePinRetirement(t *testing.T) {
+	rig := newTransferRig(t)
+	lost := errors.New("local storage unavailable")
+	for _, name := range []string{"canceled", "nil-context", "typed-nil", "storage", "panic"} {
+		t.Run(name, func(t *testing.T) {
+			p := rig.prepare(t, 4, 32)
+			calls := 0
+			inject := false
+			local := func(ctx context.Context) error {
+				calls++
+				if inject {
+					inject = false // A retry would succeed if the failed view were restored.
+					if name == "panic" {
+						panic(lost)
+					}
+					return lost
+				}
+				return ctx.Err()
+			}
+			var saved pinnedExport
+			var current shared.SourcePin
+			after := 0
+			err := p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+				saved, current = v, pin
+				require.NoError(t, saved.CheckRetainedExport(ctx, pin))
+				before := calls
+				switch name {
+				case "canceled":
+					stopped, cancel := context.WithCancel(ctx)
+					cancel()
+					require.ErrorIs(t, v.CheckRetainedExport(stopped, pin), context.Canceled)
+					require.Equal(t, before, calls)
+				case "nil-context", "typed-nil":
+					var absent context.Context
+					if name == "typed-nil" {
+						absent = (*nilPinContext)(nil)
+					}
+					require.ErrorIs(t, v.CheckRetainedExport(absent, pin), errExportStorage)
+					require.Equal(t, before, calls)
+				case "storage":
+					inject = true
+					require.ErrorIs(t, v.CheckRetainedExport(ctx, pin), lost)
+					require.Equal(t, before+1, calls)
+				case "panic":
+					inject = true
+					require.PanicsWithValue(t, lost, func() { _ = v.CheckRetainedExport(ctx, pin) })
+					require.Equal(t, before+1, calls)
+				}
+				after = calls
+				require.ErrorIs(t, saved.CheckRetainedExport(ctx, pin), errExportStorage)
+				require.Equal(t, after, calls)
+				return nil // Suppressing the original failure must not allow completion.
+			})
+			require.Positive(t, after)
+			require.ErrorIs(t, err, errExportStorage)
+			require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
+			require.Equal(t, after, calls)
+			p.unchanged(t)
+		})
+	}
+}
+
+func TestIntegration_XFS_SourcePinCallerPanic(t *testing.T) {
+	p := newTransferRig(t).prepare(t, 4, 32)
+	stop := errors.New("panic during source use")
 	var saved pinnedExport
 	var current shared.SourcePin
 	calls := 0
-	err = p.inspectSource(func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
-		saved, current = v, pin
-		require.True(t, pin != (shared.SourcePin{}) && pin != foreign)
-		refresh := v.exportCheck.refreshSource
-		v.exportCheck.refreshSource = func(ctx context.Context) error {
-			calls++
-			if err := refresh(ctx); err != nil {
-				return err
-			}
-			if calls == 2 {
-				return lost
-			}
-			return nil
+	local := func(ctx context.Context) error {
+		calls++
+		return ctx.Err()
+	}
+	require.PanicsWithValue(t, stop, func() {
+		_ = p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+			saved, current = v, pin
+			require.NoError(t, v.CheckRetainedExport(ctx, pin))
+			panic(stop)
+		})
+	})
+	before := calls
+	require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
+	require.Equal(t, before, calls)
+	p.unchanged(t)
+}
+
+func TestIntegration_XFS_SourcePinReturn(t *testing.T) {
+	p := newTransferRig(t).prepare(t, 4, 32)
+	lost := errors.New("storage lost on return from source use")
+	var saved pinnedExport
+	var current shared.SourcePin
+	returning := false
+	checked := false
+	local := func(ctx context.Context) error {
+		if returning {
+			// The owner's final check runs privately, after revocation.
+			require.True(t, saved.exportCheck.inspectionClosing.Load())
+			require.ErrorIs(t, saved.CheckRetainedExport(ctx, current), errExportStorage)
+			checked = true
+			return lost
 		}
-		require.ErrorIs(t, v.CheckRetainedExport(ctx, foreign), errExportStorage)
-		require.Zero(t, calls)
-		require.NoError(t, saved.CheckRetainedExport(ctx, current))
-		require.Equal(t, 1, calls)
+		return ctx.Err()
+	}
+	err := p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+		saved, current = v, pin
+		require.NoError(t, v.CheckRetainedExport(ctx, pin))
+		returning = true
 		return nil
 	})
 	require.ErrorIs(t, err, lost)
+	require.True(t, checked)
 	require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
-	require.Equal(t, 2, calls)
 	p.unchanged(t)
 }
 
@@ -93,57 +224,72 @@ func (p transferTrial) awaitSource(t *testing.T, signal <-chan error) error {
 
 func TestIntegration_XFS_SourceInspectionDrain(t *testing.T) {
 	rig := newTransferRig(t)
-	p := rig.prepare(t, 4, 32)
-	entered, returning, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	pending, result := make(chan error, 1), make(chan error, 1)
 	stop := errors.New("finish while another source check holds the files")
-	var saved pinnedExport
-	var current shared.SourcePin
-	go func() {
-		result <- p.inspectSource(func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
-			saved, current = v, pin
-			refresh := v.exportCheck.refreshSource
-			v.exportCheck.refreshSource = func(ctx context.Context) error {
-				close(entered)
-				select {
-				case <-release:
-					return refresh(ctx)
-				case <-ctx.Done():
-					return ctx.Err()
+	for _, tc := range []struct {
+		name           string
+		callback, want error
+	}{
+		{"success", nil, errExportStorage},
+		{"failure", stop, stop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := rig.prepare(t, 4, 32)
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			pending, result := make(chan error, 1), make(chan error, 1)
+			var saved pinnedExport
+			var current shared.SourcePin
+			var block atomic.Bool
+			local := func(ctx context.Context) error {
+				if block.Swap(false) {
+					close(entered)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
-			}
-			go func() { pending <- saved.CheckRetainedExport(ctx, current) }()
-			select {
-			case <-entered:
-				close(returning)
-				return stop
-			case <-ctx.Done():
 				return ctx.Err()
 			}
+			go func() {
+				result <- p.inspectSource(local, func(ctx context.Context, pin shared.SourcePin, v pinnedExport) error {
+					saved, current = v, pin
+					block.Store(true)
+					go func() { pending <- v.CheckRetainedExport(ctx, pin) }()
+					select {
+					case <-entered:
+						return tc.callback
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+			}()
+			select {
+			case <-entered:
+			case err := <-result:
+				t.Fatalf("source returned before the check entered: %v", err)
+			case <-p.ctx.Done():
+				t.Fatal(p.ctx.Err())
+			}
+			// Wait for actual revocation. A second copy must be rejected
+			// even while the first still holds the inspection lock.
+			require.Eventually(t, saved.exportCheck.inspectionClosing.Load, 10*time.Second, time.Millisecond)
+			retry := make(chan error, 1)
+			go func() { retry <- saved.CheckRetainedExport(p.ctx, current) }()
+			require.ErrorIs(t, p.awaitSource(t, retry), errExportStorage)
+			select {
+			case err := <-result:
+				t.Fatalf("source returned during the in-flight recheck: %v", err)
+			default:
+			}
+			resume()
+			require.ErrorIs(t, p.awaitSource(t, pending), errExportStorage)
+			require.ErrorIs(t, p.awaitSource(t, result), tc.want)
+			require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
+			p.unchanged(t)
 		})
-	}()
-	select {
-	case <-returning:
-	case err := <-result:
-		close(release)
-		t.Fatalf("source returned before the check entered: %v", err)
-	case <-p.ctx.Done():
-		close(release)
-		t.Fatal(p.ctx.Err())
 	}
-	// The source callback is leaving with an error. Neither its caller
-	// nor the copied checker can release the handles during the refresh.
-	select {
-	case err := <-result:
-		close(release)
-		t.Fatalf("source returned during the in-flight recheck: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	require.NoError(t, p.awaitSource(t, pending))
-	require.ErrorIs(t, p.awaitSource(t, result), stop)
-	require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
-	p.unchanged(t)
 }
 
 func TestIntegration_XFS_SourceWaitLoss(t *testing.T) {
