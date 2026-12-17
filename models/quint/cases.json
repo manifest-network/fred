@@ -967,7 +967,47 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 24
+    "distinct_states": 44
+  },
+  {
+    "model": "migration_export_usage.qnt",
+    "variant": "migrationExportUsage",
+    "invariant": "retired",
+    "expect_violation": true,
+    "step": "reviveCopy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_usage.qnt",
+    "variant": "migrationExportUsage",
+    "invariant": "custody",
+    "expect_violation": true,
+    "step": "misclassifyCancellation",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_usage.qnt",
+    "variant": "migrationExportUsage",
+    "invariant": "noLostWithCancel",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_usage.qnt",
+    "variant": "migrationExportUsage",
+    "invariant": "noAbort",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_usage.qnt",
+    "variant": "migrationExportUsage",
+    "invariant": "noCancellation",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
   },
   {
     "model": "migration_export_usage.qnt",

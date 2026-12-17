@@ -96,6 +96,12 @@ func TestIntegration_XFS_ExportSet(t *testing.T) {
 			growing := h
 			growing.sourceFacts.sourceQuota.inodeCount--
 			require.ErrorIs(t, growing.recheckSourceFiles(ctx), errExportStorage)
+			// Failure against one copy's original measurement invalidates
+			// the shared files even when the next caller is canceled.
+			stopped, cancel := context.WithCancel(ctx)
+			cancel()
+			require.ErrorIs(t, h.recheckSourceFiles(stopped), errExportStorage)
+			require.ErrorIs(t, h.recheckSourceFiles(ctx), errExportStorage)
 			id, err := readProjectIDFile(f.manager.HostPath(name.value()))
 			require.NoError(t, err)
 			require.Equal(t, id, h.sourceFacts.sourceQuota.id)
@@ -332,29 +338,40 @@ func TestIntegration_XFS_ExportReservationLoss(t *testing.T) {
 	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
 	ctx := t.Context()
 	// Lose the held reservation at the first, second or final guard.
-	for _, at := range []int{1, 2, 3} {
-		checks := 0
-		err := f.backend.volumeAccess.mutateNamespace(ctx, f.names, func(ctx context.Context) error {
-			roots, err := f.backend.reserveManagedNamespaceRoots(ctx, f.names)
-			if err != nil {
-				return err
+	for i, when := range []string{"first", "second", "final"} {
+		at := i + 1
+		for _, grantErr := range []error{nil, context.Canceled} {
+			name := when
+			if grantErr != nil {
+				name += "-and-canceled-grant"
 			}
-			defer roots.reservation.release()
-			r := retainedReservation{retainedManager: f.manager, reservedRoots: roots, inspectGrant: func(context.Context) error {
-				checks++
-				if checks == at {
-					roots.reservation.release()
-				}
-				return nil
-			}}
-			return r.measureSource(ctx, f.plan, f.scope, func(heldExport) error {
-				t.Fatal("used released reservation")
-				return nil
+			t.Run(name, func(t *testing.T) {
+				checks := 0
+				err := f.backend.volumeAccess.mutateNamespace(ctx, f.names, func(ctx context.Context) error {
+					roots, err := f.backend.reserveManagedNamespaceRoots(ctx, f.names)
+					if err != nil {
+						return err
+					}
+					defer roots.reservation.release()
+					r := retainedReservation{retainedManager: f.manager, reservedRoots: roots, inspectGrant: func(context.Context) error {
+						checks++
+						if checks == at {
+							roots.reservation.release()
+							return grantErr
+						}
+						return nil
+					}}
+					return r.measureSource(ctx, f.plan, f.scope, func(heldExport) error {
+						t.Fatal("used released reservation")
+						return nil
+					})
+				})
+				require.Equal(t, at, checks)
+				require.ErrorIs(t, err, errExportStorage)
+				require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+				require.NotErrorIs(t, err, context.Canceled)
 			})
-		})
-		require.Equal(t, at, checks)
-		require.ErrorIs(t, err, errExportStorage)
-		require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+		}
 	}
 }
 
@@ -448,4 +465,18 @@ func TestIntegration_XFS_ExportReadCancellation(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestIntegration_XFS_ExportReadPanic(t *testing.T) {
+	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
+	ctx := t.Context()
+	require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+		other := h
+		work := &releaseDuringSourceRead{Context: ctx, drop: func() { panic("interrupted read") }}
+		work.armed.Store(1)
+		require.PanicsWithValue(t, "interrupted read", func() { _ = h.recheckSourceFiles(work) })
+		require.True(t, h.sourceReservation.reservedRoots.stillReserved())
+		require.ErrorIs(t, other.recheckSourceFiles(ctx), errExportStorage)
+		return nil
+	}))
 }

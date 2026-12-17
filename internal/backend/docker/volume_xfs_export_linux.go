@@ -194,9 +194,9 @@ func (next retainedObservation) followsStoppedRead(prior retainedObservation) bo
 // Serialize raw descriptor operations against callback return. Check
 // the current namespace through a mount-confined lookup. A same-device
 // bind can preserve the inode numbers of both pinned files.
-func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name managedVolumeName, files *retainedFiles) (_ retainedObservation, err error) {
+func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migrationVolume, files *retainedFiles, original *retainedObservation) (retainedObservation, error) {
 	var none retainedObservation
-	if r == nil || r.retainedManager == nil || r.reservedRoots == nil || files == nil || util.IsNilInterface(ctx) {
+	if files == nil {
 		return none, errExportStorage
 	}
 	files.filesLock.Lock()
@@ -204,13 +204,14 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name manag
 	if files.stoppedReadErr != nil {
 		return none, files.stoppedReadErr
 	}
-	// A failed observation ends this borrow for every copy. Keep the
-	// handles pinned through cleanup, even if the old counts return.
-	defer func() {
-		if err != nil {
-			files.stoppedReadErr = errExportStorage
-		}
-	}()
+	// Only a complete observation keeps the borrow usable. Leave all
+	// copies retired on an error or panic, with both handles still
+	// pinned until the owner returns.
+	files.stoppedReadErr = errExportStorage
+	if r == nil || r.retainedManager == nil || r.reservedRoots == nil || util.IsNilInterface(ctx) {
+		return none, errExportStorage
+	}
+	name := v.retainedInstanceName
 	x := r.retainedManager
 	owned := r.reservedRoots
 	dir, marker := files.stoppedDirectory, files.stoppedMarker
@@ -281,23 +282,25 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, name manag
 	// All copies of heldExport share these exact files. Advance the
 	// ceiling inside the same critical section as the quota read.
 	got := retainedObservation{retainedIdentity: identity, sourceMarker: ino, sourceQuota: q}
-	if prior := files.lastStoppedRead; prior.sourceMarker != 0 && !got.followsStoppedRead(prior) {
+	if original == nil {
+		// Only the first measurement can report a tier refusal to the
+		// fit checker. A recheck must carry the original observation.
+		if files.lastStoppedRead.sourceMarker != 0 {
+			return none, errExportStorage
+		}
+	} else if _, err := q.stoppedUsage(v); err != nil ||
+		!got.followsStoppedRead(*original) || !got.followsStoppedRead(files.lastStoppedRead) {
 		return none, errExportStorage
 	}
 	files.lastStoppedRead = got
+	files.stoppedReadErr = nil
 	return got, nil
 }
 
 func (h heldExport) recheckSourceFiles(ctx context.Context) error {
 	v := h.selectedSource.instanceVolume
-	got, err := h.sourceReservation.inspectSourceFiles(ctx, v.retainedInstanceName, h.sourceFiles)
-	if err != nil {
-		return err
-	}
-	if _, err := got.sourceQuota.stoppedUsage(v); err != nil || !got.followsStoppedRead(h.sourceFacts) {
-		return errExportStorage
-	}
-	return nil
+	_, err := h.sourceReservation.inspectSourceFiles(ctx, v, h.sourceFiles, &h.sourceFacts)
+	return err
 }
 
 func (r *retainedReservation) measureSource(ctx context.Context, plan transferPlan, t migration.Transfer, use func(heldExport) error) error {
@@ -329,7 +332,7 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 		v := volumes[n]
 		n++
 		lost = r.inspectGrant(ctx)
-		if lost == nil && !r.reservedRoots.stillReserved() {
+		if !r.reservedRoots.stillReserved() {
 			lost = errExportStorage
 		}
 		if lost != nil {
@@ -344,7 +347,7 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 		} else {
 			defer files.releaseSourceFiles()
 		}
-		current, err := r.inspectSourceFiles(ctx, v.retainedInstanceName, files)
+		current, err := r.inspectSourceFiles(ctx, v, files, nil)
 		if err != nil {
 			return 0, err
 		}
@@ -353,13 +356,13 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 		}
 		return current.sourceQuota.stoppedUsage(v)
 	})
-	if lost != nil {
-		return lost
-	}
 	// A release during an observation is a loss of custody, even if
 	// the fit checker sanitized the read error for a smaller tier.
 	if !r.reservedRoots.stillReserved() {
 		return errExportStorage
+	}
+	if lost != nil {
+		return lost
 	}
 	if err != nil {
 		return err
@@ -371,11 +374,12 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 	if err := h.recheckSourceFiles(ctx); err != nil {
 		return err
 	}
-	if err := r.inspectGrant(ctx); err != nil {
-		return err
-	}
+	err = r.inspectGrant(ctx)
 	if !r.reservedRoots.stillReserved() {
 		return errExportStorage
+	}
+	if err != nil {
+		return err
 	}
 	return use(h)
 }

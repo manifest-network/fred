@@ -1774,6 +1774,9 @@ Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
 Track both counts under the lock shared by all copies of the reader.
+A panic or a failed recheck retires every copy before releasing the lock.
+Report cancellation only while the physical reservation still holds,
+including at the final grant check.
 Accept a decrease only with the same project and unchanged limits.
 [Reject growth](../models/quint/migration_export_usage.qnt) above the
 last accepted count, even below the original fit. A failed inspection
