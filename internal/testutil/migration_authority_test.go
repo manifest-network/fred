@@ -79,7 +79,7 @@ func bypass(){
 			"readerHandle":       {"type readerCommand", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
 			"inReaderWindow":     {"deliveredStage.inReaderWindow", "birthSlot.prepareReader", "birthSlot.inspectDelivery"},
 			"CheckReaderWindow":  {"deliveredStage.inReaderWindow"},
-			"CheckSenderWindow":  {"birthSlot.runExport"},
+			"CheckSenderWindow":  {"loaderCommand.publicationDeadline"},
 			"reserveReader":      {"birthSlot.reserveReader", "birthSlot.prepareReader"},
 			"prepareReader":      {"birthSlot.prepareReader", "birthSlot.inspectDelivery"},
 			"closeReaderFiles":   {"readerCommand.closeReaderFiles", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
@@ -135,13 +135,14 @@ func bypass(){
 			"beforeSubmission":    {"type boundLoader", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "startedLoader.lendRoot"},
 			"confirmScope":        {"loaderCommand.confirmScope", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission"},
 			"spendCreation":       {"birthSlot.spendCreation", "birthSlot.startLoader"},
-			"liveDeadline":        {"liveDeadline", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.afterChild", "deliveredStage.inReaderWindow", "birthSlot.runExport"},
+			"liveDeadline":        {"liveDeadline", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.afterChild", "deliveredStage.inReaderWindow"},
 			"startedLoader{}":     {"birthSlot.startLoader"},
 			"startedPlan":         {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
 			"exactChild":          {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
 			"startLoader":         {"birthSlot.startLoader", "birthSlot.runExport", "birthSlot.runImport"},
 			"lendRoot":            {"startedLoader.lendRoot", "birthSlot.runExport", "birthSlot.runImport"},
 			"runExport":           {"birthSlot.runExport"},
+			"publicationDeadline": {"loaderCommand.publicationDeadline", "birthSlot.runExport"},
 			"runImport":           {"birthSlot.runImport"},
 			"ExportContext":       {"birthSlot.runExport"},
 			"ImportContext":       {"birthSlot.runImport"},
@@ -159,7 +160,7 @@ func bypass(){
 			"issuedCommand":       {"type birthLease", "birthSlot.reserveCommand", "birthSlot.spendCreation", "birthSlot.reserveReader", "LaunchClaim.CheckAttempt"},
 			"commandBirth":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.spendCreation", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.afterChild", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt"},
 			"commandStamp":        {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.afterChild", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "birthSlot.reserveReader", "birthSlot.inspectDelivery", "LaunchClaim.CheckAttempt"},
-			"privateCommand":      {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.runImport", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.reserveReader", "birthSlot.runExport"},
+			"privateCommand":      {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.closeInheritance", "birthSlot.runImport", "birthSlot.startLoader", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "birthSlot.reserveReader", "loaderCommand.publicationDeadline"},
 			"parentPIDFD":         {"type loaderCommand", "birthSlot.reserveCommand", "birthSlot.prepareCommand", "birthSlot.startLoader"},
 			"commandLoan":         {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.discardCommand", "birthSlot.runImport", "birthSlot.startLoader", "loaderCommand.confirmScope", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "startedLoader.lendRoot", "deliveredStage.sealVerification", "deliveredStage.inReaderWindow", "StageRoot.PhaseAt", "SourceRoot.CheckSource"},
 			"commandInbox":        {"type loaderCommand", "birthSlot.prepareCommand", "loaderCommand.discardCommand", "birthSlot.runExport", "senderWiring.holdsClaim"},
@@ -692,6 +693,7 @@ func bypass(){
     _=x.confirmScope
     _=x.spendCreation
     _=x.liveDeadline
+    _=x.publicationDeadline
     _=startedLoader{}
     _=x.startedPlan
     _=x.exactChild

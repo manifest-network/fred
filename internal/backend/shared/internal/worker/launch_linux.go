@@ -200,10 +200,22 @@ func (s birthSlot) runExport(ctx context.Context, link stream.SenderLink, sessio
 	if err := s.afterChild(work, c); err != nil {
 		return err
 	}
-	if published.CheckSenderWindow(link, c.privateCommand, scope) != nil || !liveDeadline(work) {
-		return errRootLoan
+	_, err = c.publicationDeadline(work, link, scope, published)
+	return err
+}
+
+// Cleanup can outlast either the caller or the authenticated session.
+// Bind the original command to the remaining window before handing back
+// evidence. The admission grant may already have expired.
+func (c *loaderCommand) publicationDeadline(work context.Context, link stream.SenderLink, scope migration.Transfer, published stream.Publication) (time.Time, error) {
+	if c == nil || util.IsNilInterface(work) || published.CheckSenderWindow(link, c.privateCommand, scope) != nil {
+		return time.Time{}, errRootLoan
 	}
-	return nil
+	by, ok := work.Deadline()
+	if !ok || work.Err() != nil || !time.Now().Before(by) {
+		return time.Time{}, errRootLoan
+	}
+	return by, nil
 }
 
 func (s birthSlot) runImport(ctx context.Context, link stream.ReceiverLink, session stream.ImportSession, issuer migration.Authority,
