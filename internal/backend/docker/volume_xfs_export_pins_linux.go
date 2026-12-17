@@ -28,19 +28,27 @@ type retainedCheck struct {
 }
 
 func (v pinnedExport) CheckRetainedExport(ctx context.Context, pin shared.SourcePin) error {
-	return v.exportCheck.inspectRetainedFiles(ctx, pin, true)
+	if pin == (shared.SourcePin{}) {
+		return errExportStorage
+	}
+	return v.exportCheck.inspectRetainedFiles(ctx, pin)
 }
 
 // Only the initial, unpublished observation has no pin. Once bound,
 // compare the pin and inspect the files under the same revocation lock.
-// A failed, panicked or closing check retires all copies before the
+// A failed, panicked or closing matched check retires every copy before the
 // lock opens so no copy can retry storage checks or delay closure.
-func (r *retainedCheck) inspectRetainedFiles(ctx context.Context, pin shared.SourcePin, requirePin bool) error {
+func (r *retainedCheck) inspectRetainedFiles(ctx context.Context, pin shared.SourcePin) error {
 	if r == nil || r.inspectionClosing.Load() {
 		return errExportStorage
 	}
 	r.inspectionLock.Lock()
 	defer r.inspectionLock.Unlock()
+	// Admission precedes consumption. A different holder must not be
+	// able to retire the owner's observation, even with a canceled context.
+	if pin != r.exportBinding {
+		return errExportStorage
+	}
 	bound, obs, local, refresh := r.exportBinding, r.sourceObservation, r.sourceLocal, r.refreshSource
 	r.exportBinding = shared.SourcePin{}
 	r.sourceObservation = nil
@@ -53,7 +61,6 @@ func (r *retainedCheck) inspectRetainedFiles(ctx context.Context, pin shared.Sou
 		}
 	}()
 	if r.inspectionClosing.Load() || util.IsNilInterface(ctx) ||
-		(requirePin && pin == (shared.SourcePin{})) || pin != bound ||
 		obs == nil || local == nil || refresh == nil {
 		return errExportStorage
 	}
@@ -124,7 +131,7 @@ func (h heldExport) withSourcePin(ctx context.Context, q sourceSurvey, refresh f
 	}
 	r := &retainedCheck{sourceObservation: &h, sourceLocal: q.surveyBackend, refreshSource: refresh}
 	defer func() { _ = r.finishInspection() }()
-	if err := r.inspectRetainedFiles(ctx, shared.SourcePin{}, false); err != nil {
+	if err := r.inspectRetainedFiles(ctx, shared.SourcePin{}); err != nil {
 		return err
 	}
 	// Read the pointers under the same lock as close. CaptureSource
@@ -158,5 +165,5 @@ func (h heldExport) withSourcePin(ctx context.Context, q sourceSurvey, refresh f
 	}
 	final := &retainedCheck{exportBinding: pin, sourceObservation: &h, sourceLocal: q.surveyBackend, refreshSource: refresh}
 	defer func() { _ = final.finishInspection() }()
-	return final.inspectRetainedFiles(ctx, pin, true)
+	return final.inspectRetainedFiles(ctx, pin)
 }

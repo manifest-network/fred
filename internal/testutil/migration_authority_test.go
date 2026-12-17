@@ -1439,6 +1439,8 @@ func bypass() {
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
 			"withSourcePin":         {"Backend.withStoppedExport", "heldExport.withSourcePin"},
+			"SourcePin":             {"type usePinnedSource", "type retainedCheck", "pinnedExport.CheckRetainedExport", "retainedCheck.inspectRetainedFiles", "retainedCheck.finishInspection", "heldExport.withSourcePin"},
+			"usePinnedSource":       {"type usePinnedSource", "type exportReader", "newExportReader", "Backend.withStoppedExport", "heldExport.withSourcePin"},
 			"exportCheck":           {"type pinnedExport", "heldExport.withSourcePin", "pinnedExport.CheckRetainedExport"},
 			"pinnedExport{}":        {"heldExport.withSourcePin"},
 			"retainedCheck{}":       {"heldExport.withSourcePin"},
@@ -1641,6 +1643,8 @@ func bypass() {
 		violation: `package docker
 func repriceOnRestart() {
     _=x.withSourcePin
+    var _ sys.SourcePin
+    var _ usePinnedSource
     _=x.exportCheck
     _=pinnedExport{}
     _=retainedCheck{}

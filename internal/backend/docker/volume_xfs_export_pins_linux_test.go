@@ -16,33 +16,37 @@ func TestSourceInspectionRequiresLiveBinding(t *testing.T) {
 	ctx := t.Context()
 	var calls int
 	fail := func(context.Context) error { calls++; return nil }
-	for _, v := range []pinnedExport{{}, {exportCheck: &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: fail, refreshSource: fail}}} {
-		require.ErrorIs(t, v.CheckRetainedExport(ctx, shared.SourcePin{}), errExportStorage)
-		require.ErrorIs(t, v.exportCheck.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
-		require.ErrorIs(t, v.exportCheck.finishInspection(), errExportStorage)
+	var absent pinnedExport
+	require.ErrorIs(t, absent.CheckRetainedExport(ctx, shared.SourcePin{}), errExportStorage)
+	unbound := &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: fail, refreshSource: fail}
+	view := pinnedExport{exportCheck: unbound}
+	for _, c := range []context.Context{ctx, nil} {
+		require.ErrorIs(t, view.CheckRetainedExport(c, shared.SourcePin{}), errExportStorage)
+		require.False(t, unbound.inspectionClosing.Load())
 	}
+	require.NoError(t, unbound.finishInspection())
 	var nilCtx context.Context
 	rNil := &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: fail, refreshSource: fail}
-	require.ErrorIs(t, rNil.inspectRetainedFiles(nilCtx, shared.SourcePin{}, false), errExportStorage)
-	require.ErrorIs(t, rNil.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
+	require.ErrorIs(t, rNil.inspectRetainedFiles(nilCtx, shared.SourcePin{}), errExportStorage)
+	require.ErrorIs(t, rNil.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
 	require.ErrorIs(t, rNil.finishInspection(), errExportStorage)
 
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
 	r := &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: fail, refreshSource: fail}
-	require.ErrorIs(t, r.inspectRetainedFiles(stopped, shared.SourcePin{}, false), context.Canceled)
-	require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
+	require.ErrorIs(t, r.inspectRetainedFiles(stopped, shared.SourcePin{}), context.Canceled)
+	require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
 	require.ErrorIs(t, r.finishInspection(), errExportStorage)
 
 	live := &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: fail, refreshSource: fail}
 	require.NoError(t, live.finishInspection())
 	require.ErrorIs(t, live.finishInspection(), errExportStorage)
-	require.ErrorIs(t, live.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
+	require.ErrorIs(t, live.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
 
 	require.ErrorIs(t, (*retainedCheck)(nil).finishInspection(), errExportStorage)
-	require.ErrorIs(t, (*retainedCheck)(nil).inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
-	require.ErrorIs(t, (&retainedCheck{sourceLocal: fail}).inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
-	require.ErrorIs(t, (&retainedCheck{refreshSource: fail}).inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
+	require.ErrorIs(t, (*retainedCheck)(nil).inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
+	require.ErrorIs(t, (&retainedCheck{sourceLocal: fail}).inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
+	require.ErrorIs(t, (&retainedCheck{refreshSource: fail}).inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
 	deliver := func(shared.SourcePin, pinnedExport) error { calls++; return nil }
 	require.ErrorIs(t, (heldExport{}).withSourcePin(ctx, sourceSurvey{}, fail, deliver), errExportStorage)
 	require.Zero(t, calls)
@@ -85,13 +89,13 @@ func TestSourceInspectionRetiresOnFailureAndPanic(t *testing.T) {
 			}
 			r := &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: local, refreshSource: refresh}
 			if tc.doPanic {
-				require.Panics(t, func() { _ = r.inspectRetainedFiles(ctx, shared.SourcePin{}, false) })
+				require.Panics(t, func() { _ = r.inspectRetainedFiles(ctx, shared.SourcePin{}) })
 			} else {
-				require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}, false), lost)
+				require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}), lost)
 			}
 			wantLocal, wantRefresh := localCalls, refreshCalls
 			// A copied handle must never retry after a failed or panicked check.
-			require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
+			require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
 			require.Equal(t, wantLocal, localCalls)
 			require.Equal(t, wantRefresh, refreshCalls)
 			require.ErrorIs(t, r.finishInspection(), errExportStorage)
@@ -122,7 +126,7 @@ func TestSourceInspectionBlocksNewChecksWhileClosing(t *testing.T) {
 			}
 		},
 	}
-	go func() { pending <- r.inspectRetainedFiles(limited, shared.SourcePin{}, false) }()
+	go func() { pending <- r.inspectRetainedFiles(limited, shared.SourcePin{}) }()
 	select {
 	case <-entered:
 	case <-limited.Done():
@@ -133,7 +137,7 @@ func TestSourceInspectionBlocksNewChecksWhileClosing(t *testing.T) {
 	require.Eventually(t, r.inspectionClosing.Load, 3*time.Second, time.Millisecond)
 	require.Empty(t, ended)
 	// New checks must fail immediately without waiting on inspectionLock.
-	require.ErrorIs(t, r.inspectRetainedFiles(limited, shared.SourcePin{}, false), errExportStorage)
+	require.ErrorIs(t, r.inspectRetainedFiles(limited, shared.SourcePin{}), errExportStorage)
 	require.Equal(t, int32(1), localCalls.Load())
 	require.Equal(t, int32(1), refreshCalls.Load())
 	close(release)
@@ -144,7 +148,7 @@ func TestSourceInspectionBlocksNewChecksWhileClosing(t *testing.T) {
 	case <-limited.Done():
 		t.Fatal("check failed to drain")
 	}
-	require.ErrorIs(t, r.inspectRetainedFiles(limited, shared.SourcePin{}, false), errExportStorage)
+	require.ErrorIs(t, r.inspectRetainedFiles(limited, shared.SourcePin{}), errExportStorage)
 	require.Equal(t, int32(1), localCalls.Load())
 	require.Equal(t, int32(1), refreshCalls.Load())
 }
