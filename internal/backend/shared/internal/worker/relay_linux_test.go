@@ -265,11 +265,13 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			}
 			var workers sync.WaitGroup
 			sends := make(chan error, 4)
+			publications := make(chan stream.Publication, cap(sends))
 			deliveries := make(chan deliveredStage, 4)
 			for range cap(sends) {
 				workers.Go(func() {
 					published, err := sender.publishReport(ctx, export)
 					if err == nil {
+						publications <- published
 						if published.CheckSenderWindow(pair.sender, a.cmd, scope) != nil {
 							t.Error("missing sender publication")
 						}
@@ -289,6 +291,7 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			}
 			workers.Wait()
 			close(sends)
+			close(publications)
 			close(deliveries)
 			success := 0
 			for err := range sends {
@@ -339,6 +342,32 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			}
 			_, err = delivered.authenticatedReport.ReadDelivery(stream.ReceiverLink{}, b.cmd, scope)
 			require.Error(t, err)
+
+			// Keep the successfully published session live while the caller
+			// expires, then close the session with a different, live caller.
+			published := <-publications
+			cmd := &loaderCommand{privateCommand: a.cmd}
+			alive, stop := context.WithTimeout(ctx, time.Minute)
+			defer stop()
+			by, err := cmd.publicationDeadline(alive, pair.sender, scope, published)
+			require.NoError(t, err)
+			expectedDeadline, _ := alive.Deadline()
+			require.Equal(t, expectedDeadline, by)
+			canceled, cancel := context.WithCancel(alive)
+			cancel()
+			expired, finish := context.WithDeadline(alive, time.Now().Add(-time.Second))
+			defer finish()
+			for _, lost := range []context.Context{canceled, expired, context.Background()} {
+				by, err := cmd.publicationDeadline(lost, pair.sender, scope, published)
+				require.ErrorIs(t, err, errRootLoan)
+				require.Zero(t, by)
+			}
+			require.NoError(t, published.CheckSenderWindow(pair.sender, a.cmd, scope))
+			_ = pair.source.Close()
+			require.NoError(t, alive.Err())
+			by, err = cmd.publicationDeadline(alive, pair.sender, scope, published)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, by)
 		})
 	}
 	for _, mode := range []string{"joined", "unavailable", "missing", "failed", "foreign", "malformed"} {

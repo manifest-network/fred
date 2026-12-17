@@ -6490,7 +6490,88 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 718
+    "distinct_states": 814
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostStart",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostSubmit",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostValidation",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostPublication",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostEmpty",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostInspection",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "vacant",
+    "expect_violation": true,
+    "step": "busyEmpty",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "vacant",
+    "expect_violation": true,
+    "step": "busyInspection",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "sticky",
+    "expect_violation": true,
+    "step": "forgetOnDrain",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_export_return.qnt",
@@ -6612,7 +6693,25 @@
   {
     "model": "migration_export_return.qnt",
     "variant": "migrationExportReturn",
-    "invariant": "noMixedLoss",
+    "invariant": "noJournalDrain",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noSessionDrain",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noStorageDrain",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
@@ -6637,15 +6736,6 @@
   {
     "model": "migration_export_return.qnt",
     "variant": "migrationExportReturn",
-    "invariant": "single",
-    "expect_violation": true,
-    "step": "retry",
-    "exhaustive": true,
-    "sample": false
-  },
-  {
-    "model": "migration_export_return.qnt",
-    "variant": "migrationExportReturn",
     "invariant": "successful",
     "expect_violation": true,
     "step": "trustFailure",
@@ -6658,6 +6748,15 @@
     "invariant": "successful",
     "expect_violation": true,
     "step": "onlyExit",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "successful",
+    "expect_violation": true,
+    "step": "onlyValidated",
     "exhaustive": true,
     "sample": false
   },
@@ -6775,15 +6874,6 @@
     "invariant": "liveReturn",
     "expect_violation": true,
     "step": "changedFiles",
-    "exhaustive": true,
-    "sample": false
-  },
-  {
-    "model": "migration_export_return.qnt",
-    "variant": "migrationExportReturn",
-    "invariant": "charged",
-    "expect_violation": true,
-    "step": "refund",
     "exhaustive": true,
     "sample": false
   },
