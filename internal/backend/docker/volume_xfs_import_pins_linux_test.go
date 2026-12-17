@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 )
@@ -143,6 +145,55 @@ func TestImportStageRefusesMissingEvidenceBeforeDisk(t *testing.T) {
 	require.ErrorIs(t, h.CheckEmptyImport(t.Context(), zero), errImportSetup)
 	require.ErrorIs(t, h.CheckDeliveredImport(t.Context(), zero), errImportSetup)
 	require.Zero(t, calls)
+}
+
+// Exercise the real descriptor update without an XFS fixture. Replacing
+// the original name must leave the replacement and the root atime alone.
+func TestImportRootStampFollowsPin(t *testing.T) {
+	parent := t.TempDir()
+	path, moved := filepath.Join(parent, "stage"), filepath.Join(parent, "moved")
+	require.NoError(t, os.Mkdir(path, 0o700))
+	dir, err := os.Open(path)
+	require.NoError(t, err)
+	files := &importFiles{heldDirectory: dir}
+	defer files.releaseImportFiles()
+	require.NoError(t, os.Rename(path, moved))
+	require.NoError(t, os.Mkdir(path, 0o700))
+	replacement, err := os.Stat(path)
+	require.NoError(t, err)
+
+	access := time.Unix(1_600_000_000, 123)
+	for _, tc := range []struct{ before, after int64 }{{0, 1}, {999_999_999, 999_999_998}} {
+		observed := time.Unix(1_700_000_000, tc.before)
+		require.NoError(t, os.Chtimes(moved, access, observed))
+		require.NoError(t, files.stampImportRoot(observed))
+		var st unix.Stat_t
+		require.NoError(t, unix.Stat(moved, &st))
+		require.Equal(t, access, time.Unix(st.Atim.Unix()))
+		require.Equal(t, time.Unix(observed.Unix(), tc.after), time.Unix(st.Mtim.Unix()))
+	}
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, replacement.ModTime(), after.ModTime())
+}
+
+func TestImportRootStampRejectsChangedOrClosedPin(t *testing.T) {
+	path := t.TempDir()
+	dir, err := os.Open(path)
+	require.NoError(t, err)
+	files := &importFiles{heldDirectory: dir}
+	defer files.releaseImportFiles()
+	before, err := dir.Stat()
+	require.NoError(t, err)
+	changed := before.ModTime().Add(time.Second)
+	require.NoError(t, os.Chtimes(path, changed, changed))
+	require.ErrorIs(t, files.stampImportRoot(before.ModTime()), errImportSetup)
+	after, err := dir.Stat()
+	require.NoError(t, err)
+	require.Equal(t, changed, after.ModTime())
+
+	require.NoError(t, dir.Close())
+	require.Error(t, files.stampImportRoot(changed))
 }
 
 func TestImportSyncRequiresComparisonBeforeStorage(t *testing.T) {

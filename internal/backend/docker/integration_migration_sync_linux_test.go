@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
 )
 
 // Stop at each storage recheck between comparison and attestation. The
@@ -21,19 +22,31 @@ import (
 // comparison, discard either copy, or make the private stage visible.
 func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 	rig := newTransferRig(t)
+	type fault int
+	const (
+		noFault fault = iota
+		refuseCheck
+		revokeSync
+		closePin
+		loseParentAuthority
+		replaceParent
+	)
 	for _, tc := range []struct {
-		name     string
-		stop     int
-		closePin bool
+		name  string
+		stop  int
+		fault fault
 	}{
-		{"success", 0, false},
-		{"before-marker", 1, false},
-		{"before-update", 2, false},
-		{"before-root-sync", 3, false},
-		{"before-parent-sync", 4, false},
-		{"postcheck", 5, false},
-		{"marker-io", 1, true},
-		{"root-io", 3, true},
+		{"success", 0, noFault},
+		{"before-marker", 1, refuseCheck},
+		{"before-update", 2, refuseCheck},
+		{"before-root-sync", 3, refuseCheck},
+		{"revoked-sync-grant", 3, revokeSync},
+		{"authority-before-parent-open", 3, loseParentAuthority},
+		{"substituted-parent", 3, replaceParent},
+		{"before-parent-sync", 4, refuseCheck},
+		{"postcheck", 5, refuseCheck},
+		{"marker-io", 1, closePin},
+		{"root-io", 3, closePin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stop := tc.stop
@@ -53,6 +66,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 			// Leave all worker and outer postchecks intact. Observe only
 			// the storage owner's checks inside the live sync window.
 			var observing atomic.Int32
+			var revoke context.CancelFunc
 			receive := p.preparer.receivePrivate
 			p.preparer.receivePrivate = func(ctx context.Context, d importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
 				check := d.deliveryView.observeImport
@@ -60,6 +74,15 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 					observing.Add(1)
 					defer observing.Add(-1)
 					return check(ctx, phase)
+				}
+				if tc.fault == revokeSync {
+					deliver := d.receiveAndSync
+					d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+						work, cancel := context.WithCancel(bound)
+						defer cancel()
+						revoke = cancel
+						return deliver(work, receiver)
+					}
 				}
 				return receive(ctx, d, permit)
 			}
@@ -95,7 +118,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				if ctx != step || ctx.Err() != nil {
 					return errors.New("left the receiving mutation step")
 				}
-				if len(times) == stop && !tc.closePin {
+				if len(times) == stop && tc.fault == refuseCheck {
 					return lost
 				}
 				return nil
@@ -105,7 +128,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 			// inspection, under the same lock as the next Sync. A later
 			// storage rejection cannot satisfy the syscall assertion.
 			var broken *os.File
-			if tc.closePin {
+			if tc.fault == closePin {
 				live := p.preparer.importInspection.stillLocal
 				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
 					if err := live(ctx); err != nil {
@@ -122,20 +145,68 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				}
 			}
 
+			// Substitute the parent after the last inspection before root
+			// sync. The original pins remain valid. A revoked authority
+			// must win over the identity error from opening this path.
+			parent := p.staging.dataPath
+			moved := parent + "-held"
+			localChecks := 0
+			swapParent := tc.fault == loseParentAuthority || tc.fault == replaceParent
+			if swapParent || tc.fault == revokeSync {
+				live := p.preparer.importInspection.stillLocal
+				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
+					if observing.Load() != 0 || len(times) != stop {
+						return live(ctx)
+					}
+					localChecks++
+					if err := live(ctx); err != nil {
+						return err
+					}
+					switch localChecks {
+					case 2: // end of the pre-sync check
+						if tc.fault == revokeSync {
+							// The next grant check must fail before even
+							// asking the storage owner to inspect the parent.
+							revoke()
+							return nil
+						}
+						if err := os.Rename(parent, moved); err != nil {
+							return err
+						}
+						return os.Mkdir(parent, 0o700)
+					case 3: // after root sync, before opening the parent
+						if tc.fault == loseParentAuthority {
+							return lost
+						}
+					}
+					return nil
+				}
+			}
+
 			got, sendErr, recvErr := p.exchange()
+			if swapParent {
+				require.NoError(t, os.Remove(parent), "replacement must stay empty")
+				require.NoError(t, os.Rename(moved, parent))
+				require.Equal(t, 3, localChecks)
+			}
 			require.NoError(t, sendErr, "receiver error %v", recvErr)
 			if stop == 0 {
 				require.NoError(t, recvErr)
 				require.NotZero(t, got)
 				require.Len(t, times, 5)
 			} else {
-				if tc.closePin {
+				if tc.fault == closePin {
 					require.NotNil(t, broken)
 					var failed *os.PathError
 					require.ErrorAs(t, recvErr, &failed)
 					require.Equal(t, "sync", failed.Op)
 					require.Equal(t, broken.Name(), failed.Path)
 					require.ErrorIs(t, failed, os.ErrClosed)
+				} else if tc.fault == revokeSync {
+					require.ErrorIs(t, recvErr, context.Canceled)
+					require.Equal(t, 2, localChecks)
+				} else if tc.fault == replaceParent {
+					require.ErrorIs(t, recvErr, fsidentity.ErrDirectoryIdentityChanged)
 				} else {
 					require.ErrorIs(t, recvErr, lost)
 				}

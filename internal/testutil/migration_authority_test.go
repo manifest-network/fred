@@ -1567,7 +1567,9 @@ func bypass() {
 			"WithStageSync":         {"storageInspection.receiveImport"},
 			"StageSync":             {"storageInspection.receiveImport", "storageInspection.syncPinnedImport"},
 			"CheckStageSync":        {"storageInspection.syncPinnedImport"},
-			"UtimesNanoAt":          {"storageInspection.syncPinnedImport"},
+			"stampImportRoot":       {"storageInspection.syncPinnedImport", "importFiles.stampImportRoot"},
+			"UtimesNanoAt":          {"importFiles.stampImportRoot"},
+			"SyscallConn":           {"importFiles.stampImportRoot", "readImportQuota", "checkImportEntries", "projidAuditWalk.volume", "pinnedMountID", "allocatedImport.setImportQuota"},
 			"Syncfs":                {},
 			"Fsync":                 {},
 			"Fdatasync":             {},
@@ -1693,11 +1695,11 @@ func bypass() {
 			"checkImportEntries":  {"checkImportEntries", "allocatedImport.checkInitialEntries", "xfsVolumeManager.inspectPinnedImport"},
 			"heldImport{}":        {"importPreparer.prepareStage"},
 			"setupFacts":          {"importPreparer.prepareStage", "type heldImport", "heldImport.inspectStorage", "newImportPreparer"},
-			"importFiles":         {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "storageInspection.checkHeldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.prepareImport", "newImportPreparer", "importPreparer.prepareStage", "type importPreparer", "type xfsImportWork", "xfsVolumeManager.inspectPinnedImport", "importFiles.whilePinned", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport"},
+			"importFiles":         {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "storageInspection.checkHeldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.prepareImport", "newImportPreparer", "importPreparer.prepareStage", "type importPreparer", "type xfsImportWork", "xfsVolumeManager.inspectPinnedImport", "importFiles.whilePinned", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importFiles.stampImportRoot"},
 			"heldImport":          {"importPreparer.prepareStage", "type heldImport", "heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage", "type importDelivery"},
 			"pendingFiles":        {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "allocatedImport.checkImportMarker", "allocatedImport.holdCreatedImport"},
 			"heldMarker":          {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "allocatedImport.holdCreatedImport", "xfsVolumeManager.inspectPinnedImport", "allocatedImport.checkImportMarker", "importPreparer.prepareStage", "xfsVolumeManager.prepareImport", "importFiles.whilePinned", "storageInspection.syncPinnedImport"},
-			"heldDirectory":       {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "allocatedImport.holdCreatedImport", "xfsVolumeManager.inspectPinnedImport", "importPreparer.prepareStage", "xfsVolumeManager.prepareImport", "importFiles.whilePinned", "storageInspection.syncPinnedImport"},
+			"heldDirectory":       {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "allocatedImport.holdCreatedImport", "xfsVolumeManager.inspectPinnedImport", "importPreparer.prepareStage", "xfsVolumeManager.prepareImport", "importFiles.whilePinned", "storageInspection.syncPinnedImport", "importFiles.stampImportRoot"},
 			"unusedImportFiles":   {"importFiles.unusedImportFiles", "xfsVolumeManager.prepareImport", "allocatedImport.holdCreatedImport"},
 			"releaseImportFiles":  {"importFiles.releaseImportFiles", "importPreparer.prepareStage"},
 			"checkLiveImport":     {"xfsVolumeManager.checkLiveImport", "xfsVolumeManager.inspectPinnedImport", "xfsImportWork.checkAllocation"},
@@ -1814,7 +1816,9 @@ func repriceOnRestart() {
     _=x.WithStageSync
     _=x.StageSync
     _=x.CheckStageSync
+    _=x.stampImportRoot
     _=x.UtimesNanoAt
+    _=x.SyscallConn
     _=x.Syncfs
     _=x.Fsync
     _=x.Fdatasync

@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -47,6 +48,12 @@ func (v storageInspection) receiveImport(ctx context.Context, selected plannedIn
 // and worker locks released. Only the two private pins stay locked here.
 func (v storageInspection) syncPinnedImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, grant shared.StageSync) error {
 	return files.whilePinned(func() (err error) {
+		live := func() error {
+			if err := grant.CheckStageSync(stage.stageBinding); err != nil {
+				return err
+			}
+			return v.stillLocal(ctx)
+		}
 		check := func() error {
 			if err := grant.CheckStageSync(stage.stageBinding); err != nil {
 				return err
@@ -54,10 +61,7 @@ func (v storageInspection) syncPinnedImport(ctx context.Context, selected planne
 			if err := v.inspectLockedImport(ctx, selected, stage, files, importDelivered); err != nil {
 				return err
 			}
-			if err := grant.CheckStageSync(stage.stageBinding); err != nil {
-				return err
-			}
-			return v.stillLocal(ctx)
+			return live()
 		}
 
 		if err := check(); err != nil {
@@ -67,29 +71,15 @@ func (v storageInspection) syncPinnedImport(ctx context.Context, selected planne
 			return err
 		}
 
-		// Give XFS a fresh inode transaction after the independent tree
-		// flush, including symlink changes. Toggle one nanosecond so a
-		// coarse or repeated wall clock cannot turn the update into a
-		// no-op. The private staging root lies outside the tenant payload.
-		fd := int(files.heldDirectory.Fd())
-		var st unix.Stat_t
-		if err := unix.Fstat(fd, &st); err != nil {
+		root, err := files.heldDirectory.Stat()
+		if err != nil {
 			return err
 		}
-		updated := st.Mtim
-		updated.Nsec ^= 1
-		times := []unix.Timespec{{Nsec: unix.UTIME_OMIT}, updated}
 		if err := check(); err != nil {
 			return err
 		}
-		if err := unix.UtimesNanoAt(fd, "", times, unix.AT_EMPTY_PATH); err != nil {
+		if err := files.stampImportRoot(root.ModTime()); err != nil {
 			return err
-		}
-		if err := unix.Fstat(fd, &st); err != nil {
-			return err
-		}
-		if st.Mtim != updated {
-			return errImportSetup
 		}
 		if err := check(); err != nil {
 			return err
@@ -106,6 +96,9 @@ func (v storageInspection) syncPinnedImport(ctx context.Context, selected planne
 		x.mu.Unlock()
 		if !scanned.Valid() {
 			return errImportSetup
+		}
+		if err := live(); err != nil {
+			return err
 		}
 		parent, err := fsidentity.OpenBoundDirectory(x.dataPath, scanned)
 		if err != nil {
@@ -128,4 +121,38 @@ func (v storageInspection) syncPinnedImport(ctx context.Context, selected planne
 		}
 		return check()
 	})
+}
+
+// Give XFS a fresh inode transaction after the independent tree flush,
+// including symlink changes. Only the private root is touched. Reject a
+// change during the storage recheck and keep the descriptor scoped to
+// the syscalls, with no journal or storage callbacks inside Control.
+func (p *importFiles) stampImportRoot(observed time.Time) error {
+	raw, err := p.heldDirectory.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var opErr error
+	err = raw.Control(func(fd uintptr) {
+		var st unix.Stat_t
+		if opErr = unix.Fstat(int(fd), &st); opErr != nil {
+			return
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR || !time.Unix(st.Mtim.Unix()).Equal(observed) {
+			opErr = errImportSetup
+			return
+		}
+		// Toggling the low bit stays in range even at 999999999 ns
+		// and cannot be a no-op on a repeated wall clock tick.
+		updated := st.Mtim
+		updated.Nsec ^= 1
+		times := []unix.Timespec{{Nsec: unix.UTIME_OMIT}, updated}
+		if opErr = unix.UtimesNanoAt(int(fd), "", times, unix.AT_EMPTY_PATH); opErr != nil {
+			return
+		}
+		if opErr = unix.Fstat(int(fd), &st); opErr == nil && st.Mtim != updated {
+			opErr = errImportSetup
+		}
+	})
+	return errors.Join(err, opErr)
 }
