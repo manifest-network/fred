@@ -44,21 +44,28 @@ func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migrati
 		return none, ErrTransferConflict
 	}
 	err := p.sourcePermit.borrowSource(ctx, s, t, device, func(g ExportGuard) error {
-		a := g.activeSource
-		sent, err := action(g, SourceSender{sendingOpening: a})
+		sent, err := action(g, SourceSender{sendingOpening: g.activeSource})
 		if err != nil {
 			return err
 		}
-		if sent.sentOpening != a {
-			return ErrTransferConflict
-		}
-		return a.confirmSender(sent.sentDomain)
+		return g.CheckSentSource(sent)
 	})
 	if err != nil {
 		return none, err
 	}
 	by, _ := ctx.Deadline()
 	return PublishedSource{publishedFor: p.sourcePermit.claimedExport, publishedUntil: by}, nil
+}
+
+// CheckSentSource revalidates the completed command for this exact opening.
+// Unlike Check it requires a spent borrow and the original publication.
+// It grants no new command and does not require the start grant to be live.
+func (g ExportGuard) CheckSentSource(sent SentSource) error {
+	a := g.activeSource
+	if a == nil || sent.sentOpening != a {
+		return ErrTransferConflict
+	}
+	return a.confirmSender(sent.sentDomain)
 }
 
 // SendSource derives the command, session and issuer from the original

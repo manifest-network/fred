@@ -1292,9 +1292,10 @@ Even an expired grant can leave the loader holding a volume or running
 under the original session. If the session expires first, the child
 can still receive the queued root and execute before interruption.
 The separate window model bounds success and the drain model covers
-retirement. Refusal after receipt, including loss of an
-acknowledgment, leaves the descriptor outstanding until independent
-drain.
+retirement. A parent abort after submission cannot retract a queued
+descriptor. The loader can still receive it. In this model a refusal
+ends the loader's attempt. Even a refusal or a lost acknowledgment
+leaves custody outstanding until an independent drain.
 
 Build the [disposable command](../internal/backend/shared/internal/worker/cmd/fred-rsync-loader/main_linux.go)
 statically. Its private startup parameters consist of the fixed executable
@@ -1539,8 +1540,9 @@ and code execution. Check the detached mount flags, including the
 [Linux symlink restriction](https://github.com/torvalds/linux/blob/v5.15/include/linux/statfs.h#L42),
 before attachment. Make the source read-only. Only the destination
 stage can be writable. [Unshare](https://man7.org/linux/man-pages/man2/unshare.2.html)
-the mount namespace, verify the new identity and make propagation
-private before attaching anything. Cover the actual project marker
+the mount namespace and verify the new identity. Make propagation
+private recursively with `MS_REC | MS_PRIVATE` on `/` before attaching
+anything, including beneath an existing submount. Cover the project marker
 and any source workspace with empty read-only mounts. Reject a
 workspace on the stage. Pivot into the read-only runtime with its one
 data view and [detach the old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html).
@@ -1796,8 +1798,10 @@ revokes that borrower permanently, even on a panic. No Go mutex spans
 the operation.
 
 The [source permit](../internal/backend/shared/migration_export_guard_linux.go)
-spends one inspection attempt when it acquires the exclusive borrow.
-A contended worker leaves the attempt available. Every copy checks the
+can retry if the worker is busy or either journal lock is unavailable
+before the initial custody check. A failed custody check, including a
+stale worker claim, spends the opening. So does entering storage, even
+if a later recheck encounters contention. Every copy checks the
 exact source store, transfer, device, settled close, active pin, journal
 epoch and authenticated session. A conflicting lease or source command
 returns busy immediately so a holder of physical reservations never
@@ -1827,12 +1831,23 @@ to bytes with overflow protection. Exact fit passes. The smaller-tier
 refusal covers unverifiable usage as well as a volume over its limit.
 The destination must still measure its own allocation after copying.
 
+Before inspecting a grant or opening a retained root for measurement,
+match every planned name to a distinct live directory reservation.
+An absent directory or incomplete set is a storage failure on every tier.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
+Track both counts under the lock shared by all copies of the reader.
+A panic or a failed recheck retires every copy before releasing the lock.
+Report cancellation only while the physical reservation still holds,
+including at the final grant check.
 Accept a decrease only with the same project and unchanged limits.
-Refuse a larger count. Serialize rechecks against close, including
-failure and panic.
+[Reject growth](../models/quint/migration_export_usage.qnt) above the
+last accepted count, even below the original fit. A failed inspection
+invalidates all copies of that reader. Restoring the old counts cannot
+revive it. Require a fresh reservation and inspection. Losing the physical
+reservation is a custody failure regardless of the target tier.
+Serialize rechecks against close, including failure and panic.
 
 The [writer model](../models/quint/migration_writers.qnt) separates
 a Docker request still in flight from a container already running.
@@ -1841,15 +1856,40 @@ the namespace and every physical root under the original worker borrow.
 Match the entire set to the pinned row on the worker's filesystem.
 Before and after listing Docker writers, inspect the durable launch
 journal for the same lease or any reserved identity. Treat either
-overlap as busy. Do not settle a request or stop a container here.
+overlap as busy, including one observed only by the second read.
+Recheck custody before starting the measurement, even after a clean
+second read. Do not settle a request or stop a container here.
 
 Check the unfiltered writer list against all instances. A bind can
 survive the rename from its canonical name to the retained name.
-Check both paths, links and physical ancestors. A bind of a nested
-directory can also hide its original parent. Refuse writable sources
-on other mounts of the data filesystem and recursive binds containing
-such mounts. Reject missing or uncertain evidence. A disjoint writer
-or a read-only mount on an unrelated lease can coexist with a read.
+Check both names and physical ancestors. Require a clean absolute
+source before using Fred's launch evidence. For a Fred-launched
+container, ignore the tenant-controlled tail below its own managed
+volume root. Open the remaining path with `RESOLVE_NO_SYMLINKS`.
+For other sources apply this check to the entire path. A chain of
+links can pass through the former name and resolve somewhere unrelated
+after retention. Its final target cannot prove where the original bind
+still writes. This conservative rule can also refuse a disjoint host
+bind that depends on a symlink. Keep the provider data path and host
+bind sources free of symlinks when enabling export. For writable binds,
+reject links before classifying physical ancestors. After classification,
+repeat the lookup with `RESOLVE_NO_SYMLINKS` and require the same
+device, mount and inode.
+Ordinary launch checks are unchanged.
+
+A bind of a nested directory can hide its original parent. Refuse
+writable sources on other mounts of the data filesystem and recursive
+binds containing such mounts. The read-only setting in Docker's list
+covers the root.
+[Docker can leave nested mounts writable](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts).
+Refuse any data filesystem mount strictly below a listed source even
+when its root is read-only. Refuse sources at or below the old
+canonical name. A nested mount can follow its parent during retention
+while Docker keeps the previous name and a replacement directory hides
+the change. Reject missing or uncertain evidence.
+
+A disjoint writer or a read-only mount with no such children on an
+unrelated lease can coexist with a read.
 
 This assumes a trusted local daemon, stable host mount topology visible
 to the provider, and all lifecycle operations using the same reservation
@@ -1870,16 +1910,25 @@ Only the attached source can answer a sender's custody check. Check
 the journal, live borrow and issued command before inspecting storage.
 Require the original open directory and marker, unchanged observations,
 sender role, exact transfer and targets, and an unspent loan. A storage
-check can block. Check the journal again after it, before the stream
-owner checks the grant and session. Creation and root submission each
+check can block. Keep both descriptors open under writer exclusion,
+mount, quota and project custody until the worker returns. After each
+storage wait compare both handles with the worker's own snapshot and
+loan again, then check the journal before the stream owner checks the
+grant and session. Creation and root submission each
 require these checks. Only the loader can read tenant data.
 
 The [XFS reader](../internal/backend/docker/volume_xfs_export_pins_linux.go)
 pins the selected directory and marker after admitting the whole set
 and excluding writers. Only the matching pin can recheck the local
-backend, storage identity and open files. Repeat that check before
-use and on a successful return. Revoke all copies and wait for an
-in-flight recheck before closing either handle or releasing storage.
+backend, storage identity and open files. Reject an absent or mismatched
+pin before taking the shared view. It cannot retire the live owner's
+inspection, even when its own context is canceled. Repeat the check before
+passing the pin and recheck together to the caller and again on a
+successful return. A failed, panicked or closing matched recheck retires all
+copies before releasing the lock. Block new rechecks before waiting
+for any in-flight recheck, clear the pin and all backend references
+under the same lock, and fail the return if any copy failed or
+overlapped closure before closing either handle or releasing storage.
 
 The [sender return model](../models/quint/migration_export_return.qnt)
 separates the unused borrow from a completed command. Starting the
@@ -1887,14 +1936,18 @@ worker spends the borrow. Check the signed grant at creation and again
 when submitting the root. It may expire while the admitted relay runs.
 The original session deadline and cancellation still govern the run.
 
-Require both pumps and the child to have joined successfully, the
-sealed description to have been sent and the same worker group to be
-an empty leaf. Let the launch callback finish cleanup before checking
-the result. An empty group after a failed command proves no success.
-Recheck the original lease, borrow, command, session, storage and
-journal after the final storage wait. Never turn this observation into
-a new launch or a refund. Independent drain and reconciliation still
-own the durable claim.
+Join both pumps and wait for the child. All three must succeed before
+validating the private report and writing the authenticated terminal
+notice. A descendant could still occupy the group at publication.
+A later drain must preserve any concurrent loss of the session,
+journal or storage identity. The model records occupancy at the write
+and requires a path from that write to successful drain and return.
+Wait for the same group to become an empty leaf, then let the launch
+callback finish cleanup. An empty group after a failed command proves
+no success. After the final storage wait, require the same empty leaf,
+original sender link, lease, borrow, command, session and journal.
+A refused, returned or completed attempt grants neither another launch
+nor a refund. Independent drain and reconciliation still own the claim.
 
 The [sender return check](../internal/backend/shared/internal/worker/export_return_linux.go)
 requires the command that bound the claim, the exact exclusive borrow
@@ -1984,6 +2037,14 @@ and commit a launch claim before entering storage. The source adapter
 returns a publication for its own permit. The destination adapter
 returns a comparison carrying the receipt from its own preparation.
 Even another permit for an equal launch fails the identity check.
+
+The source has two distinct return checks. An inspection leaves the
+command slot unused and rechecks the original borrow. A send consumes
+that slot. Once the private file check succeeds, the sender must present
+the [completed command receipt](../internal/backend/shared/migration_send_linux.go)
+to its original guard while the files and reservations are still held.
+After storage cleanup the same guard rechecks that receipt before
+publishing. An empty or foreign receipt cannot advance either check.
 
 The exclusive storage operation ends before the adapter returns. Keep
 the original domain lock until the journal owner rechecks that the group

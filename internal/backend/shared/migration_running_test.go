@@ -260,8 +260,11 @@ func TestRunningMigrationUnknownCloseSurvivesAbortAndRestart(t *testing.T) {
 
 func TestRunningMigrationConcurrentLastSlot(t *testing.T) {
 	f := newRunningFixture(t, oneRunningSlot())
-	source := [2]migration.RunningSource{f.seed(t, "a"), f.seed(t, "b")}
-	cmd := [2]migration.PinRunning{f.pin(t, source[0]), f.pin(t, source[1])}
+	// Keep the original observations in named values across reopen.
+	// Under GC pressure, dynamically indexing a local array here lost
+	// the backing strings before replay on Go 1.26.12 and 1.27.5.
+	first, second := f.seed(t, "a"), f.seed(t, "b")
+	cmd := [2]migration.PinRunning{f.pin(t, first), f.pin(t, second)}
 	var err [2]error
 	var pin [2]RunningSourcePin
 	var wg sync.WaitGroup
@@ -270,8 +273,10 @@ func TestRunningMigrationConcurrentLastSlot(t *testing.T) {
 	}
 	wg.Wait()
 	winner := 0
+	held, refused := first, second
 	if err[0] != nil {
 		winner = 1
+		held, refused = second, first
 	}
 	loser := 1 - winner
 	require.NoError(t, err[winner])
@@ -280,10 +285,10 @@ func TestRunningMigrationConcurrentLastSlot(t *testing.T) {
 	require.Equal(t, uint64(1), pin[winner].Fence())
 	before := f.snapshot(t)
 	f.reopen(t, RunningSourceConfig{})
-	again, replayErr := f.settlement.PinRunningSource(f.pin(t, source[winner]))
+	again, replayErr := f.settlement.PinRunningSource(f.pin(t, held))
 	require.NoError(t, replayErr)
 	require.Equal(t, pin[winner].Fence(), again.Fence())
-	_, replayErr = f.settlement.PinRunningSource(f.pin(t, source[loser]))
+	_, replayErr = f.settlement.PinRunningSource(f.pin(t, refused))
 	require.ErrorIs(t, replayErr, backend.ErrInsufficientResources)
 	require.Equal(t, before, f.snapshot(t))
 }
