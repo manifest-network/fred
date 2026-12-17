@@ -27,6 +27,25 @@ type publishedExport struct {
 	exportUntil   time.Time
 }
 
+// Require the caller's custody callback to bind this exact LaunchClaim
+// before starting the loader or lending the root. Keep this check
+// read-only: an owner that omits CheckAttempt or binds a competing claim
+// on the same lease must fail before cmd.Start, lendRoot or publishReport.
+type claimedExportCustody struct {
+	expectedClaim LaunchClaim
+	innerOwner    exportCustody
+}
+
+func (c claimedExportCustody) CheckExportClaim(link stream.SenderLink, scope migration.Transfer, attempt LaunchAttempt) error {
+	if util.IsNilInterface(c.innerOwner) {
+		return ErrDomain
+	}
+	if err := c.innerOwner.CheckExportClaim(link, scope, attempt); err != nil {
+		return err
+	}
+	return c.expectedClaim.checkBoundAttempt(attempt)
+}
+
 // The launch owner alone bridges the birth callback. Neither an empty
 // cgroup nor a successful wait produces an ExportReturn on its own.
 func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device, link stream.SenderLink, session stream.ExportSession,
@@ -51,7 +70,7 @@ func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device,
 	var result *publishedExport
 	err = x.withBirth(local, device, func(s birthSlot) error {
 		var runErr error
-		result, runErr = s.runExport(ctx, link, session, issuer, owner, installed, pins.sourceAnchor)
+		result, runErr = s.runExport(ctx, link, session, issuer, claimedExportCustody{expectedClaim: v, innerOwner: owner}, installed, pins.sourceAnchor)
 		return runErr
 	})
 	if err != nil {
@@ -118,9 +137,14 @@ func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source Source
 	if err != nil {
 		return "", err
 	}
+	// This leaf check reads the session window and joined exit without
+	// taking a stream lock or calling back into the worker.
 	if r.exportNotice.CheckSenderWindow(link, c.privateCommand, scope) != nil ||
-		l.ctx.Err() != nil || util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
+		util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
 		return "", ErrDomain
+	}
+	if err := l.ctx.Err(); err != nil {
+		return "", err
 	}
 	return stamp, nil
 }
