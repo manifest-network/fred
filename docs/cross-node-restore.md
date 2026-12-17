@@ -2101,13 +2101,24 @@ volume count and one member's project ID, root and marker inodes, epoch
 and tree digest. The XFS owner supplies the project and the number of
 persistent volumes from its checked allocation and local layout. The
 booking bounds the first count. An existing prefix fixes it exactly.
-The comparison must match the worker's local device. No file, process,
-connection or reusable device number travels in the receipt.
+The comparison must match the worker's local device. The receipt keeps
+the device number in memory to constrain drain on this boot. It carries
+no file, process or connection. Never persist a device number as evidence
+of filesystem identity.
 
 The receipt is volatile. It leaves the claim and all charges in place.
 A separate authenticated drain and journal commit are required before
 the instance can count toward the received prefix. Recovery must never
 infer success from a directory or an empty worker group alone.
+
+[DrainPrivateImport](../internal/backend/shared/migration_receipt_drain_linux.go)
+takes a separate signed destination drain. It checks the original
+issuer and transfer, locks the original worker on the same device and
+rechecks vacancy against the claimed boot and cgroup. It records only
+the dirty phase. A lost acknowledgment can be retried there with a
+live command and the same evidence. An expired caller or command after
+commit withholds the result even when the dirty checkpoint survived.
+The booking, previous prefix and all charges remain in place.
 
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes

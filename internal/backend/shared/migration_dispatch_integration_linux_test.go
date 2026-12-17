@@ -37,7 +37,7 @@ func TestIntegration_WorkerDispatch(t *testing.T) {
 	}
 }
 
-func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault string) {
+func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault string) PrivateImportReceipt {
 	t.Helper()
 	x, y := p.paired(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -200,4 +200,5 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	require.Equal(t, 1, left)
 	require.Equal(t, 1, right)
 	unchanged()
+	return got
 }
