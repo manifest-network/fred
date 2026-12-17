@@ -64,17 +64,23 @@ func (v storageInspection) checkHeldImport(ctx context.Context, selected planned
 		return errImportSetup
 	}
 	return files.whilePinned(func() error {
-		if err := v.stillLocal(ctx); err != nil {
-			return err
-		}
-		if err := v.refreshBackend(ctx); err != nil {
-			return err
-		}
-		if err := v.stageManager.inspectPinnedImport(ctx, selected, stage, files, phase); err != nil {
-			return err
-		}
-		return v.stillLocal(ctx)
+		return v.inspectLockedImport(ctx, selected, stage, files, phase)
 	})
+}
+
+// Call only inside whilePinned. The sync path holds the same lock
+// across all four operations, including their storage rechecks.
+func (v storageInspection) inspectLockedImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, phase importContents) error {
+	if err := v.stillLocal(ctx); err != nil {
+		return err
+	}
+	if err := v.refreshBackend(ctx); err != nil {
+		return err
+	}
+	if err := v.stageManager.inspectPinnedImport(ctx, selected, stage, files, phase); err != nil {
+		return err
+	}
+	return v.stillLocal(ctx)
 }
 
 // A copy may outlive the receiving callback. Serialize its raw XFS

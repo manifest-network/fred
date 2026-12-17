@@ -55,7 +55,8 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 			}
 			calls := 0
 			run := func() error {
-				return p.prepareStage(ctx, plannedInstance{}, permit, func(h heldImport) error {
+				return p.prepareStage(ctx, plannedInstance{}, permit, func(delivery importDelivery) error {
+					h := delivery.deliveryView
 					calls++
 					copyOfLoan = h
 					require.ErrorIs(t, h.observeImport(ctx, importEmpty), stop)
@@ -142,6 +143,34 @@ func TestImportStageRefusesMissingEvidenceBeforeDisk(t *testing.T) {
 	require.ErrorIs(t, h.CheckEmptyImport(t.Context(), zero), errImportSetup)
 	require.ErrorIs(t, h.CheckDeliveredImport(t.Context(), zero), errImportSetup)
 	require.Zero(t, calls)
+}
+
+func TestImportSyncRequiresComparisonBeforeStorage(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	root, err := os.Open(dir)
+	require.NoError(t, err)
+	files := &importFiles{heldDirectory: root}
+	defer files.releaseImportFiles()
+	files.heldMarker, err = os.Create(filepath.Join(dir, projectIDFile))
+	require.NoError(t, err)
+	reached := func(context.Context) error { t.Fatal("storage reached without a comparison"); return nil }
+	v := storageInspection{stageManager: &xfsVolumeManager{}, refreshBackend: reached, stillLocal: reached}
+	var selected plannedInstance
+	var stage freshImport
+	var grant shared.StageSync
+	var receiver shared.StageReceiver
+	for _, tc := range []struct {
+		ctx  context.Context
+		want error
+	}{{nil, errImportSetup}, {ctx, shared.ErrTransferConflict}} {
+		result, err := v.receiveImport(tc.ctx, selected, stage, files, receiver)
+		require.ErrorIs(t, err, tc.want)
+		require.Zero(t, result)
+	}
+	require.ErrorIs(t, v.syncPinnedImport(ctx, selected, stage, files, grant), shared.ErrTransferConflict)
+	files.releaseImportFiles()
+	require.ErrorIs(t, v.syncPinnedImport(ctx, selected, stage, files, grant), errImportSetup)
 }
 
 func TestReturningImportWaitsForReadback(t *testing.T) {
