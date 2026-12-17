@@ -34,9 +34,18 @@ type writerInventory struct {
 	dataDevice  uint64
 }
 
-func inspectWriterMount(path string) (uint64, uint64, error) {
+// A listed source can be a directory or a single file. Match all
+// three fields across the writable path's ancestor checks.
+type writerMountIdentity struct {
+	device  uint64
+	mountID uint64
+	inode   uint64
+}
+
+func inspectWriterMount(path string) (writerMountIdentity, error) {
+	var none writerMountIdentity
 	if !filepath.IsAbs(path) {
-		return 0, 0, errExportStorage
+		return none, errExportStorage
 	}
 	// Refuse links in every component, including the leaf.
 	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
@@ -44,15 +53,16 @@ func inspectWriterMount(path string) (uint64, uint64, error) {
 		Resolve: unix.RESOLVE_NO_SYMLINKS,
 	})
 	if err != nil {
-		return 0, 0, errExportStorage
+		return none, errExportStorage
 	}
 	defer func() { _ = unix.Close(fd) }()
 	var st unix.Statx_t
+	const required = unix.STATX_MNT_ID | unix.STATX_INO
 	if unix.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_MNT_ID, &st) != nil ||
-		st.Mask&unix.STATX_MNT_ID == 0 || st.Mnt_id == 0 {
-		return 0, 0, errExportStorage
+		st.Mask&required != required || st.Mnt_id == 0 || st.Ino == 0 {
+		return none, errExportStorage
 	}
-	return unix.Mkdev(st.Dev_major, st.Dev_minor), st.Mnt_id, nil
+	return writerMountIdentity{device: unix.Mkdev(st.Dev_major, st.Dev_minor), mountID: st.Mnt_id, inode: st.Ino}, nil
 }
 
 func (r *retainedReservation) writerInventory(lease string) (writerInventory, error) {
@@ -65,20 +75,20 @@ func (r *retainedReservation) writerInventory(lease string) (writerInventory, er
 		owned.reservation.lifetime.released.Load() || len(owned.identities) == 0 || len(owned.identities) != len(owned.reservation.ids) {
 		return none, errExportStorage
 	}
-	device, mount, err := inspectWriterMount(x.dataPath)
+	data, err := inspectWriterMount(x.dataPath)
 	if err != nil || x.VerifyIdentityRoot() != nil {
 		return none, errExportStorage
 	}
 	w := writerInventory{
 		rootsByName: make(map[string]retainedWriterRoot, len(owned.identities)),
 		physicalIDs: make(map[string]fsidentity.Identity, len(owned.identities)),
-		lease:       lease, dataDevice: device, dataMount: mount,
+		lease:       lease, dataDevice: data.device, dataMount: data.mountID,
 	}
 	for name, id := range owned.identities {
 		raw := name.value()
 		canonical, err := parseManagedVolumeName(canonicalFromRetained(raw))
 		if err != nil || retainedName(canonical.value()) != raw || managedVolumeLeaseUUID(name) != lease ||
-			!id.Valid() || id.Device != device || owned.reservation.entries[id] == nil {
+			!id.Valid() || id.Device != data.device || owned.reservation.entries[id] == nil {
 			return none, errExportStorage
 		}
 		w.physicalIDs[raw] = id
@@ -134,23 +144,30 @@ func (w writerInventory) checkWriterMount(lease string, m ContainerMount, mounts
 		return errExportStorage
 	}
 	source := volumeWriterMountEvidence(lease, m.Source)
+	// Refuse links before the launch classifier can open a target.
+	// After rename the reported path may resolve outside both roots
+	// while a bind still reaches retained data.
+	before, err := inspectWriterMount(source)
+	if err != nil {
+		return errExportStorage
+	}
 	if m.ReadOnly {
 		// Docker reports only the root flag. A child may still be writable.
 		if w.formerSource(source) {
 			return errExportStorage
 		}
 	} else {
+		if before.device == w.dataDevice && before.mountID != w.dataMount {
+			return errExportStorage
+		}
 		affected, err := protectedVolumesAffectSource(w.rootsByName, source)
 		if err != nil || affected {
 			return errExportStorage
 		}
-	}
-	// Inspect the reported path itself with RESOLVE_NO_SYMLINKS. A
-	// link through the former name can now resolve outside both roots
-	// while the original bind still reaches the retained data.
-	dev, mount, err := inspectWriterMount(source)
-	if err != nil || (!m.ReadOnly && dev == w.dataDevice && mount != w.dataMount) {
-		return errExportStorage
+		after, err := inspectWriterMount(source)
+		if err != nil || after != before {
+			return errExportStorage
+		}
 	}
 	for _, child := range mounts {
 		if !filepath.IsAbs(child.Mountpoint) {

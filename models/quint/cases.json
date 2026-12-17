@@ -5817,7 +5817,39 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 420
+    "distinct_states": 432
+  },
+  {
+    "model": "migration_writers.qnt",
+    "variant": "migrationWriters",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "skipStart",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_writers.qnt",
+    "variant": "migrationWriters",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "skipDebt",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_writers.qnt",
+    "variant": "migrationWriters",
+    "invariant": "noRevokedScan",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_writers.qnt",
+    "variant": "migrationWriters",
+    "invariant": "noSecondDebt",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
   },
   {
     "model": "migration_writers.qnt",
@@ -5890,7 +5922,7 @@
   {
     "model": "migration_writers.qnt",
     "variant": "migrationWriters",
-    "invariant": "current",
+    "invariant": "guarded",
     "expect_violation": true,
     "step": "skipFinal",
     "exhaustive": true

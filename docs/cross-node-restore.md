@@ -1789,8 +1789,9 @@ the namespace and every physical root under the original worker borrow.
 Match the entire set to the pinned row on the worker's filesystem.
 Before and after listing Docker writers, inspect the durable launch
 journal for the same lease or any reserved identity. Treat either
-overlap as busy. Recheck custody if the grant or store could have
-changed during the list. Do not settle a request or stop a container here.
+overlap as busy, including one observed only by the second read.
+Recheck custody before starting the measurement, even after a clean
+second read. Do not settle a request or stop a container here.
 
 Check the unfiltered writer list against all instances. A bind can
 survive the rename from its canonical name to the retained name.
@@ -1802,18 +1803,24 @@ For other sources apply this check to the entire path. A chain of
 links can pass through the former name and resolve somewhere unrelated
 after retention. Its final target cannot prove where the original bind
 still writes. This conservative rule can also refuse a disjoint host
-bind that depends on a symlink. Ordinary launch checks are unchanged.
+bind that depends on a symlink. Keep the provider data path and host
+bind sources free of symlinks when enabling export. For writable binds,
+reject links before classifying physical ancestors. After classification,
+repeat the lookup with `RESOLVE_NO_SYMLINKS` and require the same
+device, mount and inode.
+Ordinary launch checks are unchanged.
 
-A bind of a nested directory can hide its original parent. Refuse writable sources
-on other mounts of the data filesystem and recursive binds containing
-such mounts. The read-only setting in Docker's list covers the root.
+A bind of a nested directory can hide its original parent. Refuse
+writable sources on other mounts of the data filesystem and recursive
+binds containing such mounts. The read-only setting in Docker's list
+covers the root.
 [Docker can leave nested mounts writable](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts).
 Refuse any data filesystem mount strictly below a listed source even
 when its root is read-only. Refuse sources at or below the old
-canonical name. A nested mount can follow
-its parent during retention while Docker keeps the previous name and
-a replacement directory hides the change. Reject missing or uncertain
-evidence.
+canonical name. A nested mount can follow its parent during retention
+while Docker keeps the previous name and a replacement directory hides
+the change. Reject missing or uncertain evidence.
+
 A disjoint writer or a read-only mount with no such children on an
 unrelated lease can coexist with a read.
 

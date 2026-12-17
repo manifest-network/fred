@@ -128,7 +128,7 @@ func TestIntegration_XFS_ExportWriters(t *testing.T) {
 			}
 			require.NoError(t, os.Rename(replace, replace+"-old"))
 			require.NoError(t, os.Symlink(target, replace))
-			_, _, err = inspectWriterMount(path)
+			_, err = inspectWriterMount(path)
 			require.ErrorIs(t, err, errExportStorage)
 		}
 		// A tenant can repoint links below its own managed root. A
@@ -239,10 +239,20 @@ func TestIntegration_XFS_ExportMovedChild(t *testing.T) {
 		// canonical path to an unrelated, writable directory.
 		other, err := os.MkdirTemp(mount, "other-")
 		require.NoError(t, err)
+		// A refusal must precede any directory open on the link target.
+		// A direct writable bind exercises the same watcher as a control.
+		watcher, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+		require.NoError(t, err)
+		defer func() { _ = unix.Close(watcher) }()
+		watch, err := unix.InotifyAddWatch(watcher, other, unix.IN_OPEN)
+		require.NoError(t, err)
+		watched := map[int]string{watch: other}
+		require.NoError(t, check(other, true))
+		require.NoError(t, check(other, false))
+		require.Equal(t, map[string]bool{other: true}, openedVolumeRoots(t, watcher, watched))
 		require.NoError(t, os.Remove(sub))
 		require.NoError(t, os.Symlink(other, sub))
 		for _, readOnly := range []bool{true, false} {
-			require.NoError(t, check(other, readOnly))
 			for _, path := range []string{sub, prior} {
 				resolved, err := filepath.EvalSymlinks(path)
 				require.NoError(t, err)
@@ -250,19 +260,24 @@ func TestIntegration_XFS_ExportMovedChild(t *testing.T) {
 				require.ErrorIs(t, check(path, readOnly), errExportStorage, "source %q readOnly=%t", path, readOnly)
 			}
 		}
+		require.Empty(t, openedVolumeRoots(t, watcher, watched))
+
 		// Replacing the former canonical root itself with a symlink also
 		// resolves the chained prior link outside both roots.
 		require.NoError(t, os.Remove(sub))
 		require.NoError(t, os.Remove(old))
+		otherSub := filepath.Join(other, "sub")
+		require.NoError(t, os.Mkdir(otherSub, 0700))
 		require.NoError(t, os.Symlink(other, old))
 		for _, readOnly := range []bool{true, false} {
-			for _, path := range []string{old, link} {
+			for path, target := range map[string]string{old: other, link: other, sub: otherSub, prior: otherSub} {
 				resolved, err := filepath.EvalSymlinks(path)
 				require.NoError(t, err)
-				require.Equal(t, other, resolved)
+				require.Equal(t, target, resolved)
 				require.ErrorIs(t, check(path, readOnly), errExportStorage, "source %q readOnly=%t", path, readOnly)
 			}
 		}
+		require.Empty(t, openedVolumeRoots(t, watcher, watched))
 		return nil
 	}))
 }

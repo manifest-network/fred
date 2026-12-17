@@ -1429,6 +1429,7 @@ func bypass() {
 			"checkSurvey":           {"sourceSurvey.checkSurvey", "Backend.withStoppedExport"},
 			"withStoppedExport":     {"newExportReader", "Backend.withStoppedExport"},
 			"CheckReservations":     {"Backend.withStoppedExport"},
+			"writerMountIdentity{}": {"inspectWriterMount"},
 			"writerInventory{}":     {"retainedReservation.writerInventory"},
 			"retainedWriterRoot{}":  {"retainedReservation.writerInventory"},
 			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriterMount", "writerInventory.checkWriters", "writerInventory.formerSource"},
@@ -1616,6 +1617,7 @@ func repriceOnRestart() {
     _=x.checkSurvey
     _=x.withStoppedExport
     _=sys.CheckReservations
+    _=writerMountIdentity{}
     _=writerInventory{}
     _=retainedWriterRoot{}
     _=x.rootsByName
