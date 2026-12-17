@@ -92,8 +92,11 @@ module migrationReportAdmission {
   val collected = s.collector != Unpaired
   val submitted = collected implies s.loan == Submitted
   val original = commands.forall(c => s.collector == Paired(c) implies s.attempt.get(c) == Ready)
+  // Check at dispatch itself, even if the send fails or the same
+  // command later obtains the inbox before collection.
+  val readySender = commands.forall(c => s.sender == Paired(c) implies s.attempt.get(c) == Ready)
   val sameLaunch = (collected and s.sender != Unpaired) implies s.sender == s.collector
-  val safe = and { once, timely, submitted, original, sameLaunch }
+  val safe = and { once, timely, submitted, original, readySender, sameLaunch }
 
   action duplicate = {
     nondet c = commands.oneOf()
@@ -110,6 +113,10 @@ module migrationReportAdmission {
   action sendingAsProof = any { step, receive("sending") }
   action abandonedAsProof = any { step, receive("abandoned") }
   action switchCommand = any { step, receive("command") }
+  action beforeAllocation = {
+    nondet c = commands.oneOf()
+    any { step, all { s.attempt.get(c) == Admitted, dispatch(c, false) } }
+  }
   action switchSender = {
     nondet c = commands.oneOf()
     any { step, dispatch(c, false) }
