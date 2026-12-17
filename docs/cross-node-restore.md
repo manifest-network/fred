@@ -2038,6 +2038,14 @@ returns a publication for its own permit. The destination adapter
 returns a comparison carrying the receipt from its own preparation.
 Even another permit for an equal launch fails the identity check.
 
+The source has two distinct return checks. An inspection leaves the
+command slot unused and rechecks the original borrow. A send consumes
+that slot. Once the private file check succeeds, the sender must present
+the [completed command receipt](../internal/backend/shared/migration_send_linux.go)
+to its original guard while the files and reservations are still held.
+After storage cleanup the same guard rechecks that receipt before
+publishing. An empty or foreign receipt cannot advance either check.
+
 The exclusive storage operation ends before the adapter returns. Keep
 the original domain lock until the journal owner rechecks that the group
 is idle and the session and deadlines remain live. An adapter error
