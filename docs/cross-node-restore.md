@@ -1926,6 +1926,12 @@ descendants and occupancy, then checks the terminal write against
 the original session and caller. The ordinary unused-borrow check
 rejects both spent slots and previously bound claims.
 
+Before entering the birth callback, verify the original directory,
+the marker handle and its name. A stale reservation leaves the borrow
+unspent. Recheck the same files after each custody callback and before
+starting the sender or submitting the root. A successful claim check
+alone cannot replace either file.
+
 The result retains the exact source reservation. Before accepting it,
 recheck both read handles and the command’s root and marker commitments.
 Even a second capture of the same two files cannot replace the original pin.
@@ -1943,8 +1949,9 @@ and empty worker group. Check the reciprocal claim and command binding
 after the owner callback at writer start, writer loan, reader start,
 reader loan and comparison. An omitted initial binding or a different
 claim from the same lease must fail before the next effect.
-Check the exact stage reservation made before
-the write. Then match the reader’s populated directory and unchanged
+Before birth, match the empty directory and the original marker. After
+each custody callback, verify that the same handles still match the
+current phase. Then match the reader’s populated directory and unchanged
 project marker against the same open handles and comparison. Directory
 timestamps can change between the two loans. A second capture of the
 same handles cannot take the first reservation’s place.
