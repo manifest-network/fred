@@ -18,6 +18,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
 )
@@ -78,8 +79,18 @@ func TestIntegration_XFS_ExportSet(t *testing.T) {
 	mount := testutil.SetupXFSLoopback(t)
 	f := makeExportDisk(t, mount)
 	ctx := t.Context()
-	var old heldExport
+	require.Len(t, f.names, 2)
+	// A refusal on the second volume must also close the first
+	// volume's selected directory and marker.
+	var inspected []fsidentity.Identity
+	requireReleased := func() {
+		t.Helper()
+		for _, id := range inspected {
+			requireNoOpenNamespaceInode(t, id)
+		}
+	}
 	for ordinal, name := range f.names {
+		var old heldExport
 		f.scope.Volume = ordinal + 1
 		count := 0
 		require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
@@ -118,7 +129,11 @@ func TestIntegration_XFS_ExportSet(t *testing.T) {
 			return nil
 		}))
 		require.Equal(t, 1, count)
-		requireNoOpenNamespaceInode(t, old.sourceFacts.retainedIdentity)
+		dir := old.sourceFacts.retainedIdentity
+		marker := fsidentity.Identity{Device: dir.Device, Inode: old.sourceFacts.sourceMarker}
+		require.True(t, marker.Valid())
+		inspected = append(inspected, dir, marker)
+		requireReleased()
 		require.ErrorIs(t, old.recheckSourceFiles(ctx), errExportStorage)
 	}
 	refused := func(heldExport) error { t.Fatal("used a rejected set"); return nil }
@@ -134,6 +149,7 @@ func TestIntegration_XFS_ExportSet(t *testing.T) {
 		}, refused)
 		require.ErrorIs(t, err, shared.ErrTransferConflict)
 		require.Equal(t, revoke, at)
+		requireReleased()
 	}
 	// Refuse all reads of instance one if instance two would exceed
 	// the booked quota. A larger source hard limit is not a fit.
@@ -143,7 +159,7 @@ func TestIntegration_XFS_ExportSet(t *testing.T) {
 	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
 	require.ErrorContains(t, err, "instance 1")
 	require.NotContains(t, err.Error(), last)
-	requireNoOpenNamespaceInode(t, old.sourceFacts.retainedIdentity)
+	requireReleased()
 }
 
 func TestIntegration_XFS_ExportChanged(t *testing.T) {
