@@ -31,7 +31,8 @@ type loaderInstall struct {
 type loaderCommand struct {
 	commandBirth   *birthLease
 	commandStamp   string
-	creationSpent  bool // protected by the borrow mutex
+	creationSpent  bool           // protected by the borrow mutex
+	boundClaim     *launchBinding // protected by the same mutex
 	childHandle    *os.File
 	privateCommand *exec.Cmd
 	parentPIDFD    int
