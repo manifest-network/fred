@@ -89,6 +89,18 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				return receive(ctx, d, permit)
 			}
 			var times []time.Time
+			// Count checks between refreshes. Both sides of the parent
+			// open and sync must independently observe local authority.
+			var localAt [6]int
+			if tc.fault == noFault {
+				live := p.preparer.importInspection.stillLocal
+				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
+					if observing.Load() == 0 {
+						localAt[len(times)]++
+					}
+					return live(ctx)
+				}
+			}
 			var dataTime, markerTime time.Time
 			var step context.Context
 			lost := errors.New("storage lost during private stage sync")
@@ -216,6 +228,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				require.NoError(t, recvErr)
 				require.NotZero(t, got)
 				require.Len(t, times, 5)
+				require.Equal(t, [6]int{1, 3, 3, 4, 4, 2}, localAt)
 			} else {
 				if tc.fault == closePin {
 					require.NotNil(t, broken)

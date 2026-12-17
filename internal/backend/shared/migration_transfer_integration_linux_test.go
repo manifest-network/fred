@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -88,7 +89,7 @@ func (w journalWorker) borrow(ctx context.Context, f func(workerGuard) error) er
 func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, after := range []string{"accepted", "grant-expired", "sync-failed", "sync-canceled", "sync-mismatch", "sync-omitted", "sync-rebuilt", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
+	for _, after := range []string{"accepted", "grant-expired", "sync-failed", "sync-canceled", "sync-mismatch", "sync-omitted", "sync-rebuilt", "sync-closing", "sync-panic", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
 		t.Run(after, func(t *testing.T) {
 			if after == "grant-expired" {
 				synctest.Test(t, func(t *testing.T) {
@@ -239,9 +240,10 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 						return SentSource{}, err
 					}
 					sentOK = true
-					switch after {
-					case "storage-error", "sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch":
+					if after == "storage-error" || strings.HasPrefix(after, "sync-") {
 						return sent, postcheck
+					}
+					switch after {
 					case "other-opening":
 						sent.sentOpening = &sourceOpening{}
 					case "missing":
@@ -272,7 +274,11 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				escaped = got
 				var synced SyncedStage
-				if after != "sync-omitted" {
+				switch after {
+				case "sync-omitted":
+				case "sync-closing", "sync-panic":
+					checkInterruptedSync(t, got, stage.want, after)
+				default:
 					other := StagePin{pinnedSetup: &setupBinding{setupOrigin: stage.want.pinnedSetup.setupOrigin}}
 					refusedSync(t, got, other, unexpectedSync, ErrTransferConflict)
 					var saved StageSync
@@ -359,7 +365,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.Zero(t, published)
 				require.Error(t, recvErr)
 				require.Zero(t, result)
-				if after == "sync-omitted" || after == "sync-rebuilt" || after == "sync-failed" || after == "sync-canceled" || after == "sync-mismatch" {
+				if strings.HasPrefix(after, "sync-") {
 					require.ErrorIs(t, recvErr, ErrTransferConflict)
 				}
 				if after == "storage-error" {
@@ -456,4 +462,41 @@ func checkCanceledStep(t *testing.T, ctx context.Context, in ReceivePermit, r St
 	require.NoError(t, ctx.Err())
 	require.Equal(t, 2, stage.emptyChecks)
 	require.Zero(t, stage.deliveredChecks)
+}
+
+// Exercise a real compared reader so the action begins with a live
+// journal, domain and mutation deadline. Suppress the interruption at
+// the adapter boundary. The receiver must still refuse the comparison.
+func checkInterruptedSync(t *testing.T, r ReceivedStage, pin StagePin, after string) {
+	t.Helper()
+	w := &r.receivedOpening.syncWindow
+	var saved StageSync
+	retry := func(StageSync) error { t.Fatal("interrupted sync retried"); return nil }
+	switch after {
+	case "sync-closing":
+		closed := make(chan *ReceivedStage, 1)
+		refusedSync(t, r, pin, func(s StageSync) error {
+			saved = s
+			require.NoError(t, s.CheckStageSync(pin))
+			go func() { closed <- w.closeSyncWindow() }()
+			require.Eventually(t, w.windowClosing.Load, 3*time.Second, time.Millisecond)
+			require.Empty(t, closed)
+			require.ErrorIs(t, s.CheckStageSync(pin), ErrTransferConflict)
+			return nil
+		}, ErrTransferConflict)
+		require.Nil(t, <-closed)
+		refusedSync(t, r, pin, retry, ErrTransferConflict)
+	case "sync-panic":
+		require.PanicsWithValue(t, "storage panic", func() {
+			_, _ = r.WithStageSync(pin, func(s StageSync) error {
+				saved = s
+				panic("storage panic")
+			})
+		})
+		require.ErrorIs(t, saved.CheckStageSync(pin), ErrTransferConflict)
+		refusedSync(t, r, pin, retry, ErrTransferBusy)
+		require.Nil(t, w.closeSyncWindow())
+	}
+	require.NotZero(t, saved)
+	require.ErrorIs(t, saved.CheckStageSync(pin), ErrTransferConflict)
 }
