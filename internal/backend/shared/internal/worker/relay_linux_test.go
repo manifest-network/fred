@@ -335,12 +335,19 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			// expires, then close the session with a different, live caller.
 			published := <-publications
 			cmd := &loaderCommand{privateCommand: a.cmd}
-			alive, stop := context.WithTimeout(ctx, time.Minute)
+			sessionEnd, err := published.SenderDeadline(pair.sender, a.cmd, scope)
+			require.NoError(t, err)
+			alive, stop := context.WithDeadline(ctx, sessionEnd.Add(time.Minute))
 			defer stop()
 			by, err := cmd.publicationDeadline(alive, pair.sender, scope, published)
 			require.NoError(t, err)
-			expectedDeadline, _ := alive.Deadline()
-			require.Equal(t, expectedDeadline, by)
+			require.Equal(t, sessionEnd, by)
+			earlier := sessionEnd.Add(-time.Second)
+			short, cancelShort := context.WithDeadline(alive, earlier)
+			defer cancelShort()
+			by, err = cmd.publicationDeadline(short, pair.sender, scope, published)
+			require.NoError(t, err)
+			require.Equal(t, earlier, by)
 			canceled, cancel := context.WithCancel(alive)
 			cancel()
 			expired, finish := context.WithDeadline(alive, time.Now().Add(-time.Second))
