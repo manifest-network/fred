@@ -6,29 +6,50 @@ module migrationSyncWindow {
   type Phase = Ready | Syncing | Failed | Issued
   type Window = Open | Closing | Closed
   type Offer = Missing | Original | AnotherOpening | Rebuilt
+  type Outcome = Returned | Error | Panic
   type Fault = Enforce | SkipSync | TrustFields | Suppress | Race | Retry | Stale
+             | Foreign | Lost | IgnoreError | IgnorePanic | Concurrent | AfterSuccess
+             | AfterClose | AfterRevoke | IssueClosing | IssueRevoked
   type State = {
     phase: Phase, window: Window, offered: Offer,
-    live: bool, storageOK: bool, overlapped: bool, repeated: bool,
+    outcome: Outcome, live: bool, storageOK: bool, overlapped: bool,
+    inFlight: int, badStart: bool, badIssue: bool,
     accepted: bool, releasedBusy: bool,
   }
   var s: State
   action init = s' = {
     phase: Ready, window: Open, offered: Missing, live: true,
-    storageOK: false, overlapped: false, repeated: false,
+    outcome: Returned, storageOK: false, overlapped: false,
+    inFlight: 0, badStart: false, badIssue: false,
     accepted: false, releasedBusy: false,
   }
 
-  // The first matching call spends the opportunity, including on error.
+  // Admission to the storage action follows the first live check.
+  // A second copy cannot start another action or erase a prior result.
+  val eligible = s.window == Open and s.live and s.phase == Ready
+  action refuseCopy = all { not(eligible), s' = s }
   action begin(fault: Fault): bool = all {
-    s.window == Open, s.live,
-    s.phase == Ready or (s.phase == Failed and fault == Retry),
-    s' = { ...s, phase: Syncing, repeated: s.phase != Ready },
+    s.inFlight < 2,
+    or {
+      eligible,
+      fault == Retry and s.phase == Failed and s.window == Open and s.live,
+      fault == Concurrent and s.phase == Syncing and s.window == Open and s.live,
+      fault == AfterSuccess and s.phase == Issued and s.window == Open and s.live,
+      fault == AfterClose and s.window != Open and s.phase == Ready and s.live,
+      fault == AfterRevoke and not(s.live) and s.window == Open and s.phase == Ready,
+    },
+    s' = { ...s, phase: Syncing, inFlight: s.inFlight + 1,
+           badStart: s.badStart or s.phase != Ready or s.window != Open or not(s.live) },
   }
-  action complete(ok: bool, fault: Fault): bool = all {
-    s.phase == Syncing,
-    s' = { ...s, storageOK: ok,
-      phase: if ((ok or fault == Suppress) and s.live and s.window == Open) Issued else Failed },
+  action complete(ok: bool, fault: Fault): bool = {
+    val issue = (ok or fault == Suppress) and (s.live or fault == IssueRevoked)
+      and (s.window == Open or fault == IssueClosing)
+    all {
+      s.phase == Syncing, s.inFlight == 1,
+      s' = { ...s, storageOK: ok, inFlight: 0,
+        badIssue: s.badIssue or (issue and (not(ok) or not(s.live) or s.window != Open)),
+        phase: if (issue) Issued else Failed },
+    }
   }
   action finish = any { complete(true, Enforce), complete(false, Enforce) }
   action revoke = all {
@@ -38,45 +59,66 @@ module migrationSyncWindow {
 
   // Snapshot the result when the adapter returns. A token from another
   // opening or a new pointer to equal fields cannot name this issuance.
-  action offer(value: Offer): bool = all {
+  action offer(value: Offer, outcome: Outcome): bool = all {
     s.window == Open,
     value != Original or s.phase == Issued,
-    s' = { ...s, window: Closing, offered: value, overlapped: s.phase == Syncing },
+    s' = { ...s, window: Closing, offered: value, outcome: outcome, overlapped: s.inFlight > 0 },
   }
   action leave = {
     nondet value = Set(Missing, Original, AnotherOpening, Rebuilt).oneOf()
-    offer(value)
+    nondet outcome = Set(Returned, Error, Panic).oneOf()
+    offer(value, outcome)
   }
   action join(fault: Fault): bool = {
-    val matchReceipt = s.phase == Issued and
-      (s.offered == Original or (fault == TrustFields and s.offered == Rebuilt))
+    val matchReceipt = s.phase == Issued and or {
+      s.offered == Original,
+      fault == TrustFields and s.offered == Rebuilt,
+      fault == Foreign and s.offered == AnotherOpening,
+      fault == Lost and s.offered == Missing,
+    }
+    val callbackOK = s.outcome == Returned or
+      (fault == IgnoreError and s.outcome == Error) or
+      (fault == IgnorePanic and s.outcome == Panic)
     all {
-      s.window == Closing, s.phase != Syncing or fault == Race,
-      s' = { ...s, window: Closed, releasedBusy: s.phase == Syncing,
-        accepted: (s.live or fault == Stale) and
+      s.window == Closing, s.inFlight == 0 or fault == Race,
+      s' = { ...s, window: Closed, releasedBusy: s.inFlight > 0,
+        accepted: callbackOK and (s.live or fault == Stale) and
           (matchReceipt or (fault == SkipSync and s.phase == Ready)) },
     }
   }
   action step = any {
-    begin(Enforce), finish, revoke, leave, join(Enforce), s' = s,
+    begin(Enforce), refuseCopy, finish, revoke, leave, join(Enforce), s' = s,
   }
 
   val authentic = s.accepted implies (s.live and s.storageOK and s.offered == Original
-    and s.phase == Issued and not(s.overlapped) and s.window == Closed)
-  val exclusive = not(s.repeated or s.releasedBusy)
-  val safe = authentic and exclusive
+    and s.outcome == Returned and s.phase == Issued and not(s.overlapped) and s.window == Closed)
+  val exclusive = s.inFlight <= 1 and not(s.badStart or s.releasedBusy)
+  val validIssue = not(s.badIssue)
+  val safe = authentic and exclusive and validIssue
   action skipped = any { step, join(SkipSync) }
   action rebuilt = any { step, join(TrustFields) }
+  action substituted = any { step, join(Foreign) }
+  action omitted = any { step, join(Lost) }
+  action callbackError = any { step, join(IgnoreError) }
+  action panicReturn = any { step, join(IgnorePanic) }
+  action revoked = any { step, join(Stale) }
   action suppressed = any { step, complete(false, Suppress) }
+  action lateIssue = any { step, complete(true, IssueClosing) }
+  action staleIssue = any { step, complete(true, IssueRevoked) }
   action detached = any { step, join(Race) }
   action retried = any { step, begin(Retry) }
-  action revoked = any { step, join(Stale) }
+  action concurrent = any { step, begin(Concurrent) }
+  action reissued = any { step, begin(AfterSuccess) }
+  action closedStart = any { step, begin(AfterClose) }
+  action revokedStart = any { step, begin(AfterRevoke) }
 
   val neverAccepted = not(s.accepted)
-  val neverJoined = not(s.overlapped and s.window == Closed and s.phase == Failed)
+  val neverJoined = not(s.overlapped and s.storageOK and s.window == Closed and s.phase == Failed)
   val neverStale = not(s.phase == Issued and s.offered == Original and s.window == Closed and not(s.live))
   temporal retires = (weakFair(finish, s) and weakFair(join(Enforce), s))
     implies ((s.window == Closing) leadsTo (s.window == Closed))
-  temporal noJoin = weakFair(join(Enforce), s)
+  temporal noFinishFairness = weakFair(join(Enforce), s)
+    implies ((s.window == Closing) leadsTo (s.window == Closed))
+  temporal noJoinFairness = weakFair(finish, s)
     implies ((s.window == Closing) leadsTo (s.window == Closed))
 }
