@@ -343,6 +343,41 @@ func TestPublicationUsesOriginalSessionDeadline(t *testing.T) {
 	})
 }
 
+func TestPublicationRejectsLostWindow(t *testing.T) {
+	for _, loss := range []string{"canceled", "expired"} {
+		t.Run(loss, func(t *testing.T) {
+			left, right := testChild(t, true), testChild(t, true)
+			synctest.Test(t, func(t *testing.T) {
+				f := newPair(t)
+				a, b := f.pairPipe(t, "export")
+				pair := noticePair(t, f, a, b, left, right)
+				exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if loss == "canceled" {
+					cancel()
+					require.NoError(t, a.outbound.lease.ctx.Err())
+				} else {
+					by, ok := a.outbound.lease.ctx.Deadline()
+					require.True(t, ok)
+					time.Sleep(time.Until(by))
+					synctest.Wait()
+					require.Error(t, a.outbound.lease.ctx.Err())
+					require.NoError(t, ctx.Err())
+				}
+				// A real joined sender and a non-empty body isolate window
+				// loss from failed process exit and malformed input.
+				pub, err := exit.PublishDescription(ctx, left, f.transfer, []byte("active"))
+				require.ErrorIs(t, err, errRelay)
+				require.Zero(t, pub)
+				pub, err = exit.PublishDescription(t.Context(), left, f.transfer, []byte("active"))
+				require.ErrorIs(t, err, errRelay)
+				require.Zero(t, pub)
+			})
+		})
+	}
+}
+
 func TestNoticeSignedWindowAndSessionDeadline(t *testing.T) {
 	for _, role := range []string{"export", "import"} {
 		t.Run(role, func(t *testing.T) {
