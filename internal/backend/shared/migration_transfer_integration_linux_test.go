@@ -143,7 +143,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			store := p.b.store
 			r, err := in.Preparation().WithStage(ctx, store, p.scope, b.dev, func(g StageGuard) error {
 				var err error
-				stage.want, err = g.PinStage(store, p.scope, b.dev, b.root, b.marker, b.paths)
+				stage.want, err = g.PinStage(store, p.scope, b.dev, b.root, b.marker, StageLayout{Bindings: b.paths, Durable: 1, ProjectID: 127})
 				return err
 			})
 			require.NoError(t, err)

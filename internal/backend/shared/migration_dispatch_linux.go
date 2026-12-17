@@ -2,7 +2,11 @@ package shared
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
@@ -63,11 +67,23 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 	})
 }
 
+// PrivateImportReceipt is local evidence for one fully returned receiver.
+// It carries no file, worker or session handle. Its store still owes an
+// independent drain and a durable journal transaction. A receipt alone
+// cannot release storage, advance the volume prefix or activate data.
+type PrivateImportReceipt struct {
+	receiptStore   *RetentionStore
+	receiptScope   migration.Transfer
+	receiptDomain  claimedWorkerDomain
+	receiptDurable int
+	receiptMember  receivedMember
+}
+
 // RunReceiver accepts only a comparison from the preparation issued
-// inside this call. A successful comparison grants neither activation
-// nor permission to release either side's storage.
-func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device worker.Device, receive ReceivePrivate) (ComparedStage, error) {
-	var none, result ComparedStage
+// inside this call. Withhold the receipt on any adapter, journal or
+// worker error, including a failure after the adapter returns.
+func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device worker.Device, receive ReceivePrivate) (PrivateImportReceipt, error) {
+	var none, result PrivateImportReceipt
 	if receive == nil {
 		return none, ErrTransferConflict
 	}
@@ -105,8 +121,20 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 		if err != nil {
 			return err
 		}
-		if _, err := got.localComparison.Facts(t); err != nil {
+		layout := got.comparedLayout
+		facts, err := got.localComparison.Facts(t)
+		if err != nil || !layout.coversInstance(t, l.layoutLimit) || facts.Device == 0 ||
+			facts.Device != unix.Mkdev(device.Major, device.Minor) ||
+			facts.RootInode == 0 || facts.MarkerInode == 0 || facts.RootInode == facts.MarkerInode ||
+			facts.TreeSHA256 == [sha256.Size]byte{} {
 			return ErrTransferConflict
+		}
+		// Device numbers may change after a restart. Recovery must
+		// establish the filesystem identity again under the local owner.
+		member := receivedMember{
+			Epoch: t.Epoch, ProjectID: layout.ProjectID,
+			RootInode: facts.RootInode, MarkerInode: facts.MarkerInode,
+			TreeSHA256: hex.EncodeToString(facts.TreeSHA256[:]),
 		}
 		return i.withImportOwner(p.receiverLink, t, func(domain claimedWorkerDomain) error {
 			if err := domain.requireDomain(g.checkWorker(local)); err != nil {
@@ -118,7 +146,10 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 			if err := checkAdapterReturn(work, got.comparedUntil); err != nil {
 				return err
 			}
-			result = got
+			result = PrivateImportReceipt{
+				receiptStore: v.store, receiptScope: t, receiptDomain: domain,
+				receiptDurable: layout.Durable, receiptMember: member,
+			}
 			return nil
 		})
 	})

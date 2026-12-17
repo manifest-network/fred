@@ -35,6 +35,7 @@ func planTransfer(source migration.ProtectedSource, row shared.RetentionEntry, i
 type plannedInstance struct {
 	instanceScope  migration.Transfer
 	instanceVolume migrationVolume
+	durableCount   int
 }
 
 func (p transferPlan) selectInstance(t migration.Transfer) (plannedInstance, error) {
@@ -45,5 +46,5 @@ func (p transferPlan) selectInstance(t migration.Transfer) (plannedInstance, err
 		t.LayoutSHA256 != hex.EncodeToString(digest[:]) || t.Volume > len(volumes) {
 		return plannedInstance{}, shared.ErrTransferConflict
 	}
-	return plannedInstance{instanceScope: t, instanceVolume: volumes[t.Volume-1]}, nil
+	return plannedInstance{instanceScope: t, instanceVolume: volumes[t.Volume-1], durableCount: len(volumes)}, nil
 }

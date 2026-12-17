@@ -2095,6 +2095,20 @@ returns a publication for its own permit. The destination adapter
 returns a comparison carrying the receipt from its own preparation.
 Even another permit for an equal launch fails the identity check.
 
+On success, the receiver returns a private receipt to the local caller.
+It retains the issuing store, transfer, claimed worker domain, durable
+volume count and one member's project ID, root and marker inodes, epoch
+and tree digest. The XFS owner supplies the project and the number of
+persistent volumes from its checked allocation and local layout. The
+booking bounds the first count. An existing prefix fixes it exactly.
+The comparison must match the worker's local device. No file, process,
+connection or reusable device number travels in the receipt.
+
+The receipt is volatile. It leaves the claim and all charges in place.
+A separate authenticated drain and journal commit are required before
+the instance can count toward the received prefix. Recovery must never
+infer success from a directory or an empty worker group alone.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
