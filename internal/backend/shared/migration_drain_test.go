@@ -28,6 +28,11 @@ func (p admissionPair) paired(t *testing.T) (PairedExport, PairedImport) {
 	t.Helper()
 	out, in := p.connect(t, p.scope)
 	a, b := p.admit(t, out, in)
+	return pairAdmitted(t, a, b)
+}
+
+func pairAdmitted(t *testing.T, a ExportAttempt, b ImportAttempt) (PairedExport, PairedImport) {
+	t.Helper()
 	type result struct {
 		v   PairedExport
 		err error
