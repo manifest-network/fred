@@ -28,11 +28,12 @@ func TestSourceInspectionRequiresLiveBinding(t *testing.T) {
 		require.False(t, unbound.inspectionClosing.Load())
 	}
 	require.NoError(t, unbound.finishInspection())
-	var nilCtx context.Context
-	rNil := &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: fail, refreshSource: fail}
-	require.ErrorIs(t, rNil.inspectRetainedFiles(nilCtx, shared.SourcePin{}), errExportStorage)
-	require.ErrorIs(t, rNil.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
-	require.ErrorIs(t, rNil.finishInspection(), errExportStorage)
+	for _, nilCtx := range []context.Context{nil, (*nilContext)(nil)} {
+		rNil := &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: fail, refreshSource: fail}
+		require.ErrorIs(t, rNil.inspectRetainedFiles(nilCtx, shared.SourcePin{}), errExportStorage)
+		require.ErrorIs(t, rNil.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
+		require.ErrorIs(t, rNil.finishInspection(), errExportStorage)
+	}
 
 	r := &retainedCheck{sourceObservation: &heldExport{}, sourceLocal: fail, refreshSource: fail}
 	require.ErrorIs(t, r.inspectRetainedFiles(stopped, shared.SourcePin{}), context.Canceled)
