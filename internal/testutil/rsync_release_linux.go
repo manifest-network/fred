@@ -139,7 +139,12 @@ func NewRsyncTestRelease(t *testing.T) (*os.File, [sha256.Size]byte) {
 	require.NoError(t, os.Rename(RsyncTestImage(t), filepath.Join(dir, "runtime")))
 	root, err := release.Open(".")
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	t.Cleanup(func() {
+		// A refusal test can deliberately close the borrowed directory.
+		if err := root.Close(); err != nil {
+			require.ErrorIs(t, err, os.ErrClosed)
+		}
+	})
 	return root, sha256.Sum256(data)
 }
 

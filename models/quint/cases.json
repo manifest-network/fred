@@ -7377,6 +7377,14 @@
     "variant": "migrationDispatch",
     "invariant": "current",
     "expect_violation": true,
+    "step": "canceledReceiver",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "current",
+    "expect_violation": true,
     "step": "disconnected",
     "exhaustive": true
   },
@@ -7487,6 +7495,14 @@
     "invariant": "reaped",
     "expect_violation": true,
     "step": "loseChild",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "reaped",
+    "expect_violation": true,
+    "step": "loseRelayChild",
     "exhaustive": true
   },
   {
