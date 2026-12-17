@@ -61,7 +61,14 @@ func TestReleaseRequiresCompleteInputs(t *testing.T) {
 }
 
 func TestClaimWithoutRelease(t *testing.T) {
-	for _, empty := range []LaunchClaim{{}, {claimBinding: &launchBinding{}}, {claimBinding: &launchBinding{claimLease: &lease{}}}} {
+	file, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	defer file.Close()
+	bare := &lease{ctx: t.Context(), owner: &assignment{}, directory: file}
+	for _, empty := range []LaunchClaim{
+		{}, {claimBinding: &launchBinding{}}, {claimBinding: &launchBinding{claimLease: &lease{}}},
+		{claimBinding: &launchBinding{claimLease: bare}},
+	} {
 		got, err := empty.releaseFor(stoppedTree)
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, got)

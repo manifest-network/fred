@@ -293,34 +293,62 @@ func TestNoticeRejectsReverseSuffix(t *testing.T) {
 }
 
 func TestPublicationUsesOriginalSessionDeadline(t *testing.T) {
-	left, right := testChild(t, true), testChild(t, true)
-	synctest.Test(t, func(t *testing.T) {
-		f := newPair(t)
-		a, b := f.pairPipe(t, "export")
-		pair := noticePair(t, f, a, b, left, right)
-		link := SenderLink{readySender: a.outbound}
-		exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
-		by, ok := a.outbound.lease.ctx.Deadline()
-		require.True(t, ok)
+	for _, loss := range []string{"close", "expiry"} {
+		t.Run(loss, func(t *testing.T) {
+			left, right := testChild(t, true), testChild(t, true)
+			synctest.Test(t, func(t *testing.T) {
+				f := newPair(t)
+				a, b := f.pairPipe(t, "export")
+				pair := noticePair(t, f, a, b, left, right)
+				link := SenderLink{readySender: a.outbound}
+				exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
+				work, done, err := link.ExportContext(t.Context(), a, f.a)
+				require.NoError(t, err)
+				defer done()
+				by, ok := work.Deadline()
+				require.True(t, ok)
 
-		// The grant expires after admission, while the original session
-		// still has time left to report the result of this command.
-		time.Sleep(2 * time.Second)
-		_, err := ConfirmExport(a, f.a)
-		require.ErrorIs(t, err, ErrPeer)
-		received := make(chan error, 1)
-		go func() {
-			_, err := pair.recv.receiveNotice(t.Context(), pair.right)
-			received <- err
-		}()
-		pub, err := exit.PublishDescription(t.Context(), left, f.transfer, []byte("active"))
-		require.NoError(t, err)
-		require.NoError(t, <-received)
-		require.NoError(t, pub.CheckSenderWindow(link, left, f.transfer))
+				// The grant expires after admission, while the original session
+				// still has time left to report the result of this command.
+				time.Sleep(2 * time.Second)
+				_, err = ConfirmExport(a, f.a)
+				require.ErrorIs(t, err, ErrPeer)
+				received := make(chan error, 1)
+				go func() {
+					_, err := pair.recv.receiveNotice(t.Context(), pair.right)
+					received <- err
+				}()
+				pub, err := exit.PublishDescription(t.Context(), left, f.transfer, []byte("active"))
+				require.NoError(t, err)
+				require.NoError(t, <-received)
+				require.NoError(t, pub.CheckSenderWindow(link, left, f.transfer))
 
-		time.Sleep(time.Until(by))
-		require.ErrorIs(t, pub.CheckSenderWindow(link, left, f.transfer), errRelay)
-	})
+				end, err := pub.SenderDeadline(link, left, f.transfer)
+				require.NoError(t, err)
+				require.Equal(t, by, end)
+				refused := func(deadline time.Time, err error) {
+					t.Helper()
+					require.ErrorIs(t, err, errRelay)
+					require.Zero(t, deadline)
+				}
+				other := f.transfer
+				other.Epoch++
+				refused(Publication{}.SenderDeadline(link, left, f.transfer))
+				refused(pub.SenderDeadline(SenderLink{}, left, f.transfer))
+				refused(pub.SenderDeadline(link, right, f.transfer))
+				refused(pub.SenderDeadline(link, left, other))
+				require.NoError(t, pub.CheckSenderWindow(link, left, f.transfer))
+				if loss == "close" {
+					require.NoError(t, a.Close())
+					require.True(t, time.Now().Before(by))
+				} else {
+					time.Sleep(time.Until(by))
+				}
+				refused(pub.SenderDeadline(link, left, f.transfer))
+				require.ErrorIs(t, pub.CheckSenderWindow(link, left, f.transfer), errRelay)
+			})
+		})
+	}
 }
 
 func TestPublicationRejectsLostWindow(t *testing.T) {
