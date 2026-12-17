@@ -127,9 +127,22 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	require.ErrorIs(t, custody.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
 	require.Same(t, competing.claimBinding, cmd1.boundClaim)
 
-	// Only the original bidirectional binding passes.
+	// The original bidirectional binding also requires both source pins.
 	original := claimedExportCustody{expectedClaim: competing, innerOwner: noop}
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), errRootLoan)
+	tree, marker := stoppedPins(t)
+	source, err := CaptureSource(scope, tree.root.Dev, tree.volume, marker, tree.bindings)
+	require.NoError(t, err)
+	require.ErrorIs(t, source.sourcePins.checkSourceLoan(nil, scope), errRootLoan)
+	loan, peer, err := tree.prepareLoan(scope, stoppedTree)
+	require.NoError(t, err)
+	defer peer.Close()
+	defer loan.abandonLoan()
+	cmd1.commandLoan = loan
+	original.expectedSource = source
 	require.NoError(t, original.CheckExportClaim(p.sender, scope, attempt))
+	require.NoError(t, marker.Close())
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), errRootLoan)
 
 	// A reverse link alone cannot confer ownership. Neither can a
 	// complete pair presented under another lease.
@@ -138,7 +151,12 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	require.Nil(t, competing.claimBinding.boundCommand)
 	competing.claimBinding.boundCommand = cmd1
 	cmd1.commandBirth.birthOwner.slot = &lease{}
+	original.innerOwner = funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
+		t.Fatal("foreign attempt reached the storage owner")
+		return nil
+	})
 	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, LaunchAttempt{}), ErrDomain)
 	cmd1.commandBirth.birthOwner.slot = l
 
 	// Zero claim or nil command still fails even if the inner owner returns nil.

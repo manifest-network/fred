@@ -91,13 +91,17 @@ func (v LaunchClaim) CheckSendingAttempt(x Exclusive, a LaunchAttempt, local mig
 	return v.CheckAttempt(a, local, device)
 }
 
-// Check the result of the owner callback without repairing a missing
-// binding. A competing claim on this lease may have won the command.
-func (v LaunchClaim) checkBoundAttempt(attempt LaunchAttempt) error {
+// Reject foreign attempts before invoking the owner. The callback can
+// block and takes the lease mutex itself. On return, only observe the
+// pair it established. Never fill in a missing half of a binding.
+func (v LaunchClaim) checkCustodyAttempt(attempt LaunchAttempt, check func() error) error {
 	claim, cmd := v.claimBinding, attempt.checkingCommand
-	if claim == nil || claim.claimLease == nil || cmd == nil || cmd.commandBirth == nil ||
+	if check == nil || claim == nil || claim.claimLease == nil || cmd == nil || cmd.commandBirth == nil ||
 		cmd.commandBirth.birthOwner == nil || cmd.commandBirth.birthOwner.slot != claim.claimLease {
 		return ErrDomain
+	}
+	if err := check(); err != nil {
+		return err
 	}
 	l := claim.claimLease
 	l.mu.Lock()

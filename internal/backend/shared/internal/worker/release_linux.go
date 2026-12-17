@@ -85,8 +85,17 @@ func (r domainRelease) installFor(role treeSide) (loaderInstall, error) {
 // can have the same group stamp but different trusted binaries.
 func (v LaunchClaim) releaseFor(role treeSide) (loaderInstall, error) {
 	b := v.claimBinding
-	if b == nil || b.claimLease == nil || b.claimLease.owner == nil || b.claimLease.owner.boundRelease == nil {
+	if b == nil || b.claimLease == nil {
 		return loaderInstall{}, errIsolation
 	}
-	return b.claimLease.owner.boundRelease.installFor(role)
+	l := b.claimLease
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closing || l.directory == nil || l.ctx == nil || l.ctx.Err() != nil ||
+		l.owner == nil || l.owner.boundRelease == nil {
+		return loaderInstall{}, errIsolation
+	}
+	// Selection reads immutable configuration only. Opening the release
+	// and verifying its contents happen after this lock is released.
+	return l.owner.boundRelease.installFor(role)
 }

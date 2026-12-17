@@ -539,3 +539,80 @@ func TestIntegration_WorkerExportReturnRefusesLostAuthority(t *testing.T) {
 		})
 	}
 }
+
+// The storage callback binds the claim but does not verify either
+// handle. The worker must still refuse stale pins before any birth and
+// require the original marker again before start and root submission.
+func TestIntegration_WorkerExportPins(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	release := commandRelease(t, stoppedTree)
+	for _, name := range []string{"missing", "wrong-scope", "closed-marker", "changed-dir", "before-start", "before-loan"} {
+		t.Run(name, func(t *testing.T) {
+			from := comparableFixtureIn(t, filepath.Join(fs, name), "931")
+			p := pairWorkers(t, scope)
+			left := newLaunchFixture(t, scope, p, stoppedTree, from, release)
+			source := left.source
+			pins := source.sourcePins
+			at := 0
+			switch name {
+			case "missing":
+				source = SourceRoot{}
+			case "wrong-scope":
+				other := scope
+				other.Epoch++
+				var err error
+				source, err = CaptureSource(other, left.tree.root.Dev, left.tree.volume, pins.sourceReference, left.tree.bindings)
+				require.NoError(t, err)
+			case "closed-marker":
+				require.NoError(t, pins.sourceReference.Close())
+			case "changed-dir":
+				require.NoError(t, os.Mkdir(filepath.Join(from, "extra"), 0700))
+			case "before-start":
+				at = 1
+			case "before-loan":
+				at = 2
+			}
+			left.custody.atCheck = func(turn int) error {
+				if turn > at {
+					return errRootLoan
+				}
+				if turn == at {
+					return pins.sourceReference.Close()
+				}
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			err := left.withLaunchBorrow(ctx, func(x Exclusive) error {
+				claim := left.custody.claim
+				got, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, source)
+				require.ErrorIs(t, err, errRootLoan)
+				require.Zero(t, got)
+				require.NoError(t, ctx.Err())
+				require.Equal(t, at, left.custody.checks)
+				if at == 0 {
+					require.Nil(t, x.activeBorrow.birth)
+					require.Nil(t, claim.claimBinding.boundCommand)
+					stamp, err := claim.CheckBorrow(x, left.local, left.dev)
+					require.NoError(t, err)
+					require.Equal(t, left.custody.stamp, stamp)
+					return nil
+				}
+				require.NotNil(t, x.activeBorrow.birth)
+				left.plan = x.activeBorrow.birth.issuedCommand
+				require.NotNil(t, left.plan)
+				require.Same(t, left.plan, claim.claimBinding.boundCommand)
+				return nil
+			})
+			require.NoError(t, err)
+			switch at {
+			case 1:
+				require.Nil(t, left.plan.privateCommand.Process)
+				requireDiscarded(t, left.plan)
+			case 2:
+				left.checkExit(t, false)
+			}
+		})
+	}
+}

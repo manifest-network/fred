@@ -288,3 +288,66 @@ func TestIntegration_WorkerImportCompetingClaims(t *testing.T) {
 		})
 	}
 }
+
+// A claim alone cannot replace the original marker. Losing it at any
+// stage must prevent the next effect even if the owner returns nil.
+func TestIntegration_WorkerImportPins(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	send, recv := commandRelease(t, stoppedTree), commandRelease(t, stagedTree)
+	for edge, name := range []string{"preflight", "writer-start", "writer-loan", "reader-start", "reader-loan", "comparison"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(fs, name)
+			require.NoError(t, os.Mkdir(dir, 0700))
+			to := freshTestStage(t, dir)
+			p := pairWorkers(t, scope)
+			right := newLaunchFixture(t, scope, p, stagedTree, to, recv)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			var left *launchFixture
+			var done <-chan error
+			if edge >= 3 {
+				left = newLaunchFixture(t, scope, p, stoppedTree, from, send)
+				done = runExportPeer(t, ctx, left)
+			}
+			marker := right.target.stagedPins.markerReference
+			if edge == 0 {
+				require.NoError(t, marker.Close())
+			}
+			right.custody.atCheck = func(turn int) error {
+				if turn > edge {
+					return errRootLoan
+				}
+				if turn == edge {
+					return marker.Close()
+				}
+				return nil
+			}
+			require.ErrorIs(t, right.run(ctx), errRootLoan)
+			require.NoError(t, ctx.Err())
+			require.Zero(t, right.imported)
+			require.Zero(t, right.stage)
+			require.Equal(t, edge, right.custody.checks)
+			switch edge {
+			case 0:
+				require.Nil(t, right.plan)
+				require.Nil(t, right.custody.claim.claimBinding.boundCommand)
+			case 1:
+				require.NotNil(t, right.plan)
+				require.Nil(t, right.plan.privateCommand.Process)
+				requireDiscarded(t, right.plan)
+			default:
+				right.checkExit(t, edge >= 3)
+			}
+			if edge < 3 {
+				require.Nil(t, right.reader)
+				require.NoFileExists(t, filepath.Join(to, "var/db/x"))
+				return
+			}
+			require.NoError(t, <-done)
+			left.checkExit(t, true)
+			right.checkReader(t, edge >= 4, edge == 5)
+		})
+	}
+}
