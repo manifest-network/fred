@@ -334,7 +334,15 @@ func TestPublicationRejectsLostWindow(t *testing.T) {
 				exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+				var peer chan error
 				if loss == "canceled" {
+					// A live peer would accept a report. Without it even a
+					// sender that overlooked cancellation can time out.
+					peer = make(chan error, 1)
+					go func() {
+						_, err := pair.recv.receiveNotice(t.Context(), pair.right)
+						peer <- err
+					}()
 					cancel()
 					require.NoError(t, a.outbound.lease.ctx.Err())
 				} else {
@@ -347,9 +355,16 @@ func TestPublicationRejectsLostWindow(t *testing.T) {
 				}
 				// A real joined sender and a non-empty body isolate window
 				// loss from failed process exit and malformed input.
+				before := time.Now()
 				pub, err := exit.PublishDescription(ctx, left, f.transfer, []byte("active"))
 				require.ErrorIs(t, err, errRelay)
 				require.Zero(t, pub)
+				if peer != nil {
+					require.Error(t, a.outbound.lease.ctx.Err())
+					require.False(t, a.outbound.terminalSpent.Load())
+					require.ErrorIs(t, <-peer, errRelay)
+					require.Equal(t, before, time.Now())
+				}
 				pub, err = exit.PublishDescription(t.Context(), left, f.transfer, []byte("active"))
 				require.ErrorIs(t, err, errRelay)
 				require.Zero(t, pub)
