@@ -161,7 +161,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
-| [migration_sync_window](migration_sync_window.qnt) | One comparison and one callback. Join in-flight storage work and accept only the original result after successful sync. | 237 |
+| [migration_sync_window](migration_sync_window.qnt) | One comparison and one callback. Join in-flight storage work and accept only the original result after successful sync. | 2649 |
 | [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. | 554 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
 
@@ -226,14 +226,28 @@ it. The [fixed schedules](migration_sync_window_test.qnt) include a
 race with callback return, stale authority and substitution. Even an
 original result must be discarded on a callback error or panic.
 
-The model counts in-flight storage actions. Admission means the adapter
-has passed its initial checks and storage can run. A rejected copy
-leaves an issued receipt intact. Revocation or closure during a storage
-operation prevents issuance even if the storage callback succeeds.
+A wrong pin does not spend the attempt. The first failed owner check
+does. Even a rejected copy can briefly hold the lock. If closure sees
+contention it signals closing, waits for the holder, then discards any
+receipt. A rejection completed before closure leaves the result intact.
+A successful final check and the assignment of the receipt are separate
+steps. Closure or revocation between them can leave an issued token
+that the receiver must reject.
 
-A successful storage action abstracts the XFS operations and their
-postchecks. The model checks the callback boundary, not disk behavior.
-It grants no journal progress, cleanup, activation or refund.
+After a successful sync, cleanup may cancel the storage step. The
+earlier deadline still binds the receiver along with the caller,
+journal, domain and original session. Closing assumes that the closer is
+scheduled and an active operation eventually returns. Signaling closure
+does not forcibly stop arbitrary storage work. Three temporal controls
+drop progress of the operation, signaling or joining independently.
+
+The model groups the XFS operations, checks on the borrowed permit and
+its retirement into the storage result. A copy that misses the lock
+has no effect. Rejected attempts after the closing signal are omitted
+because they cannot change acceptance. Deterministic schedules and TLC
+cover the long paths through issuance and acceptance. Sampling also
+exercises the shorter refusal controls. This model grants no journal
+progress, cleanup, activation or refund.
 
 ### Competing launch claims
 
@@ -299,7 +313,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | Model | Trigger | Required progress | Assumptions |
 | --- | --- | --- | --- |
 | `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Admitting new copies after return and restoring the slot on their release can starve the owner. |
-| `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Both the storage completion and join actions are weakly fair. Separate controls stall completion or join when its fairness assumption is dropped. |
+| `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
