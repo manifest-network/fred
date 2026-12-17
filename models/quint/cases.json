@@ -6681,5 +6681,452 @@
     "expect_violation": true,
     "step": "step",
     "exhaustive": true
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 870
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostStart",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostSubmit",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostValidation",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostPublication",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostEmpty",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "lostInspection",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "vacant",
+    "expect_violation": true,
+    "step": "busyEmpty",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "vacant",
+    "expect_violation": true,
+    "step": "busyInspection",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "sticky",
+    "expect_violation": true,
+    "step": "forgetOnDrain",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "single",
+    "expect_violation": true,
+    "step": "retryRefused",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "single",
+    "expect_violation": true,
+    "step": "retryReturned",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "single",
+    "expect_violation": true,
+    "step": "retryCompleted",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "published",
+    "expect_violation": true,
+    "step": "noChild",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "published",
+    "expect_violation": true,
+    "step": "noOutbound",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "published",
+    "expect_violation": true,
+    "step": "noInbound",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "published",
+    "expect_violation": true,
+    "step": "uncheckedReport",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "sent",
+    "expect_violation": true,
+    "step": "noTerminal",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "charged",
+    "expect_violation": true,
+    "step": "refundRefused",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "charged",
+    "expect_violation": true,
+    "step": "refundReturned",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "charged",
+    "expect_violation": true,
+    "step": "refundCompleted",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noLingeringNotice",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noLingeringSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noJournalDrain",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noSessionDrain",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noStorageDrain",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "admission",
+    "expect_violation": true,
+    "step": "expiredStart",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "admission",
+    "expect_violation": true,
+    "step": "expiredLoan",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "successful",
+    "expect_violation": true,
+    "step": "trustFailure",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "successful",
+    "expect_violation": true,
+    "step": "onlyExit",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "successful",
+    "expect_violation": true,
+    "step": "onlyValidated",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "successful",
+    "expect_violation": true,
+    "step": "onlyReport",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "successful",
+    "expect_violation": true,
+    "step": "stillInside",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "successful",
+    "expect_violation": true,
+    "step": "skipInspection",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "original",
+    "expect_violation": true,
+    "step": "sameStamp",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "original",
+    "expect_violation": true,
+    "step": "sameLease",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "original",
+    "expect_violation": true,
+    "step": "copyCommand",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "original",
+    "expect_violation": true,
+    "step": "reconnect",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "liveReturn",
+    "expect_violation": true,
+    "step": "late",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "authority",
+    "expect_violation": true,
+    "step": "late",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "liveReturn",
+    "expect_violation": true,
+    "step": "ignoreCancel",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "liveReturn",
+    "expect_violation": true,
+    "step": "staleOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "liveReturn",
+    "expect_violation": true,
+    "step": "staleDomain",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "liveReturn",
+    "expect_violation": true,
+    "step": "nested",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "liveReturn",
+    "expect_violation": true,
+    "step": "repopulate",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "vacant",
+    "expect_violation": true,
+    "step": "repopulate",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "liveReturn",
+    "expect_violation": true,
+    "step": "changedFiles",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noLongSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noFailedEmpty",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noStaleInspection",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   }
 ]
