@@ -32,7 +32,7 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 		require.ErrorIs(t, h.withSourcePin(ctx, q, refused, fail), errExportStorage)
 
 		lost := errors.New("storage lost")
-		for _, at := range []int{1, 2, 3, 4} {
+		for _, at := range []int{1, 2, 3, 0} {
 			calls := 0
 			live := func(context.Context) error {
 				calls++
@@ -42,24 +42,32 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 				return nil
 			}
 			r := &retainedCheck{sourceObservation: &h, sourceLocal: live, refreshSource: live}
-			err := r.inspectRetainedFiles(ctx, shared.SourcePin{})
-			if at <= 3 {
+			err := r.inspectRetainedFiles(ctx, shared.SourcePin{}, false)
+			if at > 0 {
 				require.ErrorIs(t, err, lost)
+				require.Equal(t, at, calls)
+				require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
+				require.Equal(t, at, calls)
+				require.ErrorIs(t, r.finishInspection(), errExportStorage)
 			} else {
 				require.NoError(t, err)
+				require.Equal(t, 3, calls)
+				require.NoError(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}, false))
+				require.Equal(t, 6, calls)
+				require.NoError(t, r.finishInspection())
 			}
-			require.Equal(t, min(at, 3), calls)
-			r.finishInspection()
-			require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
-			require.Equal(t, min(at, 3), calls)
+			wantCalls := calls
+			require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
+			require.Equal(t, wantCalls, calls)
 		}
 
-		// Closing a copied inspection must wait for a check that already
-		// entered, then forbid all subsequent checks before refreshing.
+		// Closing a copied inspection must block new checks before waiting
+		// for a check that already entered, fail the overlapping check, and
+		// forbid all subsequent checks before refreshing.
 		limited, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		entered, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		pending := make(chan error, 1)
+		entered, release := make(chan struct{}), make(chan struct{})
+		pending, ended := make(chan error, 1), make(chan error, 1)
 		r := &retainedCheck{sourceObservation: &h, sourceLocal: context.Context.Err, refreshSource: func(ctx context.Context) error {
 			close(entered)
 			select {
@@ -69,33 +77,39 @@ func TestIntegration_XFS_ExportInspection(t *testing.T) {
 				return ctx.Err()
 			}
 		}}
-		go func() { pending <- r.inspectRetainedFiles(limited, shared.SourcePin{}) }()
+		go func() { pending <- r.inspectRetainedFiles(limited, shared.SourcePin{}, false) }()
 		select {
 		case <-entered:
 		case <-limited.Done():
 			t.Fatal("check did not enter")
 		}
 		require.False(t, r.inspectionLock.TryLock())
-		go func() { r.finishInspection(); close(ended) }()
+		go func() { ended <- r.finishInspection() }()
+		require.Eventually(t, r.inspectionClosing.Load, 3*time.Second, time.Millisecond)
+		require.Empty(t, ended)
+		require.ErrorIs(t, r.inspectRetainedFiles(limited, shared.SourcePin{}, false), errExportStorage)
 		close(release)
-		require.NoError(t, <-pending)
+		require.ErrorIs(t, <-pending, errExportStorage)
 		select {
-		case <-ended:
+		case err := <-ended:
+			require.ErrorIs(t, err, errExportStorage)
 		case <-limited.Done():
 			t.Fatal("check failed to drain")
 		}
-		require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}), errExportStorage)
+		require.ErrorIs(t, r.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
 
 		// Keeping the same directory and original marker descriptors open is
 		// insufficient after a replacement at the project marker's name.
 		r2 := &retainedCheck{sourceObservation: &h, sourceLocal: context.Context.Err, refreshSource: context.Context.Err}
-		defer r2.finishInspection()
+		defer func() { _ = r2.finishInspection() }()
 		marker := filepath.Join(f.manager.HostPath(f.names[0].value()), volumetree.ProjectMarker)
 		contents, err := os.ReadFile(marker)
 		require.NoError(t, err)
 		require.NoError(t, os.Rename(marker, marker+".previous"))
 		require.NoError(t, os.WriteFile(marker, contents, 0600))
-		require.Error(t, r2.inspectRetainedFiles(ctx, shared.SourcePin{}))
+		require.Error(t, r2.inspectRetainedFiles(ctx, shared.SourcePin{}, false))
+		require.ErrorIs(t, r2.inspectRetainedFiles(ctx, shared.SourcePin{}, false), errExportStorage)
+		require.ErrorIs(t, r2.finishInspection(), errExportStorage)
 		return nil
 	}))
 }

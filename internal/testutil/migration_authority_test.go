@@ -1444,6 +1444,7 @@ func bypass() {
 			"retainedCheck{}":       {"heldExport.withSourcePin"},
 			"PinSource":             {"heldExport.withSourcePin"},
 			"inspectionLock":        {"type retainedCheck", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"inspectionClosing":     {"type retainedCheck", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
 			"exportBinding":         {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
 			"sourceObservation":     {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
 			"sourceLocal":           {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
@@ -1645,6 +1646,7 @@ func repriceOnRestart() {
     _=retainedCheck{}
     _=sys.PinSource
     _=x.inspectionLock
+    _=x.inspectionClosing
     _=x.exportBinding
     _=x.sourceObservation
     _=x.sourceLocal

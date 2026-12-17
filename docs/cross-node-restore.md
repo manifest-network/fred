@@ -1860,9 +1860,11 @@ pins the selected directory and marker after admitting the whole set
 and excluding writers. Only the matching pin can recheck the local
 backend, storage identity and open files. Repeat that check before
 passing the pin and recheck together to the caller and again on a
-successful return. Wait for any in-flight recheck and clear the pin
-and all backend references under the same lock before closing either
-handle or releasing storage.
+successful return. A failed, panicked or closing recheck retires all
+copies before releasing the lock. Block new rechecks before waiting
+for any in-flight recheck, clear the pin and all backend references
+under the same lock, and fail the return if any copy failed or
+overlapped closure before closing either handle or releasing storage.
 
 The reader does not invoke the worker yet. Keep both reservations
 until the child has drained. The pre-launch check for an unused
