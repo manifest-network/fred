@@ -215,9 +215,7 @@ func TestListedStaysBoundToItsDirectory(t *testing.T) {
 		writeFile(t, filepath.Join(parentPath, dir, "f"), dir)
 	}
 	a := openOwned(t, parentPath, "a")
-	reader := NewReader()
-	listed, _, _, err := a.ReadBatch(&reader, 0)
-	require.NoError(t, err)
+	listed := twoEntries(t, a.ReadBatch)
 	byName := map[string]Listed{}
 	for _, entry := range listed {
 		byName[entry.String()] = entry
