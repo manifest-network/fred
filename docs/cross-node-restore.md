@@ -1936,8 +1936,9 @@ notice. A descendant could still occupy the group at publication.
 A later drain must preserve any concurrent loss of the session,
 journal or storage identity. The model records occupancy at the write
 and requires a path from that write to successful drain and return.
-It records authority when each action runs. A loss after a valid
-check cannot hide the same loss just before a check. Separate traces
+It records authority at each guarded effect and occupancy at each
+empty-leaf check. A later loss cannot hide the same loss just before
+a check. Joining and cleanup can finish after a loss. Separate traces
 require a drain after loss of the journal, session or storage identity.
 Wait for the same group to become an empty leaf, then let the launch
 callback finish cleanup. An empty group after a failed command proves
