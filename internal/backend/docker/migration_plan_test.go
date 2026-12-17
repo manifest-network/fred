@@ -31,6 +31,11 @@ type plannedCase struct {
 
 func planCase(t *testing.T) plannedCase {
 	t.Helper()
+	return planWithFitCase(t, migrationFitCase(t))
+}
+
+func planWithFitCase(t *testing.T, f fitCase) plannedCase {
+	t.Helper()
 	const secret = "test-plan-only-migration-source-record"
 	keys, err := hmacauth.NewVerifyKeys(secret, "")
 	require.NoError(t, err)
@@ -41,7 +46,6 @@ func planCase(t *testing.T) plannedCase {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	bindBackendToRetentionFixtureStore(t, b, store)
-	f := migrationFitCase(t)
 	f.source.CreatedAt = time.Now()
 	entry := putActiveRetentionViaSettlement(t, store, f.source)
 	old, err := json.Marshal(entry.ResourceProfiles)

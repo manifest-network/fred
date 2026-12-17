@@ -1758,6 +1758,37 @@ directory and its marker open through launch and submission. Check those
 files, the project, the store and the grant at each boundary. The permit
 alone cannot attest the filesystem or make it available to a process.
 
+The [stopped XFS reader](../internal/backend/docker/volume_xfs_export_linux.go)
+uses the ordinary retained names derived by the transfer plan. Under
+the physical reservation, match the scanned parent, original directory,
+active allocator indexes, project inheritance and single local marker.
+Reject conflicting staging or deletion claims. Require enforced block
+and inode quotas, then measure each project on its own descriptor.
+Check inode usage against the booked count and convert 512-byte blocks
+to bytes with overflow protection. Exact fit passes. The smaller-tier
+refusal covers unverifiable usage as well as a volume over its limit.
+The destination must still measure its own allocation after copying.
+
+Before inspecting a grant or opening a retained root for measurement,
+match every planned name to a distinct live directory reservation.
+An absent directory or incomplete set is a storage failure on every tier.
+Keep only one additional directory and marker open while measuring
+the other instances. Recheck the selected files and quota before use.
+XFS may finish reclaiming a previously unlinked inode during inspection.
+Track both counts under the lock shared by all copies of the reader.
+A panic or a failed recheck retires every copy before releasing the lock.
+Report cancellation only while the physical reservation still holds,
+including at the final grant check.
+Accept a decrease only with the same project and unchanged limits.
+[Reject growth](../models/quint/migration_export_usage.qnt) above the
+last accepted count, even below the original fit. A failed inspection
+invalidates all copies of that reader. Restoring the old counts cannot
+revive it. Require a fresh reservation and inspection. Losing the physical
+reservation is a custody failure regardless of the target tier.
+Serialize rechecks against close, including
+failure and panic. The reader remains disconnected until an owner
+establishes writer exclusion and supplies a live source guard.
+
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
 once it enters the exclusive section. Contention before entry returns
