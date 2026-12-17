@@ -46,6 +46,9 @@ func (g ExportGuard) PinSource(s *RetentionStore, t migration.Transfer, device u
 	return SourcePin{pinnedRead: &sourceBinding{readOrigin: a, readTree: tree, readStore: s, readDevice: device}}, nil
 }
 
+// Keep both descriptors open and retain writer exclusion, mount,
+// project and quota custody through the worker's return. The storage
+// owner never attests the command's private loan or metadata snapshot.
 type sourceStorage interface {
 	CheckRetainedExport(context.Context, SourcePin) error
 }
@@ -103,6 +106,11 @@ func (e attachedExport) CheckExportClaim(link stream.SenderLink, t migration.Tra
 	}
 	if err := a.ctx.Err(); err != nil {
 		return err
+	}
+	// The storage observation may have blocked. Recheck both original
+	// handles and the exact loan before the final journal check.
+	if err := b.readTree.CheckSource(attempt, t); err != nil {
+		return ErrTransferConflict
 	}
 	return a.launch.checkExportJournal(link, t, a.borrow, attempt)
 }

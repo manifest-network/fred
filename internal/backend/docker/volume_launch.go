@@ -361,8 +361,8 @@ func (v protectedVolume) writerPath() string                  { return v.root.Pa
 func (v protectedVolume) writerIdentity() fsidentity.Identity { return v.root.Identity() }
 
 // protectedVolumesAffectWriter reports whether a writable mount of one
-// inventoried container reaches a protected volume. Both callers classify
-// through it, so neither can resolve a tenant-writable path by omission.
+// inventoried container reaches a protected volume. Both inventory paths
+// use protectedVolumesAffectSource after discarding a managed tenant's path tail.
 func protectedVolumesAffectWriter[V writerBoundary](volumes map[string]V, writer ContainerInfo) (bool, error) {
 	for _, mount := range writer.Mounts {
 		if (mount.Type != "bind" && mount.Type != "volume") || mount.ReadOnly {
@@ -448,6 +448,10 @@ func protectedVolumesAffectSource[V writerBoundary](volumes map[string]V, source
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
+	return writerSharesBoundary(volumes, source)
+}
+
+func writerSharesBoundary[V writerBoundary](volumes map[string]V, source string) (bool, error) {
 	sourceIdentity, sourceErr := fsidentity.InspectDirectory(source)
 	if sourceErr == nil {
 		// A bind alias of a parent directory can replace descendants too. Only
