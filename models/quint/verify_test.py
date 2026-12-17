@@ -144,22 +144,23 @@ class CaseSelectionTests(unittest.TestCase):
         model = "migration_export_inspection"
         base = dict(model=f"{model}.qnt", variant="protocol", step="step", invariant="safe",
                     exhaustive=True, expect_violation=False)
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / "cases.json").write_text(json.dumps([base, dict(base, sample=False, temporal="drains")]))
-            (root / base["model"]).write_text("module protocol {}\n")
-            output = CaseResultsTests.checked + CaseResultsTests.completed + "3072 distinct states found\n"
-            command = ["verify.py", "--temporal-only", "--model", model, "--out", folder]
-            with (mock.patch.object(verify, "ROOT", root), mock.patch.object(verify.sys, "argv", command),
-                  mock.patch.object(verify.shutil, "which", return_value="java"),
-                  mock.patch.object(verify.subprocess, "run", return_value=mock.Mock(stdout=verify.VERSION)) as invoke,
-                  mock.patch.object(verify, "run_checker", return_value=(output, 0)) as check):
-                self.assertEqual(verify.main(), 0)
-            self.assertEqual([call.args[0][1] for call in invoke.call_args_list], ["--version", "typecheck"])
-            check.assert_called_once()
-            self.assertIn("--temporal=drains", check.call_args.args[0])
-            self.assertIn("--invariant=safe", check.call_args.args[0])
-            self.assertEqual((root / f"00-{model}-protocol-drains.log").read_text(), output)
+        for selection in ((), ("--model", model)):
+            with self.subTest(selection=selection), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "cases.json").write_text(json.dumps([base, dict(base, sample=False, temporal="drains")]))
+                (root / base["model"]).write_text("module protocol {}\n")
+                output = CaseResultsTests.checked + CaseResultsTests.completed + "3072 distinct states found\n"
+                command = ["verify.py", "--temporal-only", *selection, "--out", folder]
+                with (mock.patch.object(verify, "ROOT", root), mock.patch.object(verify.sys, "argv", command),
+                      mock.patch.object(verify.shutil, "which", return_value="java"),
+                      mock.patch.object(verify.subprocess, "run", return_value=mock.Mock(stdout=verify.VERSION)) as invoke,
+                      mock.patch.object(verify, "run_checker", return_value=(output, 0)) as check):
+                    self.assertEqual(verify.main(), 0)
+                self.assertEqual([call.args[0][1] for call in invoke.call_args_list], ["--version", "typecheck"])
+                check.assert_called_once()
+                self.assertIn("--temporal=drains", check.call_args.args[0])
+                self.assertIn("--invariant=safe", check.call_args.args[0])
+                self.assertEqual((root / f"00-{model}-protocol-drains.log").read_text(), output)
 
 
 class RunCheckerTests(unittest.TestCase):
