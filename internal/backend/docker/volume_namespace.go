@@ -61,8 +61,12 @@ type managedVolumeReservation struct {
 	identities  map[managedVolumeName]fsidentity.Identity
 }
 
+func (r *managedVolumeReservation) stillReserved() bool {
+	return r != nil && r.reservation != nil && r.reservation.lifetime != nil && !r.reservation.lifetime.released.Load()
+}
+
 func (r *managedVolumeReservation) openRoot(name managedVolumeName, path string) (*fsidentity.Directory, error) {
-	if r == nil || r.reservation == nil || r.reservation.lifetime == nil || r.reservation.lifetime.released.Load() {
+	if !r.stillReserved() {
 		return nil, errors.New("managed volume reservation is unavailable")
 	}
 	identity := r.identities[name]
