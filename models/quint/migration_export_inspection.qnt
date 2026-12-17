@@ -115,7 +115,8 @@ module migrationExportInspection {
   val ended = s.owner == Succeeded or s.owner == Refused
   val requested = s.owner == Returning or s.owner == Unwinding
   // Weakly fair access to the free slot suffices only after closing the
-  // gate. If fresh callers can keep taking it, the owner may starve.
+  // gate. Starvation needs both a new entry after return and a release
+  // that restores the slot despite closure. Either check breaks that cycle.
   temporal fair = weakFair(finishCopy, s) and weakFair(retire, s)
   temporal drains = fair implies (requested leadsTo ended)
   action noGate = any { step, enter(OmitGate), leave(NoneSeen, OmitGate) }

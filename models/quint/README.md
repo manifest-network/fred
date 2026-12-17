@@ -198,13 +198,14 @@ the owner stops admitting checks, waits for any active copy and uses a
 private final observation. The model abstracts the mutex and the contents
 of the XFS checks. It assumes that a running check can finish.
 
-`make test-models` includes five [fixed schedules](migration_export_inspection_test.qnt).
+Both `make test-models` and `make test-models-exhaustive` check the CLI
+version before running five [fixed schedules](migration_export_inspection_test.qnt).
 One follows a rejected pin through a successful matching check and
 return. This deep witness also runs under TLC because random sampling
 can miss it. To reproduce just these checks from the repository root, run
 
 ```sh
-models/quint/node_modules/.bin/quint test --backend=typescript --main=migrationExportInspectionTests models/quint/migration_export_inspection_test.qnt
+python3 models/quint/run.py --model migration_export_inspection
 python3 models/quint/verify.py --model migration_export_inspection
 ```
 
@@ -229,7 +230,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 
 | Model | Trigger | Required progress | Assumptions |
 | --- | --- | --- | --- |
-| `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Allowing new copies after return can starve the owner. |
+| `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Admitting new copies after return and restoring the slot on their release can starve the owner. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |

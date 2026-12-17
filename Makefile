@@ -100,7 +100,6 @@ test:
 # Install the pinned tool first: npm ci --prefix models/quint --ignore-scripts
 .PHONY: test-models
 test-models:
-	models/quint/node_modules/.bin/quint test --backend=typescript --main=migrationExportInspectionTests models/quint/migration_export_inspection_test.qnt
 	python3 models/quint/run.py
 
 # Check the cases marked exhaustive in every reachable state (needs Java)

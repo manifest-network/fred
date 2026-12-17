@@ -28,6 +28,15 @@ def load_cases(path):
     return cases
 
 
+def run_schedules(quint, cases):
+    """Run deterministic schedules for selected models with the same verified CLI."""
+    if any(case["model"] == "migration_export_inspection.qnt" for case in cases):
+        subprocess.run(
+            [quint, "test", "--backend=typescript", "--main=migrationExportInspectionTests",
+             str(ROOT / "migration_export_inspection_test.qnt")], check=True, timeout=600,
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--quint", type=Path, default=ROOT / "node_modules/.bin/quint")
@@ -54,6 +63,7 @@ def main():
         cases = [case for case in cases if Path(case["model"]).stem == args.model]
     if not cases:
         parser.error("no cases match --model")
+    run_schedules(quint, cases)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
 

@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from run import ROOT, VERSION, load_cases
+from run import ROOT, VERSION, load_cases, run_schedules
 
 MODULE = re.compile(r"^module (\w+) \{")
 DISTINCT = re.compile(r"(\d+) distinct states found")
@@ -118,6 +118,8 @@ def main():
         cases = [case for case in cases if Path(case["model"]).stem == args.model]
     if not cases:
         parser.error("no exhaustive cases match the requested filters")
+    if not args.temporal_only:
+        run_schedules(quint, cases)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
 

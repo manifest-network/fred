@@ -70,6 +70,49 @@ class CaseResultsTests(unittest.TestCase):
 
 
 class CaseSelectionTests(unittest.TestCase):
+    def test_schedule_runs_once_after_version_check_in_both_runners(self):
+        case = dict(model="migration_export_inspection.qnt", variant="migrationExportInspection",
+                    step="step", invariant="safe", exhaustive=True)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "cases.json").write_text(json.dumps([case, case]))
+            cli = str((root / "cli").resolve())
+            for runner in (run, verify):
+                for version in ("unexpected", runner.VERSION):
+                    with (self.subTest(runner=runner.__name__, version=version),
+                          mock.patch.object(runner, "ROOT", root),
+                          mock.patch.object(runner.sys, "argv", [runner.__name__, "--quint", cli, "--out", folder]),
+                          mock.patch.object(runner.sys, "stderr", new_callable=io.StringIO),
+                          mock.patch.object(verify.shutil, "which", return_value="java"),
+                          mock.patch.object(runner.subprocess, "run") as invoke):
+                        failed = runner.subprocess.CalledProcessError(1, "schedule")
+                        invoke.side_effect = [mock.Mock(stdout=version), failed]
+                        if version != runner.VERSION:
+                            with self.assertRaises(SystemExit) as error:
+                                runner.main()
+                            self.assertEqual(error.exception.code, 2)
+                            self.assertEqual(invoke.call_count, 1)
+                        else:
+                            with self.assertRaises(runner.subprocess.CalledProcessError) as error:
+                                runner.main()
+                            self.assertIs(error.exception, failed)
+                            self.assertEqual(invoke.call_count, 2)
+                            self.assertEqual(invoke.call_args.args[0][:2], [cli, "test"])
+                            self.assertTrue(invoke.call_args.kwargs["check"])
+                        self.assertEqual(invoke.call_args_list[0].args[0], [cli, "--version"])
+
+    def test_schedules_follow_the_selected_model(self):
+        self.assertIs(verify.run_schedules, run.run_schedules)
+        case = dict(model="migration_export_inspection.qnt")
+        with mock.patch.object(run.subprocess, "run") as invoke:
+            run.run_schedules("cli", [dict(model="migration_reservation.qnt")])
+            invoke.assert_not_called()
+            run.run_schedules("cli", [case, case])
+            invoke.assert_called_once_with(
+                ["cli", "test", "--backend=typescript", "--main=migrationExportInspectionTests",
+                 str(run.ROOT / "migration_export_inspection_test.qnt")], check=True, timeout=600,
+            )
+
     def test_both_runners_reject_invalid_temporal_cases(self):
         self.assertIs(run.load_cases, verify.load_cases)
         case = dict(temporal="recover", sample=False, exhaustive=True)
