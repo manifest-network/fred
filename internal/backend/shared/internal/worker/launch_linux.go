@@ -211,11 +211,18 @@ func (s birthSlot) runExport(ctx context.Context, link stream.SenderLink, sessio
 // Bind the original command to the remaining window before handing back
 // evidence. The admission grant may already have expired.
 func (c *loaderCommand) publicationDeadline(work context.Context, link stream.SenderLink, scope migration.Transfer, published stream.Publication) (time.Time, error) {
-	if c == nil || util.IsNilInterface(work) || published.CheckSenderWindow(link, c.privateCommand, scope) != nil {
+	if c == nil || util.IsNilInterface(work) {
 		return time.Time{}, errRootLoan
 	}
 	by, ok := work.Deadline()
-	if !ok || work.Err() != nil || !time.Now().Before(by) {
+	end, err := published.SenderDeadline(link, c.privateCommand, scope)
+	if !ok || err != nil || work.Err() != nil {
+		return time.Time{}, errRootLoan
+	}
+	if end.Before(by) {
+		by = end
+	}
+	if !time.Now().Before(by) {
 		return time.Time{}, errRootLoan
 	}
 	return by, nil
