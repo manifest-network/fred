@@ -32,6 +32,7 @@ type comparedImport struct {
 // The inner owner can recheck custody but cannot substitute a claim.
 type claimedImportCustody struct {
 	expectedClaim LaunchClaim
+	expectedStage StageRoot
 	innerOwner    importCustody
 }
 
@@ -39,10 +40,14 @@ func (c claimedImportCustody) CheckImportClaim(link stream.ReceiverLink, scope m
 	if util.IsNilInterface(c.innerOwner) {
 		return ErrDomain
 	}
-	if err := c.innerOwner.CheckImportClaim(link, scope, attempt); err != nil {
+	if err := c.expectedClaim.checkCustodyAttempt(attempt, func() error {
+		return c.innerOwner.CheckImportClaim(link, scope, attempt)
+	}); err != nil {
 		return err
 	}
-	return c.expectedClaim.checkBoundAttempt(attempt)
+	// Recheck the original read handles outside worker and journal locks.
+	_, err := c.expectedStage.PhaseAt(attempt, scope)
+	return err
 }
 
 func (v LaunchClaim) receiveImport(ctx context.Context, x Exclusive, device Device, link stream.ReceiverLink, session stream.ImportSession,
@@ -64,10 +69,16 @@ func (v LaunchClaim) receiveImport(ctx context.Context, x Exclusive, device Devi
 	if err != nil {
 		return none, err
 	}
+	// Refuse a closed or changed empty stage without consuming the borrow.
+	root, err := pins.stageHandles()
+	if err != nil || !sameObservation(pins.initialTree.root, root) ||
+		!pins.initialTree.emptyStagePinned() || ctx.Err() != nil {
+		return none, errRootLoan
+	}
 	var result *comparedImport
 	err = x.withBirth(local, device, func(s birthSlot) error {
 		var runErr error
-		custody := claimedImportCustody{expectedClaim: v, innerOwner: owner}
+		custody := claimedImportCustody{expectedClaim: v, expectedStage: stage, innerOwner: owner}
 		result, runErr = s.runImport(ctx, link, session, issuer, custody, installed, pins.initialTree)
 		return runErr
 	})
