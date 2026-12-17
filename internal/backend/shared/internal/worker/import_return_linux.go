@@ -28,6 +28,28 @@ type comparedImport struct {
 	importUntil      time.Time
 }
 
+// Keep the original claim across the writer and independent reader.
+// The inner owner can recheck custody but cannot substitute a claim.
+type claimedImportCustody struct {
+	expectedClaim LaunchClaim
+	expectedStage StageRoot
+	innerOwner    importCustody
+}
+
+func (c claimedImportCustody) CheckImportClaim(link stream.ReceiverLink, scope migration.Transfer, attempt LaunchAttempt) error {
+	if util.IsNilInterface(c.innerOwner) {
+		return ErrDomain
+	}
+	if err := c.expectedClaim.checkCustodyAttempt(attempt, func() error {
+		return c.innerOwner.CheckImportClaim(link, scope, attempt)
+	}); err != nil {
+		return err
+	}
+	// Recheck the original read handles outside worker and journal locks.
+	_, err := c.expectedStage.PhaseAt(attempt, scope)
+	return err
+}
+
 func (v LaunchClaim) receiveImport(ctx context.Context, x Exclusive, device Device, link stream.ReceiverLink, session stream.ImportSession,
 	issuer migration.Authority, owner importCustody, stage StageRoot) (ImportReturn, error) {
 	var none ImportReturn
@@ -47,10 +69,17 @@ func (v LaunchClaim) receiveImport(ctx context.Context, x Exclusive, device Devi
 	if err != nil {
 		return none, err
 	}
+	// Refuse a closed or changed empty stage without consuming the borrow.
+	root, err := pins.stageHandles()
+	if err != nil || !sameObservation(pins.initialTree.root, root) ||
+		!pins.initialTree.emptyStagePinned() || ctx.Err() != nil {
+		return none, errRootLoan
+	}
 	var result *comparedImport
 	err = x.withBirth(local, device, func(s birthSlot) error {
 		var runErr error
-		result, runErr = s.runImport(ctx, link, session, issuer, owner, installed, pins.initialTree)
+		custody := claimedImportCustody{expectedClaim: v, expectedStage: stage, innerOwner: owner}
+		result, runErr = s.runImport(ctx, link, session, issuer, custody, installed, pins.initialTree)
 		return runErr
 	})
 	if err != nil {
@@ -144,8 +173,11 @@ func (v LaunchClaim) importDomain(x Exclusive, proof ImportReturn, stage StageRo
 		return "", none, err
 	}
 	if r.importNotice.CheckReaderWindow(link, c.privateCommand, scope) != nil ||
-		l.ctx.Err() != nil || util.IsNilInterface(r.importCaller) || r.importCaller.Err() != nil || !time.Now().Before(r.importUntil) {
+		util.IsNilInterface(r.importCaller) || r.importCaller.Err() != nil || !time.Now().Before(r.importUntil) {
 		return "", none, ErrDomain
+	}
+	if err := l.ctx.Err(); err != nil {
+		return "", none, err
 	}
 	return stamp, r.importComparison, nil
 }
