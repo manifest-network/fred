@@ -1309,9 +1309,11 @@ The [release model](../models/quint/migration_release.qnt) tracks
 configuration changes while an attempt holds the worker lock. Bind a
 trusted local directory, service identity, loader digest and both runtime
 digests to a new [domain assignment](../internal/backend/shared/internal/worker/release_linux.go).
-Keep the directory open for the lifetime of that assignment. Rotation
-creates another assignment even when the cgroup and its journal stamp
-stay the same. An existing claim keeps its original configuration.
+Keep the read-only, close-on-exec directory open for the lifetime of
+that assignment. Rotation creates another assignment even when the
+cgroup and its journal stamp stay the same. Stop admitting users of
+the old assignment and let all its `WithIdle` calls return before
+closing its directory. Existing claims keep their original handles.
 An unconfigured domain remains usable for cleanup.
 
 The sender takes its installation from the original claim. The receiver
@@ -1937,14 +1939,29 @@ A refused, returned or completed attempt grants neither another launch
 nor a refund. Independent drain and reconciliation still own the claim.
 
 The [sender return check](../internal/backend/shared/internal/worker/export_return_linux.go)
-requires the command that bound the claim, the exact exclusive borrow
-and its finished callback. It reopens the configured group, checks
-limits, descendants and occupancy, then checks the terminal write
-against the original session and caller. The ordinary unused-borrow
-check continues to reject this spent slot. The result retains the exact
-source reservation. Before accepting it, recheck both read handles and
-the command’s root and marker commitments. Even a second capture of the
-same two files cannot substitute for the original pin.
+rejects an already-bound claim before entering the birth callback so a
+fresh exclusive borrow stays unspent. Under the lease lock the first
+successful attempt pairs one claim and one command in both directions.
+A second claim on the same lock cannot take that command, even if two
+checks race or the owner changes between creation and submission.
+The worker verifies the exact pair after the custody callback before
+starting the loader and again before lending the root. A rejected
+attempt cannot publish a terminal notice. After teardown it requires the
+command that bound the claim, the exact exclusive borrow and its
+finished callback. It reopens the configured group, checks limits,
+descendants and occupancy, then checks the terminal write against
+the original session and caller. The ordinary unused-borrow check
+rejects both spent slots and previously bound claims.
+
+Before entering the birth callback, verify the original directory,
+the marker handle and its name. A stale reservation leaves the borrow
+unspent. Recheck the same files after each custody callback and before
+starting the sender or submitting the root. A successful claim check
+alone cannot replace either file.
+
+The result retains the exact source reservation. Before accepting it,
+recheck both read handles and the command’s root and marker commitments.
+Even a second capture of the same two files cannot replace the original pin.
 
 The [receiver return model](../models/quint/migration_import_return.qnt)
 follows the stage from the independent comparison through cleanup,
@@ -1955,8 +1972,13 @@ during a successful receive.
 
 The [receiver return check](../internal/backend/shared/internal/worker/import_return_linux.go)
 requires the original claim, receiver, authenticated delivery, reader
-and empty worker group. Check the exact stage reservation made before
-the write. Then match the reader’s populated directory and unchanged
+and empty worker group. Check the reciprocal claim and command binding
+after the owner callback at writer start, writer loan, reader start,
+reader loan and comparison. An omitted initial binding or a different
+claim from the same lease must fail before the next effect.
+Before birth, match the empty directory and the original marker. After
+each custody callback, verify that the same handles still match the
+current phase. Then match the reader’s populated directory and unchanged
 project marker against the same open handles and comparison. Directory
 timestamps can change between the two loans. A second capture of the
 same handles cannot take the first reservation’s place.

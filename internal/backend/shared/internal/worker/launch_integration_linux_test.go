@@ -4,7 +4,6 @@ package worker
 
 import (
 	"context"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,14 +80,13 @@ type launchFixture struct {
 // helper runs in the trusted test parent, outside the worker API.
 func releaseFixturePins(t *testing.T, installed loaderInstall) ReleasePins {
 	t.Helper()
+	require.NotNil(t, installed.releaseDir)
 	digest := func(role treeSide) [32]byte {
 		if role == installed.qualifiedImage.imageRole {
 			return installed.qualifiedImage.imageDigest
 		}
 		image := filepath.Join(installed.releaseDir.Name(), "runtime")
-		raw, err := hex.DecodeString(testRuntimeDigest(t, image, role, ""))
-		require.NoError(t, err)
-		return [32]byte(raw)
+		return testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestRole(role), "")
 	}
 	return ReleasePins{
 		LoaderSHA256: installed.staticRelease.loaderSHA256,
