@@ -7358,6 +7358,14 @@
   {
     "model": "migration_teardown.qnt",
     "variant": "migrationTeardown",
+    "invariant": "reaped",
+    "expect_violation": true,
+    "step": "loseRelayChild",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
     "invariant": "oneWrite",
     "expect_violation": true,
     "step": "raceWrite",

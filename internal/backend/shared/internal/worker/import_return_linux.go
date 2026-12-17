@@ -28,6 +28,31 @@ type comparedImport struct {
 	importUntil      time.Time
 }
 
+// Keep the original claim across the writer and independent reader.
+// The inner owner can recheck custody but cannot substitute a claim.
+type claimedImportCustody struct {
+	expectedClaim LaunchClaim
+	expectedStage StageRoot
+	innerOwner    importCustody
+}
+
+func (c claimedImportCustody) CheckImportClaim(ctx context.Context, link stream.ReceiverLink, scope migration.Transfer, attempt LaunchAttempt) error {
+	if util.IsNilInterface(c.innerOwner) || !liveDeadline(ctx) {
+		return ErrDomain
+	}
+	if err := c.expectedClaim.checkCustodyAttempt(attempt, func() error {
+		return c.innerOwner.CheckImportClaim(ctx, link, scope, attempt)
+	}); err != nil {
+		return err
+	}
+	if !liveDeadline(ctx) {
+		return ErrDomain
+	}
+	// Recheck the original read handles outside worker and journal locks.
+	_, err := c.expectedStage.PhaseAt(attempt, scope)
+	return err
+}
+
 // ReceiveImport runs the receiver and the local reader under one claim.
 // It returns no evidence until both have exited and cleanup has finished.
 func (v LaunchClaim) ReceiveImport(ctx context.Context, x Exclusive, device Device, link stream.ReceiverLink, session stream.ImportSession,
@@ -49,10 +74,17 @@ func (v LaunchClaim) ReceiveImport(ctx context.Context, x Exclusive, device Devi
 	if err != nil {
 		return none, err
 	}
+	// Refuse a closed or changed empty stage without consuming the borrow.
+	root, err := pins.stageHandles()
+	if err != nil || !sameObservation(pins.initialTree.root, root) ||
+		!pins.initialTree.emptyStagePinned() || ctx.Err() != nil {
+		return none, errRootLoan
+	}
 	var result *comparedImport
 	err = x.withBirth(local, device, func(s birthSlot) error {
 		var runErr error
-		result, runErr = s.runImport(ctx, link, session, issuer, owner, installed, pins.initialTree)
+		custody := claimedImportCustody{expectedClaim: v, expectedStage: stage, innerOwner: owner}
+		result, runErr = s.runImport(ctx, link, session, issuer, custody, installed, pins.initialTree)
 		return runErr
 	})
 	if err != nil {
@@ -112,13 +144,14 @@ func (r *comparedImport) checkComparedStage(stage StageRoot, scope migration.Tra
 		return errRootLoan
 	}
 	loan := r.importReader.readerLoan.pendingLoan
-	if loan == nil || !loan.loanSpent.Load() {
+	if loan == nil || loan == r.importCommand.commandLoan.pendingLoan ||
+		loan.verificationReserved.Load() || !loan.loanSpent.Load() {
 		return errRootLoan
 	}
 	initial := stage.stagedPins.initialTree
 	populated, err := loan.pinOriginal()
 	if err != nil || !populated.matchesAttachment(loan, scope, stagedTree) ||
-		populated.volume != initial.volume || populated.root.Dev != initial.root.Dev || populated.root.Ino != initial.root.Ino ||
+		populated.volume != initial.volume || !sameStageIdentity(initial.root, populated.root) ||
 		!sameObservation(populated.marker, initial.marker) || !slices.Equal(populated.bindings.Targets(), initial.bindings.Targets()) {
 		return errRootLoan
 	}
@@ -146,8 +179,11 @@ func (v LaunchClaim) importDomain(x Exclusive, proof ImportReturn, stage StageRo
 		return "", none, err
 	}
 	if r.importNotice.CheckReaderWindow(link, c.privateCommand, scope) != nil ||
-		l.ctx.Err() != nil || util.IsNilInterface(r.importCaller) || r.importCaller.Err() != nil || !time.Now().Before(r.importUntil) {
+		util.IsNilInterface(r.importCaller) || r.importCaller.Err() != nil || !time.Now().Before(r.importUntil) {
 		return "", none, ErrDomain
+	}
+	if err := l.ctx.Err(); err != nil {
+		return "", none, err
 	}
 	return stamp, r.importComparison, nil
 }
