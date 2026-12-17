@@ -1438,17 +1438,33 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"withSourcePin":         {"Backend.withStoppedExport", "heldExport.withSourcePin"},
+			"SourcePin":             {"type usePinnedSource", "type retainedCheck", "pinnedExport.CheckRetainedExport", "retainedCheck.inspectRetainedFiles", "retainedCheck.finishInspection", "heldExport.withSourcePin"},
+			"usePinnedSource":       {"type usePinnedSource", "type exportReader", "newExportReader", "Backend.withStoppedExport", "heldExport.withSourcePin"},
+			"exportCheck":           {"type pinnedExport", "heldExport.withSourcePin", "pinnedExport.CheckRetainedExport"},
+			"pinnedExport{}":        {"heldExport.withSourcePin"},
+			"retainedCheck{}":       {"heldExport.withSourcePin"},
+			"PinSource":             {"heldExport.withSourcePin"},
+			"inspectionLock":        {"type retainedCheck", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"inspectionClosing":     {"type retainedCheck", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"exportBinding":         {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"sourceObservation":     {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"sourceLocal":           {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"refreshSource":         {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"CheckRetainedExport":   {"pinnedExport.CheckRetainedExport", "heldExport.withSourcePin"},
+			"finishInspection":      {"heldExport.withSourcePin", "retainedCheck.finishInspection"},
+			"inspectRetainedFiles":  {"heldExport.withSourcePin", "pinnedExport.CheckRetainedExport", "retainedCheck.inspectRetainedFiles"},
 			"newExportReader":       {"newExportReader"},
 			"exportReader{}":        {"newExportReader"},
 			"sourceSurvey{}":        {"newExportReader"},
 			"WithSource":            {"newExportReader"},
 			"inspectRetained":       {"type exportReader", "newExportReader"},
-			"sourceGuard":           {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey"},
-			"sourceStore":           {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey"},
-			"sourceDevice":          {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey"},
-			"surveyTransfer":        {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey"},
-			"surveyBackend":         {"type sourceSurvey", "newExportReader", "sourceSurvey.checkSurvey"},
-			"checkSurvey":           {"sourceSurvey.checkSurvey", "Backend.withStoppedExport"},
+			"sourceGuard":           {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"sourceStore":           {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"sourceDevice":          {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"surveyTransfer":        {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"surveyBackend":         {"type sourceSurvey", "newExportReader", "heldExport.withSourcePin", "sourceSurvey.checkSurvey"},
+			"checkSurvey":           {"sourceSurvey.checkSurvey", "Backend.withStoppedExport", "heldExport.withSourcePin"},
 			"withStoppedExport":     {"newExportReader", "Backend.withStoppedExport"},
 			"CheckReservations":     {"Backend.withStoppedExport"},
 			"writerMountIdentity{}": {"inspectWriterMount"},
@@ -1475,25 +1491,25 @@ func bypass() {
 			"reservedRoots":         {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "Backend.withStoppedExport", "retainedReservation.writerInventory"},
 			"inspectGrant":          {"type retainedReservation", "retainedReservation.measureSource", "Backend.withStoppedExport"},
 			"retainedFiles{}":       {"retainedReservation.openSourceFiles"},
-			"filesLock":             {"type retainedFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles"},
-			"stoppedDirectory":      {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles"},
+			"filesLock":             {"type retainedFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
+			"stoppedDirectory":      {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
+			"stoppedMarker":         {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
 			"stoppedReadErr":        {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
-			"stoppedMarker":         {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles"},
 			"retainedIdentity":      {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
 			"sourceMarker":          {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
 			"sourceQuota":           {"type retainedObservation", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "retainedObservation.followsStoppedRead"},
 			"retainedObservation{}": {"retainedReservation.inspectSourceFiles"},
 			"heldExport{}":          {"retainedReservation.measureSource"},
-			"selectedSource":        {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
-			"sourceFiles":           {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
+			"selectedSource":        {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles", "heldExport.withSourcePin"},
+			"sourceFiles":           {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles", "heldExport.withSourcePin"},
 			"sourceFacts":           {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
-			"sourceReservation":     {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
+			"sourceReservation":     {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles", "heldExport.withSourcePin"},
 			"releaseSourceFiles":    {"retainedFiles.releaseSourceFiles", "retainedReservation.openSourceFiles", "retainedReservation.measureSource"},
 			"sourceProject":         {"xfsVolumeManager.sourceProject", "retainedReservation.inspectSourceFiles"},
 			"openSourceFiles":       {"retainedReservation.openSourceFiles", "retainedReservation.measureSource"},
 			"stoppedUsage":          {"linuxProjectQuota.stoppedUsage", "retainedReservation.measureSource", "retainedReservation.inspectSourceFiles"},
 			"inspectSourceFiles":    {"retainedReservation.inspectSourceFiles", "heldExport.recheckSourceFiles", "retainedReservation.measureSource"},
-			"recheckSourceFiles":    {"heldExport.recheckSourceFiles", "retainedReservation.measureSource", "Backend.withStoppedExport"},
+			"recheckSourceFiles":    {"heldExport.recheckSourceFiles", "retainedReservation.measureSource", "retainedCheck.inspectRetainedFiles"},
 			"measureSource":         {"retainedReservation.measureSource", "Backend.withStoppedExport"},
 			"checkProjectMarker":    {"checkProjectMarker", "xfsImportName.confirmImportMarker", "retainedReservation.inspectSourceFiles"},
 			"pinLock":               {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles"},
@@ -1597,8 +1613,8 @@ func bypass() {
 			"plannedInstance{}":                {"transferPlan.selectInstance"},
 			"plannedSource":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
 			"plannedLayout":                    {"type transferPlan", "planTransfer", "transferPlan.selectInstance", "retainedReservation.measureSource", "Backend.withStoppedExport"},
-			"instanceScope":                    {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.checkLiveImport", "newImportPreparer"},
-			"instanceVolume":                   {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "heldExport.recheckSourceFiles"},
+			"instanceScope":                    {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.checkLiveImport", "newImportPreparer", "heldExport.withSourcePin"},
+			"instanceVolume":                   {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "heldExport.recheckSourceFiles", "heldExport.withSourcePin"},
 			"ValidateTransfer":                 {"planTransfer"},
 			"selectInstance":                   {"transferPlan.selectInstance", "retainedReservation.measureSource", "newExportReader"},
 			"planTransfer":                     {"planTransfer"},
@@ -1626,6 +1642,22 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+    _=x.withSourcePin
+    var _ sys.SourcePin
+    var _ usePinnedSource
+    _=x.exportCheck
+    _=pinnedExport{}
+    _=retainedCheck{}
+    _=sys.PinSource
+    _=x.inspectionLock
+    _=x.inspectionClosing
+    _=x.exportBinding
+    _=x.sourceObservation
+    _=x.sourceLocal
+    _=x.refreshSource
+    _=sys.CheckRetainedExport
+    _=x.finishInspection
+    _=x.inspectRetainedFiles
     _=x.newExportReader
     _=exportReader{}
     _=sourceSurvey{}
