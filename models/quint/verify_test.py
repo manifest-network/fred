@@ -1,11 +1,14 @@
 """Regression checks for the exhaustive runner; no Quint or Java needed."""
 
+import io
+import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from unittest import mock
 
+import run
 import verify
 
 
@@ -17,6 +20,100 @@ def running(pid):
     # The read itself fails with ESRCH when the process is reaped during it.
     except (FileNotFoundError, ProcessLookupError):
         return False
+
+
+class CaseResultsTests(unittest.TestCase):
+    progress = {"temporal": "finishCommit", "expect_violation": False, "distinct_states": 3072}
+    blocked = {"temporal": "missingCustody", "expect_violation": True}
+    broken = {"expect_violation": True}
+    checked = "Checking temporal properties for the complete state space with 3072 total distinct states\n"
+    completed = "Model checking completed. No error has been found.\n"
+    violation = "[violation] Found an issue\n"
+    invariant = "Error: Invariant q_inv is violated.\n" + violation
+    temporal = (
+        "Error: Temporal property q_temporalProps was violated.\n"
+        "Error: The following behavior constitutes a counter-example:\n"
+        "State 1: <Initial predicate>\n"
+    )
+
+    def test_completion_needs_the_temporal_pass_and_state_count(self):
+        output = self.checked + self.completed
+        self.assertTrue(verify.matches(self.progress, output, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, self.completed, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, self.checked, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, output, -1, 3072))
+        self.assertFalse(verify.matches(self.progress, output, 0, 3071))
+
+    def test_only_a_temporal_counterexample_satisfies_a_stall_control(self):
+        for edge in ("State 2: Stuttering", "Back to state 1: <readDecision>"):
+            output = self.temporal + edge + "\n" + self.violation
+            self.assertTrue(verify.matches(self.blocked, output, 1, 3072))
+            self.assertFalse(verify.matches(self.broken, output, 1, 3072))
+            self.assertFalse(verify.matches(self.blocked, output, -1, 3072))
+        self.assertTrue(verify.matches(self.broken, self.invariant, 1, 1))
+        for output in (self.invariant, self.violation, self.temporal + self.violation,
+                       "Error: Deadlock reached.\n" + self.violation, "error: error\n"):
+            with self.subTest(output=output):
+                self.assertFalse(verify.matches(self.blocked, output, 1, 1))
+
+    def test_negative_control_can_fail_in_the_initial_state(self):
+        output = "Error: Invariant q_inv is violated by the initial state:\nx = 0\n" + self.violation
+        self.assertTrue(verify.matches(self.broken, output, 1, 1))
+        self.assertFalse(verify.matches(self.blocked, output, 1, 1))
+        self.assertFalse(verify.matches(self.broken, self.violation, 1, 1))
+
+    def test_unpinned_count_still_requires_a_completed_search(self):
+        case = dict(self.progress, distinct_states=None)
+        output = self.checked + self.completed
+        self.assertTrue(verify.matches(case, output, 0, 3072))
+        self.assertFalse(verify.matches(case, output, 0, None))
+
+
+class CaseSelectionTests(unittest.TestCase):
+    def test_both_runners_reject_invalid_temporal_cases(self):
+        self.assertIs(run.load_cases, verify.load_cases)
+        case = dict(temporal="recover", sample=False, exhaustive=True)
+        invalid = [case | bad for bad in (
+            {"temporal": None}, {"temporal": 1}, {"temporal": "a,b"}, {"temporal": ""},
+            {"sample": True}, {"sample": None}, {"sample": 0}, {"exhaustive": False},
+            {"exhaustive": 1}, {"exhaustive": None},
+        )]
+        for missing in ("sample", "exhaustive"):
+            invalid.append({key: value for key, value in case.items() if key != missing})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for bad in invalid:
+                (root / "cases.json").write_text(json.dumps([bad]))
+                for runner in (run, verify):
+                    with self.subTest(runner=runner.__name__, case=bad):
+                        with (mock.patch.object(runner, "ROOT", root),
+                              mock.patch.object(runner.sys, "argv", [runner.__name__, "--out", folder]),
+                              mock.patch.object(runner.sys, "stderr", new_callable=io.StringIO) as stderr,
+                              mock.patch.object(verify.shutil, "which", return_value="java"),
+                              mock.patch.object(runner.subprocess, "run", return_value=mock.Mock(stdout=runner.VERSION)),
+                              self.assertRaises(SystemExit) as error):
+                            runner.main()
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertIn("temporal cases", stderr.getvalue())
+
+    def test_temporal_only_keeps_the_safety_check_and_labels_the_log(self):
+        base = dict(model="recover.qnt", variant="protocol", step="step", invariant="safe",
+                    exhaustive=True, expect_violation=False)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "cases.json").write_text(json.dumps([base, dict(base, sample=False, temporal="drains")]))
+            (root / "recover.qnt").write_text("module protocol {}\n")
+            output = CaseResultsTests.checked + CaseResultsTests.completed + "3072 distinct states found\n"
+            command = ["verify.py", "--temporal-only", "--out", folder]
+            with (mock.patch.object(verify, "ROOT", root), mock.patch.object(verify.sys, "argv", command),
+                  mock.patch.object(verify.shutil, "which", return_value="java"),
+                  mock.patch.object(verify.subprocess, "run", return_value=mock.Mock(stdout=verify.VERSION)),
+                  mock.patch.object(verify, "run_checker", return_value=(output, 0)) as check):
+                self.assertEqual(verify.main(), 0)
+            check.assert_called_once()
+            self.assertIn("--temporal=drains", check.call_args.args[0])
+            self.assertIn("--invariant=safe", check.call_args.args[0])
+            self.assertEqual((root / "00-recover-protocol-drains.log").read_text(), output)
 
 
 class RunCheckerTests(unittest.TestCase):

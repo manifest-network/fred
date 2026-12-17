@@ -6,12 +6,26 @@ import concurrent.futures
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
 VERSION = "0.33.0"
+
+
+def load_cases(path):
+    """Temporal assertions can only be checked on behaviors, never sampled as invariants."""
+    cases = json.loads(path.read_text())
+    for case in cases:
+        if "temporal" not in case:
+            continue
+        prop = case["temporal"]
+        if (not isinstance(prop, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", prop)
+                or case.get("exhaustive") is not True or case.get("sample") is not False):
+            raise ValueError("temporal cases need one named property, exhaustive=true and sample=false")
+    return cases
 
 
 def main():
@@ -30,7 +44,10 @@ def main():
     version = subprocess.run([quint, "--version"], capture_output=True, text=True, check=True).stdout.strip()
     if version != VERSION:
         parser.error(f"expected Quint {VERSION}, got {version}")
-    cases = json.loads((ROOT / "cases.json").read_text())
+    try:
+        cases = load_cases(ROOT / "cases.json")
+    except ValueError as err:
+        parser.error(str(err))
     # A case sampling cannot decide at this budget is left to verify.py.
     cases = [case for case in cases if case.get("sample", True)]
     if args.model:

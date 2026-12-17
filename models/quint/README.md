@@ -28,9 +28,10 @@ python3 models/quint/run.py --model ack_retry_budget --samples 20000
 
 The default suite typechecks each selected source and samples 2,000 traces per
 case, at most 30 steps each, using seed 1517 and Quint's TypeScript backend.
-`cases.json` records the invariant, entry module, step action, and expected
-outcome for every case. A negative control passes only when Quint explicitly
-reports an invariant violation; a syntax error, crash, or timeout fails the suite.
+`cases.json` records the invariant, entry module, step action, expected
+outcome and any [temporal property](#conditional-progress) for each case.
+A sampled negative control passes only when Quint explicitly reports an
+invariant violation. A syntax error, crash or timeout fails the suite.
 The settlement witness wrappers select a known failing schedule because ordinary
 random sampling can miss that race at this budget.
 
@@ -188,6 +189,51 @@ above. To inspect one group, run
 `python3 models/quint/verify.py --model cross_node_restore` and read the
 per-case logs in `results/exhaustive/`.
 The cases that require a specific long interleaving run only under TLC.
+
+### Conditional progress
+
+```sh
+python3 models/quint/verify.py --temporal-only
+```
+
+Each temporal case pairs `--temporal` with the ordinary safety invariant on
+the same finite graph. A temporal entry in `cases.json` names one property,
+sets `exhaustive` to true and `sample` to false. The runner requires TLC's
+complete temporal pass for a positive result. A negative control must
+produce a temporal counterexample with a loop or infinite stuttering.
+An invariant failure, deadlock or failed translation fails that control.
+
+[Quint's `leadsTo`](https://quint.sh/docs/builtin#leadsto) requires every
+occurrence of a condition to be followed by its outcome, possibly immediately.
+[`weakFair`](https://quint.sh/docs/builtin#weakfair) requires a continuously
+enabled action to make a state change eventually. Fairness applies to the
+named recovery commands. Polling forever cannot substitute for delivery.
+
+| Model | Trigger | Required progress | Assumptions |
+| --- | --- | --- | --- |
+| `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
+| `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
+| `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
+| `migration_reservation` | Cancellation begins | Cancellation settles. A releases the pin or hands it directly to protected recovery. | Both hosts fairly process cancellation, including finishing a pinned close. The client eventually submits or proves no submission if still authorized. An in-flight close eventually takes effect in this model. |
+
+The decision can also reach either host independently. With the same
+controller and retry assumptions for the local command alone, A can
+return an aborted source while B is down. B can discard an aborted
+stage or adopt a committed generation while A is down. These three
+checks make no promise about completing work on the unavailable host.
+
+The seven `neverFair…` counterexamples witness each outcome under its
+assumptions. Eight other controls remove individual assumptions. For
+example, after abort the controller can read the decision, return A,
+then repeatedly restart and reread the decision before discarding B.
+Both hosts stay up. Discard keeps becoming disabled, so weak fairness
+alone allows this cycle. See `results/exhaustive/*-controllerChurn.log`.
+The `missingRetention` trace keeps a pinned generation in the middle
+of close forever. Revoking B cannot make that generation safe to release.
+
+These checks start at an existing decision or cancellation. They give no
+deadline and do not require a decision, service activation, loss of a
+recovery pin or success during a permanent partition.
 
 ### Lean proofs
 
