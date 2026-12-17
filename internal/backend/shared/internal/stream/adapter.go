@@ -101,22 +101,45 @@ func (r BoundSender) JoinSender(ctx context.Context) (SenderExit, error) {
 	return SenderExit{pendingNotice: &senderCompletion{joinedSender: run, joinedExit: exit}}, nil
 }
 
-// PublishDescription is restricted to the worker's sealed report reader.
-// Recheck command and scope before touching the original connection.
-func (e SenderExit) PublishDescription(ctx context.Context, cmd *exec.Cmd, t migration.Transfer, body []byte) error {
-	n := e.pendingNotice
+// Publication is evidence of a completed local terminal write for one
+// joined sender. It grants no new work and says nothing about acceptance
+// at the destination. Only a successful write yields this value.
+type Publication struct{ sentNotice *senderCompletion }
+
+// CheckSenderWindow checks the original command and session after a
+// blocking cleanup or storage check. The grant used to start this child
+// may since have expired. A fresh grant cannot extend the session.
+func (pub Publication) CheckSenderWindow(p SenderLink, cmd *exec.Cmd, t migration.Transfer) error {
+	n := pub.sentNotice
 	if n == nil {
 		return errRelay
 	}
 	run := n.joinedSender
-	if cmd == nil || cmd != run.senderCommand || run.senderSession == nil || run.senderSession.scope != t || !n.publicationSpent.CompareAndSwap(false, true) {
-		return errRelay
-	}
-	if err := run.sendNotice(ctx, n.joinedExit, body); err != nil {
-		_ = run.senderSession.close()
+	s := run.senderSession
+	if s == nil || s != p.readySender || cmd != run.senderCommand || s.scope != t ||
+		!n.joinedExit.completed(s, cmd, senderData, receiverData) {
 		return errRelay
 	}
 	return nil
+}
+
+// PublishDescription is restricted to the worker's sealed report reader.
+// Recheck command and scope before touching the original connection.
+func (e SenderExit) PublishDescription(ctx context.Context, cmd *exec.Cmd, t migration.Transfer, body []byte) (Publication, error) {
+	var none Publication
+	n := e.pendingNotice
+	if n == nil {
+		return none, errRelay
+	}
+	run := n.joinedSender
+	if cmd == nil || cmd != run.senderCommand || run.senderSession == nil || run.senderSession.scope != t || !n.publicationSpent.CompareAndSwap(false, true) {
+		return none, errRelay
+	}
+	if err := run.sendNotice(ctx, n.joinedExit, body); err != nil {
+		_ = run.senderSession.close()
+		return none, errRelay
+	}
+	return Publication{sentNotice: n}, nil
 }
 
 // Abandon closes the transfer when the joined command has no valid
