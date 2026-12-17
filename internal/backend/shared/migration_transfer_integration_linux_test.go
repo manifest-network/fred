@@ -89,7 +89,7 @@ func (w journalWorker) borrow(ctx context.Context, f func(workerGuard) error) er
 func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, after := range []string{"accepted", "grant-expired", "sync-failed", "sync-canceled", "sync-mismatch", "sync-omitted", "sync-rebuilt", "sync-closing", "sync-panic", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
+	for _, after := range []string{"accepted", "grant-expired", "sync-failed", "sync-canceled", "sync-mismatch", "sync-omitted", "sync-rebuilt", "sync-closing", "sync-panic", "retained-deadline", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
 		t.Run(after, func(t *testing.T) {
 			if after == "grant-expired" {
 				synctest.Test(t, func(t *testing.T) {
@@ -240,7 +240,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 						return SentSource{}, err
 					}
 					sentOK = true
-					if after == "storage-error" || strings.HasPrefix(after, "sync-") {
+					if after == "storage-error" || after == "retained-deadline" || strings.HasPrefix(after, "sync-") {
 						return sent, postcheck
 					}
 					switch after {
@@ -324,6 +324,10 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					return synced, postcheck
 				case "other-opening":
 					synced.syncResult.receivedOpening = &receiveOpening{}
+				case "retained-deadline":
+					// Isolate the deadline carried by this issuance. The
+					// underlying worker and outer caller are still live.
+					synced.syncResult.receivedUntil = time.Now().Add(-time.Second)
 				case "sync-rebuilt":
 					other := *synced.syncResult
 					synced.syncResult = &other
@@ -367,6 +371,10 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.Zero(t, result)
 				if strings.HasPrefix(after, "sync-") {
 					require.ErrorIs(t, recvErr, ErrTransferConflict)
+				}
+				if after == "retained-deadline" {
+					require.NoError(t, recvCtx.Err())
+					require.ErrorIs(t, recvErr, context.DeadlineExceeded)
 				}
 				if after == "storage-error" {
 					require.ErrorIs(t, sendErr, postcheck)

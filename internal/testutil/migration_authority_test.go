@@ -2160,7 +2160,7 @@ func bypass(v Verifier,a AbortSource) {
 			"ImportContext":                   {"PairedImport.RunReceiver"},
 			"CheckExportRun":                  {"PairedExport.RunSender"},
 			"CheckImportRun":                  {"PairedImport.RunReceiver"},
-			"checkAdapterReturn":              {"checkAdapterReturn", "PairedExport.RunSender", "PairedImport.RunReceiver", "ReceivedStage.checkSyncOwner"},
+			"checkAdapterReturn":              {"checkAdapterReturn", "PairedExport.RunSender", "PairedImport.RunReceiver", "ReceivedStage.checkSyncOwner", "ReceivePermit.WithReceiver"},
 			"PublishedSource{}":               {"SendPermit.WithSender"},
 			"publishedFor":                    {"type PublishedSource", "SendPermit.WithSender", "PairedExport.RunSender"},
 			"publishedUntil":                  {"type PublishedSource", "SendPermit.WithSender", "PairedExport.RunSender"},
