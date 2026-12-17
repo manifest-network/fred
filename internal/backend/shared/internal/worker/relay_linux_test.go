@@ -357,11 +357,23 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			cancel()
 			expired, finish := context.WithDeadline(alive, time.Now().Add(-time.Second))
 			defer finish()
-			for _, lost := range []context.Context{canceled, expired, context.Background()} {
-				by, err := cmd.publicationDeadline(lost, pair.sender, scope, published)
+			type nilContext struct{ context.Context }
+			reject := func(command *loaderCommand, work context.Context, link stream.SenderLink, claim migration.Transfer, receipt stream.Publication) {
+				t.Helper()
+				by, err := command.publicationDeadline(work, link, claim, receipt)
 				require.ErrorIs(t, err, errRootLoan)
 				require.Zero(t, by)
 			}
+			for _, lost := range []context.Context{nil, (*nilContext)(nil), canceled, expired, context.Background()} {
+				reject(cmd, lost, pair.sender, scope, published)
+			}
+			other := scope
+			other.Epoch++
+			reject(nil, alive, pair.sender, scope, published)
+			reject(&loaderCommand{privateCommand: b.cmd}, alive, pair.sender, scope, published)
+			reject(cmd, alive, stream.SenderLink{}, scope, published)
+			reject(cmd, alive, pair.sender, other, published)
+			reject(cmd, alive, pair.sender, scope, stream.Publication{})
 			require.NoError(t, published.CheckSenderWindow(pair.sender, a.cmd, scope))
 			_ = pair.source.Close()
 			require.NoError(t, alive.Err())
