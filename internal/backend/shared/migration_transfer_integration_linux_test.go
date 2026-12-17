@@ -120,7 +120,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 		var err error
 		grant, err = p.a.verifier.VerifyExport(req, body)
 		require.NoError(t, err)
-		send, receive := p.peers.connect(t, t.Context(), grant, p.b.receive(t, p.scope))
+		send, receive := p.peers.Connect(t, t.Context(), grant, p.b.receive(t, p.scope))
 		left, right := p.admit(t, send, receive)
 		x, y = pairAdmitted(t, left, right)
 	} else {
