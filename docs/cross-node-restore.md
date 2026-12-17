@@ -1257,9 +1257,10 @@ Even an expired grant can leave the loader holding a volume or running
 under the original session. If the session expires first, the child
 can still receive the queued root and execute before interruption.
 The separate window model bounds success and the drain model covers
-retirement. Refusal after receipt, including loss of an
-acknowledgment, leaves the descriptor outstanding until independent
-drain.
+retirement. A parent abort after submission cannot retract a queued
+descriptor. The loader can still receive it. In this model a refusal
+ends the loader's attempt. Even a refusal or a lost acknowledgment
+leaves custody outstanding until an independent drain.
 
 Build the [disposable command](../internal/backend/shared/internal/worker/cmd/fred-rsync-loader/main_linux.go)
 statically. Its private startup parameters consist of the fixed executable
@@ -1477,8 +1478,9 @@ and code execution. Check the detached mount flags, including the
 [Linux symlink restriction](https://github.com/torvalds/linux/blob/v5.15/include/linux/statfs.h#L42),
 before attachment. Make the source read-only. Only the destination
 stage can be writable. [Unshare](https://man7.org/linux/man-pages/man2/unshare.2.html)
-the mount namespace, verify the new identity and make propagation
-private before attaching anything. Cover the actual project marker
+the mount namespace and verify the new identity. Make propagation
+private recursively with `MS_REC | MS_PRIVATE` on `/` before attaching
+anything, including beneath an existing submount. Cover the project marker
 and any source workspace with empty read-only mounts. Reject a
 workspace on the stage. Pivot into the read-only runtime with its one
 data view and [detach the old root](https://man7.org/linux/man-pages/man2/pivot_root.2.html).
@@ -1774,6 +1776,9 @@ Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
 Track both counts under the lock shared by all copies of the reader.
+A panic or a failed recheck retires every copy before releasing the lock.
+Report cancellation only while the physical reservation still holds,
+including at the final grant check.
 Accept a decrease only with the same project and unchanged limits.
 [Reject growth](../models/quint/migration_export_usage.qnt) above the
 last accepted count, even below the original fit. A failed inspection
@@ -1789,18 +1794,40 @@ the namespace and every physical root under the original worker borrow.
 Match the entire set to the pinned row on the worker's filesystem.
 Before and after listing Docker writers, inspect the durable launch
 journal for the same lease or any reserved identity. Treat either
-overlap as busy. Recheck custody if the grant or store could have
-changed during the list. Do not settle a request or stop a container here.
+overlap as busy, including one observed only by the second read.
+Recheck custody before starting the measurement, even after a clean
+second read. Do not settle a request or stop a container here.
 
 Check the unfiltered writer list against all instances. A bind can
 survive the rename from its canonical name to the retained name.
-Check both paths, links and physical ancestors. Use the same resolved
-path for classification and mount inspection. Reject a replacement
-symlink at any depth during that inspection. A bind of a nested
-directory can also hide its original parent. Refuse writable sources
-on other mounts of the data filesystem and recursive binds containing
-such mounts. Reject missing or uncertain evidence. A disjoint writer
-or a read-only mount on an unrelated lease can coexist with a read.
+Check both names and physical ancestors. Require a clean absolute
+source before using Fred's launch evidence. For a Fred-launched
+container, ignore the tenant-controlled tail below its own managed
+volume root. Open the remaining path with `RESOLVE_NO_SYMLINKS`.
+For other sources apply this check to the entire path. A chain of
+links can pass through the former name and resolve somewhere unrelated
+after retention. Its final target cannot prove where the original bind
+still writes. This conservative rule can also refuse a disjoint host
+bind that depends on a symlink. Keep the provider data path and host
+bind sources free of symlinks when enabling export. For writable binds,
+reject links before classifying physical ancestors. After classification,
+repeat the lookup with `RESOLVE_NO_SYMLINKS` and require the same
+device, mount and inode.
+Ordinary launch checks are unchanged.
+
+A bind of a nested directory can hide its original parent. Refuse
+writable sources on other mounts of the data filesystem and recursive
+binds containing such mounts. The read-only setting in Docker's list
+covers the root.
+[Docker can leave nested mounts writable](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts).
+Refuse any data filesystem mount strictly below a listed source even
+when its root is read-only. Refuse sources at or below the old
+canonical name. A nested mount can follow its parent during retention
+while Docker keeps the previous name and a replacement directory hides
+the change. Reject missing or uncertain evidence.
+
+A disjoint writer or a read-only mount with no such children on an
+unrelated lease can coexist with a read.
 
 This assumes a trusted local daemon, stable host mount topology visible
 to the provider, and all lifecycle operations using the same reservation
@@ -1821,8 +1848,11 @@ Only the attached source can answer a sender's custody check. Check
 the journal, live borrow and issued command before inspecting storage.
 Require the original open directory and marker, unchanged observations,
 sender role, exact transfer and targets, and an unspent loan. A storage
-check can block. Check the journal again after it, before the stream
-owner checks the grant and session. Creation and root submission each
+check can block. Keep both descriptors open under writer exclusion,
+mount, quota and project custody until the worker returns. After each
+storage wait compare both handles with the worker's own snapshot and
+loan again, then check the journal before the stream owner checks the
+grant and session. Creation and root submission each
 require these checks. Only the loader can read tenant data.
 
 The [XFS reader](../internal/backend/docker/volume_xfs_export_pins_linux.go)
