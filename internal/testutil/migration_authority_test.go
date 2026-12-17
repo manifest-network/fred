@@ -1928,6 +1928,7 @@ func bypass(v Verifier,a AbortSource) {
 			"sourceBinding{}":                 {"ExportGuard.PinSource"},
 			"PinSource":                       {"ExportGuard.PinSource"},
 			"CaptureSource":                   {"ExportGuard.PinSource"},
+			"SourceRoot":                      {"type sourceBinding"},
 			"pinnedRead":                      {"type SourcePin", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
 			"readOrigin":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim"},
 			"readTree":                        {"type sourceBinding", "ExportGuard.PinSource", "attachedExport.CheckExportClaim"},
@@ -2154,6 +2155,7 @@ func bypass(store *RetentionStore) {
     _=sourceBinding{}
     _=sys.PinSource
     _=sys.CaptureSource
+    var _ sys.SourceRoot
     _=x.pinnedRead
     _=x.readOrigin
     _=x.readTree
