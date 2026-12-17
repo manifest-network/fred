@@ -1911,14 +1911,23 @@ A refused, returned or completed attempt grants neither another launch
 nor a refund. Independent drain and reconciliation still own the claim.
 
 The [sender return check](../internal/backend/shared/internal/worker/export_return_linux.go)
-requires the command that bound the claim, the exact exclusive borrow
-and its finished callback. It reopens the configured group, checks
-limits, descendants and occupancy, then checks the terminal write
-against the original session and caller. The ordinary unused-borrow
-check continues to reject this spent slot. The result retains the exact
-source reservation. Before accepting it, recheck both read handles and
-the command’s root and marker commitments. Even a second capture of the
-same two files cannot substitute for the original pin.
+rejects an already-bound claim before entering the birth callback so a
+fresh exclusive borrow stays unspent. Under the lease lock the first
+successful attempt pairs one claim and one command in both directions.
+A second claim on the same lock cannot take that command, even if two
+checks race or the owner changes between creation and submission.
+The worker verifies the exact pair after the custody callback before
+starting the loader and again before lending the root. A rejected
+attempt cannot publish a terminal notice. After teardown it requires the
+command that bound the claim, the exact exclusive borrow and its
+finished callback. It reopens the configured group, checks limits,
+descendants and occupancy, then checks the terminal write against
+the original session and caller. The ordinary unused-borrow check
+rejects both spent slots and previously bound claims.
+
+The result retains the exact source reservation. Before accepting it,
+recheck both read handles and the command’s root and marker commitments.
+Even a second capture of the same two files cannot replace the original pin.
 
 The [source owner](../internal/backend/shared/migration_source_attachment_linux.go)
 checks the completed sender and the current claim before and after the
