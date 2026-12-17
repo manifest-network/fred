@@ -195,6 +195,20 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 					if err != nil {
 						return SentSource{}, err
 					}
+					// The command has consumed the unused loan. Only the original
+					// receipt and opening can attest its return inside storage.
+					if err := g.CheckSentSource(sent); err != nil {
+						return SentSource{}, err
+					}
+					if err := g.CheckSentSource(SentSource{}); !errors.Is(err, ErrTransferConflict) {
+						return SentSource{}, errors.New("accepted missing sender receipt")
+					}
+					if err := (ExportGuard{}).CheckSentSource(sent); !errors.Is(err, ErrTransferConflict) {
+						return SentSource{}, errors.New("accepted sender receipt without its guard")
+					}
+					if err := g.Check(s, p.scope, a.dev); !errors.Is(err, ErrTransferBusy) {
+						return SentSource{}, errors.New("spent borrow passed the unused inspection check")
+					}
 					if _, err := v.SendSource(pin, source); err == nil {
 						return SentSource{}, errors.New("repeated send")
 					}
