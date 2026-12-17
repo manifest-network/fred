@@ -1785,9 +1785,58 @@ last accepted count, even below the original fit. A failed inspection
 invalidates all copies of that reader. Restoring the old counts cannot
 revive it. Require a fresh reservation and inspection. Losing the physical
 reservation is a custody failure regardless of the target tier.
-Serialize rechecks against close, including
-failure and panic. The reader remains disconnected until an owner
-establishes writer exclusion and supplies a live source guard.
+Serialize rechecks against close, including failure and panic.
+
+The [writer model](../models/quint/migration_writers.qnt) separates
+a Docker request still in flight from a container already running.
+A clean list can precede the completion of an earlier launch. Reserve
+the namespace and every physical root under the original worker borrow.
+Match the entire set to the pinned row on the worker's filesystem.
+Before and after listing Docker writers, inspect the durable launch
+journal for the same lease or any reserved identity. Treat either
+overlap as busy, including one observed only by the second read.
+Recheck custody before starting the measurement, even after a clean
+second read. Do not settle a request or stop a container here.
+
+Check the unfiltered writer list against all instances. A bind can
+survive the rename from its canonical name to the retained name.
+Check both names and physical ancestors. Require a clean absolute
+source before using Fred's launch evidence. For a Fred-launched
+container, ignore the tenant-controlled tail below its own managed
+volume root. Open the remaining path with `RESOLVE_NO_SYMLINKS`.
+For other sources apply this check to the entire path. A chain of
+links can pass through the former name and resolve somewhere unrelated
+after retention. Its final target cannot prove where the original bind
+still writes. This conservative rule can also refuse a disjoint host
+bind that depends on a symlink. Keep the provider data path and host
+bind sources free of symlinks when enabling export. For writable binds,
+reject links before classifying physical ancestors. After classification,
+repeat the lookup with `RESOLVE_NO_SYMLINKS` and require the same
+device, mount and inode.
+Ordinary launch checks are unchanged.
+
+A bind of a nested directory can hide its original parent. Refuse
+writable sources on other mounts of the data filesystem and recursive
+binds containing such mounts. The read-only setting in Docker's list
+covers the root.
+[Docker can leave nested mounts writable](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts).
+Refuse any data filesystem mount strictly below a listed source even
+when its root is read-only. Refuse sources at or below the old
+canonical name. A nested mount can follow its parent during retention
+while Docker keeps the previous name and a replacement directory hides
+the change. Reject missing or uncertain evidence.
+
+A disjoint writer or a read-only mount with no such children on an
+unrelated lease can coexist with a read.
+
+This assumes a trusted local daemon, stable host mount topology visible
+to the provider, and all lifecycle operations using the same reservation
+and launch journal. Out-of-band writes and a daemon with another view of
+host storage are outside the contract. Hold both reservations through
+the callback and return checks on the original descriptors, then release
+them on every path. The reader cannot start a process or expose a volume
+to a peer. Connecting it to a loader still requires a claim tied to the
+same borrow and the selected handles.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch

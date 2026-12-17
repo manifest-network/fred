@@ -345,10 +345,25 @@ func pathContains(parent, child string) bool {
 	return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))))
 }
 
+// Writer classification only needs immutable root observations. Launches
+// retain open directories. A read-only export can instead hold the same
+// namespace and physical reservations across the whole stopped set.
+type writerBoundary interface {
+	writerPath() string
+	writerOverlaps(string) bool
+	writerIdentity() fsidentity.Identity
+}
+
+func (v protectedVolume) writerOverlaps(source string) bool {
+	return pathContains(v.writerPath(), source) || pathContains(source, v.writerPath())
+}
+func (v protectedVolume) writerPath() string                  { return v.root.Path() }
+func (v protectedVolume) writerIdentity() fsidentity.Identity { return v.root.Identity() }
+
 // protectedVolumesAffectWriter reports whether a writable mount of one
-// inventoried container reaches a protected volume. Both callers classify
-// through it, so neither can resolve a tenant-writable path by omission.
-func protectedVolumesAffectWriter(volumes map[string]protectedVolume, writer ContainerInfo) (bool, error) {
+// inventoried container reaches a protected volume. Both inventory paths
+// use protectedVolumesAffectSource after discarding a managed tenant's path tail.
+func protectedVolumesAffectWriter[V writerBoundary](volumes map[string]V, writer ContainerInfo) (bool, error) {
 	for _, mount := range writer.Mounts {
 		if (mount.Type != "bind" && mount.Type != "volume") || mount.ReadOnly {
 			continue
@@ -410,12 +425,12 @@ func volumeWriterMountEvidence(leaseUUID, source string) string {
 	return source
 }
 
-func protectedVolumesAffectSource(volumes map[string]protectedVolume, source string) (bool, error) {
+func protectedVolumesAffectSource[V writerBoundary](volumes map[string]V, source string) (bool, error) {
 	if source == "" || !filepath.IsAbs(source) {
 		return false, errors.New("container bind source is not an absolute path")
 	}
 	for _, volume := range volumes {
-		if pathContains(volume.root.Path(), source) || pathContains(source, volume.root.Path()) {
+		if volume.writerOverlaps(source) {
 			return true, nil
 		}
 	}
@@ -426,20 +441,31 @@ func protectedVolumesAffectSource(volumes map[string]protectedVolume, source str
 	if err == nil {
 		source = resolved
 		for _, volume := range volumes {
-			if pathContains(volume.root.Path(), source) || pathContains(source, volume.root.Path()) {
+			if volume.writerOverlaps(source) {
 				return true, nil
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
+	return writerSharesBoundary(volumes, source)
+}
+
+func writerSharesBoundary[V writerBoundary](volumes map[string]V, source string) (bool, error) {
 	sourceIdentity, sourceErr := fsidentity.InspectDirectory(source)
 	if sourceErr == nil {
 		// A bind alias of a parent directory can replace descendants too. Only
 		// the source itself is compared with root ancestors: comparing both
 		// ancestor chains would classify every path sharing / as a writer.
+		// The retained set can have many siblings. Inspect each shared
+		// ancestor once per source while its namespace is reserved.
+		seenParents := make(map[string]struct{})
 		for _, volume := range volumes {
-			for parent := filepath.Dir(volume.root.Path()); ; parent = filepath.Dir(parent) {
+			for parent := filepath.Dir(volume.writerPath()); ; parent = filepath.Dir(parent) {
+				if _, seen := seenParents[parent]; seen {
+					break
+				}
+				seenParents[parent] = struct{}{}
 				identity, err := fsidentity.InspectDirectory(parent)
 				if err != nil {
 					return false, err
@@ -478,7 +504,7 @@ func protectedVolumesAffectSource(volumes map[string]protectedVolume, source str
 			return false, err
 		}
 		for _, volume := range volumes {
-			if identity.Equal(volume.root.Identity()) {
+			if identity.Equal(volume.writerIdentity()) {
 				return true, nil
 			}
 		}
