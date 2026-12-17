@@ -63,7 +63,7 @@ func TestIntegration_WorkerExportGuard(t *testing.T) {
 			require.ErrorIs(t, err, errExportLockBusy)
 			require.ErrorIs(t, err, ErrTransferBusy)
 			require.False(t, l.sourceOpenSpent.Load())
-			require.ErrorIs(t, l.checkExportJournal(x.senderLink, p.scope, worker.Exclusive{}, worker.LaunchAttempt{}), errExportLockBusy)
+			require.ErrorIs(t, l.checkExportJournal(t.Context(), x.senderLink, p.scope, worker.Exclusive{}, worker.LaunchAttempt{}), errExportLockBusy)
 		}
 		func() {
 			defer p.a.settlement.lockLease(p.scope.Source.Intent.SourceLease)()
