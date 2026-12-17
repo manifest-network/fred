@@ -6287,7 +6287,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 384
+    "distinct_states": 718
   },
   {
     "model": "migration_export_return.qnt",
@@ -6295,6 +6295,15 @@
     "invariant": "single",
     "expect_violation": true,
     "step": "retryRefused",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "single",
+    "expect_violation": true,
+    "step": "retryReturned",
     "exhaustive": true,
     "sample": false
   },
@@ -6383,6 +6392,24 @@
     "model": "migration_export_return.qnt",
     "variant": "migrationExportReturn",
     "invariant": "noLingeringNotice",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noLingeringSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_return.qnt",
+    "variant": "migrationExportReturn",
+    "invariant": "noMixedLoss",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,

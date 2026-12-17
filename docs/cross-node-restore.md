@@ -1874,8 +1874,11 @@ The original session deadline and cancellation still govern the run.
 
 Join both pumps and wait for the child. All three must succeed before
 validating the private report and writing the authenticated terminal
-notice. A descendant could still occupy the group at this point. Wait
-for the same group to become an empty leaf, then let the launch
+notice. A descendant could still occupy the group at publication.
+A later drain must preserve any concurrent loss of the session,
+journal or storage identity. The model records occupancy at the write
+and requires a path from that write to successful drain and return.
+Wait for the same group to become an empty leaf, then let the launch
 callback finish cleanup. An empty group after a failed command proves
 no success. After the final storage wait, require the same empty leaf,
 original sender link, lease, borrow, command, session and journal.
