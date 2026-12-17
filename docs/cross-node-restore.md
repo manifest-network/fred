@@ -1928,8 +1928,10 @@ check cannot hide the same loss just before a check. Separate traces
 require a drain after loss of the journal, session or storage identity.
 Wait for the same group to become an empty leaf, then let the launch
 callback finish cleanup. An empty group after a failed command proves
-no success. After the final storage wait, require the same empty leaf,
-original sender link, lease, borrow, command, session and journal.
+no success. Record a separate storage inspection after cleanup. A
+returned command without that inspection cannot complete. Recheck the
+same empty leaf, original sender link, lease, borrow, command, session
+and journal after the storage wait.
 A refused, returned or completed attempt grants neither another launch
 nor a refund. Independent drain and reconciliation still own the claim.
 
