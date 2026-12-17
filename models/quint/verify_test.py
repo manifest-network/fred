@@ -1,5 +1,6 @@
 """Regression checks for the exhaustive runner; no Quint or Java needed."""
 
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -7,6 +8,7 @@ import time
 import unittest
 from unittest import mock
 
+import run
 import verify
 
 
@@ -69,11 +71,30 @@ class CaseResultsTests(unittest.TestCase):
 
 class CaseSelectionTests(unittest.TestCase):
     def test_both_runners_reject_invalid_temporal_cases(self):
+        self.assertIs(run.load_cases, verify.load_cases)
         case = dict(temporal="recover", sample=False, exhaustive=True)
-        for bad in ({"temporal": None}, {"temporal": 1}, {"temporal": "a,b"}, {"temporal": ""},
-                    {"sample": True}, {"sample": None}, {"exhaustive": False}):
-            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "temporal cases"):
-                verify.load_cases(mock.Mock(read_text=lambda: json.dumps([case | bad])))
+        invalid = [case | bad for bad in (
+            {"temporal": None}, {"temporal": 1}, {"temporal": "a,b"}, {"temporal": ""},
+            {"sample": True}, {"sample": None}, {"sample": 0}, {"exhaustive": False},
+            {"exhaustive": 1}, {"exhaustive": None},
+        )]
+        for missing in ("sample", "exhaustive"):
+            invalid.append({key: value for key, value in case.items() if key != missing})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for bad in invalid:
+                (root / "cases.json").write_text(json.dumps([bad]))
+                for runner in (run, verify):
+                    with self.subTest(runner=runner.__name__, case=bad):
+                        with (mock.patch.object(runner, "ROOT", root),
+                              mock.patch.object(runner.sys, "argv", [runner.__name__, "--out", folder]),
+                              mock.patch.object(runner.sys, "stderr", new_callable=io.StringIO) as stderr,
+                              mock.patch.object(verify.shutil, "which", return_value="java"),
+                              mock.patch.object(runner.subprocess, "run", return_value=mock.Mock(stdout=runner.VERSION)),
+                              self.assertRaises(SystemExit) as error):
+                            runner.main()
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertIn("temporal cases", stderr.getvalue())
 
     def test_temporal_only_keeps_the_safety_check_and_labels_the_log(self):
         base = dict(model="recover.qnt", variant="protocol", step="step", invariant="safe",
