@@ -10,8 +10,8 @@ module migrationCommandClaim {
   type Owner = BindA | BindB | BindAB | BindBA | OmitBind | Reject
   type Binding = Free | HeldA | HeldB
   type Stage = Idle | Borrowed | Birth | Attached | Spent | Started | Lent | Published | Returned
-  type Refusal = NoRefusal | PreBirth | Competing | Omitted | OwnerDenied | LoanDenied
-  type Fault = Enforce | SkipPreBirth | SkipWrapper | WrapperBinds | WrapperCalls | SkipLoanCheck
+  type Refusal = NoRefusal | PreBirth | Competing | Omitted | OwnerDenied | LoanDenied | EffectFailed
+  type Fault = Enforce | SkipPreBirth | SkipWrapper | ForwardOnly | WrapperBinds | WrapperCalls | SkipLoanCheck
              | ShareCommand | RebindClaim | ReturnOtherClaim | ReturnBeforeExit
 
   type State = {
@@ -38,6 +38,7 @@ module migrationCommandClaim {
     dualBound: bool,
     rebound: bool,
     invalidReturn: bool,
+    wrongClaimant: bool,
   }
   var s: State
 
@@ -65,6 +66,7 @@ module migrationCommandClaim {
     dualBound: false,
     rebound: false,
     invalidReturn: false,
+    wrongClaimant: false,
   }
 
   def boundOf(st: State, c: Claim): Command = if (c == ClaimA) st.boundA else st.boundB
@@ -151,6 +153,7 @@ module migrationCommandClaim {
              currentCmd: s.nextCmd,
              nextCmd: advanceCmd(s.nextCmd),
              caller: caller,
+             lastRefusal: NoRefusal,
              owner: owner,
              publishedCmd: NoCmd,
              accepted: false,
@@ -178,21 +181,21 @@ module migrationCommandClaim {
     s' = { ...s, stage: Spent },
   }
 
-  // The wrapper is read-only. WrapperBinds instead writes a forward
-  // binding after a nil callback and lets start bypass the reciprocal
-  // ownership check. A forward write alone still violates uniqueBinding.
+  // A forward write alone can burn a claim even if start is refused.
+  // WrapperBinds additionally skips the reciprocal check at start.
   action checkBeforeStart(fault: Fault): bool = {
     val cmd = s.currentCmd
     val afterOwner = custody(s, s.owner, fault)
     val ok = ownerOK(afterOwner, s.owner, fault)
-    val forge = ok and fault == WrapperBinds and boundOf(afterOwner, s.caller) == NoCmd
+    val forge = ok and (fault == ForwardOnly or fault == WrapperBinds)
+      and boundOf(afterOwner, s.caller) == NoCmd
     // Calling CheckAttempt here would create a real pair but still
     // could not establish that the owner checked it.
     val checked =
       if (forge) bindClaim(afterOwner, s.caller, cmd, false)
       else if (ok and fault == WrapperCalls) attempt(afterOwner, s.caller, fault, false)
       else afterOwner
-    val allowStart = ok and (owns(checked, s.caller, fault) or forge or fault == SkipWrapper)
+    val allowStart = ok and (owns(checked, s.caller, fault) or (forge and fault == WrapperBinds) or fault == SkipWrapper)
     val trueMatch = ownerBoundOf(checked, s.caller) == cmd and owns(checked, s.caller, Enforce)
     val reason = if (not(ok)) OwnerDenied else if (s.owner == OmitBind) Omitted else Competing
     all {
@@ -242,6 +245,24 @@ module migrationCommandClaim {
     s' = { ...s, stage: Returned },
   }
 
+  // Preparation, child start, report publication or final teardown can
+  // fail. An unsuccessful command never releases its local publication
+  // to the caller. CheckAttempt bindings survive the failure.
+  pure val birthStages = Set(Birth, Attached, Spent, Started, Lent, Published)
+  val inBirth = birthStages.contains(s.stage)
+  action abortBirth(leak: bool): bool = all {
+    inBirth,
+    s' = { ...s, stage: Returned, lastRefusal: EffectFailed,
+           publishedCmd: if (leak) s.publishedCmd else NoCmd },
+  }
+
+  // Sample a particular failure site instead of flipping a coin to
+  // abandon the command at every single step. TLC covers every site.
+  action failEffect = {
+    nondet site = birthStages.oneOf()
+    all { s.stage == site, abortBirth(false) }
+  }
+
   // CheckExportReturn runs only after withBirth teardown closes returned.
   action checkReturn(claimedBy: Claim, fault: Fault): bool = {
     val cmd = s.currentCmd
@@ -249,7 +270,8 @@ module migrationCommandClaim {
     // Only the independent safety oracle can see the original caller.
     val exact = s.stage == Returned and claimedBy == s.caller
       and s.publishedCmd == cmd and cmd != NoCmd
-      and boundOf(s, claimedBy) == cmd and ownerBoundOf(s, claimedBy) == cmd
+      and owns(s, claimedBy, Enforce) and ownerBoundOf(s, claimedBy) == cmd
+      and s.lastRefusal != EffectFailed
     all {
       validStage,
       not(s.accepted),
@@ -259,6 +281,7 @@ module migrationCommandClaim {
       s' = { ...s,
              accepted: true,
              invalidReturn: s.invalidReturn or not(exact),
+             wrongClaimant: s.wrongClaimant or claimedBy != s.caller,
              reusedCleanBorrow: s.reusedCleanBorrow or (exact and s.preBirthInBorrow) },
     }
   }
@@ -277,7 +300,7 @@ module migrationCommandClaim {
   }
 
   action advance = any {
-    attach, spend, checkBeforeStart(Enforce), loanStep(Enforce), publish, finishBirth,
+    attach, spend, checkBeforeStart(Enforce), loanStep(Enforce), publish, finishBirth, failEffect,
   }
 
   action step = any {
@@ -291,18 +314,23 @@ module migrationCommandClaim {
   val noMismatchedPublish = not(s.mismatchedPublish)
   val uniqueBinding = not(s.dualBound) and not(s.rebound)
     and ((s.boundA != NoCmd and s.boundB != NoCmd) implies s.boundA != s.boundB)
+  val ownerWritesOnly = s.boundA == s.ownerBoundA and s.boundB == s.ownerBoundB
   val noInvalidReturn = not(s.invalidReturn)
+  val originalClaimant = not(s.wrongClaimant)
+  val failedResultHidden = s.lastRefusal == EffectFailed implies s.publishedCmd == NoCmd
   val exactReturn = noInvalidReturn
     and (s.accepted implies (s.stage == Returned and s.publishedCmd == s.currentCmd
       and owns(s, s.caller, Enforce) and ownerBoundOf(s, s.caller) == s.currentCmd))
   val safe = and {
     noPreBoundBirth, noMismatchedStart, noMismatchedLoan, noMismatchedPublish,
-    uniqueBinding, exactReturn,
+    uniqueBinding, ownerWritesOnly, originalClaimant, exactReturn, failedResultHidden,
   }
 
   // Negative controls: each weakens one rule and must violate its invariant.
   action skipPreBirth = any { step, enterSend(SkipPreBirth) }
   action skipWrapper = any { step, checkBeforeStart(SkipWrapper), loanStep(SkipWrapper) }
+  action forwardOnly = any { step, checkBeforeStart(ForwardOnly) }
+  action leakAfterFailure = any { step, abortBirth(true) }
   action wrapperBinds = any { step, checkBeforeStart(WrapperBinds) }
   action wrapperCalls = any { step, checkBeforeStart(WrapperCalls) }
   action skipLoanCheck = any { step, loanStep(SkipLoanCheck) }
@@ -310,7 +338,12 @@ module migrationCommandClaim {
   action shareAtStart = any { step, checkBeforeStart(ShareCommand) }
   action shareAtLoan = any { step, loanStep(ShareCommand) }
   action shareCommand = any { shareAtStart, loanStep(ShareCommand), acceptReturn(ShareCommand) }
-  action returnOtherClaim = any { step, acceptReturn(ReturnOtherClaim) }
+  // Isolate a return by the original caller after losing the reverse
+  // pointer from a return by a different claimant.
+  action lostCommand = any { shareAtLoan, checkReturn(s.caller, ShareCommand) }
+  action returnOtherClaim = any {
+    step, checkReturn(if (s.caller == ClaimA) ClaimB else ClaimA, ReturnOtherClaim),
+  }
   action returnBeforeExit = any { step, acceptReturn(ReturnBeforeExit) }
 
   // Reachability witnesses under the safe step.
@@ -326,7 +359,6 @@ module migrationCommandClaim {
   // - Once an exclusive borrow opens, fair advance and closeBorrow always release
   //   it back to Idle, even under repeated pre-birth refusals.
   // - Once either claim binds a command, that binding never clears or changes.
-  val inBirth = Set(Birth, Attached, Spent, Started, Lent, Published).contains(s.stage)
   temporal fairBirth = weakFair(advance, s)
   temporal fairBorrow = weakFair(advance, s) and weakFair(closeBorrow, s)
   temporal birthCompletes = fairBirth implies (inBirth leadsTo (s.stage == Returned))
@@ -342,17 +374,19 @@ module migrationCommandClaim {
   temporal stuckBirth = weakFair(finishBirth, s) implies (inBirth leadsTo (s.stage == Returned))
   action retryRefusedBirth = all {
     s.stage == Returned, not(s.accepted), s.publishedCmd == NoCmd,
-    s' = { ...s, stage: Birth },
+    s' = { ...s, stage: Birth, lastRefusal: NoRefusal },
   }
   action starveBorrow = any { step, retryRefusedBirth }
-  // Each control must detect loss of its own claim independently.
-  action clearBindingOnClose(c: Claim): bool = all {
-    s.stage == Returned, boundOf(s, c) != NoCmd,
+  // Each control must detect loss of one particular claim and command.
+  action clearBindingOnClose(c: Claim, cmd: Command): bool = all {
+    s.stage == Returned, s.currentCmd == cmd, boundOf(s, c) == cmd,
     s' = if (c == ClaimA) { ...closedBorrow, boundA: NoCmd, ownerBoundA: NoCmd }
          else { ...closedBorrow, boundB: NoCmd, ownerBoundB: NoCmd },
   }
-  action resetOnClose = any { step, clearBindingOnClose(ClaimA) }
-  action resetBOnClose = any { step, clearBindingOnClose(ClaimB) }
+  action resetA1 = any { step, clearBindingOnClose(ClaimA, Cmd1) }
+  action resetA2 = any { step, clearBindingOnClose(ClaimA, Cmd2) }
+  action resetB1 = any { step, clearBindingOnClose(ClaimB, Cmd1) }
+  action resetB2 = any { step, clearBindingOnClose(ClaimB, Cmd2) }
 
   // Require a fair infinite counterexample for the mutant. TLC can
   // refute unconditional bindingSticky with just a finite prefix.
