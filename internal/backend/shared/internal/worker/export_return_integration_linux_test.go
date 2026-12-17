@@ -325,11 +325,17 @@ func TestIntegration_WorkerExportReturnRefusesLostAuthority(t *testing.T) {
 					require.Equal(t, stamp, got)
 					require.NoError(t, <-done)
 
+					want := ErrDomain
 					switch tc {
 					case "closed-session":
 						require.NoError(t, p.source.Close())
 					case "canceled-idle":
 						cancelIdle()
+						// Only the group lease has lost its context. Its
+						// cancellation must propagate through boundLocked.
+						require.NoError(t, ctx.Err())
+						require.NoError(t, sent.returnedExport.exportNotice.CheckSenderWindow(p.sender, left.plan.privateCommand, scope))
+						want = context.Canceled
 					case "replaced-cgroup":
 						dir := filepath.Join(groupRoot, left.domain.assigned.policy.Group)
 						require.NoError(t, os.Remove(dir))
@@ -352,7 +358,7 @@ func TestIntegration_WorkerExportReturnRefusesLostAuthority(t *testing.T) {
 						}
 					}
 					got, err = claim.CheckExportReturn(x, sent, p.sender, scope, left.dev)
-					require.ErrorIs(t, err, ErrDomain)
+					require.ErrorIs(t, err, want)
 					require.Empty(t, got)
 					return nil
 				})
