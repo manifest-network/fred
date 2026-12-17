@@ -80,7 +80,7 @@ func TestIntegration_XFS_SourcePinLifetime(t *testing.T) {
 			p := rig.prepare(t, 4, 32)
 			var saved pinnedExport
 			var current shared.SourcePin
-			calls := 0
+			var calls, beforeReturn int
 			local := func(ctx context.Context) error {
 				calls++
 				return ctx.Err()
@@ -97,11 +97,15 @@ func TestIntegration_XFS_SourcePinLifetime(t *testing.T) {
 					require.ErrorIs(t, v.CheckRetainedExport(probe, tc.other), errExportStorage)
 					require.Equal(t, before, calls)
 					require.NoError(t, saved.CheckRetainedExport(ctx, current))
-					require.Greater(t, calls, before)
+					require.Equal(t, before+2, calls)
 				}
+				beforeReturn = calls
 				return nil
 			})
 			require.ErrorIs(t, err, errInspectionComplete)
+			// Two checks bracket the private file read. The independent
+			// reservation survey must not stand in for either one.
+			require.Equal(t, beforeReturn+3, calls)
 			before := calls
 			require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
 			require.Equal(t, before, calls)
@@ -311,7 +315,7 @@ func TestIntegration_XFS_SourceInspectionDrain(t *testing.T) {
 					}
 				})
 				if !resumed.Load() {
-					err = errors.New("source released before the in-flight storage check resumed")
+					t.Errorf("source released before the in-flight storage check resumed (returned %v)", err)
 				}
 				result <- err
 			})
