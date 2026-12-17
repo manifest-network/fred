@@ -77,6 +77,10 @@ func TestIntegration_WorkerExportReservations(t *testing.T) {
 			foreign := r
 			foreign.Backend += "-other"
 			verify(foreign, ErrTransferConflict)
+			otherStore := r
+			otherStore.StorageID = i.Destination.StorageID
+			require.NotEqual(t, r.StorageID, otherStore.StorageID)
+			verify(otherStore, ErrTransferConflict)
 			write([]byte("{"))
 			require.ErrorIs(t, inspect(), ErrTransferConflict)
 			write(nil)

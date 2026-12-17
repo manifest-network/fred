@@ -1550,48 +1550,58 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
-			"WithSender":           {},
-			"SendSource":           {},
-			"WithReceiver":         {},
-			"ReceiveStage":         {},
-			"Preparation":          {},
-			"withSourcePin":        {"Backend.withStoppedExport", "heldExport.withSourcePin"},
-			"exportCheck":          {"type pinnedExport", "heldExport.withSourcePin", "pinnedExport.CheckRetainedExport"},
-			"pinnedExport{}":       {"heldExport.withSourcePin"},
-			"retainedCheck{}":      {"heldExport.withSourcePin"},
-			"PinSource":            {"heldExport.withSourcePin"},
-			"inspectionLock":       {"type retainedCheck", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
-			"exportBinding":        {"type retainedCheck", "heldExport.withSourcePin", "pinnedExport.CheckRetainedExport"},
-			"sourceObservation":    {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
-			"sourceLocal":          {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
-			"refreshSource":        {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
-			"CheckRetainedExport":  {"pinnedExport.CheckRetainedExport", "heldExport.withSourcePin"},
-			"finishInspection":     {"heldExport.withSourcePin", "retainedCheck.finishInspection"},
-			"inspectRetainedFiles": {"heldExport.withSourcePin", "pinnedExport.CheckRetainedExport", "retainedCheck.inspectRetainedFiles"},
-			"newExportReader":      {"newExportReader"},
-			"exportReader{}":       {"newExportReader"},
-			"sourceSurvey{}":       {"newExportReader"},
-			"WithSource":           {"newExportReader"},
-			"inspectRetained":      {"type exportReader", "newExportReader"},
-			"sourceGuard":          {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
-			"sourceStore":          {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
-			"sourceDevice":         {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
-			"surveyTransfer":       {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
-			"surveyBackend":        {"type sourceSurvey", "newExportReader", "heldExport.withSourcePin", "sourceSurvey.checkSurvey"},
-			"checkSurvey":          {"sourceSurvey.checkSurvey", "Backend.withStoppedExport", "heldExport.withSourcePin"},
-			"withStoppedExport":    {"newExportReader", "Backend.withStoppedExport"},
-			"CheckReservations":    {"Backend.withStoppedExport"},
-			"writerInventory{}":    {"retainedReservation.writerInventory"},
-			"retainedWriterRoot{}": {"retainedReservation.writerInventory"},
-			"rootsByName":          {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
-			"dataMount":            {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
-			"dataDevice":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
-			"physicalIDs":          {"type writerInventory", "retainedReservation.writerInventory", "Backend.withStoppedExport"},
-			"retainedPath":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerPath", "retainedWriterRoot.writerOverlaps"},
-			"canonicalPath":        {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerOverlaps"},
-			"physicalRoot":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerIdentity"},
-			"checkWriters":         {"Backend.withStoppedExport", "writerInventory.checkWriters"},
-			"inspectWriterMount":   {"inspectWriterMount", "retainedReservation.writerInventory", "writerInventory.checkWriters"},
+			"WithSender":            {},
+			"SendSource":            {},
+			"WithReceiver":          {},
+			"ReceiveStage":          {},
+			"Preparation":           {},
+			"withSourcePin":         {"Backend.withStoppedExport", "heldExport.withSourcePin"},
+			"SourcePin":             {"type usePinnedSource", "type retainedCheck", "pinnedExport.CheckRetainedExport", "retainedCheck.inspectRetainedFiles", "retainedCheck.finishInspection", "heldExport.withSourcePin"},
+			"usePinnedSource":       {"type usePinnedSource", "type exportReader", "newExportReader", "Backend.withStoppedExport", "heldExport.withSourcePin"},
+			"exportCheck":           {"type pinnedExport", "heldExport.withSourcePin", "pinnedExport.CheckRetainedExport"},
+			"pinnedExport{}":        {"heldExport.withSourcePin"},
+			"retainedCheck{}":       {"heldExport.withSourcePin"},
+			"PinSource":             {"heldExport.withSourcePin"},
+			"inspectionLock":        {"type retainedCheck", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"inspectionClosing":     {"type retainedCheck", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"exportBinding":         {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"sourceObservation":     {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"sourceLocal":           {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"refreshSource":         {"type retainedCheck", "heldExport.withSourcePin", "retainedCheck.finishInspection", "retainedCheck.inspectRetainedFiles"},
+			"CheckRetainedExport":   {"pinnedExport.CheckRetainedExport", "heldExport.withSourcePin"},
+			"finishInspection":      {"heldExport.withSourcePin", "retainedCheck.finishInspection"},
+			"inspectRetainedFiles":  {"heldExport.withSourcePin", "pinnedExport.CheckRetainedExport", "retainedCheck.inspectRetainedFiles"},
+			"newExportReader":       {"newExportReader"},
+			"exportReader{}":        {"newExportReader"},
+			"sourceSurvey{}":        {"newExportReader"},
+			"WithSource":            {"newExportReader"},
+			"inspectRetained":       {"type exportReader", "newExportReader"},
+			"sourceGuard":           {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"sourceStore":           {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"sourceDevice":          {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"surveyTransfer":        {"type sourceSurvey", "newExportReader", "Backend.withStoppedExport", "sourceSurvey.checkSurvey", "heldExport.withSourcePin"},
+			"surveyBackend":         {"type sourceSurvey", "newExportReader", "heldExport.withSourcePin", "sourceSurvey.checkSurvey"},
+			"checkSurvey":           {"sourceSurvey.checkSurvey", "Backend.withStoppedExport", "heldExport.withSourcePin"},
+			"withStoppedExport":     {"newExportReader", "Backend.withStoppedExport"},
+			"CheckReservations":     {"Backend.withStoppedExport"},
+			"writerMountIdentity{}": {"inspectWriterMount"},
+			"writerInventory{}":     {"retainedReservation.writerInventory"},
+			"retainedWriterRoot{}":  {"retainedReservation.writerInventory"},
+			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriterMount", "writerInventory.checkWriters", "writerInventory.formerSource"},
+			"dataMount":             {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount"},
+			"dataDevice":            {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount"},
+			"physicalIDs":           {"type writerInventory", "retainedReservation.writerInventory", "Backend.withStoppedExport"},
+			"retainedPath":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerPath", "retainedWriterRoot.writerOverlaps"},
+			"canonicalPath":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerOverlaps", "writerInventory.formerSource"},
+			"physicalRoot":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerIdentity"},
+			"formerSource":          {"writerInventory.checkWriterMount", "writerInventory.formerSource"},
+			"checkWriterMount":      {"writerInventory.checkWriters", "writerInventory.checkWriterMount"},
+			"checkWriters":          {"Backend.withStoppedExport", "writerInventory.checkWriters"},
+			"inspectWriterMount":    {"inspectWriterMount", "retainedReservation.writerInventory", "writerInventory.checkWriterMount"},
+			"coversRetainedVolumes": {"managedVolumeReservation.coversRetainedVolumes", "retainedReservation.measureSource"},
+			"lastStoppedRead":       {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
+			"followsStoppedRead":    {"retainedObservation.followsStoppedRead", "retainedReservation.inspectSourceFiles"},
+			"stillReserved":         {"managedVolumeReservation.stillReserved", "managedVolumeReservation.openRoot", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "managedVolumeReservation.coversRetainedVolumes", "retainedReservation.openSourceFiles"},
 
 			"retainedReservation{}": {"Backend.withStoppedExport"},
 			"retainedManager":       {"type retainedReservation", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "Backend.withStoppedExport", "retainedReservation.writerInventory"},
@@ -1601,9 +1611,10 @@ func bypass() {
 			"filesLock":             {"type retainedFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
 			"stoppedDirectory":      {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
 			"stoppedMarker":         {"type retainedFiles", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedFiles.releaseSourceFiles", "heldExport.withSourcePin"},
+			"stoppedReadErr":        {"type retainedFiles", "retainedReservation.inspectSourceFiles"},
 			"retainedIdentity":      {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
 			"sourceMarker":          {"type retainedObservation", "retainedReservation.inspectSourceFiles"},
-			"sourceQuota":           {"type retainedObservation", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
+			"sourceQuota":           {"type retainedObservation", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "retainedObservation.followsStoppedRead"},
 			"retainedObservation{}": {"retainedReservation.inspectSourceFiles"},
 			"heldExport{}":          {"retainedReservation.measureSource"},
 			"selectedSource":        {"type heldExport", "retainedReservation.measureSource", "heldExport.recheckSourceFiles", "heldExport.withSourcePin"},
@@ -1613,7 +1624,7 @@ func bypass() {
 			"releaseSourceFiles":    {"retainedFiles.releaseSourceFiles", "retainedReservation.openSourceFiles", "retainedReservation.measureSource"},
 			"sourceProject":         {"xfsVolumeManager.sourceProject", "retainedReservation.inspectSourceFiles"},
 			"openSourceFiles":       {"retainedReservation.openSourceFiles", "retainedReservation.measureSource"},
-			"stoppedUsage":          {"linuxProjectQuota.stoppedUsage", "retainedReservation.measureSource", "heldExport.recheckSourceFiles"},
+			"stoppedUsage":          {"linuxProjectQuota.stoppedUsage", "retainedReservation.measureSource", "retainedReservation.inspectSourceFiles"},
 			"inspectSourceFiles":    {"retainedReservation.inspectSourceFiles", "heldExport.recheckSourceFiles", "retainedReservation.measureSource"},
 			"recheckSourceFiles":    {"heldExport.recheckSourceFiles", "retainedReservation.measureSource", "retainedCheck.inspectRetainedFiles"},
 			"measureSource":         {"retainedReservation.measureSource", "Backend.withStoppedExport"},
@@ -1754,11 +1765,14 @@ func repriceOnRestart() {
     _=x.ReceiveStage
     _=x.Preparation
     _=x.withSourcePin
+    var _ sys.SourcePin
+    var _ usePinnedSource
     _=x.exportCheck
     _=pinnedExport{}
     _=retainedCheck{}
     _=sys.PinSource
     _=x.inspectionLock
+    _=x.inspectionClosing
     _=x.exportBinding
     _=x.sourceObservation
     _=x.sourceLocal
@@ -1779,6 +1793,7 @@ func repriceOnRestart() {
     _=x.checkSurvey
     _=x.withStoppedExport
     _=sys.CheckReservations
+    _=writerMountIdentity{}
     _=writerInventory{}
     _=retainedWriterRoot{}
     _=x.rootsByName
@@ -1789,7 +1804,13 @@ func repriceOnRestart() {
     _=x.canonicalPath
     _=x.physicalRoot
     _=x.checkWriters
+    _=x.checkWriterMount
+    _=x.formerSource
     _=x.inspectWriterMount
+    _=x.coversRetainedVolumes
+    _=x.lastStoppedRead
+    _=x.followsStoppedRead
+    _=x.stillReserved
 
 
     _=retainedReservation{}
@@ -1799,6 +1820,7 @@ func repriceOnRestart() {
     _=retainedFiles{}
     _=x.filesLock
     _=x.stoppedDirectory
+    _=x.stoppedReadErr
     _=x.stoppedMarker
     _=x.retainedIdentity
     _=x.sourceMarker
@@ -2082,6 +2104,7 @@ func bypass(v Verifier,a AbortSource) {
 			"sourceBinding{}":                 {"ExportGuard.PinSource"},
 			"PinSource":                       {"ExportGuard.PinSource"},
 			"CaptureSource":                   {"ExportGuard.PinSource"},
+			"SourceRoot":                      {"type sourceBinding"},
 			"pinnedRead":                      {"type SourcePin", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn", "SourceSender.SendSource"},
 			"readOrigin":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "sourceBinding.checkReturnedOwner", "attachedExport.checkExportReturn", "SourceSender.SendSource"},
 			"readTree":                        {"type sourceBinding", "ExportGuard.PinSource", "attachedExport.CheckExportClaim", "sourceBinding.checkReturnedOwner", "SourceSender.SendSource"},
@@ -2104,6 +2127,7 @@ func bypass(v Verifier,a AbortSource) {
 			"CheckSource":                     {"attachedExport.CheckExportClaim"},
 			"CheckReservations":               {"ExportGuard.CheckReservations"},
 			"reservedSourceIDs":               {"reservedSourceIDs", "ExportGuard.CheckReservations"},
+			"errExportLockBusy":               {"declaration errExportLockBusy", "exportLaunch.withExportOwner", "ExportPermit.borrowSource"},
 			"withExportOwner":                 {"exportLaunch.withExportOwner", "exportLaunch.checkExportJournal", "ExportGuard.Check", "sourceOpening.confirmSender"},
 			"CheckBorrow":                     {"ExportGuard.Check", "importLaunch.checkStageBorrow"},
 			"sourceOpenSpent":                 {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.exportPermit", "exportLaunch.matchesSource", "ExportPermit.borrowSource", "sourceBinding.checkReturnedOwner"},
@@ -2361,6 +2385,7 @@ func bypass(store *RetentionStore) {
     _=sourceBinding{}
     _=sys.PinSource
     _=sys.CaptureSource
+    var _ sys.SourceRoot
     _=x.pinnedRead
     _=x.readOrigin
     _=x.readTree
@@ -2385,6 +2410,7 @@ func bypass(store *RetentionStore) {
     _=x.reservedSourceIDs
     _=x.withExportOwner
     _=sys.CheckBorrow
+    _=errExportLockBusy
     _=x.sourceOpenSpent
     _=ExportPermit{}
     _=x.exportPermit
