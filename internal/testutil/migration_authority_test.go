@@ -40,22 +40,24 @@ func bypass(){
 		allowed: map[string][]string{
 			"boundClaim":             {"type loaderCommand", "LaunchClaim.CheckAttempt", "launchBinding.ownsCommandLocked"},
 			"ownsCommandLocked":      {"launchBinding.ownsCommandLocked", "LaunchClaim.CheckAttempt", "claimedExportCustody.CheckExportClaim", "LaunchClaim.returnDomain"},
-			"packetFor":              {"treeAnchor.packetFor", "treeAnchor.prepareLoan", "treeAnchor.matchesAttachment", "CaptureSource"},
+			"packetFor":              {"treeAnchor.packetFor", "treeAnchor.prepareLoan", "treeAnchor.matchesAttachment", "CaptureSource", "LaunchClaim.sendExport"},
 			"matchesAttachment":      {"treeAnchor.matchesAttachment", "pinnedSource.checkSourceLoan", "StageRoot.PhaseAt"},
 			"CaptureSource":          {"CaptureSource"},
 			"SourceRoot{}":           {"CaptureSource"},
 			"pinnedSource{}":         {"CaptureSource"},
 			"sourcePins":             {"type SourceRoot", "CaptureSource", "SourceRoot.CheckSource", "LaunchClaim.sendExport", "LaunchClaim.returnDomain"},
-			"sourceAnchor":           {"type pinnedSource", "CaptureSource", "pinnedSource.checkSourceLoan", "LaunchClaim.sendExport"},
-			"sourceReference":        {"type pinnedSource", "CaptureSource", "pinnedSource.checkSourceLoan"},
+			"sourceAnchor":           {"type pinnedSource", "CaptureSource", "pinnedSource.checkSourceLoan", "LaunchClaim.sendExport", "pinnedSource.checkSourceHandles"},
+			"sourceReference":        {"type pinnedSource", "CaptureSource", "pinnedSource.checkSourceHandles"},
 			"sourceScope":            {"type pinnedSource", "CaptureSource", "pinnedSource.checkSourceLoan", "LaunchClaim.sendExport", "LaunchClaim.returnDomain"},
-			"CheckSource":            {"SourceRoot.CheckSource"},
+			"CheckSource":            {"SourceRoot.CheckSource", "claimedExportCustody.CheckExportClaim"},
 			"returnDomain":           {"LaunchClaim.CheckExportReturn", "LaunchClaim.returnDomain"},
 			"checkSourceLoan":        {"SourceRoot.CheckSource", "pinnedSource.checkSourceLoan", "LaunchClaim.CheckExportReturn"},
 			"returnedSource":         {"type ExportReturn", "LaunchClaim.sendExport", "LaunchClaim.CheckExportReturn", "LaunchClaim.returnDomain"},
 			"sendExport":             {"LaunchClaim.sendExport"},
 			"claimedExportCustody{}": {"LaunchClaim.sendExport"},
 			"expectedClaim":          {"type claimedExportCustody", "LaunchClaim.sendExport", "claimedExportCustody.CheckExportClaim"},
+			"expectedSource":         {"type claimedExportCustody", "LaunchClaim.sendExport", "claimedExportCustody.CheckExportClaim"},
+			"checkSourceHandles":     {"pinnedSource.checkSourceHandles", "pinnedSource.checkSourceLoan", "LaunchClaim.sendExport"},
 			"innerOwner":             {"type claimedExportCustody", "LaunchClaim.sendExport", "claimedExportCustody.CheckExportClaim"},
 			"CheckExportReturn":      {"LaunchClaim.sendExport", "LaunchClaim.CheckExportReturn"},
 			"ExportReturn{}":         {"LaunchClaim.sendExport"},
@@ -73,7 +75,7 @@ func bypass(){
 			"pinnedScope":            {"type pinnedStage", "CaptureStage", "StageRoot.PhaseAt"},
 			"initialTree":            {"type pinnedStage", "CaptureStage", "StageRoot.PhaseAt"},
 			"markerReference":        {"type pinnedStage", "CaptureStage", "StageRoot.PhaseAt"},
-			"readReference":          {"readReference", "CaptureStage", "StageRoot.PhaseAt", "CaptureSource", "pinnedSource.checkSourceLoan"},
+			"readReference":          {"readReference", "CaptureStage", "StageRoot.PhaseAt", "CaptureSource", "pinnedSource.checkSourceHandles"},
 			"CaptureStage":           {"CaptureStage"},
 			"PhaseAt":                {"StageRoot.PhaseAt"},
 			"LaunchClaim{}":          {"Idle.ReserveLaunch"},
@@ -488,7 +490,7 @@ func bypass(){
 			"loanRole":                {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "loaderSpace.acceptVolume", "rootDelivery.prepareReport", "stoppedObservation.sendReport", "loaderSpace.inspectVolume", "loaderSpace.mountVolume", "privateMounts.hidePrivate", "mountedView.reducePrivileges", "isolatedThread.readReducedRights", "reducedView.sealStreams", "sealedView.sealedStreams", "sealedView.restrictSyscalls", "filteredView.execRsync", "RunRsyncLoader", "loanState.populatedAnchor", "RunStageReader", "resultPipe.collectResult"},
 			"loanDigest":              {"type rootExpectation", "treeAnchor.prepareLoan", "rootDelivery.submitLoan", "receiveLoan", "stoppedObservation.sendReport", "reportState.receiveReport", "RunRsyncLoader", "birthSlot.prepareCommand", "loanState.populatedAnchor", "RunStageReader", "resultPipe.collectResult", "birthSlot.prepareReader"},
 			"prepareLoan":             {"treeAnchor.prepareLoan", "birthSlot.prepareCommand", "birthSlot.prepareReader"},
-			"pinPacket":               {"rootPacket.pinPacket", "loanState.pinOriginal", "receiveLoan", "loanState.populatedAnchor", "CaptureSource"},
+			"pinPacket":               {"rootPacket.pinPacket", "loanState.pinOriginal", "receiveLoan", "loanState.populatedAnchor", "CaptureSource", "LaunchClaim.sendExport"},
 			"submitLoan":              {"rootDelivery.submitLoan", "startedLoader.lendRoot", "birthSlot.inspectDelivery"},
 			"abandonLoan":             {"rootDelivery.abandonLoan", "loaderCommand.discardCommand", "readerCommand.discardReader"},
 			"validatePacket":          {"rootPacket.validatePacket", "treeAnchor.prepareLoan", "rootPacket.pinPacket"},
@@ -627,6 +629,8 @@ func bypass(){
     _=x.sourceScope
     _=sys.returnDomain
     _=sys.checkSourceLoan
+    _=sys.checkSourceHandles
+    _=x.expectedSource
     _=sys.CheckSource
     _=sys.CheckSendingAttempt
     _=sys.CheckExportReturn
