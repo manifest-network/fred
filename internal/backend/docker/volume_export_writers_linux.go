@@ -38,8 +38,7 @@ func inspectWriterMount(path string) (uint64, uint64, error) {
 	if !filepath.IsAbs(path) {
 		return 0, 0, errExportStorage
 	}
-	// A previously resolved component may have become a link. Inspect
-	// the classified path without following replacements at any depth.
+	// Refuse links in every component, including the leaf.
 	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
 		Flags:   unix.O_PATH | unix.O_CLOEXEC,
 		Resolve: unix.RESOLVE_NO_SYMLINKS,
@@ -90,11 +89,9 @@ func (r *retainedReservation) writerInventory(lease string) (writerInventory, er
 	return w, nil
 }
 
-// The ordinary launch classifier handles ancestors, physical root
-// aliases and links without trusting a managed tenant's path tail.
-// Additionally refuse unresolved sources and other mounts of this
-// filesystem. A bind of a nested directory can hide both the original
-// path and its parent inode from a path walk.
+// Reuse the launch checks for writable ancestors and physical root
+// aliases without trusting a managed tenant's path tail. A nested
+// bind can also hide its original path and parent inode.
 func (w writerInventory) checkWriters(ctx context.Context, writers []ContainerInfo) error {
 	if util.IsNilInterface(ctx) || len(w.rootsByName) == 0 || w.lease == "" || w.dataMount == 0 || w.dataDevice == 0 {
 		return errExportStorage
@@ -133,33 +130,25 @@ func (w writerInventory) checkWriterMount(lease string, m ContainerMount, mounts
 	if m.Type == "tmpfs" {
 		return nil
 	}
-	if m.Type != "bind" && m.Type != "volume" {
+	if (m.Type != "bind" && m.Type != "volume") || !filepath.IsAbs(m.Source) || filepath.Clean(m.Source) != m.Source {
 		return errExportStorage
 	}
 	source := volumeWriterMountEvidence(lease, m.Source)
-	if !filepath.IsAbs(source) {
-		return errExportStorage
-	}
-	var resolved string
-	var err error
 	if m.ReadOnly {
-		// The root itself may overlap. The Docker list does not prove
-		// that descendants of a recursive bind are also read-only.
+		// Docker reports only the root flag. A child may still be writable.
 		if w.formerSource(source) {
 			return errExportStorage
 		}
-		resolved, err = filepath.EvalSymlinks(source)
-		if err != nil || w.formerSource(resolved) {
-			return errExportStorage
-		}
 	} else {
-		var affected bool
-		resolved, affected, err = classifyWriterSource(w.rootsByName, source)
-		if err != nil || affected || resolved == "" {
+		affected, err := protectedVolumesAffectSource(w.rootsByName, source)
+		if err != nil || affected {
 			return errExportStorage
 		}
 	}
-	dev, mount, err := inspectWriterMount(resolved)
+	// Inspect the reported path itself with RESOLVE_NO_SYMLINKS. A
+	// link through the former name can now resolve outside both roots
+	// while the original bind still reaches the retained data.
+	dev, mount, err := inspectWriterMount(source)
 	if err != nil || (!m.ReadOnly && dev == w.dataDevice && mount != w.dataMount) {
 		return errExportStorage
 	}
@@ -167,7 +156,7 @@ func (w writerInventory) checkWriterMount(lease string, m ContainerMount, mounts
 		if !filepath.IsAbs(child.Mountpoint) {
 			return errExportStorage
 		}
-		if pathContains(resolved, child.Mountpoint) && (!m.ReadOnly || filepath.Clean(child.Mountpoint) != resolved) {
+		if pathContains(source, child.Mountpoint) && (!m.ReadOnly || filepath.Clean(child.Mountpoint) != source) {
 			return errExportStorage
 		}
 	}

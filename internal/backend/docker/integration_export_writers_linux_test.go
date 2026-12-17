@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
@@ -112,25 +113,41 @@ func TestIntegration_XFS_ExportWriters(t *testing.T) {
 		writer := func(kind, source string, ro bool) ContainerInfo {
 			return ContainerInfo{ContainerID: "candidate", Mounts: []ContainerMount{{Type: kind, Source: source, ReadOnly: ro}}}
 		}
-		// Resolve once, then replace a classified ordinary path or one
-		// of its ancestors before the mount inspection.
+		// Replace a classified path or an ancestor before inspecting it.
 		for _, leaf := range []bool{true, false} {
 			dir, err := os.MkdirTemp(unrelated, "observed-")
 			require.NoError(t, err)
 			path := filepath.Join(dir, "child")
 			require.NoError(t, os.Mkdir(path, 0700))
-			resolved, affected, err := classifyWriterSource(w.rootsByName, path)
+			affected, err := protectedVolumesAffectSource(w.rootsByName, path)
 			require.NoError(t, err)
 			require.False(t, affected)
-			require.Equal(t, path, resolved)
 			replace, target := dir, nested
 			if leaf {
 				replace, target = path, root
 			}
 			require.NoError(t, os.Rename(replace, replace+"-old"))
 			require.NoError(t, os.Symlink(target, replace))
-			_, _, err = inspectWriterMount(resolved)
+			_, _, err = inspectWriterMount(path)
 			require.ErrorIs(t, err, errExportStorage)
+		}
+		// A tenant can repoint links below its own managed root. A
+		// different lease cannot force this export to follow them.
+		otherLease := uuid.NewString()
+		tenant := tenantLinkedVolumeSource(t, mount, otherLease, root)
+		relTenant, err := filepath.Rel(mount, tenant)
+		require.NoError(t, err)
+		uncleanTenant := previous + "/../../" + relTenant
+		require.Equal(t, tenant, filepath.Clean(uncleanTenant))
+		for _, readOnly := range []bool{true, false} {
+			bind := writer("bind", tenant, readOnly)
+			require.ErrorIs(t, w.checkWriters(ctx, []ContainerInfo{bind}), errExportStorage)
+			bind.LeaseUUID = otherLease
+			require.NoError(t, w.checkWriters(ctx, []ContainerInfo{bind}))
+			// Cleaning before checking the reported path would hide
+			// the first link and make the source look Fred-managed.
+			bind.Mounts[0].Source = uncleanTenant
+			require.ErrorIs(t, w.checkWriters(ctx, []ContainerInfo{bind}), errExportStorage)
 		}
 		disjoint := writer("bind", unrelated, false)
 		require.NoError(t, w.checkWriters(ctx, []ContainerInfo{disjoint, writer("bind", root, true), writer("tmpfs", "", false), writer("volume", nested, true)}))
@@ -182,7 +199,12 @@ func TestIntegration_XFS_ExportMovedChild(t *testing.T) {
 	first := f.manager.HostPath(f.names[0].value())
 	require.NoError(t, unix.Mount(first, child, "", unix.MS_BIND, ""))
 	t.Cleanup(func() { require.NoError(t, unix.Unmount(child, 0)) })
-	mirror := readOnlyWriterMirror(t, mount, old, filepath.Join("sub", "alias"))
+	prior := filepath.Join(link, "sub")
+	mirror := readOnlyWriterMirror(t, mount, prior, "alias")
+	writable, err := os.MkdirTemp(mount, "writable-")
+	require.NoError(t, err)
+	require.NoError(t, unix.Mount(prior, writable, "", unix.MS_BIND, ""))
+	t.Cleanup(func() { require.NoError(t, unix.Unmount(writable, 0)) })
 	// A previously bound container keeps the first volume writable
 	// under a read-only bind of the second. The mount follows rename.
 	require.NoError(t, f.manager.RenameVolume(ctx, canonical, last))
@@ -190,18 +212,56 @@ func TestIntegration_XFS_ExportMovedChild(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(old, "sub"), 0700))
 	// Write through the very same recursive bind established before
 	// retention. Check the result through both current XFS paths.
-	probe := filepath.Join(mirror, "sub", "alias", "probe")
+	probe := filepath.Join(mirror, "alias", "probe")
 	require.NoError(t, os.WriteFile(probe, []byte("write"), 0600))
 	data, err := os.ReadFile(filepath.Join(child, "probe"))
 	require.NoError(t, err)
 	require.Equal(t, "write", string(data))
 	require.NoError(t, os.Remove(filepath.Join(first, "probe")))
+	require.NoError(t, os.WriteFile(filepath.Join(writable, "probe"), []byte("other"), 0600))
+	data, err = os.ReadFile(filepath.Join(root, "sub", "probe"))
+	require.NoError(t, err)
+	require.Equal(t, "other", string(data))
+	require.NoError(t, os.Remove(filepath.Join(root, "sub", "probe")))
 	require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
 		w, err := h.sourceReservation.writerInventory(f.scope.Source.Intent.SourceLease)
 		require.NoError(t, err)
-		for _, path := range []string{root, mirror, old, filepath.Join(old, "sub"), link} {
-			writer := ContainerInfo{ContainerID: "earlier", Mounts: []ContainerMount{{Type: "bind", Source: path, ReadOnly: true}}}
-			require.ErrorIs(t, w.checkWriters(ctx, []ContainerInfo{writer}), errExportStorage, "%s", path)
+		check := func(path string, readOnly bool) error {
+			t.Helper()
+			writer := ContainerInfo{ContainerID: "earlier", Mounts: []ContainerMount{{Type: "bind", Source: path, ReadOnly: readOnly}}}
+			return w.checkWriters(ctx, []ContainerInfo{writer})
+		}
+		sub := filepath.Join(old, "sub")
+		for _, path := range []string{root, mirror, old, sub, link, prior} {
+			require.ErrorIs(t, check(path, true), errExportStorage, "%s", path)
+		}
+		// The same mounted sources now resolve through the former
+		// canonical path to an unrelated, writable directory.
+		other, err := os.MkdirTemp(mount, "other-")
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(sub))
+		require.NoError(t, os.Symlink(other, sub))
+		for _, readOnly := range []bool{true, false} {
+			require.NoError(t, check(other, readOnly))
+			for _, path := range []string{sub, prior} {
+				resolved, err := filepath.EvalSymlinks(path)
+				require.NoError(t, err)
+				require.Equal(t, other, resolved)
+				require.ErrorIs(t, check(path, readOnly), errExportStorage, "source %q readOnly=%t", path, readOnly)
+			}
+		}
+		// Replacing the former canonical root itself with a symlink also
+		// resolves the chained prior link outside both roots.
+		require.NoError(t, os.Remove(sub))
+		require.NoError(t, os.Remove(old))
+		require.NoError(t, os.Symlink(other, old))
+		for _, readOnly := range []bool{true, false} {
+			for _, path := range []string{old, link} {
+				resolved, err := filepath.EvalSymlinks(path)
+				require.NoError(t, err)
+				require.Equal(t, other, resolved)
+				require.ErrorIs(t, check(path, readOnly), errExportStorage, "source %q readOnly=%t", path, readOnly)
+			}
 		}
 		return nil
 	}))

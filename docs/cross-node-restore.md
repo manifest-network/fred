@@ -1794,16 +1794,23 @@ changed during the list. Do not settle a request or stop a container here.
 
 Check the unfiltered writer list against all instances. A bind can
 survive the rename from its canonical name to the retained name.
-Check both paths, links and physical ancestors. Use the same resolved
-path for classification and mount inspection. Reject a replacement
-symlink at any depth during that inspection. A bind of a nested
-directory can also hide its original parent. Refuse writable sources
+Check both names and physical ancestors. Require a clean absolute
+source before using Fred's launch evidence. For a Fred-launched
+container, ignore the tenant-controlled tail below its own managed
+volume root. Open the remaining path with `RESOLVE_NO_SYMLINKS`.
+For other sources apply this check to the entire path. A chain of
+links can pass through the former name and resolve somewhere unrelated
+after retention. Its final target cannot prove where the original bind
+still writes. This conservative rule can also refuse a disjoint host
+bind that depends on a symlink. Ordinary launch checks are unchanged.
+
+A bind of a nested directory can hide its original parent. Refuse writable sources
 on other mounts of the data filesystem and recursive binds containing
 such mounts. The read-only setting in Docker's list covers the root.
 [Docker can leave nested mounts writable](https://docs.docker.com/engine/storage/bind-mounts/#recursive-mounts).
 Refuse any data filesystem mount strictly below a listed source even
-when its root is read-only. Refuse either the reported or resolved
-source at or below the old canonical name. A nested mount can follow
+when its root is read-only. Refuse sources at or below the old
+canonical name. A nested mount can follow
 its parent during retention while Docker keeps the previous name and
 a replacement directory hides the change. Reject missing or uncertain
 evidence.
