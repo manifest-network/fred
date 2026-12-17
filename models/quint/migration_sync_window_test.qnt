@@ -4,6 +4,8 @@ module migrationSyncWindowTests {
   action synced = init.then(begin(true, Enforce)).then(postcheck(true, Enforce)).then(issue)
   run exactReturnTest = synced.then(offer(Original, Returned)).then(join(Enforce))
     .expect(safe and s.accepted)
+  run reissuedTest = synced.expect(safe and s.phase == Issued)
+    .then(begin(true, AfterSuccess)).expect(not(exclusive) and s.badStart)
   run skipTest = init.then(offer(Missing, Returned)).then(join(Enforce))
     .expect(safe and not(s.accepted))
   run foreignTest = synced.then(offer(AnotherOpening, Returned)).then(join(Enforce))

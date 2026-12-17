@@ -7136,7 +7136,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 554
+    "distinct_states": 428
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7189,6 +7189,24 @@
   {
     "model": "migration_command_claim.qnt",
     "variant": "migrationCommandClaim",
+    "invariant": "ownerWritesOnly",
+    "expect_violation": true,
+    "step": "forwardOnly",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "failedResultHidden",
+    "expect_violation": true,
+    "step": "leakAfterFailure",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
     "invariant": "uniqueBinding",
     "expect_violation": true,
     "step": "wrapperBinds",
@@ -7225,6 +7243,69 @@
     "expect_violation": true,
     "step": "shareAtLoan",
     "exhaustive": true
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "originalClaimant",
+    "expect_violation": true,
+    "step": "shareCommand",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noInvalidReturn",
+    "expect_violation": true,
+    "step": "lostCommand",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noMismatchedStart",
+    "expect_violation": true,
+    "step": "lostFirstOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noMismatchedLoan",
+    "expect_violation": true,
+    "step": "lostFirstOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noMismatchedPublish",
+    "expect_violation": true,
+    "step": "lostFirstOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noInvalidReturn",
+    "expect_violation": true,
+    "step": "lostFirstOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "noInvalidReturn",
+    "expect_violation": true,
+    "step": "leakAfterFailure",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7309,7 +7390,7 @@
     "step": "step",
     "sample": false,
     "exhaustive": true,
-    "distinct_states": 554
+    "distinct_states": 428
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7320,7 +7401,7 @@
     "step": "step",
     "sample": false,
     "exhaustive": true,
-    "distinct_states": 554
+    "distinct_states": 428
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7331,7 +7412,7 @@
     "step": "step",
     "sample": false,
     "exhaustive": true,
-    "distinct_states": 554
+    "distinct_states": 428
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7359,7 +7440,7 @@
     "invariant": "safe",
     "temporal": "stickyOnFairTrace",
     "expect_violation": true,
-    "step": "resetOnClose",
+    "step": "resetA1",
     "sample": false,
     "exhaustive": true
   },
@@ -7369,7 +7450,27 @@
     "invariant": "safe",
     "temporal": "stickyOnFairTrace",
     "expect_violation": true,
-    "step": "resetBOnClose",
+    "step": "resetA2",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "safe",
+    "temporal": "stickyOnFairTrace",
+    "expect_violation": true,
+    "step": "resetB1",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "safe",
+    "temporal": "stickyOnFairTrace",
+    "expect_violation": true,
+    "step": "resetB2",
     "sample": false,
     "exhaustive": true
   },
@@ -7569,7 +7670,8 @@
     "invariant": "exclusive",
     "expect_violation": true,
     "step": "reissued",
-    "exhaustive": true
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_sync_window.qnt",
