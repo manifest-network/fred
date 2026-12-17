@@ -45,12 +45,12 @@ func (s *RetentionStore) importClaimAt(tx *bolt.Tx, t migration.Transfer) (claim
 	return r.importCheckpoint.requireWorkerClaim(t)
 }
 
-// CheckExportClaim checks local custody only. The stream owner still
+// checkExportJournal checks local custody only. The stream owner still
 // checks the live grant and session after these potentially blocking
 // reads. No source lock or transaction crosses process creation.
-func (l exportLaunch) CheckExportClaim(link stream.SenderLink, t migration.Transfer, a worker.LaunchAttempt) error {
+func (l exportLaunch) checkExportJournal(link stream.SenderLink, t migration.Transfer, x worker.Exclusive, a worker.LaunchAttempt) error {
 	return l.withExportOwner(link, t, func(domain claimedWorkerDomain) error {
-		return domain.requireDomain(l.executionClaim.CheckAttempt(a, t.Source.Intent.Source, l.launchGuard.volumeDevice))
+		return domain.requireDomain(l.executionClaim.CheckSendingAttempt(x, a, t.Source.Intent.Source, l.launchGuard.volumeDevice))
 	})
 }
 

@@ -1834,9 +1834,31 @@ to the provider, and all lifecycle operations using the same reservation
 and launch journal. Out-of-band writes and a daemon with another view of
 host storage are outside the contract. Hold both reservations through
 the callback and return checks on the original descriptors, then release
-them on every path. The reader cannot start a process or expose a volume
-to a peer. Connecting it to a loader still requires a claim tied to the
-same borrow and the selected handles.
+them on every path.
+
+The [source pin model](../models/quint/migration_source_pin.qnt) and
+[attachment](../internal/backend/shared/migration_source_attachment_linux.go)
+join the source claim to one stopped directory, project marker and
+ordered set of bindings. A matched guard has one capture attempt. Its
+original permit has one attachment attempt. A copied claim and a new
+borrow of the same lock can have the same domain stamp. Neither can
+replace the original operation.
+
+Only the attached source can answer a sender's custody check. Check
+the journal, live borrow and issued command before inspecting storage.
+Require the original open directory and marker, unchanged observations,
+sender role, exact transfer and targets, and an unspent loan. A storage
+check can block. Keep both descriptors open under writer exclusion,
+mount, quota and project custody until the worker returns. After each
+storage wait compare both handles with the worker's own snapshot and
+loan again, then check the journal before the stream owner checks the
+grant and session. Creation and root submission each
+require these checks. Only the loader can read tenant data.
+
+The reader and the attachment are still separate. An implementation
+that invokes the loader must keep the reader's reservations until the
+child has drained. The pre-launch check for an unused borrow cannot
+attest a completed command.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch

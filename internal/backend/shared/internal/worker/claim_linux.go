@@ -63,3 +63,14 @@ func (v LaunchClaim) CheckAttempt(a LaunchAttempt, local migration.Peer, device 
 	}
 	return c.commandStamp, nil
 }
+
+// CheckSendingAttempt requires the command born inside the same
+// exclusive operation that reserved and measured the source. Check
+// this before allowing CheckAttempt to bind the claim to a command.
+func (v LaunchClaim) CheckSendingAttempt(x Exclusive, a LaunchAttempt, local migration.Peer, device Device) (string, error) {
+	c := a.checkingCommand
+	if x.activeBorrow == nil || c == nil || c.commandBirth == nil || c.commandBirth.birthOwner != x.activeBorrow {
+		return "", ErrDomain
+	}
+	return v.CheckAttempt(a, local, device)
+}
