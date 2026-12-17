@@ -70,6 +70,8 @@ func TestIntegration_WorkerLaunchClaim(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, stamp, got)
 			}
+			refuse(unused, a)
+			require.Nil(t, unused.claimBinding.boundCommand)
 			refuse(spent, impostor)
 		})
 		// No Start occurred. Even this outcome binds all copies.
@@ -136,5 +138,63 @@ func TestIntegration_WorkerLaunchClaim(t *testing.T) {
 			refuse(fresh, a)
 		})
 		return nil
+	}))
+}
+
+// Two custody checks for the same birth can arrive concurrently.
+// Exactly one claim may bind the command. Copies of the winner remain
+// valid and the other claim remains untouched.
+func TestIntegration_WorkerCompetingClaims(t *testing.T) {
+	d, local, device := exclusiveDomain(t)
+	dev := unix.Mkdev(device.Major, device.Minor)
+	require.NoError(t, d.WithIdle(t.Context(), local, device, func(i Idle) error {
+		first, stamp, err := i.ReserveLaunch(local, device)
+		require.NoError(t, err)
+		second, same, err := i.ReserveLaunch(local, device)
+		require.NoError(t, err)
+		require.Equal(t, stamp, same)
+		return i.WithExclusive(local, device, func(x Exclusive) error {
+			return x.withBirth(local, device, func(slot birthSlot) error {
+				cmd, _, err := slot.reserveCommand(local, dev)
+				require.NoError(t, err)
+				require.True(t, slot.spendCreation(cmd))
+				attempt := LaunchAttempt{checkingCommand: cmd}
+
+				type result struct {
+					claim LaunchClaim
+					stamp string
+					err   error
+				}
+				start := make(chan struct{})
+				done := make(chan result, 2)
+				for _, claim := range []LaunchClaim{first, second} {
+					go func() {
+						<-start
+						got, err := claim.CheckSendingAttempt(x, attempt, local, device)
+						done <- result{claim, got, err}
+					}()
+				}
+				close(start)
+				winner, loser := <-done, <-done
+				if winner.err != nil {
+					winner, loser = loser, winner
+				}
+				require.NoError(t, winner.err)
+				require.Equal(t, stamp, winner.stamp)
+				require.ErrorIs(t, loser.err, ErrDomain)
+				require.Empty(t, loser.stamp)
+
+				got, err := loser.claim.CheckAttempt(attempt, local, device)
+				require.ErrorIs(t, err, ErrDomain)
+				require.Empty(t, got)
+				require.Nil(t, loser.claim.claimBinding.boundCommand)
+				got, err = winner.claim.CheckAttempt(attempt, local, device)
+				require.NoError(t, err)
+				require.Equal(t, stamp, got)
+				require.Same(t, cmd, winner.claim.claimBinding.boundCommand)
+				require.Nil(t, cmd.privateCommand)
+				return nil
+			})
+		})
 	}))
 }

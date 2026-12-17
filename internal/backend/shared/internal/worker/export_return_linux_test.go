@@ -91,6 +91,7 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 		innerOwner: funcExportCustody(func(_ stream.SenderLink, _ migration.Transfer, a LaunchAttempt) error {
 			l.mu.Lock()
 			competing.claimBinding.boundCommand = a.checkingCommand
+			a.checkingCommand.boundClaim = competing.claimBinding
 			l.mu.Unlock()
 			return nil
 		}),
@@ -111,20 +112,20 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	}.CheckExportClaim(p.sender, scope, attempt)
 	require.ErrorIs(t, err, ErrDomain)
 
-	// Binding the exact claim to the presented command passes.
+	// A forward link alone cannot authorize another claim's command.
+	noop := funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error { return nil })
+	custody := claimedExportCustody{expectedClaim: claim, innerOwner: noop}
 	l.mu.Lock()
 	claim.claimBinding.boundCommand = cmd1
 	l.mu.Unlock()
-	err = claimedExportCustody{
-		expectedClaim: claim,
-		innerOwner: funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
-			return nil
-		}),
-	}.CheckExportClaim(p.sender, scope, attempt)
-	require.NoError(t, err)
+	require.ErrorIs(t, custody.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	require.Same(t, competing.claimBinding, cmd1.boundClaim)
+
+	// Only the original bidirectional binding passes.
+	original := claimedExportCustody{expectedClaim: competing, innerOwner: noop}
+	require.NoError(t, original.CheckExportClaim(p.sender, scope, attempt))
 
 	// Zero claim or nil command still fails even if the inner owner returns nil.
-	noop := funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error { return nil })
 	require.ErrorIs(t, claimedExportCustody{expectedClaim: LaunchClaim{}, innerOwner: noop}.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
 	require.ErrorIs(t, claimedExportCustody{expectedClaim: claim, innerOwner: noop}.CheckExportClaim(p.sender, scope, LaunchAttempt{}), ErrDomain)
 }

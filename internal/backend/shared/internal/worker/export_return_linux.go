@@ -46,7 +46,7 @@ func (c claimedExportCustody) CheckExportClaim(link stream.SenderLink, scope mig
 	}
 	l := claim.claimLease
 	l.mu.Lock()
-	matched := claim.boundCommand == cmd
+	matched := claim.ownsCommandLocked(cmd)
 	l.mu.Unlock()
 	if !matched {
 		return ErrDomain
@@ -109,7 +109,7 @@ func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, link str
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if b.birth != t || t.birthOwner != b || t.birthPeer != local || t.birthDevice != device ||
-		t.issuedCommand != c || t.issuedReader != nil || claim.boundCommand != c || !c.creationSpent {
+		t.issuedCommand != c || t.issuedReader != nil || !claim.ownsCommandLocked(c) || !c.creationSpent {
 		return "", ErrDomain
 	}
 	select {

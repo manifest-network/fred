@@ -235,6 +235,42 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("claim-switch-before-loan", func(t *testing.T) {
+		p := pairWorkers(t, scope)
+		left := newLaunchFixture(t, scope, p, stoppedTree, from, release)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		err := left.domain.WithIdle(ctx, left.local, left.dev, func(i Idle) error {
+			first, stamp, err := i.ReserveLaunch(left.local, left.dev)
+			require.NoError(t, err)
+			second, same, err := i.ReserveLaunch(left.local, left.dev)
+			require.NoError(t, err)
+			require.Equal(t, stamp, same)
+			left.custody.claim = first
+			left.custody.atCheck = func(turn int) error {
+				// Change only the claim after a successful creation check.
+				// The original command, session, files and borrow stay live.
+				if turn == 1 {
+					left.custody.claim = second
+				}
+				return nil
+			}
+			return i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
+				got, err := first.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.tree)
+				require.ErrorIs(t, err, errRootLoan)
+				require.Zero(t, got)
+				require.NoError(t, ctx.Err())
+				require.Equal(t, 1, left.custody.checks)
+				left.plan = x.activeBorrow.birth.issuedCommand
+				require.Same(t, left.plan, first.claimBinding.boundCommand)
+				require.Nil(t, second.claimBinding.boundCommand)
+				return nil
+			})
+		})
+		require.NoError(t, err)
+		left.checkExit(t, false)
+	})
+
 	t.Run("fresh-borrow-after-prior-send", func(t *testing.T) {
 		p1 := pairWorkers(t, scope)
 		p2 := pairWorkers(t, scope)

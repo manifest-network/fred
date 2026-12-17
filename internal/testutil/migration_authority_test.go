@@ -38,6 +38,8 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"boundClaim":             {"type loaderCommand", "LaunchClaim.CheckAttempt", "launchBinding.ownsCommandLocked"},
+			"ownsCommandLocked":      {"launchBinding.ownsCommandLocked", "LaunchClaim.CheckAttempt", "claimedExportCustody.CheckExportClaim", "LaunchClaim.CheckExportReturn"},
 			"packetFor":              {"treeAnchor.packetFor", "treeAnchor.prepareLoan", "treeAnchor.matchesAttachment", "CaptureSource"},
 			"matchesAttachment":      {"treeAnchor.matchesAttachment", "SourceRoot.CheckSource", "StageRoot.PhaseAt"},
 			"CaptureSource":          {"CaptureSource"},
@@ -77,7 +79,7 @@ func bypass(){
 			"LaunchAttempt{}":        {"senderWiring.holdsClaim", "receiverWiring.holdsClaim"},
 			"claimBinding":           {"type LaunchClaim", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow", "LaunchClaim.sendExport", "claimedExportCustody.CheckExportClaim", "LaunchClaim.CheckExportReturn"},
 			"claimLease":             {"type launchBinding", "Idle.ReserveLaunch", "LaunchClaim.CheckAttempt", "LaunchClaim.CheckBorrow", "LaunchClaim.sendExport", "claimedExportCustody.CheckExportClaim", "LaunchClaim.CheckExportReturn"},
-			"boundCommand":           {"type launchBinding", "LaunchClaim.CheckAttempt", "LaunchClaim.sendExport", "claimedExportCustody.CheckExportClaim", "LaunchClaim.CheckExportReturn"},
+			"boundCommand":           {"type launchBinding", "LaunchClaim.CheckAttempt", "LaunchClaim.sendExport", "launchBinding.ownsCommandLocked"},
 			"checkingCommand":        {"type LaunchAttempt", "LaunchClaim.CheckAttempt", "senderWiring.holdsClaim", "receiverWiring.holdsClaim", "StageRoot.PhaseAt", "LaunchClaim.CheckSendingAttempt", "SourceRoot.CheckSource", "claimedExportCustody.CheckExportClaim"},
 			"CheckAttempt":           {"LaunchClaim.CheckAttempt", "LaunchClaim.CheckSendingAttempt"},
 
@@ -609,6 +611,8 @@ func bypass(){
 		violation: `package worker
 import "debug/elf"
 func bypass(){
+    _=x.boundClaim
+    _=x.ownsCommandLocked
     _=x.packetFor
     _=x.matchesAttachment
     _=sys.CaptureSource
