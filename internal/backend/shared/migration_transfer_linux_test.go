@@ -9,6 +9,14 @@ import (
 	"github.com/manifest-network/fred/internal/migration"
 )
 
+func TestSentSourceRequiresOriginalOpening(t *testing.T) {
+	first, other := &sourceOpening{}, &sourceOpening{}
+	guard := ExportGuard{activeSource: first}
+	require.ErrorIs(t, (ExportGuard{}).CheckSentSource(SentSource{}), ErrTransferConflict)
+	require.ErrorIs(t, guard.CheckSentSource(SentSource{}), ErrTransferConflict)
+	require.ErrorIs(t, guard.CheckSentSource(SentSource{sentOpening: other}), ErrTransferConflict)
+}
+
 func TestWorkerTransferZeroPermissions(t *testing.T) {
 	ctx := t.Context()
 	var out SendPermit
