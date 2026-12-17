@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
@@ -30,8 +31,7 @@ func TestIntegration_WorkerImportReturn(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- left.run(ctx) }()
+	done := runExportPeer(t, ctx, left)
 	err = right.domain.WithIdle(ctx, right.local, right.dev, func(i Idle) error {
 		claim, stamp, err := i.ReserveLaunch(right.local, right.dev)
 		require.NoError(t, err)
@@ -147,8 +147,7 @@ func TestIntegration_WorkerImportChanges(t *testing.T) {
 			defer cancel()
 			call, stop := context.WithCancel(ctx)
 			defer stop()
-			done := make(chan error, 1)
-			go func() { done <- left.run(ctx) }()
+			done := runExportPeer(t, ctx, left)
 			err := right.withLaunchBorrow(ctx, func(x Exclusive) error {
 				claim := right.custody.claim
 				receipt, err := claim.receiveImport(call, x, right.dev, p.receiver, p.target, p.b, right.custody, right.target)
@@ -189,6 +188,103 @@ func TestIntegration_WorkerImportChanges(t *testing.T) {
 				return nil
 			})
 			require.NoError(t, err)
+		})
+	}
+}
+
+type omittedImportClaim struct{ calls int }
+
+func (o *omittedImportClaim) CheckImportClaim(stream.ReceiverLink, migration.Transfer, LaunchAttempt) error {
+	o.calls++
+	if o.calls > 1 {
+		return ErrDomain
+	}
+	return nil
+}
+
+// Two launches see the same domain stamp. Only the claim that owns the
+// command can admit creation, either loan, reader start or comparison.
+func TestIntegration_WorkerImportCompetingClaims(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	send, recv := commandRelease(t, stoppedTree), commandRelease(t, stagedTree)
+	for edge, name := range []string{"omitted", "writer-start", "writer-loan", "reader-start", "reader-loan", "comparison"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(fs, name)
+			require.NoError(t, os.Mkdir(dir, 0700))
+			to := freshTestStage(t, dir)
+			p := pairWorkers(t, scope)
+			right := newLaunchFixture(t, scope, p, stagedTree, to, recv)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			var left *launchFixture
+			var done <-chan error
+			if edge >= 3 {
+				left = newLaunchFixture(t, scope, p, stoppedTree, from, send)
+				done = runExportPeer(t, ctx, left)
+			}
+			err := right.domain.WithIdle(ctx, right.local, right.dev, func(i Idle) error {
+				first, stamp, err := i.ReserveLaunch(right.local, right.dev)
+				require.NoError(t, err)
+				second, same, err := i.ReserveLaunch(right.local, right.dev)
+				require.NoError(t, err)
+				require.Equal(t, stamp, same)
+				right.custody.claim = first
+				var owner importCustody = right.custody
+				var omit omittedImportClaim
+				switch edge {
+				case 0:
+					owner = &omit
+				case 1:
+					right.custody.claim = second
+				default:
+					right.custody.atCheck = func(turn int) error {
+						if turn == edge-1 {
+							right.custody.claim = second
+						}
+						return nil
+					}
+				}
+				return i.WithExclusive(right.local, right.dev, func(x Exclusive) error {
+					got, err := first.receiveImport(ctx, x, right.dev, p.receiver, p.target, p.b, owner, right.target)
+					require.ErrorIs(t, err, errRootLoan)
+					require.Zero(t, got)
+					require.NoError(t, ctx.Err())
+					birth := x.activeBorrow.birth
+					require.NotNil(t, birth)
+					right.plan, right.reader = birth.issuedCommand, birth.issuedReader
+					require.NotNil(t, right.plan)
+					switch edge {
+					case 0:
+						require.Equal(t, 1, omit.calls)
+						require.Nil(t, right.plan.boundClaim)
+					case 1:
+						require.Equal(t, 1, right.custody.checks)
+						require.Same(t, second.claimBinding, right.plan.boundClaim)
+					default:
+						require.Equal(t, edge-1, right.custody.checks)
+						require.Same(t, first.claimBinding, right.plan.boundClaim)
+						require.Nil(t, second.claimBinding.boundCommand)
+					}
+					return nil
+				})
+			})
+			require.NoError(t, err)
+			if edge < 2 {
+				require.Nil(t, right.plan.privateCommand.Process)
+				requireDiscarded(t, right.plan)
+			} else {
+				right.checkExit(t, edge >= 3)
+			}
+			if edge < 3 {
+				require.Nil(t, right.reader)
+				require.NoFileExists(t, filepath.Join(to, "var/db/x"))
+				return
+			}
+			require.NoError(t, <-done)
+			left.checkExit(t, true)
+			right.checkReader(t, edge >= 4, edge == 5)
 		})
 	}
 }
