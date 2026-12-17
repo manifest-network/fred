@@ -211,9 +211,9 @@ func TestIntegration_XFS_SourcePinReturn(t *testing.T) {
 			// The owner's final check runs privately, after revocation.
 			require.True(t, saved.exportCheck.inspectionClosing.Load())
 			require.ErrorIs(t, saved.CheckRetainedExport(ctx, current), errExportStorage)
-			// The reservation also runs a survey before release. A single
-			// observation there must not stand in for the two calls that
-			// surround the private refresh and file reads.
+			// Fail the post-read check. TestIntegration_XFS_SourcePinLifetime
+			// counts both calls around the read and the later reservation
+			// survey, which could otherwise supply the second call here.
 			checks++
 			if checks == 2 {
 				return lost
