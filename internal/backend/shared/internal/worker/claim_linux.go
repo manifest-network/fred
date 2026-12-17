@@ -100,10 +100,18 @@ func (v LaunchClaim) checkCustodyAttempt(attempt LaunchAttempt, check func() err
 		cmd.commandBirth.birthOwner == nil || cmd.commandBirth.birthOwner.slot != claim.claimLease {
 		return ErrDomain
 	}
+	// Only a fresh pair or an existing reciprocal binding can be
+	// presented. Never invoke the owner to repair a partial binding.
+	l := claim.claimLease
+	l.mu.Lock()
+	eligible := (claim.boundCommand == nil && cmd.boundClaim == nil) || claim.ownsCommandLocked(cmd)
+	l.mu.Unlock()
+	if !eligible {
+		return ErrDomain
+	}
 	if err := check(); err != nil {
 		return err
 	}
-	l := claim.claimLease
 	l.mu.Lock()
 	matched := claim.ownsCommandLocked(cmd)
 	l.mu.Unlock()
