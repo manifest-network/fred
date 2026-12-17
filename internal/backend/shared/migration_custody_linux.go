@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -77,6 +78,10 @@ func (l exportLaunch) checkExportJournal(ctx context.Context, link stream.Sender
 	})
 }
 
+// Only lock contention can leave the initial source opening unspent.
+// A stale worker claim also reports ErrTransferBusy, but requires drain.
+var errExportLockBusy = fmt.Errorf("%w: source journal lock held", ErrTransferBusy)
+
 // These reads can run inside a storage reservation. Never wait for a
 // lease owner or a journal command that could need the reserved roots.
 // Only the borrow and command checks run under the journal locks.
@@ -89,11 +94,11 @@ func (l exportLaunch) withExportOwner(link stream.SenderLink, t migration.Transf
 	s := v.settlement
 	unlock, ok := s.tryLockLease(v.pin.sourceClaim.Request.Intent.SourceLease)
 	if !ok {
-		return ErrTransferBusy
+		return errExportLockBusy
 	}
 	defer unlock()
 	if !s.retentions.sourceCommands.TryLock() {
-		return ErrTransferBusy
+		return errExportLockBusy
 	}
 	defer s.retentions.sourceCommands.Unlock()
 	source, volumes, err := s.currentExportLocked(v.pin, v.target)
