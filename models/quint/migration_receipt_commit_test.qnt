@@ -112,9 +112,26 @@ module migrationReceiptCommitTests {
     .then(reserve).then(inspect(Sound)).then(record(WrongDurable, "exact"))
     .expect(not(authorized) and linear)
 
-  run loseDrainTwiceTest = init.then(drain(Sound, true))
-    .then(drainOnce(Sound, false, true)).expect(not(singleDrain))
+  run duplicateDirtyWriteTest = init.then(drain(Sound, true))
+    .then(drainOnce(Sound, false, "duplicate")).expect(not(singleDrain))
 
   run splitCommitTest = check.then(record(Sound, "split"))
     .expect(s.checkpoint == Received and s.prefix == prior and not(linear))
+
+  run dirtyCountMismatchTest = collect.then(damage(WrongDurable, false))
+    .then(reserve).then(inspect(Sound)).then(record(WrongDurable, "exact"))
+    .expect(not(authorized) and linear)
+
+  run dirtyStampMismatchTest = collect.then(damage(WrongStamp, false))
+    .then(reserve).then(inspect(Sound)).then(record(WrongStamp, "exact"))
+    .expect(not(authorized) and linear)
+
+  run falseDrainTest = init.then(drainOnce(Sound, false, "skip"))
+    .expect(not(drained) and singleDrain and linear)
+
+  run falseCommitTest = check.then(record(Sound, "pretend"))
+    .expect(not(exact) and linear and s.inspected)
+
+  run staleReplyTest = commit.then(damage(CallerEnded, false)).then(retryCaller(true))
+    .expect(not(exact) and s.phase == Written and not(s.inspected))
 }

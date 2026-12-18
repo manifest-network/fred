@@ -1931,7 +1931,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 1116
+    "distinct_states": 1204
   },
   {
     "model": "migration_receipt_commit.qnt",
@@ -2206,6 +2206,60 @@
   {
     "model": "migration_receipt_commit.qnt",
     "variant": "migrationReceiptCommit",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "badFirstCount",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "badFirstStamp",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
+    "invariant": "authorized",
+    "expect_violation": true,
+    "step": "replayOtherStamp",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
+    "invariant": "drained",
+    "expect_violation": true,
+    "step": "skipDrainCheckpoint",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "skipReceiptCheckpoint",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "retryWithoutInspection",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
     "invariant": "current",
     "expect_violation": true,
     "step": "staleAnswer",
@@ -2347,7 +2401,7 @@
     "exhaustive": true,
     "temporal": "finishes",
     "sample": false,
-    "distinct_states": 1116
+    "distinct_states": 1204
   },
   {
     "model": "migration_receipt_commit.qnt",
@@ -2358,7 +2412,7 @@
     "exhaustive": true,
     "temporal": "releases",
     "sample": false,
-    "distinct_states": 1116
+    "distinct_states": 1204
   },
   {
     "model": "migration_receipt_commit.qnt",

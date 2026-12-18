@@ -7,7 +7,7 @@ module migrationReceiptCommit {
   type Phase = Compared | Drained | Inspecting | Checked | Written | Answered | Gone
   type Damage = Sound | ForeignStore | OtherScope | OtherGroup | Occupied | InvalidGrant
               | ChangedRoot | ChangedProject | ChangedLayout | LostFunding | Superseded | CallerEnded
-              | WrongMember | WrongDurable
+              | WrongMember | WrongDurable | WrongStamp
   type Member = First | Second | Impostor
   type State = {
     checkpoint: Checkpoint, phase: Phase, prefix: List[Member], damage: Damage,
@@ -21,7 +21,9 @@ module migrationReceiptCommit {
   pure val storageLoss = Set(ChangedRoot, ChangedProject, ChangedLayout)
   pure val groupLoss = Set(OtherGroup, Occupied, InvalidGrant)
   pure val authorityLoss = Set(ForeignStore, OtherScope, LostFunding, Superseded, CallerEnded)
-  pure val replayLoss = Set(WrongMember, WrongDurable)
+  // OtherGroup is the live cgroup checked during drain. WrongStamp
+  // is a mismatch with the stored worker stamp at the receipt sink.
+  pure val recordLoss = Set(WrongMember, WrongDurable, WrongStamp)
 
   action init = s' = {
     checkpoint: Claimed, phase: Compared, prefix: prior, damage: Sound,
@@ -38,20 +40,23 @@ module migrationReceiptCommit {
     s.damage == Sound, d != Sound, s.phase != Answered,
     not(groupLoss.contains(d)) or s.phase == Compared,
     not(storageLoss.contains(d)) or not(s.locked) or bypass,
-    not(replayLoss.contains(d)) or (s.checkpoint == Received and s.phase == Drained),
+    not(recordLoss.contains(d)) or s.phase == Drained,
+    d != WrongMember or s.checkpoint == Received,
     s' = { ...s, damage: d },
   }
 
   // The durable write and its authorization are observable even when
   // no drain token escapes. A retry must check the same live group.
-  action drainOnce(ignore: Damage, lose: bool, duplicate: bool): bool = all {
+  action drainOnce(ignore: Damage, lose: bool, fault: str): bool = all {
     s.phase == Compared, s.checkpoint != Received, not(lose and s.lostDrain),
     not(groupLoss.union(authorityLoss).contains(s.damage)) or s.damage == ignore,
-    s' = { ...s, checkpoint: Dirty, phase: if (lose) Compared else Drained,
+    s' = { ...s, checkpoint: if (fault == "skip") s.checkpoint else Dirty,
+           phase: if (lose) Compared else Drained,
            atDrain: s.damage, lostDrain: s.lostDrain or lose,
-           dirtyWrites: if (s.checkpoint == Claimed or duplicate) s.dirtyWrites + 1 else s.dirtyWrites },
+           dirtyWrites: if (fault == "duplicate" or (s.checkpoint == Claimed and fault != "skip"))
+                        s.dirtyWrites + 1 else s.dirtyWrites },
   }
-  action drain(ignore: Damage, lose: bool): bool = drainOnce(ignore, lose, false)
+  action drain(ignore: Damage, lose: bool): bool = drainOnce(ignore, lose, "exact")
   action takePin(bypass: bool): bool = all {
     s.phase == Drained, not(s.locked),
     s' = { ...s, phase: Inspecting, locked: not(bypass) },
@@ -69,26 +74,28 @@ module migrationReceiptCommit {
     s.locked, s.damage != Sound,
     s' = { ...s, phase: Drained, locked: false, inspected: keep and s.inspected },
   }
-  action retry = all {
+  action retryCaller(skip: bool): bool = all {
     s.damage == CallerEnded, not(s.retried),
     s.phase == Compared or s.phase == Drained or s.phase == Written,
-    s' = { ...s, phase: if (s.phase == Written) Drained else s.phase,
+    s' = { ...s, phase: if (s.phase == Written and not(skip)) Drained else s.phase,
            damage: Sound, retried: true, inspected: false },
   }
+  action retry = retryCaller(false)
   // Commit the exact dirty predecessor, epoch, ordinal and member in
   // one transaction. A replay after a lost reply is read-only. A fresh
   // process can inspect a received record, never recreate an abandoned
   // comparison from directory names or the dirty checkpoint alone.
   action record(ignore: Damage, fault: str): bool = {
-    val appendNew = (s.checkpoint == Dirty and fault != "split") or fault == "duplicate"
+    val appendNew = (s.checkpoint == Dirty and fault != "split" and fault != "pretend") or fault == "duplicate"
     val member = if (fault == "foreign") Impostor else Second
     val before = if (fault == "shrink") [] else s.prefix
     all {
       s.phase == Checked or (s.phase == Inspecting and fault == "unchecked"),
       s.locked, s.checkpoint != Claimed,
-      not(authorityLoss.union(replayLoss).contains(s.damage)) or s.damage == ignore,
+      not(authorityLoss.union(recordLoss).contains(s.damage)) or s.damage == ignore,
       if (s.checkpoint == Dirty) s.prefix == prior else s.prefix == whole,
-      s' = { ...s, checkpoint: Received, phase: Written, locked: false, atWrite: s.damage,
+      s' = { ...s, checkpoint: if (fault == "pretend") s.checkpoint else Received,
+             phase: Written, locked: false, atWrite: s.damage,
              prefix: if (appendNew) before.append(member) else s.prefix,
              charged: s.charged and fault != "refund", privateStage: s.privateStage and fault != "activate",
              appends: if (appendNew) s.appends + 1 else s.appends },
@@ -118,7 +125,7 @@ module migrationReceiptCommit {
   action step = any {
     establish, survey, publish, unwind, retry, crash, recover(false),
     drain(Sound, true), missReply, s' = s,
-    { nondet d = groupLoss.union(storageLoss).union(authorityLoss).union(replayLoss).oneOf()
+    { nondet d = groupLoss.union(storageLoss).union(authorityLoss).union(recordLoss).oneOf()
       damage(d, false) },
   }
 
@@ -172,14 +179,20 @@ module migrationReceiptCommit {
   action wrongStoreAtWrite = any { step, record(ForeignStore, "exact") }
   action wrongScopeAtWrite = any { step, record(OtherScope, "exact") }
   action replayOtherMember = any { step, record(WrongMember, "exact") }
-  action replayOtherSet = any { step, record(WrongDurable, "exact") }
+  action badFirstCount = any { step, all { s.checkpoint == Dirty, record(WrongDurable, "exact") } }
+  action badFirstStamp = any { step, all { s.checkpoint == Dirty, record(WrongStamp, "exact") } }
+  action replayOtherSet = any { step, all { s.checkpoint == Received, record(WrongDurable, "exact") } }
+  action replayOtherStamp = any { step, all { s.checkpoint == Received, record(WrongStamp, "exact") } }
+  action skipDrainCheckpoint = any { step, drainOnce(Sound, false, "skip") }
+  action skipReceiptCheckpoint = any { step, record(Sound, "pretend") }
+  action retryWithoutInspection = any { step, retryCaller(true) }
   action staleAnswer = any { step, acknowledge(true) }
   action noSurvey = any { step, record(Sound, "unchecked") }
   action lostPrefix = any { step, record(Sound, "shrink") }
   action wrongMember = any { step, record(Sound, "foreign") }
   action replayAppend = any { step, record(Sound, "duplicate") }
   action reuseAfterCrash = any { step, recover(true) }
-  action doubleDrain = any { step, drainOnce(Sound, false, true) }
+  action doubleDrain = any { step, drainOnce(Sound, false, "duplicate") }
   action splitCommit = any { step, record(Sound, "split") }
   action refund = any { step, record(Sound, "refund") }
   action activate = any { step, record(Sound, "activate") }
