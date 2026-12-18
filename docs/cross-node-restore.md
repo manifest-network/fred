@@ -2120,6 +2120,21 @@ live command and the same evidence. An expired caller or command after
 commit withholds the result even when the dirty checkpoint survived.
 The booking, previous prefix and all charges remain in place.
 
+[The receipt journal](../internal/backend/shared/migration_receipt_commit_linux.go)
+records the next member and the received checkpoint in one transaction.
+It reconstructs the transfer from the booking, durable layout, ordinal
+and epoch, requires the drained worker stamp and retains the previous
+members and the full charge. A canceled caller may lose a reply after
+the transaction commits. Exact replay compares the entire member and
+durable count without appending again. A new process cannot reuse the
+old local evidence.
+
+This is a private transaction boundary. Its production caller still
+owes a fresh storage inspection with the original files pinned through
+the transaction. Recovery after restart requires an independent check
+of the recorded member. A journal entry by itself cannot expose data,
+acknowledge the peer or authorize a refund.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
