@@ -74,9 +74,10 @@ type stageStorage interface {
 }
 
 type attachedImport struct {
-	journalOwner preparedImport
-	attachedTree worker.StageRoot
-	checkStorage func(context.Context, worker.StagePhase) error
+	attachmentCaller context.Context
+	journalOwner     preparedImport
+	attachedTree     worker.StageRoot
+	checkStorage     func(context.Context, worker.StagePhase) error
 }
 
 // Obtain this value only inside the storage postcheck's synchronous
@@ -99,7 +100,7 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 		if err := checkClaimContext(work); err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
+		if err := checkClaimContext(ctx); err != nil {
 			return err
 		}
 		var err error
@@ -114,7 +115,7 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 		if err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
+		if err := checkClaimContext(ctx); err != nil {
 			return err
 		}
 		return checkClaimContext(work)
@@ -122,7 +123,16 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 	if err := check(ctx, worker.StageEmpty); err != nil {
 		return none, err
 	}
-	return attachedImport{journalOwner: journal, attachedTree: p.setupTree, checkStorage: check}, nil
+	return attachedImport{attachmentCaller: ctx, journalOwner: journal, attachedTree: p.setupTree, checkStorage: check}, nil
+}
+
+// The caller that lent the stage can end independently of the worker.
+// Observe both contexts directly across blocking operations.
+func (i attachedImport) checkAttachment(work context.Context) error {
+	if err := checkClaimContext(i.attachmentCaller); err != nil {
+		return err
+	}
+	return checkClaimContext(work)
 }
 
 // CheckImportClaim joins independent checks at both starts, both root
@@ -132,10 +142,13 @@ func (i attachedImport) CheckImportClaim(ctx context.Context, link stream.Receiv
 	if i.checkStorage == nil {
 		return ErrTransferConflict
 	}
+	if err := i.checkAttachment(ctx); err != nil {
+		return err
+	}
 	if err := i.journalOwner.checkImportJournal(ctx, link, t, attempt); err != nil {
 		return err
 	}
-	if err := checkClaimContext(ctx); err != nil {
+	if err := i.checkAttachment(ctx); err != nil {
 		return err
 	}
 	phase, err := i.attachedTree.PhaseAt(attempt, t)
@@ -145,7 +158,10 @@ func (i attachedImport) CheckImportClaim(ctx context.Context, link stream.Receiv
 	if err := i.checkStorage(ctx, phase); err != nil {
 		return err
 	}
-	return i.journalOwner.checkImportJournal(ctx, link, t, attempt)
+	if err := i.journalOwner.checkImportJournal(ctx, link, t, attempt); err != nil {
+		return err
+	}
+	return i.checkAttachment(ctx)
 }
 
 // checkImportReturn stays inside the receiving borrow and the storage
@@ -156,7 +172,7 @@ func (i attachedImport) checkImportReturn(ctx context.Context, x worker.Exclusiv
 	if i.checkStorage == nil {
 		return none, ErrTransferConflict
 	}
-	if _, err := i.checkReturnedImportOwner(x, received); err != nil {
+	if _, err := i.checkReturnedImportOwner(ctx, x, received); err != nil {
 		return none, err
 	}
 	// The worker has checked authenticated delivery and a successful
@@ -164,18 +180,28 @@ func (i attachedImport) checkImportReturn(ctx context.Context, x worker.Exclusiv
 	if err := i.checkStorage(ctx, worker.StageDelivered); err != nil {
 		return none, err
 	}
-	return i.checkReturnedImportOwner(x, received)
+	return i.checkReturnedImportOwner(ctx, x, received)
 }
 
-func (i attachedImport) checkReturnedImportOwner(x worker.Exclusive, received worker.ImportReturn) (worker.CheckedImport, error) {
+func (i attachedImport) checkReturnedImportOwner(ctx context.Context, x worker.Exclusive, received worker.ImportReturn) (worker.CheckedImport, error) {
 	var none worker.CheckedImport
+	if err := i.checkAttachment(ctx); err != nil {
+		return none, err
+	}
 	l := i.journalOwner.preparedLaunch
 	link := l.pullingPair.receiverLink
 	checked, err := l.executionClaim.CheckImportReturn(x, received, i.attachedTree, link, l.transfer, l.launchGuard.volumeDevice)
+	if stopped := i.checkAttachment(ctx); stopped != nil {
+		return none, stopped
+	}
 	if err != nil {
 		return none, ErrTransferBusy
 	}
-	if _, err := i.journalOwner.confirmReader(checked); err != nil {
+	_, err = i.journalOwner.confirmReader(checked)
+	if stopped := i.checkAttachment(ctx); stopped != nil {
+		return none, stopped
+	}
+	if err != nil {
 		return none, err
 	}
 	return checked, nil
