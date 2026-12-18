@@ -27,8 +27,9 @@ type domainRelease struct {
 // BindRelease returns a new assignment. Existing claims, including those
 // on an unconfigured domain, cannot acquire or change their release.
 // Retain a read-only, close-on-exec directory for the assignment. On
-// rotation, stop admitting new users and drain its WithIdle calls before
-// closing that handle. Each use still verifies the loader and runtime bytes.
+// rotation, stop admitting users of every assignment sharing that file
+// and drain all their WithIdle calls before closing it. Keep FD_CLOEXEC
+// set throughout. Each use still verifies the loader and runtime bytes.
 func (d Domain) BindRelease(dir *os.File, pins ReleasePins) (Domain, error) {
 	if d.assigned == nil || d.assigned.boundRelease != nil || dir == nil ||
 		pins.LoaderSHA256 == pins.SenderSHA256 || pins.LoaderSHA256 == pins.ReceiverSHA256 ||
@@ -81,19 +82,20 @@ func (r domainRelease) installFor(role treeSide) (loaderInstall, error) {
 // Resolve configuration only through the original lock. Another opening
 // can have the same group stamp but different trusted binaries.
 func (v LaunchClaim) releaseFor(role treeSide) (loaderInstall, error) {
+	var none loaderInstall
 	b := v.claimBinding
 	if b == nil || b.claimLease == nil {
-		return loaderInstall{}, errIsolation
+		return none, errIsolation
 	}
 	l := b.claimLease
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closing || l.directory == nil || l.ctx == nil || l.ctx.Err() != nil ||
 		l.owner == nil || l.owner.boundRelease == nil {
-		return loaderInstall{}, errIsolation
+		return none, errIsolation
 	}
 	if by, ok := l.ctx.Deadline(); ok && !time.Now().Before(by) {
-		return loaderInstall{}, errIsolation
+		return none, errIsolation
 	}
 	// Selection reads immutable configuration only. Opening the release
 	// and verifying its contents happen after this lock is released.
