@@ -35,9 +35,15 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 	}
 	defer stop()
 	local := t.Source.Intent.Source
-	return withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
+	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
+		if err := checkClaimContext(ctx); err != nil {
+			return err
+		}
 		l, err := g.claimExport(p)
 		if err != nil {
+			return err
+		}
+		if err := checkClaimContext(ctx); err != nil {
 			return err
 		}
 		if err := checkClaimContext(work); err != nil {
@@ -61,6 +67,12 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 			return checkAdapterReturn(work, pub.publishedUntil)
 		})
 	})
+	if err != nil {
+		return err
+	}
+	// A caller can cancel before the derived adapter context observes
+	// it. Check the caller itself after releasing the journal and group.
+	return checkClaimContext(ctx)
 }
 
 // RunReceiver accepts only a comparison from the preparation issued
@@ -86,8 +98,14 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 	defer stop()
 	local := t.Source.Intent.Destination
 	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
+		if err := checkClaimContext(ctx); err != nil {
+			return err
+		}
 		l, err := g.claimImport(p)
 		if err != nil {
+			return err
+		}
+		if err := checkClaimContext(ctx); err != nil {
 			return err
 		}
 		if err := checkClaimContext(work); err != nil {
@@ -123,6 +141,11 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 		})
 	})
 	if err != nil {
+		return none, err
+	}
+	// Keep a valid comparison private if caller cancellation has not
+	// propagated to work yet.
+	if err := checkClaimContext(ctx); err != nil {
 		return none, err
 	}
 	return result, nil

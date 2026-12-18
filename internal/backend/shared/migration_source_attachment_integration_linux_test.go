@@ -33,7 +33,7 @@ func (f *checkedSourceFixture) CheckRetainedExport(ctx context.Context, p Source
 func TestIntegration_WorkerSourceAttachment(t *testing.T) {
 	// The worker's I/O policy and the retained files must name the same device.
 	mount := testutil.SetupXFSLoopback(t)
-	for _, scenario := range []string{"attached", "capture failed", "storage rejected", "canceled", "returned"} {
+	for _, scenario := range []string{"attached", "capture failed", "storage rejected", "canceled", "attached cancellation", "returned"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Setenv("TMPDIR", mount)
 			p := newAdmissionPair(t)
@@ -118,6 +118,22 @@ func TestIntegration_WorkerSourceAttachment(t *testing.T) {
 						require.Zero(t, attached)
 					default:
 						require.NoError(t, err)
+						if scenario == "attached cancellation" {
+							// Expire during a journal recheck that would otherwise
+							// classify the zero worker receipt as busy.
+							child, stop := context.WithCancel(ctx)
+							defer stop()
+							opening := &sourceOpening{launch: pin.pinnedRead.readOrigin.launch,
+								ctx: stopAfterSourceCheck{Context: child, stop: stop}}
+							require.ErrorIs(t, opening.confirmSender(worker.CheckedExport{}), context.Canceled)
+							require.ErrorIs(t, child.Err(), context.Canceled)
+							cancel()
+							checked, err := attached.checkExportReturn(worker.ExportReturn{})
+							require.ErrorIs(t, err, context.Canceled)
+							require.Zero(t, checked)
+							require.Equal(t, 1, f.calls)
+							return err
+						}
 						// A live pin and claimed journal alone must never enter
 						// the final storage observation.
 						checked, err := attached.checkExportReturn(worker.ExportReturn{})
@@ -130,7 +146,7 @@ func TestIntegration_WorkerSourceAttachment(t *testing.T) {
 					require.Equal(t, 1, f.calls)
 					return nil
 				})
-				if scenario == "canceled" {
+				if scenario == "canceled" || scenario == "attached cancellation" {
 					require.ErrorIs(t, err, context.Canceled)
 				} else {
 					require.NoError(t, err)

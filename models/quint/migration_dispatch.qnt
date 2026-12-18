@@ -78,7 +78,11 @@ module migrationDispatch {
   action skipped = any { step, accept(Absent, Live, false) }
   action substitute = any { step, accept(Previous, Live, false) }
   action ignoreFailure = any { step, accept(Here, Live, true) }
-  action canceled = any { step, accept(Here, Caller, false) }
+  // The original caller has ended, but its cancellation callback is
+  // still queued on the child used by storage. Check each role even
+  // when the inner request returned a genuine successful result.
+  action canceled = any { step, all { s.role == Sender, accept(Here, Caller, false) } }
+  action canceledReceiver = any { step, all { s.role == Receiver, accept(Here, Caller, false) } }
   action disconnected = any { step, accept(Here, Channel, false) }
   action busy = any { step, accept(Here, Domain, false) }
   action differentOwner = any { step, accept(Here, Journal, false) }

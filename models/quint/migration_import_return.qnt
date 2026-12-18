@@ -42,8 +42,12 @@ module migrationImportReturn {
     s.phase == Compared or (early and s.phase == Reading),
     s' = { ...s, phase: Returned, returned: true },
   }
+  // The worker domain and session check cannot detect a changed pin or
+  // quota. Defer those to the file and storage checks even if the loss
+  // preceded entry. Neither observation runs under the journal lock.
   action inspect(proof: Receipt, inside: bool): bool = all {
-    s.phase == Returned or (inside and s.phase == Compared), s.loss == None,
+    s.phase == Returned or (inside and s.phase == Compared),
+    s.loss == None or fileLoss(s.loss),
     s' = { ...s, phase: Storage, receipt: proof },
   }
   // Quota and file observations are outside the journal. Hold the
