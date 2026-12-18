@@ -10,7 +10,7 @@ module migrationCommandClaim {
   type Owner = BindA | BindB | BindAB | BindBA | OmitBind | Reject
   type Binding = Free | HeldA | HeldB
   type Stage = Idle | Borrowed | Birth | Attached | Spent | Started | Lent | Published | Returned
-  type Refusal = NoRefusal | PreBirth | Competing | Omitted | OwnerDenied | LoanDenied | EffectFailed | TeardownFailed
+  type Refusal = NoRefusal | PreBirth | Competing | Omitted | OwnerDenied | LoanDenied | EffectFailed | PublishFailed | TeardownFailed
   type Fault = Enforce | SkipPreBirth | SkipWrapper | ForwardOnly | WrapperBinds | WrapperCalls | SkipLoanCheck
              | ShareCommand | RebindClaim | ReturnOtherClaim | ReturnBeforeExit
 
@@ -255,13 +255,17 @@ module migrationCommandClaim {
   // Preparation, child start, report publication or final teardown can
   // fail. An unsuccessful command never releases its local publication
   // to the caller. CheckAttempt bindings survive the failure.
+  // Started includes failures in the checks after binding but before
+  // cmd.Start. Lent includes failure to publish after lending the root.
+  // A post-birth return refusal can close the borrow without acceptance.
   pure val birthStages = Set(Birth, Attached, Spent, Started, Lent, Published)
   val inBirth = birthStages.contains(s.stage)
-  val failedEffect = s.lastRefusal == EffectFailed or s.lastRefusal == TeardownFailed
+  val failedEffect = Set(EffectFailed, PublishFailed, TeardownFailed).contains(s.lastRefusal)
   action abortBirth(leak: bool): bool = all {
     inBirth,
     s' = { ...s, stage: Returned,
-           lastRefusal: if (s.stage == Published) TeardownFailed else EffectFailed,
+           lastRefusal: if (s.stage == Published) TeardownFailed
+                        else if (s.stage == Lent) PublishFailed else EffectFailed,
            publishedCmd: if (leak) s.publishedCmd else NoCmd },
   }
 
@@ -382,6 +386,7 @@ module migrationCommandClaim {
   // requires an actual command faithfully bound to the original caller.
   val boundFailure = s.stage == Returned and faithful(s, s.caller)
   val neverRefuseEffectFailed = not(boundFailure and s.lastRefusal == EffectFailed)
+  val neverFailPublication = not(boundFailure and s.lastRefusal == PublishFailed)
   val neverLosePublication = not(boundFailure and s.lastRefusal == TeardownFailed)
   val neverReuseCleanBorrow = not(s.reusedCleanBorrow)
 
