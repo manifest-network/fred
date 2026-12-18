@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/util"
 )
 
 var (
@@ -67,7 +68,7 @@ func Open(local migration.Peer, policy Policy) (Domain, error) {
 // must retain the lock on its copy until the kernel has made it visible.
 func (d Domain) WithIdle(ctx context.Context, local migration.Peer, device Device, inspect func(Idle) error) error {
 	a := d.assigned
-	if a == nil || ctx == nil || inspect == nil || a.local != local || a.policy.Device != device {
+	if a == nil || util.IsNilInterface(ctx) || inspect == nil || a.local != local || a.policy.Device != device {
 		return ErrDomain
 	}
 	if err := ctx.Err(); err != nil {

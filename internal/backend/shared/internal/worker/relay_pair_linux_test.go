@@ -129,6 +129,11 @@ type relayPair struct {
 
 func pairWorkers(t *testing.T, scope migration.Transfer) relayPair {
 	t.Helper()
+	return pairWorkersAt(t, scope, time.Now())
+}
+
+func pairWorkersAt(t *testing.T, scope migration.Transfer, importSigned time.Time) relayPair {
+	t.Helper()
 	keys, err := hmacauth.NewVerifyKeys(relayTestKey, "")
 	require.NoError(t, err)
 	left, a, err := migration.NewBoundary(keys)
@@ -137,7 +142,9 @@ func pairWorkers(t *testing.T, scope migration.Transfer) relayPair {
 	require.NoError(t, err)
 	x, err := left.VerifyExport(relaySignature(t, scope, scope.Source.Intent.Source, migration.ExportPath))
 	require.NoError(t, err)
-	y, err := right.VerifyImport(relaySignature(t, scope, scope.Source.Intent.Destination, migration.ImportPath))
+	req, body := relaySignature(t, scope, scope.Source.Intent.Destination, migration.ImportPath)
+	req.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(relayTestKey, req.Method, req.URL.RequestURI(), body, importSigned))
+	y, err := right.VerifyImport(req, body)
 	require.NoError(t, err)
 	peers := linkRelay(t, scope.Source.Intent, a, b)
 	ctx := t.Context()

@@ -53,8 +53,9 @@ func newJournalWorker(t *testing.T, local migration.Peer, dir, project string, r
 
 type orderedStageChecks struct {
 	checkedStageFixture
-	beforeStart  context.CancelFunc
-	stepDeadline time.Time
+	beforeStart    context.CancelFunc
+	stepDeadline   time.Time
+	stopAttachment context.CancelFunc
 }
 
 func (o *orderedStageChecks) CheckEmptyImport(ctx context.Context, pin StagePin) error {
@@ -76,7 +77,11 @@ func (o *orderedStageChecks) CheckDeliveredImport(ctx context.Context, pin Stage
 	if o.emptyChecks != 3 || ctx.Err() != nil || !o.inStep(ctx) {
 		return ErrTransferConflict
 	}
-	return o.checkedStageFixture.CheckDeliveredImport(ctx, pin)
+	err := o.checkedStageFixture.CheckDeliveredImport(ctx, pin)
+	if err == nil && o.stopAttachment != nil && o.deliveredChecks == 4 {
+		o.stopAttachment()
+	}
+	return err
 }
 
 func (w journalWorker) borrow(ctx context.Context, f func(workerGuard) error) error {
@@ -89,7 +94,7 @@ func (w journalWorker) borrow(ctx context.Context, f func(workerGuard) error) er
 func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, after := range []string{"accepted", "grant-expired", "sync-failed", "sync-canceled", "sync-mismatch", "sync-omitted", "sync-rebuilt", "sync-closing", "sync-panic", "retained-deadline", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
+	for _, after := range []string{"accepted", "grant-expired", "attachment-ended", "sync-failed", "sync-canceled", "sync-mismatch", "sync-omitted", "sync-rebuilt", "sync-closing", "sync-panic", "retained-deadline", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
 		t.Run(after, func(t *testing.T) {
 			if after == "grant-expired" {
 				synctest.Test(t, func(t *testing.T) {
@@ -262,6 +267,14 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			var escaped ReceivedStage
 			unexpectedSync := func(StageSync) error { t.Fatal("unexpected repeated sync"); return nil }
 			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
+				if after == "attachment-ended" {
+					// End just the original attachment on the final storage
+					// observation. The session and worker remain alive.
+					var caller context.Context
+					caller, stage.stopAttachment = context.WithCancel(recvCtx)
+					defer stage.stopAttachment()
+					v.receivingOpening.receiverOwner.attachmentCaller = caller
+				}
 				bound, releaseStep := context.WithTimeout(recvCtx, 35*time.Second)
 				stage.stepDeadline, _ = bound.Deadline()
 				defer releaseStep()
@@ -346,6 +359,16 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			})
 			refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferConflict)
 			sendErr := <-done
+			if after == "attachment-ended" {
+				require.NoError(t, sendErr)
+				require.True(t, sentOK)
+				require.False(t, receivedOK)
+				require.NoError(t, recvCtx.Err())
+				require.Equal(t, 4, stage.deliveredChecks)
+				require.ErrorIs(t, recvErr, context.Canceled)
+				require.Zero(t, result)
+				return nil
+			}
 			require.True(t, sentOK && receivedOK, "send %v, receive %v", sendErr, recvErr)
 			if after == "caller-ended" || after == "session-ended" {
 				require.Error(t, revoked, "accepted the publication after revocation")

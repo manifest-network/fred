@@ -206,11 +206,13 @@ func TestIntegration_WorkerBirthRetainsBorrow(t *testing.T) {
 // exercise the checks after reading occupancy and the live pidfd.
 type cancelAtBirthObservation struct {
 	context.Context
-	stop      context.CancelFunc
-	remaining atomic.Int32
+	stop         context.CancelFunc
+	remaining    atomic.Int32
+	observations atomic.Int32
 }
 
 func (c *cancelAtBirthObservation) Err() error {
+	c.observations.Add(1)
 	if c.remaining.Load() > 0 && c.remaining.Add(-1) == 0 {
 		c.stop()
 	}
@@ -237,10 +239,15 @@ func TestIntegration_WorkerBirthCancellation(t *testing.T) {
 							child.bornUnder = s.retainedBirth
 							check = func() (string, error) { return s.occupiedBirth(child) }
 						}
+						before := guard.observations.Load()
 						stamp, err := check()
 						require.NoError(t, err)
 						require.NotEmpty(t, stamp)
-						guard.remaining.Store(3)
+						// Calibrate against the successful path. A new observation
+						// inside boundLocked must not silently move this fault.
+						count := guard.observations.Load() - before
+						require.Equal(t, int32(3), count)
+						guard.remaining.Store(count)
 						stamp, err = check()
 						require.Empty(t, stamp)
 						require.Equal(t, context.Canceled, err)
