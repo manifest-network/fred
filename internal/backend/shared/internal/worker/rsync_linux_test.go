@@ -25,7 +25,7 @@ func TestRsyncArgumentsBoundToRole(t *testing.T) {
 		stagedTree: {"/rsync", "--protocol=31", "--blocking-io", "--quiet",
 			"--recursive", "--links", "--perms", "--times", "--owner", "--group",
 			"--super", "--numeric-ids", "--modify-window=-1", "--acls", "--xattrs",
-			"--filter=+x user.*", "--filter=-x *", "--hard-links", "--sparse", "--one-file-system",
+			"--filter=+x user.*", "--filter=-x *", "--hard-links", "--sparse", "--one-file-system", "--fsync",
 			"--exclude=/.fred-project-id", "--exclude=/_wp", "--rsh=/bridge", "--", "source:/volume/", "/volume/"},
 	} {
 		args := side.rsyncArguments()
