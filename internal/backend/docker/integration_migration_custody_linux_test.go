@@ -22,9 +22,9 @@ func (p transferTrial) inspectPreparation(t *testing.T, inspect func(context.Con
 	stop := errors.New("stop after observing the private stage")
 	var saved heldImport
 	builder := p.preparer
-	builder.receivePrivate = func(ctx context.Context, h heldImport, _ shared.ReceivePermit) (shared.ComparedStage, error) {
-		saved = h
-		inspect(ctx, h)
+	builder.receivePrivate = func(ctx context.Context, delivery importDelivery, _ shared.ReceivePermit) (shared.ComparedStage, error) {
+		saved = delivery.deliveryView
+		inspect(ctx, saved)
 		return shared.ComparedStage{}, stop
 	}
 	result, err := p.runReceiver(builder.receiverFor(p.destPlan))
@@ -102,8 +102,9 @@ func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 	var changed bool
 	var postcheck error
 	var saved heldImport
-	p.preparer.receivePrivate = func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
-		saved = h
+	p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		h := &delivery.deliveryView
+		saved = *h
 		observe := h.observeImport
 		h.observeImport = func(work context.Context, phase importContents) error {
 			// The independent reader runs under its own mutation deadline.
@@ -124,7 +125,7 @@ func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 			postcheck = observe(work, phase)
 			return postcheck
 		}
-		return receive(ctx, h, permit)
+		return receive(ctx, delivery, permit)
 	}
 	got, sendErr, recvErr := p.exchange()
 	require.NoError(t, sendErr)
@@ -168,26 +169,29 @@ func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
 		return nil
 	})
 	receive := p.preparer.receivePrivate
-	var compared, afterStep bool
-	p.preparer.receivePrivate = func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+	var synced, afterStep bool
+	p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		receiveAndSync := delivery.receiveAndSync
+		delivery.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+			got, err := receiveAndSync(bound, receiver)
+			synced = err == nil
+			return got, err
+		}
+		h := &delivery.deliveryView
 		observe := h.observeImport
 		h.observeImport = func(work context.Context, phase importContents) error {
 			if phase == importDelivered && work == ctx {
 				afterStep = true
 			}
-			err := observe(work, phase)
-			if phase == importDelivered && work != ctx && err == nil {
-				compared = true
-			}
-			return err
+			return observe(work, phase)
 		}
-		return receive(ctx, h, permit)
+		return receive(ctx, delivery, permit)
 	}
 	got, sendErr, recvErr := p.exchange()
 	require.NoError(t, sendErr)
 	require.NoError(t, p.ctx.Err())
 	require.Equal(t, 2, postchecks)
-	require.True(t, compared)
+	require.True(t, synced)
 	require.False(t, afterStep)
 	require.ErrorIs(t, recvErr, lost)
 	require.ErrorIs(t, recvErr, backendidentity.ErrMutationOutcomeAmbiguous)
