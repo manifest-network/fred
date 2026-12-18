@@ -71,7 +71,7 @@ func TestIntegration_WorkerExportReturn(t *testing.T) {
 				return err
 			}
 			require.ErrorIs(t, check(), ErrDomain)
-			sent, err = claim.sendExport(call, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
+			sent, err = claim.sendExport(call, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 			require.NoError(t, err)
 			require.NoError(t, check())
 			verified, err = claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
@@ -222,7 +222,7 @@ func TestIntegration_WorkerExportSourceChanges(t *testing.T) {
 	done := runExportPeer(t, ctx, right)
 	err := left.withLaunchBorrow(ctx, func(x Exclusive) error {
 		claim := left.custody.claim
-		sent, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
+		sent, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 		require.NoError(t, err)
 		left.plan = sent.returnedExport.exportCommand
 		check := func() (string, error) {
@@ -268,7 +268,7 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 			require.NoError(t, err)
 			left.custody.claim = claim
 			return i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
-				got, err := other.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
+				got, err := other.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 				require.ErrorIs(t, err, errRootLoan)
 				require.Zero(t, got)
 				require.Equal(t, 1, left.custody.checks)
@@ -299,7 +299,7 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 			claim, _, err := i.ReserveLaunch(left.local, left.dev)
 			require.NoError(t, err)
 			return i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
-				got, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, omit, left.install, left.source)
+				got, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, omit, left.source)
 				require.ErrorIs(t, err, errRootLoan)
 				require.Zero(t, got)
 				require.Equal(t, 1, checks)
@@ -336,7 +336,7 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 				return nil
 			}
 			return i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
-				got, err := first.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
+				got, err := first.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 				require.ErrorIs(t, err, errRootLoan)
 				require.Zero(t, got)
 				require.NoError(t, ctx.Err())
@@ -370,7 +370,7 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 			require.Equal(t, stamp, same)
 			left.custody.claim = first
 			err = i.WithExclusive(left.local, left.dev, func(x1 Exclusive) error {
-				sent, err = first.sendExport(ctx, x1, left.dev, p1.sender, p1.source, p1.a, left.custody, left.install, left.source)
+				sent, err = first.sendExport(ctx, x1, left.dev, p1.sender, p1.source, p1.a, left.custody, left.source)
 				require.NoError(t, err)
 				require.NotZero(t, sent)
 				left.plan = sent.returnedExport.exportCommand
@@ -383,7 +383,7 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 			return i.WithExclusive(left.local, left.dev, func(x2 Exclusive) error {
 				// Reusing an already-bound claim must fail before entering
 				// withBirth, leaving x2 unspent and p2 untouched.
-				got, err := first.sendExport(ctx, x2, left.dev, p2.sender, p2.source, p2.a, secondCustody, left.install, left.source)
+				got, err := first.sendExport(ctx, x2, left.dev, p2.sender, p2.source, p2.a, secondCustody, left.source)
 				require.ErrorIs(t, err, ErrDomain)
 				require.Zero(t, got)
 				require.Nil(t, x2.activeBorrow.birth)
@@ -393,7 +393,7 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 				require.Equal(t, stamp, gotStamp)
 
 				done2 = runExportPeer(t, ctx, right2)
-				sent2, err := second.sendExport(ctx, x2, left.dev, p2.sender, p2.source, p2.a, secondCustody, left.install, left.source)
+				sent2, err := second.sendExport(ctx, x2, left.dev, p2.sender, p2.source, p2.a, secondCustody, left.source)
 				require.NoError(t, err)
 				require.NotZero(t, sent2)
 				checked, err := second.CheckExportReturn(x2, sent2, left.source, p2.sender, scope, left.dev)
@@ -438,7 +438,7 @@ func TestIntegration_WorkerExportReturnRefusesLostAuthority(t *testing.T) {
 				require.NoError(t, err)
 				left.custody.claim = claim
 				return i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
-					sent, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, left.source)
+					sent, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 					require.NoError(t, err)
 					left.plan = sent.returnedExport.exportCommand
 					checked, err := claim.CheckExportReturn(x, sent, left.source, p.sender, scope, left.dev)
@@ -546,7 +546,7 @@ func TestIntegration_WorkerExportPins(t *testing.T) {
 			defer cancel()
 			err := left.withLaunchBorrow(ctx, func(x Exclusive) error {
 				claim := left.custody.claim
-				got, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.install, source)
+				got, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, source)
 				require.ErrorIs(t, err, errRootLoan)
 				require.Zero(t, got)
 				require.NoError(t, ctx.Err())

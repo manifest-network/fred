@@ -64,7 +64,7 @@ func (c claimedExportCustody) CheckExportClaim(link stream.SenderLink, scope mig
 // The launch owner alone bridges the birth callback. Neither an empty
 // cgroup nor a successful wait produces an ExportReturn on its own.
 func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device, link stream.SenderLink, session stream.ExportSession,
-	issuer migration.Authority, owner exportCustody, installed loaderInstall, source SourceRoot) (ExportReturn, error) {
+	issuer migration.Authority, owner exportCustody, source SourceRoot) (ExportReturn, error) {
 	var none ExportReturn
 	if util.IsNilInterface(ctx) || ctx.Err() != nil || !link.Matches(session) || util.IsNilInterface(owner) {
 		return none, errRootLoan
@@ -76,6 +76,10 @@ func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device,
 	}
 	local := scope.Source.Intent.Source
 	if _, err = v.CheckBorrow(x, local, device); err != nil {
+		return none, err
+	}
+	installed, err := v.releaseFor(stoppedTree)
+	if err != nil {
 		return none, err
 	}
 	// A stale reservation must not consume the borrow or bind a claim.

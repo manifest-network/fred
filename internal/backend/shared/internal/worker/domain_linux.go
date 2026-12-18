@@ -27,9 +27,10 @@ var (
 // never proof of emptiness or authorization to launch.
 type Domain struct{ assigned *assignment }
 type assignment struct {
-	local  migration.Peer
-	policy Policy
-	stamp  string
+	boundRelease *domainRelease
+	local        migration.Peer
+	policy       Policy
+	stamp        string
 }
 
 // Idle is valid only within WithIdle. All copies are revoked on return.

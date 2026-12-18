@@ -8383,5 +8383,70 @@
     "exhaustive": true,
     "temporal": "noJoinFairness",
     "sample": false
+  },
+  {
+    "model": "migration_release.qnt",
+    "variant": "migrationRelease",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 30
+  },
+  {
+    "model": "migration_release.qnt",
+    "variant": "migrationRelease",
+    "invariant": "configured",
+    "expect_violation": true,
+    "step": "lateSetup",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_release.qnt",
+    "variant": "migrationRelease",
+    "invariant": "sameLoader",
+    "expect_violation": true,
+    "step": "latestLoader",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_release.qnt",
+    "variant": "migrationRelease",
+    "invariant": "sameRuntime",
+    "expect_violation": true,
+    "step": "latestRuntime",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_release.qnt",
+    "variant": "migrationRelease",
+    "invariant": "sameRole",
+    "expect_violation": true,
+    "step": "defaultSender",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_release.qnt",
+    "variant": "migrationRelease",
+    "invariant": "sameReader",
+    "expect_violation": true,
+    "step": "latestReader",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_release.qnt",
+    "variant": "migrationRelease",
+    "invariant": "noOldReader",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_release.qnt",
+    "variant": "migrationRelease",
+    "invariant": "noNewSender",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
   }
 ]
