@@ -27,6 +27,32 @@ type publishedExport struct {
 	exportUntil   time.Time
 }
 
+// Require the caller's custody callback to bind this exact LaunchClaim
+// before starting the loader or lending the root. Keep this check
+// read-only. Omitted binding, a competing claim on the same lease
+// or a released source must fail before cmd.Start or submitLoan.
+type claimedExportCustody struct {
+	expectedClaim  LaunchClaim
+	expectedSource SourceRoot
+	innerOwner     exportCustody
+}
+
+func (c claimedExportCustody) CheckExportClaim(ctx context.Context, link stream.SenderLink, scope migration.Transfer, attempt LaunchAttempt) error {
+	if util.IsNilInterface(c.innerOwner) || !liveDeadline(ctx) {
+		return ErrDomain
+	}
+	if err := c.expectedClaim.checkCustodyAttempt(attempt, func() error {
+		return c.innerOwner.CheckExportClaim(ctx, link, scope, attempt)
+	}); err != nil {
+		return err
+	}
+	if !liveDeadline(ctx) {
+		return ErrDomain
+	}
+	// Recheck the original read handles outside worker and journal locks.
+	return c.expectedSource.CheckSource(attempt, scope)
+}
+
 // SendExport runs the sender inside its claimed borrow. Neither an empty
 // cgroup nor a successful wait produces an ExportReturn on its own.
 func (v LaunchClaim) SendExport(ctx context.Context, x Exclusive, device Device, link stream.SenderLink, session stream.ExportSession,
@@ -48,10 +74,20 @@ func (v LaunchClaim) SendExport(ctx context.Context, x Exclusive, device Device,
 	if err != nil {
 		return none, err
 	}
+	// A stale reservation must not consume the borrow or bind a claim.
+	// Match the marker by name under the original directory as well.
+	if err := pins.checkSourceHandles(); err != nil {
+		return none, err
+	}
+	tree := pins.sourceAnchor
+	if _, err := tree.packetFor(scope, stoppedTree).pinPacket(tree.volume); err != nil || ctx.Err() != nil {
+		return none, errRootLoan
+	}
 	var result *publishedExport
 	err = x.withBirth(local, device, func(s birthSlot) error {
 		var runErr error
-		result, runErr = s.runExport(ctx, link, session, issuer, owner, installed, pins.sourceAnchor)
+		custody := claimedExportCustody{expectedClaim: v, expectedSource: source, innerOwner: owner}
+		result, runErr = s.runExport(ctx, link, session, issuer, custody, installed, tree)
 		return runErr
 	})
 	if err != nil {
@@ -81,7 +117,9 @@ func (c CheckedExport) CheckReturnedDomain() (string, error) {
 // CheckExportReturn rechecks the original source, group and command after any
 // blocking wait. Never reset the spent birth or revalidate a start grant
 // for a completed relay. The session and original caller still have to
-// be live at the end of the check.
+// be live at the end of the check. Run outside journal locks because
+// both files are inspected. Late lease cancellation may return the
+// context error directly. Every failure invalidates the result.
 func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, source SourceRoot, link stream.SenderLink, scope migration.Transfer, device Device) (CheckedExport, error) {
 	var none CheckedExport
 	current := CheckedExport{returnedDomain: func() (string, error) {
@@ -118,9 +156,14 @@ func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source Source
 	if err != nil {
 		return "", err
 	}
+	// This leaf check reads the session window and joined exit without
+	// taking a stream lock or calling back into the worker.
 	if r.exportNotice.CheckSenderWindow(link, c.privateCommand, scope) != nil ||
-		l.ctx.Err() != nil || util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
+		util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
 		return "", ErrDomain
+	}
+	if err := l.ctx.Err(); err != nil {
+		return "", err
 	}
 	return stamp, nil
 }

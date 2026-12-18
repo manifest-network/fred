@@ -62,15 +62,41 @@ func CaptureStage(t migration.Transfer, device uint64, dir, marker *os.File, pat
 		return none, errRootLoan
 	}
 	a := treeAnchor{volume: dir, root: root, marker: id, bindings: paths}
-	fd, err := duplicateMount(dir)
-	if err != nil {
-		return none, errRootLoan
-	}
-	defer func() { _ = unix.Close(fd) }()
-	if !a.onlyMarker(fd) {
+	if !a.emptyStagePinned() {
 		return none, errRootLoan
 	}
 	return StageRoot{stagedPins: &pinnedStage{pinnedScope: t, initialTree: a, markerReference: marker}}, nil
+}
+
+func (a treeAnchor) emptyStagePinned() bool {
+	fd, err := duplicateMount(a.volume)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	return a.onlyMarker(fd)
+}
+
+// The marker stays unchanged throughout. The root's timestamps and
+// link count may change only between the writer and reader loans.
+func (v *pinnedStage) stageHandles() (unix.Stat_t, error) {
+	tree := v.initialTree
+	id, err := readReference(v.markerReference)
+	if err != nil || !sameObservation(tree.marker, id) {
+		return unix.Stat_t{}, errRootLoan
+	}
+	root, err := readReference(tree.volume)
+	if err != nil || !sameStageIdentity(tree.root, root) {
+		return unix.Stat_t{}, errRootLoan
+	}
+	return root, nil
+}
+
+// The writer can populate the directory but cannot replace it, change
+// its ownership or change its mode. Check the reader snapshot too.
+func sameStageIdentity(initial, current unix.Stat_t) bool {
+	return initial.Ino != 0 && current.Dev == initial.Dev && current.Ino == initial.Ino &&
+		current.Mode == initial.Mode && current.Uid == initial.Uid && current.Gid == initial.Gid && current.Nlink >= 2
 }
 
 // The phase selects a mandatory storage check. It grants no authority.
@@ -108,14 +134,9 @@ func (p StageRoot) PhaseAt(a LaunchAttempt, t migration.Transfer) (StagePhase, e
 	if !tree.matchesAttachment(l, t, stagedTree) {
 		return 0, errRootLoan
 	}
-	id, err := readReference(v.markerReference)
-	if err != nil || !sameObservation(tree.marker, id) {
-		return 0, errRootLoan
-	}
-	root, err := readReference(tree.volume)
-	if err != nil || root.Dev != tree.root.Dev || root.Ino != tree.root.Ino || root.Mode != tree.root.Mode ||
-		root.Uid != tree.root.Uid || root.Gid != tree.root.Gid || root.Nlink < 2 {
-		return 0, errRootLoan
+	root, err := v.stageHandles()
+	if err != nil {
+		return 0, err
 	}
 	if !l.loanSpent.Load() && !l.verificationReserved.Load() && sameObservation(tree.root, root) {
 		return StageEmpty, nil
