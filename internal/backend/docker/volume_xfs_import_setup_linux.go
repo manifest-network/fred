@@ -297,12 +297,23 @@ func (a *allocatedImport) checkInitialEntries(expected ...string) error {
 // Open a new description for each scan. A dup shares the directory
 // offset, so a later scan could miss an extra entry.
 func checkImportEntries(directory *os.File, expected ...string) error {
-	fd, err := unix.Openat2(int(directory.Fd()), ".", &unix.OpenHow{
-		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS,
-	})
+	if directory == nil {
+		return errImportSetup
+	}
+	raw, err := directory.SyscallConn()
 	if err != nil {
-		return err
+		return errors.Join(errImportSetup, err)
+	}
+	var fd int
+	var openErr error
+	err = raw.Control(func(base uintptr) {
+		fd, openErr = unix.Openat2(int(base), ".", &unix.OpenHow{
+			Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
+			Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS,
+		})
+	})
+	if err != nil || openErr != nil {
+		return errors.Join(errImportSetup, err, openErr)
 	}
 	dir := os.NewFile(uintptr(fd), "private import directory")
 	defer func() { _ = dir.Close() }()

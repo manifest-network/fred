@@ -2168,7 +2168,13 @@ Otherwise a replacement could reuse an inode number between checks.
 After the postcheck, verify the parent, both names without crossing
 mounts, the live allocation, inheritance, the marker contents, the
 exact directory listing and both quotas again. A bind mount can preserve
-both device and inode. Close even a partial pair on return or panic.
+both device and inode. In particular, a bind over the parent itself
+moves the starting point for every child lookup. Compare the live mount
+ID of that path and the lookup directory with the still-open volume
+and marker [on both hosts](../internal/backend/docker/volume_xfs_transfer_mount_linux.go).
+An unavailable mount ID fails the check. Never persist a mount ID
+as a storage identity. The callback can run the check without receiving
+the pair of file handles. Close even a partial pair on return or panic.
 The [Quint model](../models/quint/migration_pins.qnt) checks this interval.
 
 This callback conveys evidence for an empty stage. The setup borrow

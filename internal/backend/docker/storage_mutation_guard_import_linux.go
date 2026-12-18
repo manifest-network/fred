@@ -37,7 +37,11 @@ func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstan
 	if files.heldDirectory == nil || files.heldMarker == nil {
 		return errImportSetup
 	}
-	return use(heldImport{setupFacts: stage, importHandles: files, holdingScope: selected, importInspection: p.importInspection})
+	// Only this frame holds the pair being closed. The receiver
+	// borrows a check and cannot replace either file before cleanup.
+	return use(heldImport{setupFacts: stage, observeImport: func(ctx context.Context, phase importContents) error {
+		return p.importInspection.checkHeldImport(ctx, selected, stage, files, phase)
+	}})
 }
 
 func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {

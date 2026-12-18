@@ -332,7 +332,8 @@ func TestIntegration_XFS_ImportRecheck(t *testing.T) {
 	mount := testutil.SetupXFSLoopback(t)
 	for _, fault := range []string{
 		"epoch", "size", "allocation", "restart", "closed directory", "closed marker",
-		"directory inode", "marker inode", "directory bind", "marker bind",
+		"directory inode", "marker inode", "directory bind", "marker bind", "parent bind",
+		"directory mode", "directory project", "directory inheritance", "marker hard link",
 		"marker contents", "marker permissions", "extra file", "changed quota", "cancellation",
 	} {
 		t.Run(fault, func(t *testing.T) {
@@ -377,10 +378,25 @@ func TestIntegration_XFS_ImportRecheck(t *testing.T) {
 				require.NoError(t, os.Remove(marker))
 				require.NoError(t, os.WriteFile(marker, []byte(strconv.FormatUint(uint64(n.importID), 10)), 0o600))
 				require.True(t, containsProjectID(files.heldMarker, n.importID))
-			case "directory bind", "marker bind":
+			case "directory mode":
+				require.NoError(t, os.Chmod(root, 0o755))
+			case "directory project", "directory inheritance":
+				attr, err := readXFSProjectAttributes(files.heldDirectory)
+				require.NoError(t, err)
+				if fault == "directory project" {
+					attr.ProjectID = 0
+				} else {
+					attr.XFlags &^= linuxFSXFlagProjInherit
+				}
+				require.Zero(t, xfsAttributeIoctl(int(files.heldDirectory.Fd()), linuxFSIOCFSSetXAttr, &attr))
+			case "marker hard link":
+				require.NoError(t, os.Link(marker, filepath.Join(x.dataPath, "marker-link")))
+			case "directory bind", "marker bind", "parent bind":
 				target := root
 				if fault == "marker bind" {
 					target = marker
+				} else if fault == "parent bind" {
+					target = x.dataPath
 				}
 				require.NoError(t, unix.Mount(target, target, "", unix.MS_BIND, ""))
 				t.Cleanup(func() { require.NoError(t, unix.Unmount(target, 0)) })
