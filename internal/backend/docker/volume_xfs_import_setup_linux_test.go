@@ -61,7 +61,7 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 		writer, err := newImportPreparer(ops)
 		require.ErrorIs(t, err, errImportSetup)
 		require.Nil(t, writer.receiverFor(transferPlan{}))
-		err = writer.prepareStage(ctx, p, permit, take)
+		err = writer.prepareOnce(ctx, p, permit, take)
 		require.ErrorIs(t, err, errImportSetup)
 		require.Zero(t, delivered)
 	}
@@ -72,7 +72,7 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 	writer, err := newImportPreparer(storageMutationOperations{backend: b, volumes: x})
 	require.NoError(t, err)
 	for _, bad := range []plannedInstance{{}, p} {
-		err := writer.prepareStage(ctx, bad, permit, take)
+		err := writer.prepareOnce(ctx, bad, permit, take)
 		require.ErrorIs(t, err, shared.ErrTransferConflict)
 		require.Zero(t, delivered)
 	}
@@ -81,9 +81,9 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 	p.instanceScope.Source.Intent.Source = p.instanceScope.Source.Intent.Destination
 	p.instanceScope.Source.Intent.Destination = target
 	require.NoError(t, p.instanceScope.Validate())
-	require.ErrorIs(t, writer.prepareStage(ctx, p, permit, nil), errImportSetup)
+	require.ErrorIs(t, writer.prepareOnce(ctx, p, permit, nil), errImportSetup)
 	require.Zero(t, checks)
-	err = writer.prepareStage(ctx, p, permit, take)
+	err = writer.prepareOnce(ctx, p, permit, take)
 	require.Error(t, err)
 	require.Zero(t, delivered)
 	require.Equal(t, 2, checks, "the substrate bracket must also postcheck a failed setup")
@@ -157,4 +157,33 @@ func TestImportSetupRejectsIncompleteAuthority(t *testing.T) {
 		change(&bad)
 		require.False(t, privateImportRoot(bad, 1))
 	}
+}
+
+func TestImportReceiptRequiresReceiverAndDrain(t *testing.T) {
+	ctx := t.Context()
+	var target plannedReceiver
+	request := func(context.Context, migration.Transfer) (migration.DrainImport, error) {
+		t.Fatal("asked for drain before successful dispatch")
+		return migration.DrainImport{}, nil
+	}
+	var preparer importPreparer
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, request), errImportSetup)
+	preparer.preparePrivate = func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error) {
+		t.Fatal("started preparation without a paired worker")
+		return freshImport{}, nil
+	}
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, request), errImportSetup)
+	preparer.receivePrivate = func(context.Context, importDelivery, shared.ReceivePermit) (shared.ComparedStage, error) {
+		t.Fatal("used receiver without an issued prepare permit")
+		return shared.ComparedStage{}, nil
+	}
+	// A valid local plan cannot stand in for the paired worker or the drain.
+	plan, err := planCase(t).layout()
+	require.NoError(t, err)
+	target.receiverPlan = plan
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, nil), shared.ErrTransferConflict)
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, request), shared.ErrTransferConflict)
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	require.ErrorIs(t, preparer.receiveAndRecord(canceled, target, request), context.Canceled)
 }

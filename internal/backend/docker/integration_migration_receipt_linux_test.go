@@ -1,0 +1,156 @@
+//go:build integration && amd64
+
+package docker
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// A fresh signed grant for the next member is a read-only probe of the
+// durable prefix. No test-only journal access or raw worker evidence.
+func (p transferTrial) checkReceiptProgress(t *testing.T, advanced bool) {
+	t.Helper()
+	b := p.destination
+	inspect := func(volume int) error {
+		scope := p.scope
+		scope.Epoch++
+		scope.Volume = volume
+		cmd, err := b.verifier.VerifyImport(b.signed(t, migration.ImportPath, scope))
+		require.NoError(t, err)
+		got, err := b.backend.retentionStore.InspectRetainedImport(p.booking, cmd)
+		if err == nil {
+			require.Equal(t, scope, got)
+		}
+		return err
+	}
+	if advanced {
+		require.ErrorIs(t, inspect(1), shared.ErrTransferConflict)
+		require.NoError(t, inspect(2))
+	} else {
+		require.ErrorIs(t, inspect(1), shared.ErrTransferBusy)
+		require.ErrorIs(t, inspect(2), shared.ErrTransferConflict)
+	}
+}
+
+func TestIntegration_XFS_ImportReceipt(t *testing.T) {
+	rig := newTransferRig(t)
+	for _, tc := range []struct {
+		name         string
+		oldMB, newMB int64
+		success      bool
+	}{
+		{"upgrade", 4, 32, true},
+		{"downgrade", 32, 4, true},
+		{"request-error", 4, 32, false},
+		{"foreign-grant", 4, 32, false},
+		{"cancel", 4, 32, false},
+		{"quota", 4, 32, false},
+		{"replace-marker", 4, 32, false},
+		{"request-panic", 4, 32, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := rig.prepare(t, tc.oldMB, tc.newMB)
+			ctx, cancel := context.WithCancel(p.ctx)
+			defer cancel()
+			var saved heldImport
+			var checks, requests int
+			receive := p.preparer.receivePrivate
+			p.preparer.receivePrivate = func(work context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+				held := &delivery.deliveryView
+				saved = *held
+				hold := held.holdDelivery
+				held.holdDelivery = func(caller context.Context) (func(), error) {
+					checks++
+					return hold(caller)
+				}
+				return receive(work, delivery, permit)
+			}
+			refused := errors.New("drain unavailable")
+			request := func(caller context.Context, scope migration.Transfer) (migration.DrainImport, error) {
+				requests++
+				require.Equal(t, p.scope, scope)
+				require.NoError(t, caller.Err())
+				require.NoError(t, saved.CheckDeliveredImport(caller, saved.setupFacts.stageBinding))
+				p.checkReceiptProgress(t, false)
+				root, id := p.stage(t)
+				checkRetainedTree(t, root)
+				switch tc.name {
+				case "request-error":
+					return migration.DrainImport{}, refused
+				case "request-panic":
+					panic(refused)
+				case "foreign-grant":
+					scope.Volume++
+				case "cancel":
+					cancel()
+				case "quota":
+					cmd := xfsLimitCmd(id, "31m", inodeHardFloor)
+					require.NoError(t, exec.CommandContext(caller, "xfs_quota", xfsQuotaArgs(cmd, rig.to)...).Run())
+				case "replace-marker":
+					path := filepath.Join(root, projectIDFile)
+					data, err := os.ReadFile(path)
+					require.NoError(t, err)
+					require.NoError(t, os.Remove(path))
+					require.NoError(t, os.WriteFile(path, data, 0600))
+				}
+				b := p.destination
+				return b.verifier.VerifyDrainImport(b.signed(t, migration.DrainImportPath, scope))
+			}
+			target := plannedReceiver{receiverPlan: p.destPlan, assignedReceiver: p.receiver}
+			record := func() error {
+				return p.preparer.receiveAndRecord(ctx, target, request)
+			}
+			// Missing dispatch or authorization must not spend the attempt.
+			require.Error(t, p.preparer.receiveAndRecord(ctx, plannedReceiver{receiverPlan: p.destPlan}, request))
+			require.Error(t, p.preparer.receiveAndRecord(ctx, target, nil))
+			require.Zero(t, requests)
+			done := make(chan error, 1)
+			go func() { done <- p.runSender() }()
+			var err error
+			if tc.name == "request-panic" {
+				require.PanicsWithValue(t, refused, func() { _ = record() })
+			} else {
+				err = record()
+			}
+			require.NoError(t, <-done, "receive failed with %v", err)
+			require.Equal(t, 1, requests)
+			switch tc.name {
+			case "request-panic":
+			case "request-error":
+				require.ErrorIs(t, err, refused)
+			case "cancel":
+				require.ErrorIs(t, err, context.Canceled)
+			case "foreign-grant":
+				require.ErrorIs(t, err, shared.ErrTransferConflict)
+			case "quota":
+				require.ErrorIs(t, err, errImportQuota)
+			case "replace-marker":
+				require.Error(t, err)
+			default:
+				require.NoError(t, err)
+			}
+			if tc.success || tc.name == "quota" || tc.name == "replace-marker" {
+				require.Equal(t, 1, checks)
+			} else {
+				require.Zero(t, checks)
+			}
+			release, err := saved.HoldDeliveredImport(p.ctx, saved.setupFacts.stageBinding)
+			require.ErrorIs(t, err, errImportSetup)
+			require.Nil(t, release)
+			require.Error(t, p.preparer.receiveAndRecord(p.ctx, target, request))
+			require.Equal(t, 1, requests)
+			p.checkReceiptProgress(t, tc.success)
+			p.unchanged(t)
+		})
+	}
+}
