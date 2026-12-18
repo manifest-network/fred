@@ -3,15 +3,15 @@
 // authenticated comparison input live only in this supervisor.
 // The reader can flush and inspect this one stage. It never runs rsync.
 module migrationVerification {
-  type Phase = Joined | Reserved | Starting | Rootless | Reading | Measured
+  type Phase = Joined | Reserved | Prepared | Denied | Starting | Rootless | Reading | Measured
              | Waited | Compared | Lost | Reconciled
-  type Identity = Unchanged | Populated | OtherRoot | OtherMarker
+  type Identity = Unchanged | Populated | AccessChanged | OtherRoot | OtherMarker
   type Input = Original | WrongLoan | OtherLink | OtherEpoch | Invalid
   type Authority = Current | Canceled | Expired | Rebooked | NewGroup | Unlimited | WrongDevice
   type State = {
     phase: Phase, identity: Identity, input: Input, authority: Authority,
-    startGrantExpired: bool,
-    writer: bool, pending: bool, reader: bool, bornLate: bool, issued: bool,
+    startGrantExpired: bool, deferred: bool,
+    writer: bool, pending: bool, reader: bool, bornLate: bool, creationAttempted: bool,
     exact: bool, flushed: bool, report: bool, survived: bool,
     badEntry: bool, badStart: bool, badLoan: bool,
   }
@@ -19,27 +19,53 @@ module migrationVerification {
 
   // The original directory is pinned. Local writes change ordinary
   // metadata on that inode. The marker and its metadata must not change.
-  action init = {
-    nondet root = Set(Unchanged, Populated, OtherRoot, OtherMarker).oneOf()
-    nondet desc = Set(Original, WrongLoan, OtherLink, OtherEpoch, Invalid).oneOf()
-    nondet busy = Set(false, true).oneOf()
+  action joined(root: Identity, desc: Input, busy: bool): bool = {
     s' = {
       phase: Joined, identity: root, input: desc, authority: Current,
-      startGrantExpired: false,
-      writer: busy, pending: false, reader: false, bornLate: false, issued: false,
+      startGrantExpired: false, deferred: false,
+      writer: busy, pending: false, reader: false, bornLate: false, creationAttempted: false,
       exact: false, flushed: false, report: false, survived: false,
       badEntry: false, badStart: false, badLoan: false,
     }
+  }
+
+  action init = {
+    nondet root = Set(Unchanged, Populated, AccessChanged, OtherRoot, OtherMarker).oneOf()
+    nondet desc = Set(Original, WrongLoan, OtherLink, OtherEpoch, Invalid).oneOf()
+    nondet busy = Set(false, true).oneOf()
+    joined(root, desc, busy)
   }
 
   val quiet = not(s.writer or s.pending or s.reader)
   val authentic = s.input == Original
   val pinned = s.identity == Unchanged or s.identity == Populated
   val authorized = s.authority == Current
-  val open = s.phase != Lost and s.phase != Reconciled and s.phase != Compared
+  // Canceled/Expired are caller/session losses. The lease checks the
+  // assigned device, vacancy, group identity and limits. WrongDevice
+  // denotes disagreement with the storage owner, not the cached device.
+  val reservationLive = authorized or s.authority == Rebooked or s.authority == WrongDevice
+  val anchor = pinned or s.identity == AccessChanged
+  val linked = s.input == Original or s.input == Invalid
+  def ignoreAuthority(fault: str): bool = or {
+    fault == "cancel" and s.authority == Canceled,
+    fault == "expired" and s.authority == Expired,
+    fault == "device" and s.authority == WrongDevice,
+    fault == "owner" and s.authority == Rebooked,
+    fault == "group" and s.authority == NewGroup,
+    fault == "limits" and s.authority == Unlimited,
+  }
+  def ignoreIdentity(fault: str): bool = or {
+    fault == "path" and s.identity == OtherRoot,
+    fault == "marker" and s.identity == OtherMarker,
+    fault == "access" and s.identity == AccessChanged,
+  }
+  val open = s.phase != Denied and s.phase != Lost and s.phase != Reconciled and s.phase != Compared
+  action lose(cause: Authority): bool = all {
+    open, authorized, cause != Current, s' = { ...s, authority: cause },
+  }
   action invalidate = {
     nondet cause = Set(Canceled, Expired, Rebooked, NewGroup, Unlimited, WrongDevice).oneOf()
-    all { open, authorized, s' = { ...s, authority: cause } }
+    lose(cause)
   }
   // The receiver already started. Its start-only grant may lapse before
   // reservation. Only the original session deadline still binds the reader.
@@ -49,30 +75,44 @@ module migrationVerification {
   }
   action writerExit = all { s.writer, s' = { ...s, writer: false } }
 
-  // Check the whole original domain, including receiver helpers. An
-  // accepted notice by itself is neither exclusion nor launch authority.
+  // inReaderWindow and reserveReader spend issuedReader before
+  // sealVerification parses the input or checks the populated anchor.
+  // Neither operation calls holdsClaim. Losing the owner can therefore
+  // leave a spent slot and even a prepared command, but never a start.
   action reserve(fault: str): bool = all {
-    s.phase == Joined, authorized or fault == "stale",
+    s.phase == Joined, reservationLive or ignoreAuthority(fault),
     quiet or fault == "leader",
-    authentic or (fault == "loan" and s.input == WrongLoan)
+    linked or (fault == "loan" and s.input == WrongLoan)
       or (fault == "link" and s.input == OtherLink)
-      or (fault == "epoch" and s.input == OtherEpoch)
-      or (fault == "parse" and s.input == Invalid),
-    pinned or (fault == "path" and s.identity == OtherRoot)
-      or (fault == "marker" and s.identity == OtherMarker),
-    s' = { ...s, phase: Reserved,
-           badEntry: not(quiet and authorized and authentic and pinned) },
+      or (fault == "epoch" and s.input == OtherEpoch),
+    s' = { ...s, phase: Reserved, deferred: not(authorized),
+           badEntry: not(quiet and reservationLive and linked) },
+  }
+
+  // Populating the original inode can refresh the snapshot. The
+  // marker must still match. Original mode, uid and gid are required
+  // by stageHandles at the independent owner check before creation.
+  action prepare(fault: str): bool = all {
+    s.phase == Reserved,
+    authentic or (fault == "parse" and s.input == Invalid),
+    anchor or ignoreIdentity(fault),
+    s' = { ...s, phase: Prepared, badEntry: s.badEntry or not(authentic and anchor) },
+  }
+  action deny = all {
+    (s.phase == Reserved and not(authentic and anchor)) or
+      (s.phase == Prepared and not(authorized and pinned)),
+    s' = { ...s, phase: Denied },
   }
 
   // A copy cannot start a second verification. A restart cannot turn
   // a charged checkpoint back into the lost delivery. Kernel creation
   // retains the lock until the bounded reader appears or creation fails.
   action start(fault: str): bool = all {
-    s.phase == Reserved or (fault == "copy" and s.phase == Waited)
+    s.phase == Prepared or (fault == "copy" and s.phase == Waited)
       or (fault == "restart" and s.phase == Lost),
-    quiet, authorized or fault == "stale", pinned or fault == "changed",
-    s' = { ...s, phase: Starting, pending: true, issued: true,
-           badStart: s.issued or s.phase == Lost or not(authorized and pinned) },
+    quiet, authorized or ignoreAuthority(fault), pinned or ignoreIdentity(fault),
+    s' = { ...s, phase: Starting, pending: true, creationAttempted: true,
+           badStart: s.creationAttempted or s.phase == Lost or not(authorized and pinned) },
   }
   action appear = all {
     s.pending,
@@ -86,21 +126,15 @@ module migrationVerification {
   // exact reader. An identity change can also occur before creation or
   // while the reader measures, exits or waits for result acceptance.
   action substitute = {
-    nondet changed = Set(OtherRoot, OtherMarker).oneOf()
+    nondet changed = Set(OtherRoot, OtherMarker, AccessChanged).oneOf()
     all {
-      Set(Reserved, Starting, Rootless, Reading, Measured, Waited).contains(s.phase),
+      Set(Reserved, Prepared, Starting, Rootless, Reading, Measured, Waited).contains(s.phase),
       pinned, s' = { ...s, identity: changed },
     }
   }
   action lend(fault: str): bool = all {
     s.phase == Rootless, s.reader,
-    pinned or fault == "changed",
-    authorized or (fault == "cancel" and s.authority == Canceled)
-      or (fault == "expired" and s.authority == Expired)
-      or (fault == "device" and s.authority == WrongDevice)
-      or (fault == "owner" and s.authority == Rebooked)
-      or (fault == "group" and s.authority == NewGroup)
-      or (fault == "limits" and s.authority == Unlimited),
+    pinned or ignoreIdentity(fault), authorized or ignoreAuthority(fault),
     s' = { ...s, phase: Reading,
            badLoan: not(pinned and authorized) },
   }
@@ -116,8 +150,9 @@ module migrationVerification {
              report: equalTrees and synced },
     }
   }
-  // Wait records exit status. The cgroup can still report a departing
-  // task. Keep the reader bit until a separate observation of vacancy.
+  // Kernel exit and collection of the exit status are independent.
+  // The group may empty before Wait or still report a departing task
+  // afterward. Result acceptance requires both observations.
   action waitForReader = {
     nondet success = Set(false, true).oneOf()
     all {
@@ -127,21 +162,18 @@ module migrationVerification {
   }
 
   action readerGone = all {
-    s.phase == Waited, s.reader, s' = { ...s, reader: false },
+    s.phase == Measured or s.phase == Waited, s.reader, s' = { ...s, reader: false },
   }
 
   // Abstract an unforgeable child-specific result channel and a final
   // check of the same claim. The comparison does not settle the epoch.
   action collect(fault: str): bool = all {
     s.phase == Waited or (s.phase == Measured and fault == "packet"),
-    quiet or fault == "packet" or fault == "wait",
-    s.survived or fault == "packet" or fault == "failed",
+    quiet or fault == "wait",
+    s.survived or (fault == "packet" and s.phase == Measured) or fault == "failed",
     s.report or (fault == "bytes" and s.flushed)
       or (fault == "flush" and s.exact),
-    authorized or (fault == "expired" and s.authority == Expired)
-      or (fault == "device" and s.authority == WrongDevice),
-    pinned or (fault == "path" and s.identity == OtherRoot)
-      or (fault == "marker" and s.identity == OtherMarker),
+    authorized or ignoreAuthority(fault), pinned or ignoreIdentity(fault),
     s' = { ...s, phase: Compared },
   }
 
@@ -161,7 +193,7 @@ module migrationVerification {
   }
 
   action step = any {
-    writerExit, invalidate, expireGrant, reserve("normal"), start("normal"), refused,
+    writerExit, invalidate, expireGrant, reserve("normal"), prepare("normal"), deny, start("normal"), refused,
     appear, substitute, lend("normal"), measure, waitForReader, readerGone,
     collect("normal"), crash, exitOrphan, reconcile("normal"), s' = s,
   }
@@ -177,16 +209,16 @@ module migrationVerification {
   action leaderOnly = any { step, reserve("leader") }
   action otherLoan = any { step, reserve("loan") }
   action otherLink = any { step, reserve("link") }
-  action staleEntry = any { step, reserve("stale") }
+  action staleEntry = any { step, reserve("expired") }
   action oldEpoch = any { step, reserve("epoch") }
-  action trustPeer = any { step, reserve("parse") }
-  action reopenPath = any { step, reserve("path") }
-  action replaceMarker = any { step, reserve("marker") }
+  action trustPeer = any { step, prepare("parse") }
+  action reopenPath = any { step, prepare("path") }
+  action replaceMarker = any { step, prepare("marker") }
   action copyReceipt = any { step, start("copy") }
   action reuseAfterCrash = any { step, start("restart") }
-  action staleStart = any { step, start("stale") }
-  action changeBeforeStart = any { step, start("changed") }
-  action changeAfterStart = any { step, lend("changed") }
+  action staleStart = any { step, start("expired") }
+  action changeBeforeStart = any { step, start("path") }
+  action changeAfterStart = any { step, lend("path") }
   action canceledLoan = any { step, lend("cancel") }
   action expiredLoan = any { step, lend("expired") }
   action wrongDeviceLoan = any { step, lend("device") }
@@ -206,10 +238,35 @@ module migrationVerification {
   action raceCreation = any { step, reconcile("creating") }
   action abandonReader = any { step, reconcile("orphan") }
 
+  action canceledEntry = any { step, reserve("cancel") }
+  action newGroupEntry = any { step, reserve("group") }
+  action unlimitedEntry = any { step, reserve("limits") }
+  action canceledStart = any { step, start("cancel") }
+  action lateOwnerStart = any { step, start("owner") }
+  action wrongDeviceStart = any { step, start("device") }
+  action newGroupStart = any { step, start("group") }
+  action unlimitedStart = any { step, start("limits") }
+  action markerBeforeStart = any { step, start("marker") }
+  action accessBeforeStart = any { step, start("access") }
+  action markerAfterStart = any { step, lend("marker") }
+  action accessAfterStart = any { step, lend("access") }
+  action canceledReport = any { step, collect("cancel") }
+  action newOwnerReport = any { step, collect("owner") }
+  action newGroupReport = any { step, collect("group") }
+  action unlimitedReport = any { step, collect("limits") }
+  action changedAccessReport = any { step, collect("access") }
+  // Pin the asymmetric boundary independently. A model that checked
+  // current custody too early would make these states unreachable.
+  val noDeferredOwner = not(s.phase == Prepared and s.deferred and s.authority == Rebooked)
+  val noDeferredDevice = not(s.phase == Prepared and s.deferred and s.authority == WrongDevice)
+  val noSpentInvalid = not(s.phase == Denied and s.input == Invalid and not(s.creationAttempted))
+  val noDeferredRefusal = not(s.phase == Denied and s.deferred and authentic and pinned and not(s.creationAttempted))
+  val noChangedAccess = not(s.phase == Prepared and s.identity == AccessChanged)
+  val noEarlyVacancy = not(s.phase == Measured and s.report and not(s.reader))
   val noLateGrantSuccess = not(s.phase == Compared and s.startGrantExpired)
   val noPopulatedComparison = not(s.phase == Compared and s.identity == Populated)
   val noLateReader = not(s.bornLate)
   val noDepartingReader = not(s.phase == Waited and s.report and s.survived and s.reader)
   val noFailedAfterReport = not(s.phase == Waited and s.report and not(s.survived))
-  val noRecovery = not(s.phase == Reconciled and s.issued and s.exact and s.flushed)
+  val noRecovery = not(s.phase == Reconciled and s.creationAttempted and s.exact and s.flushed)
 }

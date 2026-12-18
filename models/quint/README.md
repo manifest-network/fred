@@ -131,7 +131,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_pair](migration_pair.qnt) | Two channels, one grant per role. Local admission can split across connections. A worker requires the peer’s admission on this connection, a current local session and single use. | 108 |
 | [migration_relay](migration_relay.qnt) | One paired stream with two data units per direction. Distinguish a short pipe write, output EOF, process exit, loss of the sender’s terminal notice and an observation from another channel. | 3,310 |
 | [migration_teardown](migration_teardown.qnt) | Race cleanup against binding and relay supervision, then abandonment against a blocked or failed terminal write. Require one wait owner and at most one publication attempt. | 16 |
-| [migration_wiring](migration_wiring.qnt) | Two sessions contend for one loan. Exclude command inspection while the winner wires pipes. Refuse malformed slots and recheck the loan and report after reservation. | 123 |
+| [migration_wiring](migration_wiring.qnt) | Two sessions contend for one loan. Exclude command inspection while the winner wires pipes. Reject a concurrent foreign loan by its immutable endpoint. Refuse malformed slots and recheck the loan and report after reservation. | 177 |
 | [migration_attempt](migration_attempt.qnt) | One recorded claim and two successive exclusive borrows. Bind all copies to one command. Recheck through loan and inspection, including a failed start, a returned borrow and a new lock with an identical stamp. | 126 |
 | [migration_birth](migration_birth.qnt) | One claim, a pinned executable, group membership and the original child. Distinguish starting the loader, binding its session, admitting a loan and receiving it. Check PID reuse, competing occupants, binding after exit, and changes during setup. | 477 |
 | [migration_confinement](migration_confinement.qnt) | One claimed role and trusted loader. Check the exact child, endpoint and session, one pinned loan, separate grant and session expiry, queued delivery, detached clones, namespace and propagation order, mount flags, masked data, inherited handles and privilege limits before rsync. | 256 |
@@ -142,7 +142,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_bridge](migration_bridge.qnt) | Early reverse half-close or retained descriptor, buffered data and independent process exits. Require both commands and both pipe endings. Exercise circular wait, lost writes and helper exit after client failure. | 181 |
 | [migration_pressure](migration_pressure.qnt) | One blocked relay. Distinguish a peer abort behind queued data, a silent partition and a TLS half-close. Check interrupt requests at each observation, stalls after output ends and cancellation before restoring normal close. | 201 |
 | [migration_result](migration_result.qnt) | One private result pipe. Check atomic submission, clean exit, complete reads, exact stage and input commitments and immediate EOF. Exercise a busy pipe, a leaked writer, a suffix and missing or failed output. | 267 |
-| [migration_verification](migration_verification.qnt) | One joined import with possible surviving writers, one bounded local reader and one result channel. Distinguish start grant and session expiry. Check link, device and stage identity through reservation, creation, loan, wait, vacancy and acceptance, including a crash during creation. | 3,644 |
+| [migration_verification](migration_verification.qnt) | One joined import with possible surviving writers, one bounded local reader and one result channel. Distinguish start grant and session expiry. Reserve the local slot before preparation. Require full custody at creation, loan and result acceptance. Include changing ownership, both exit orders and a crash during creation. | 5,290 |
 | [migration_window](migration_window.qnt) | One claimed role with grant expiry at tick 2 and session expiry at tick 1, 2 or 4. Allow bounded work after grant expiry on its original connection. Prevent substitution, late starts, timer resets, late success and early refunds. | 570 |
 | [migration_stream](migration_stream.qnt) | One volume and two attempts, with independent exporter and importer. Launch consumes the current grant once, even across restart. A missing handle cannot prove a surviving process has drained. | 288 |
 | [migration_epoch](migration_epoch.qnt) | Two hosts, two issued transfers and independently delayed grants. Retire even an unused epoch on both hosts before retry. A worker exit alone leaves the staging charge in place. | 381 |
@@ -391,3 +391,16 @@ preserves the original report with a provenance note. The settlement witness
 wrappers, inline-callback model, budget and restore-recovery models, and runner were added during review
 and remediation. No private session transcript or agent execution prompt is
 required to run the suite.
+
+### Reader reservation and creation
+
+The [reader schedules](migration_verification_test.qnt) fix the point
+where a booking or device check is lost. They also cover creation after
+session expiry and a crash during creation. The two corresponding faults
+can be missed by seeded sampling. Run both evaluators from this directory
+and use TLC to check every reachable interleaving of those faults.
+
+```sh
+quint test --backend=typescript --main=migrationVerificationTests migration_verification_test.qnt
+quint test --backend=rust --main=migrationVerificationTests migration_verification_test.qnt
+```
