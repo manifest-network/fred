@@ -60,10 +60,9 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	scope := sampleTransfer(t)
 	p := pairWorkers(t, scope)
-	l := &lease{}
+	l, cmd1 := issuedTestCommand(t)
 	claim := LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
 	competing := LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
-	cmd1 := &loaderCommand{commandBirth: &birthLease{birthOwner: &borrow{slot: l}}}
 	cmd2 := &loaderCommand{}
 	attempt := LaunchAttempt{checkingCommand: cmd1}
 
