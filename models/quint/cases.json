@@ -1931,7 +1931,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 1204
+    "distinct_states": 1210
   },
   {
     "model": "migration_receipt_commit.qnt",
@@ -2002,6 +2002,15 @@
     "invariant": "drained",
     "expect_violation": true,
     "step": "canceledDrain",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
+    "invariant": "drained",
+    "expect_violation": true,
+    "step": "otherStamp",
     "exhaustive": true,
     "sample": false
   },
@@ -2083,6 +2092,15 @@
     "invariant": "drained",
     "expect_violation": true,
     "step": "replayCanceled",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
+    "invariant": "drained",
+    "expect_violation": true,
+    "step": "replayWrongStamp",
     "exhaustive": true,
     "sample": false
   },
@@ -2260,6 +2278,15 @@
   {
     "model": "migration_receipt_commit.qnt",
     "variant": "migrationReceiptCommit",
+    "invariant": "exclusive",
+    "expect_violation": true,
+    "step": "retryWithoutRelease",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_commit.qnt",
+    "variant": "migrationReceiptCommit",
     "invariant": "current",
     "expect_violation": true,
     "step": "staleAnswer",
@@ -2401,7 +2428,7 @@
     "exhaustive": true,
     "temporal": "finishes",
     "sample": false,
-    "distinct_states": 1204
+    "distinct_states": 1210
   },
   {
     "model": "migration_receipt_commit.qnt",
@@ -2412,7 +2439,7 @@
     "exhaustive": true,
     "temporal": "releases",
     "sample": false,
-    "distinct_states": 1204
+    "distinct_states": 1210
   },
   {
     "model": "migration_receipt_commit.qnt",

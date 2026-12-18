@@ -5,10 +5,10 @@ module migrationReceiptCommitTests {
     .expect(safe and s.phase == Drained and s.prefix == prior)
 
   run check = collect.then(reserve).then(inspect(Sound))
-    .expect(safe and s.locked and s.inspected)
+    .expect(safe and locked and s.inspected)
 
   run commit = check.then(record(Sound, "exact"))
-    .expect(safe and s.phase == Written and s.prefix == whole and not(s.locked))
+    .expect(safe and s.phase == Written and s.prefix == whole and not(locked))
 
   run receiptTest = commit.then(acknowledge(false))
     .expect(safe and s.phase == Answered and s.dirtyWrites == 1 and s.appends == 1)
@@ -29,7 +29,7 @@ module migrationReceiptCommitTests {
     .expect(safe and s.checkpoint == Claimed and s.phase == Gone)
 
   run crashAfterCheckTest = check.then(crash)
-    .expect(safe and not(neverStranded) and not(s.inspected) and not(s.locked))
+    .expect(safe and not(neverStranded) and not(s.inspected) and not(locked))
     .then(recover(true)).expect(not(fresh))
 
   run readAfterCrashTest = commit.then(crash).then(recover(false))
@@ -83,16 +83,16 @@ module migrationReceiptCommitTests {
 
   run releaseFailedInspectionTest = collect.then(damage(ChangedRoot, false))
     .then(reserve).then(release(false))
-    .expect(safe and s.phase == Drained and not(s.locked) and not(s.inspected))
+    .expect(safe and s.phase == Drained and not(locked) and not(s.inspected))
 
   run cancelDuringInspectionTest = collect.then(reserve).then(damage(CallerEnded, false))
     .then(release(false)).then(retry)
-    .expect(safe and s.phase == Drained and not(s.locked) and not(s.inspected))
+    .expect(safe and s.phase == Drained and not(locked) and not(s.inspected))
     .then(reserve).then(inspect(Sound)).then(record(Sound, "exact")).then(acknowledge(false))
     .expect(safe and not(neverRetried) and s.appends == 1)
 
   run cancelAfterInspectionTest = check.then(damage(CallerEnded, false)).then(release(false))
-    .expect(safe and s.checkpoint == Dirty and not(s.inspected) and not(s.locked))
+    .expect(safe and s.checkpoint == Dirty and not(s.inspected) and not(locked))
     .then(retry).then(reserve).then(inspect(Sound)).then(record(Sound, "exact"))
     .then(acknowledge(false)).expect(safe and not(neverRetried) and s.appends == 1)
 
@@ -134,4 +134,30 @@ module migrationReceiptCommitTests {
 
   run staleReplyTest = commit.then(damage(CallerEnded, false)).then(retryCaller(true))
     .expect(not(exact) and s.phase == Written and not(s.inspected))
+
+  run retriedBadDrainTest = init.then(damage(CallerEnded, false))
+    .then(drain(CallerEnded, true)).expect(not(drained))
+    .then(retry).then(drain(Sound, false)).expect(not(drained) and s.phase == Drained)
+
+  run retriedBadAppendTest = check.then(damage(CallerEnded, false))
+    .then(record(CallerEnded, "exact")).expect(not(authorized))
+    .then(retry).then(reserve).then(inspect(Sound)).then(record(Sound, "exact"))
+    .expect(not(authorized) and s.appends == 1 and s.phase == Written)
+
+  run inheritPinTest = collect.then(reserve).then(damage(CallerEnded, false))
+    .expect(safe and s.holder == Original)
+    .then(inheritPin).expect(not(exclusive) and s.holder == Original and caller == Replacement)
+
+  run inheritInspectionTest = check.then(damage(CallerEnded, false))
+    .then(inheritPin).expect(not(exclusive) and s.inspected)
+
+  run wrongDrainStampTest = init.then(damage(WrongStamp, false))
+    .then(drain(WrongStamp, false)).expect(not(drained))
+
+  run wrongDrainReplayStampTest = init.then(drain(Sound, true)).then(damage(WrongStamp, false))
+    .then(drain(WrongStamp, false)).expect(not(drained) and s.dirtyWrites == 1)
+
+  run wrongReplayStampTest = commit.then(missReply).then(damage(WrongStamp, false))
+    .then(reserve).then(inspect(Sound)).then(record(WrongStamp, "exact"))
+    .expect(not(authorized) and linear)
 }

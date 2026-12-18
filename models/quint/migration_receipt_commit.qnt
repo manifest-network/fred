@@ -8,26 +8,30 @@ module migrationReceiptCommit {
   type Damage = Sound | ForeignStore | OtherScope | OtherGroup | Occupied | InvalidGrant
               | ChangedRoot | ChangedProject | ChangedLayout | LostFunding | Superseded | CallerEnded
               | WrongMember | WrongDurable | WrongStamp
+  type Holder = Unheld | Original | Replacement
   type Member = First | Second | Impostor
   type State = {
     checkpoint: Checkpoint, phase: Phase, prefix: List[Member], damage: Damage,
-    atDrain: Damage, atWrite: Damage, locked: bool, inspected: bool, recovered: bool,
+    atDrain: Damage, atWrite: Damage, holder: Holder, inspected: bool, recovered: bool,
     lostDrain: bool, lostCommit: bool, retried: bool,
     dirtyWrites: int, appends: int, charged: bool, privateStage: bool,
   }
   var s: State
+  val locked = s.holder != Unheld
+  val caller = if (s.retried) Replacement else Original
   pure val prior = [First]
   pure val whole = [First, Second]
   pure val storageLoss = Set(ChangedRoot, ChangedProject, ChangedLayout)
   pure val groupLoss = Set(OtherGroup, Occupied, InvalidGrant)
   pure val authorityLoss = Set(ForeignStore, OtherScope, LostFunding, Superseded, CallerEnded)
-  // OtherGroup is the live cgroup checked during drain. WrongStamp
-  // is a mismatch with the stored worker stamp at the receipt sink.
+  // The live cgroup belongs to drain. Both transitions authenticate
+  // the worker stamp in the durable predecessor.
+  pure val drainLoss = groupLoss.union(authorityLoss).union(Set(WrongStamp))
   pure val recordLoss = Set(WrongMember, WrongDurable, WrongStamp)
 
   action init = s' = {
     checkpoint: Claimed, phase: Compared, prefix: prior, damage: Sound,
-    atDrain: Sound, atWrite: Sound, locked: false, inspected: false, recovered: false,
+    atDrain: Sound, atWrite: Sound, holder: Unheld, inspected: false, recovered: false,
     lostDrain: false, lostCommit: false, retried: false,
     dirtyWrites: 0, appends: 0, charged: true, privateStage: true,
   }
@@ -39,8 +43,8 @@ module migrationReceiptCommit {
   action damage(d: Damage, bypass: bool): bool = all {
     s.damage == Sound, d != Sound, s.phase != Answered,
     not(groupLoss.contains(d)) or s.phase == Compared,
-    not(storageLoss.contains(d)) or not(s.locked) or bypass,
-    not(recordLoss.contains(d)) or s.phase == Drained,
+    not(storageLoss.contains(d)) or not(locked) or bypass,
+    not(recordLoss.contains(d)) or s.phase == Drained or (d == WrongStamp and s.phase == Compared),
     d != WrongMember or s.checkpoint == Received,
     s' = { ...s, damage: d },
   }
@@ -49,21 +53,22 @@ module migrationReceiptCommit {
   // no drain token escapes. A retry must check the same live group.
   action drainOnce(ignore: Damage, lose: bool, fault: str): bool = all {
     s.phase == Compared, s.checkpoint != Received, not(lose and s.lostDrain),
-    not(groupLoss.union(authorityLoss).contains(s.damage)) or s.damage == ignore,
+    not(drainLoss.contains(s.damage)) or s.damage == ignore,
     s' = { ...s, checkpoint: if (fault == "skip") s.checkpoint else Dirty,
            phase: if (lose) Compared else Drained,
-           atDrain: s.damage, lostDrain: s.lostDrain or lose,
+           atDrain: if (drainLoss.contains(s.atDrain)) s.atDrain else s.damage,
+           lostDrain: s.lostDrain or lose,
            dirtyWrites: if (fault == "duplicate" or (s.checkpoint == Claimed and fault != "skip"))
                         s.dirtyWrites + 1 else s.dirtyWrites },
   }
   action drain(ignore: Damage, lose: bool): bool = drainOnce(ignore, lose, "exact")
   action takePin(bypass: bool): bool = all {
-    s.phase == Drained, not(s.locked),
-    s' = { ...s, phase: Inspecting, locked: not(bypass) },
+    s.phase == Drained, not(locked),
+    s' = { ...s, phase: Inspecting, holder: if (bypass) Unheld else caller },
   }
   action reserve = takePin(false)
   action inspect(ignore: Damage): bool = all {
-    s.phase == Inspecting, s.locked,
+    s.phase == Inspecting, locked,
     not(storageLoss.contains(s.damage)) or s.damage == ignore,
     s.damage != CallerEnded,
     s' = { ...s, phase: Checked, inspected: true },
@@ -71,8 +76,8 @@ module migrationReceiptCommit {
   // Release on both failed inspection and refused transaction. A new
   // caller inherits the drain result but never the inspection.
   action release(keep: bool): bool = all {
-    s.locked, s.damage != Sound,
-    s' = { ...s, phase: Drained, locked: false, inspected: keep and s.inspected },
+    locked, s.damage != Sound,
+    s' = { ...s, phase: Drained, holder: Unheld, inspected: keep and s.inspected },
   }
   action retryCaller(skip: bool): bool = all {
     s.damage == CallerEnded, not(s.retried),
@@ -91,11 +96,12 @@ module migrationReceiptCommit {
     val before = if (fault == "shrink") [] else s.prefix
     all {
       s.phase == Checked or (s.phase == Inspecting and fault == "unchecked"),
-      s.locked, s.checkpoint != Claimed,
+      locked, s.checkpoint != Claimed,
       not(authorityLoss.union(recordLoss).contains(s.damage)) or s.damage == ignore,
       if (s.checkpoint == Dirty) s.prefix == prior else s.prefix == whole,
       s' = { ...s, checkpoint: if (fault == "pretend") s.checkpoint else Received,
-             phase: Written, locked: false, atWrite: s.damage,
+             phase: Written, holder: Unheld,
+             atWrite: if (s.atWrite == Sound) s.damage else s.atWrite,
              prefix: if (appendNew) before.append(member) else s.prefix,
              charged: s.charged and fault != "refund", privateStage: s.privateStage and fault != "activate",
              appends: if (appendNew) s.appends + 1 else s.appends },
@@ -111,7 +117,7 @@ module migrationReceiptCommit {
   }
   action crash = all {
     s.phase != Answered, s.phase != Gone,
-    s' = { ...s, phase: Gone, locked: false, inspected: false },
+    s' = { ...s, phase: Gone, holder: Unheld, inspected: false },
   }
   action recover(unsafe: bool): bool = all {
     s.phase == Gone, s.checkpoint == Received or (unsafe and s.checkpoint == Dirty),
@@ -134,7 +140,7 @@ module migrationReceiptCommit {
     s.checkpoint != Claimed implies (s.atDrain == Sound or storageLoss.contains(s.atDrain)),
     s.phase != Compared and s.phase != Gone implies s.checkpoint != Claimed,
   }
-  val exclusive = s.locked == (s.phase == Inspecting or s.phase == Checked)
+  val exclusive = s.holder == (if (s.phase == Inspecting or s.phase == Checked) caller else Unheld)
   val checked = s.phase == Checked implies not(storageLoss.contains(s.damage))
   val linear = if (s.checkpoint == Received) s.prefix == whole and s.appends == 1
                else s.prefix == prior and s.appends == 0
@@ -157,9 +163,11 @@ module migrationReceiptCommit {
   action unfundedDrain = any { step, drain(LostFunding, false) }
   action supersededDrain = any { step, drain(Superseded, false) }
   action canceledDrain = any { step, drain(CallerEnded, false) }
+  action otherStamp = any { step, all { not(s.lostDrain), drain(WrongStamp, false) } }
   action unauthorizedLoss = any { step, drain(OtherGroup, true) }
   action replayIgnoring(d: Damage): bool = any { step, all { s.lostDrain, drain(d, false) } }
   action replayWithoutCheck = replayIgnoring(OtherGroup)
+  action replayWrongStamp = replayIgnoring(WrongStamp)
   action replayOldStore = replayIgnoring(ForeignStore)
   action replayWrongScope = replayIgnoring(OtherScope)
   action replayOccupied = replayIgnoring(Occupied)
@@ -185,6 +193,11 @@ module migrationReceiptCommit {
   action replayOtherStamp = any { step, all { s.checkpoint == Received, record(WrongStamp, "exact") } }
   action skipDrainCheckpoint = any { step, drainOnce(Sound, false, "skip") }
   action skipReceiptCheckpoint = any { step, record(Sound, "pretend") }
+  action inheritPin = all {
+    s.damage == CallerEnded, not(s.retried), locked,
+    s' = { ...s, damage: Sound, retried: true },
+  }
+  action retryWithoutRelease = any { step, inheritPin }
   action retryWithoutInspection = any { step, retryCaller(true) }
   action staleAnswer = any { step, acknowledge(true) }
   action noSurvey = any { step, record(Sound, "unchecked") }
@@ -209,7 +222,7 @@ module migrationReceiptCommit {
   // storage under fair unwinding, without requiring a crash.
   temporal settles = ((s.phase != Gone and s.damage == Sound) leadsTo
     (s.phase == Answered or s.phase == Gone or s.damage != Sound))
-  temporal unlocks = (s.locked leadsTo not(s.locked))
+  temporal unlocks = (locked leadsTo not(locked))
   temporal finishes = (weakFair(establish, s) and weakFair(survey, s) and weakFair(publish, s)) implies settles
   temporal releases = (weakFair(survey, s) and weakFair(publish, s) and weakFair(unwind, s)) implies unlocks
   temporal noUnwind = (weakFair(survey, s) and weakFair(publish, s)) implies unlocks
