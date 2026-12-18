@@ -208,7 +208,7 @@ func TestIntegration_WorkerExportRelease(t *testing.T) {
 					require.NoError(t, install.releaseDir.Close())
 				}
 				return i.WithExclusive(left.local, left.dev, func(x Exclusive) error {
-					got, err := claim.sendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
+					got, err := claim.SendExport(ctx, x, left.dev, p.sender, p.source, p.a, left.custody, left.source)
 					if name == "rotated" {
 						require.NoError(t, err)
 						require.NotZero(t, got)

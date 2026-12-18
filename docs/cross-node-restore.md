@@ -2046,8 +2046,28 @@ reopening any files. The storage owner may already have closed them.
 A successful local return neither acknowledges the other side's result
 nor releases its own durable claim.
 
-The storage adapters do not invoke the worker yet. Keep both
-reservations until the child has drained.
+The [sender](../internal/backend/shared/migration_send_linux.go) and
+[receiver](../internal/backend/shared/migration_receive_linux.go)
+connect these checks to the paired journal owners. Only the sender
+can use the stopped pin from this opening. Only the receiver can use
+the empty stage, with the receipt from its exact preparation. The
+worker derives the program, session, grant issuer and device from
+those owners. The inspection and preparation permits still have no
+method that can launch a child.
+
+The receiver checks the mutation context directly before and after
+each claim inspection. Its cancellation also stops an active worker.
+After a successful worker return, detach this cancellation path before
+normal cleanup of the storage step. Keep the earlier deadline, original
+caller and session through the last journal observation.
+
+The [journal integration tests](../internal/backend/shared/migration_transfer_integration_linux_test.go)
+use separate XFS devices, workers and stores. They count the storage
+callbacks in place of Docker project and quota checks. They close the
+files before the final checks, withhold results on missing or swapped
+receipts, storage failure and cancellation, and verify the original
+charges on both sides. The Docker adapters do not invoke these workers
+yet. Keep both reservations until the child has drained.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch

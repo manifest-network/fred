@@ -50,7 +50,9 @@ func (c claimedImportCustody) CheckImportClaim(link stream.ReceiverLink, scope m
 	return err
 }
 
-func (v LaunchClaim) receiveImport(ctx context.Context, x Exclusive, device Device, link stream.ReceiverLink, session stream.ImportSession,
+// ReceiveImport runs the receiver and the local reader under one claim.
+// It returns no evidence until both have exited and cleanup has finished.
+func (v LaunchClaim) ReceiveImport(ctx context.Context, x Exclusive, device Device, link stream.ReceiverLink, session stream.ImportSession,
 	issuer migration.Authority, owner importCustody, stage StageRoot) (ImportReturn, error) {
 	var none ImportReturn
 	if util.IsNilInterface(ctx) || ctx.Err() != nil || !link.Matches(session) || util.IsNilInterface(owner) {

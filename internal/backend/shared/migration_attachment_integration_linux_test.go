@@ -127,18 +127,24 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 					require.Equal(t, 1, f.emptyChecks)
 				default:
 					require.NoError(t, err)
-					require.ErrorIs(t, stage.CheckImportClaim(y.receiverLink, p.scope, worker.LaunchAttempt{}), ErrTransferBusy)
+					require.ErrorIs(t, stage.CheckImportClaim(use, y.receiverLink, p.scope, worker.LaunchAttempt{}), ErrTransferBusy)
 					require.Equal(t, 1, f.emptyChecks)
 					require.NoError(t, g.idleGroup.WithExclusive(p.scope.Source.Intent.Destination, g.volumeDevice, func(x worker.Exclusive) error {
-						got, err := stage.checkImportReturn(x, worker.ImportReturn{})
+						got, err := stage.checkImportReturn(use, x, worker.ImportReturn{})
 						require.ErrorIs(t, err, ErrTransferBusy)
 						require.Zero(t, got)
 						require.Equal(t, 1, f.emptyChecks)
 						require.Zero(t, f.deliveredChecks)
 						return nil
 					}))
-					require.ErrorIs(t, stage.checkStorage(0), ErrTransferConflict)
-					require.NoError(t, stage.checkStorage(worker.StageDelivered))
+					require.ErrorIs(t, stage.checkStorage(use, 0), ErrTransferConflict)
+					require.NoError(t, stage.checkStorage(use, worker.StageDelivered))
+					require.Equal(t, 1, f.deliveredChecks)
+					cancel()
+					require.ErrorIs(t, stage.CheckImportClaim(ctx, y.receiverLink, p.scope, worker.LaunchAttempt{}), context.Canceled)
+					got, err := stage.checkImportReturn(ctx, worker.Exclusive{}, worker.ImportReturn{})
+					require.ErrorIs(t, err, context.Canceled)
+					require.Zero(t, got)
 					require.Equal(t, 1, f.deliveredChecks)
 				}
 				calls := *f

@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -75,4 +76,38 @@ func TestCustodyRefusesConflictsBeforeCallingOwner(t *testing.T) {
 			require.ErrorIs(t, err, ErrDomain)
 		})
 	}
+}
+
+func TestIdleRejectsTypedNilContext(t *testing.T) {
+	type missing struct{ context.Context }
+	d := Domain{assigned: &assignment{}}
+	err := d.WithIdle((*missing)(nil), migration.Peer{}, Device{}, func(Idle) error {
+		t.Fatal("missing context admitted")
+		return nil
+	})
+	require.ErrorIs(t, err, ErrDomain)
+}
+
+func TestCustodyRechecksLiveBinding(t *testing.T) {
+	l, cmd := issuedTestCommand(t)
+	b := &launchBinding{claimLease: l}
+	claim := LaunchClaim{claimBinding: b}
+	attempt := LaunchAttempt{checkingCommand: cmd}
+	require.NoError(t, claim.checkCustodyAttempt(attempt, func() error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		b.boundCommand, cmd.boundClaim = cmd, b
+		return nil
+	}))
+	require.NoError(t, claim.checkCustodyAttempt(attempt, func() error { return nil }))
+	err := claim.checkCustodyAttempt(attempt, func() error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.borrower.retiring = true
+		return nil
+	})
+	require.ErrorIs(t, err, ErrDomain)
+	require.True(t, l.borrower.retiring)
+	require.Same(t, cmd, b.boundCommand)
+	require.Same(t, b, cmd.boundClaim)
 }

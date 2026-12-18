@@ -50,9 +50,9 @@ func (c claimedExportCustody) CheckExportClaim(link stream.SenderLink, scope mig
 	return c.expectedSource.CheckSource(attempt, scope)
 }
 
-// The launch owner alone bridges the birth callback. Neither an empty
+// SendExport runs the sender inside its claimed borrow. Neither an empty
 // cgroup nor a successful wait produces an ExportReturn on its own.
-func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device, link stream.SenderLink, session stream.ExportSession,
+func (v LaunchClaim) SendExport(ctx context.Context, x Exclusive, device Device, link stream.SenderLink, session stream.ExportSession,
 	issuer migration.Authority, owner exportCustody, source SourceRoot) (ExportReturn, error) {
 	var none ExportReturn
 	if util.IsNilInterface(ctx) || ctx.Err() != nil || !link.Matches(session) || util.IsNilInterface(owner) {

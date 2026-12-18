@@ -45,7 +45,7 @@ func TestImportReturnRefusesIncompleteAuthority(t *testing.T) {
 		{t.Context(), p.receiver, noCustody{}, StageRoot{}, errRootLoan},
 		{t.Context(), p.receiver, noCustody{}, stage, ErrDomain},
 	} {
-		got, err := claim.receiveImport(tc.ctx, x, Device{}, tc.link, p.target, p.b, tc.owner, tc.target)
+		got, err := claim.ReceiveImport(tc.ctx, x, Device{}, tc.link, p.target, p.b, tc.owner, tc.target)
 		require.ErrorIs(t, err, tc.want)
 		require.Zero(t, got)
 	}

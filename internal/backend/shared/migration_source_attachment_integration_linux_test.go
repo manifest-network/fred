@@ -120,7 +120,9 @@ func TestIntegration_WorkerSourceAttachment(t *testing.T) {
 						require.NoError(t, err)
 						// A live pin and claimed journal alone must never enter
 						// the final storage observation.
-						require.ErrorIs(t, attached.checkExportReturn(worker.ExportReturn{}), ErrTransferBusy)
+						checked, err := attached.checkExportReturn(worker.ExportReturn{})
+						require.ErrorIs(t, err, ErrTransferBusy)
+						require.Zero(t, checked)
 						require.ErrorIs(t, attached.CheckExportClaim(x.senderLink, p.scope, worker.LaunchAttempt{}), ErrTransferBusy)
 					}
 					_, err = permit.attachSource(pin, f)

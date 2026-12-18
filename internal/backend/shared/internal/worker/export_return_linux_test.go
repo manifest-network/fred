@@ -29,6 +29,7 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 	require.NoError(t, err)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
+	type nilContext struct{ context.Context }
 	var c LaunchClaim
 	var x Exclusive
 	for _, tc := range []struct {
@@ -37,13 +38,14 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 		owner exportCustody
 	}{
 		{nil, p.sender, noCustody{}},
+		{(*nilContext)(nil), p.sender, noCustody{}},
 		{canceled, p.sender, noCustody{}},
 		{t.Context(), other.sender, noCustody{}},
 		{t.Context(), p.sender, nil},
 		{t.Context(), p.sender, funcExportCustody(nil)},
 		{t.Context(), p.sender, noCustody{}},
 	} {
-		got, err := c.sendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, source)
+		got, err := c.SendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, source)
 		require.Error(t, err)
 		require.Zero(t, got)
 	}
@@ -67,6 +69,8 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	attempt := LaunchAttempt{checkingCommand: cmd1}
 
 	err := claimedExportCustody{expectedClaim: claim}.CheckExportClaim(p.sender, scope, attempt)
+	require.ErrorIs(t, err, ErrDomain)
+	err = claimedExportCustody{expectedClaim: claim, innerOwner: funcExportCustody(nil)}.CheckExportClaim(p.sender, scope, attempt)
 	require.ErrorIs(t, err, ErrDomain)
 
 	err = claimedExportCustody{

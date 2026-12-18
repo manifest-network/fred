@@ -1,0 +1,75 @@
+package shared
+
+import (
+	"context"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+// SendPermit spends the same opening as inspection. Only a claimed
+// export can issue this permission. ExportPermit has no sending method.
+type SendPermit struct{ sourcePermit ExportPermit }
+
+// SourceSender can use one pin from the current storage callback.
+type SourceSender struct{ sendingOpening *sourceOpening }
+
+// SentSource is private evidence for the outer storage callback. It
+// cannot publish a stage, start another sender or release a claim.
+type SentSource struct {
+	sentOpening *sourceOpening
+	sentDomain  worker.CheckedExport
+}
+
+func (l exportLaunch) sendPermit() SendPermit {
+	return SendPermit{sourcePermit: l.exportPermit()}
+}
+
+// WithSender keeps the borrow through storage cleanup. The callback
+// must finish its storage postcheck before returning the receipt. The
+// original file handles can already be closed by the final check.
+func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64,
+	action func(ExportGuard, SourceSender) (SentSource, error)) error {
+	if action == nil {
+		return ErrTransferConflict
+	}
+	return p.sourcePermit.borrowSource(ctx, s, t, device, func(g ExportGuard) error {
+		a := g.activeSource
+		sent, err := action(g, SourceSender{sendingOpening: a})
+		if err != nil {
+			return err
+		}
+		if sent.sentOpening != a {
+			return ErrTransferConflict
+		}
+		return a.confirmSender(sent.sentDomain)
+	})
+}
+
+// SendSource derives the command, session and issuer from the original
+// claim. Neither a peer request nor a storage owner can substitute them.
+func (v SourceSender) SendSource(pin SourcePin, owner sourceStorage) (SentSource, error) {
+	var none SentSource
+	a, b := v.sendingOpening, pin.pinnedRead
+	if a == nil || b == nil || a != b.readOrigin {
+		return none, ErrTransferConflict
+	}
+	l := a.launch
+	p := ExportPermit{claimedExport: l}
+	e, err := p.attachSource(pin, owner)
+	if err != nil {
+		return none, err
+	}
+	pair := l.sendingPair
+	session := pair.exportAttemptReceipt.sending.channel
+	proof, err := l.executionClaim.SendExport(a.ctx, a.borrow, l.launchGuard.volumeDevice,
+		pair.senderLink, session, b.readStore.migrationAuthority, e, b.readTree)
+	if err != nil {
+		return none, err
+	}
+	checked, err := e.checkExportReturn(proof)
+	if err != nil {
+		return none, err
+	}
+	return SentSource{sentOpening: a, sentDomain: checked}, nil
+}
