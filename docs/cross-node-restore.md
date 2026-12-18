@@ -466,6 +466,15 @@ directory durability or of the final storage check. Keep the same private
 directory and project marker open across the storage step. Match the
 exact attempt, setup, project and layout before changing any metadata.
 
+A [stage sync check](../internal/backend/shared/migration_stage_sync_linux.go)
+can be borrowed once during the original receiving step after the
+worker comparison. Match the exact setup pin. Check the original step,
+caller, deadline, journal, worker and connection on entry, during
+storage work and on return. Retire all copies before releasing the
+receiver. A failed check invalidates the comparison even when a caller
+suppresses the error. The borrow carries no file handles and supplies
+no proof of a completed filesystem operation.
+
 The planned XFS barrier makes a fresh metadata update to the private
 staging root, outside all tenant directories, then syncs that root.
 Also sync the original marker and the directory containing the stage. The ordering

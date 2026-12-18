@@ -25,6 +25,7 @@ type receiveOpening struct {
 	receiverBorrow worker.Exclusive
 	receiverOwner  attachedImport
 	receiverSpent  atomic.Bool
+	syncWindow     stageSyncWindow
 }
 
 // ReceivedStage identifies a completed worker inside storage. There is
@@ -33,6 +34,7 @@ type ReceivedStage struct {
 	receivedOpening *receiveOpening
 	receivedDomain  worker.CheckedImport
 	receivedUntil   time.Time
+	receivedStep    context.Context
 }
 
 // ComparedStage records only a local comparison. It grants no right
@@ -82,10 +84,17 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err != nil {
 			return err
 		}
-		a := &receiveOpening{receiveContext: work, stopReceive: stop, receiverBorrow: x, receiverOwner: i}
-		got, err := action(StageReceiver{receivingOpening: a})
+		a := &receiveOpening{receiveContext: work, stopReceive: stop, receiverBorrow: x, receiverOwner: i, syncWindow: stageSyncWindow{windowPin: pin}}
+		var syncErr error
+		got, err := func() (ReceivedStage, error) {
+			defer func() { syncErr = a.syncWindow.closeSyncWindow() }()
+			return action(StageReceiver{receivingOpening: a})
+		}()
 		if err != nil {
 			return err
+		}
+		if syncErr != nil {
+			return syncErr
 		}
 		if got.receivedOpening != a {
 			return ErrTransferConflict
@@ -165,5 +174,5 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 		return none, ErrTransferBusy
 	}
 	by, _ := work.Deadline()
-	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedUntil: by}, nil
+	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedUntil: by, receivedStep: bound}, nil
 }
