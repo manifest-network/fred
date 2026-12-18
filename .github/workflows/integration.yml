@@ -107,37 +107,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Prefer Ubuntu mirrors outside ubuntu.com
-        # The runner image points every Ubuntu suite at the mirror list
-        # /etc/apt/apt-mirrors.txt, and every mirror on it is a *.ubuntu.com
-        # host. On 2026-11-11 the runners could not resolve any ubuntu.com name
-        # for hours while other hosts resolved, so apt-get failed before a test
-        # ran. Two official mirrors outside that domain go first; the image's
-        # own follow as fallbacks, since apt tries the lowest priority first
-        # and moves on only when a mirror fails. apt verifies each archive's
-        # signature, so a mirror changes where packages come from, not what
-        # they are.
-        run: |
-          mirrors=/etc/apt/apt-mirrors.txt
-          if ! grep -rqs "mirror+file:$mirrors" /etc/apt/sources.list /etc/apt/sources.list.d; then
-            echo "::error::the runner's apt sources no longer use $mirrors; update this step"
-            exit 1
-          fi
-          {
-            printf '%s\tpriority:1\n' 'http://mirrors.edge.kernel.org/ubuntu/'
-            printf '%s\tpriority:2\n' 'https://mirror.math.princeton.edu/pub/ubuntu/'
-            # Keep the image's mirrors and their order, after the two above.
-            awk '{
-              if (match($0, /priority:[0-9]+/)) {
-                rank = substr($0, RSTART + 9, RLENGTH - 9) + 10
-                $0 = substr($0, 1, RSTART - 1) "priority:" rank substr($0, RSTART + RLENGTH)
-              }
-              print
-            }' "$mirrors"
-          } | sudo tee "$mirrors.new" >/dev/null
-          sudo mv "$mirrors.new" "$mirrors"
-          cat "$mirrors"
-
       - name: Install supported Docker Engine
         # The stock runner can ship Docker 28.0/API 1.48. Admission needs API
         # 1.49+, and the leg's image store must be selected explicitly.
@@ -148,13 +117,44 @@ jobs:
         # pre-pull step below runs after the switch.
         run: |
           sudo install -m 0755 -d /etc/apt/keyrings
-          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          sudo curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
           sudo chmod a+r /etc/apt/keyrings/docker.asc
-          printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
-          sudo apt-get update
+          # Fetch from one signed Ubuntu archive per attempt. APT's mirror
+          # transport can hang between upstreams or mix different index
+          # generations during a sync. Keep each attempt's indexes separate.
+          # Try different domains before ubuntu.com in case its DNS is down.
           docker_package_version="5:${DOCKER_ENGINE_VERSION}-1~ubuntu.24.04~noble"
-          sudo apt-get install -y --allow-downgrades --no-install-recommends \
-            "docker-ce=$docker_package_version" "docker-ce-cli=$docker_package_version" containerd.io rsync
+          packages=("docker-ce=$docker_package_version" "docker-ce-cli=$docker_package_version" containerd.io rsync)
+          staged=false
+          for archive in https://mirror.math.princeton.edu/pub/ubuntu https://mirrors.edge.kernel.org/ubuntu https://archive.ubuntu.com/ubuntu; do
+            echo "Fetching integration packages via $archive"
+            root=$(sudo mktemp -d /var/tmp/fred-apt.XXXXXXXX)
+            sudo chmod 0755 "$root"
+            sudo install -d -m 0755 "$root/lists" "$root/archives"
+            {
+              for suite in noble noble-updates noble-security; do
+                echo "deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $archive $suite main"
+              done
+              echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable'
+            } | sudo tee "$root/packages.list" >/dev/null
+            apt=(apt-get -o "Dir::Etc::sourcelist=$root/packages.list" -o Dir::Etc::sourceparts=-
+                 -o "Dir::State::lists=$root/lists" -o "Dir::Cache::archives=$root/archives"
+                 -o Acquire::Languages=none -o Acquire::Retries=1 -o Acquire::https::Timeout=15)
+            install=(install -y --allow-downgrades --no-install-recommends "${packages[@]}")
+            # Only index and package downloads can be interrupted and retried.
+            # Never kill or retry dpkg midway through changing the daemon.
+            if sudo timeout -k 10s 90s "${apt[@]}" --error-on=any update &&
+               sudo timeout -k 10s 120s "${apt[@]}" --download-only "${install[@]}"; then
+              staged=true
+              break
+            fi
+            echo "::warning::Failed to stage integration packages via $archive"
+          done
+          if [[ "$staged" != true ]]; then
+            echo "::error::No Ubuntu archive provided the full signed package set"
+            exit 1
+          fi
+          sudo "${apt[@]}" --no-download "${install[@]}"
           # sudo resets the environment, so pass the leg's store through explicitly.
           sudo env "FRED_TEST_IMAGE_STORE=$FRED_TEST_IMAGE_STORE" python3 - <<'PY'
           import json
