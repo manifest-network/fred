@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
@@ -23,7 +24,7 @@ import (
 func TestIntegration_WorkerDispatch(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, fault := range []string{"success", "skip", "copy", "late-error", "deadline", "closed", "canceled"} {
+	for _, fault := range []string{"success", "skip", "copy", "late-error", "deadline", "closed", "canceled", "delayed-caller"} {
 		t.Run(fault, func(t *testing.T) {
 			p := newAdmissionPair(t)
 			local := p.scope.Source.Intent
@@ -45,6 +46,14 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	defer stopSend()
 	recvCtx, stopRecv := context.WithCancel(ctx)
 	defer stopRecv()
+	if fault == "delayed-caller" {
+		// Parent cancellation is visible immediately. Hold back delivery
+		// to both adapter contexts until both dispatches have returned.
+		release := make(chan struct{})
+		defer close(release)
+		sendCtx = &delayedStepCancellation{Context: sendCtx, release: release}
+		recvCtx = &delayedStepCancellation{Context: recvCtx, release: release}
+	}
 	late := errors.New("adapter cleanup failed")
 	charge := p.b.pool.destinations.total
 	var left, right int
@@ -79,8 +88,11 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 			pub.publishedUntil = time.Now().Add(-time.Second)
 		case "closed":
 			_ = x.exportAttemptReceipt.sending.channel.Close()
-		case "canceled":
+		case "canceled", "delayed-caller":
 			stopSend()
+			if fault == "delayed-caller" && work.Err() != nil {
+				t.Error("cancellation reached adapter early")
+			}
 		}
 		return pub, nil
 	}
@@ -121,8 +133,11 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 			got.comparedUntil = time.Now().Add(-time.Second)
 		case "closed":
 			_ = y.importAttemptReceipt.pulling.channel.Close()
-		case "canceled":
+		case "canceled", "delayed-caller":
 			stopRecv()
+			if fault == "delayed-caller" && work.Err() != nil {
+				t.Error("cancellation reached adapter early")
+			}
 		}
 		return got, nil
 	}
@@ -144,6 +159,13 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	got, recvErr := y.RunReceiver(recvCtx, b.group, b.device, receive)
 	sendErr := <-done
 	require.NoError(t, ctx.Err())
+	if fault == "delayed-caller" {
+		require.ErrorIs(t, sendCtx.Err(), context.Canceled)
+		require.ErrorIs(t, recvCtx.Err(), context.Canceled)
+		assert.ErrorIs(t, sendErr, context.Canceled)
+		assert.ErrorIs(t, recvErr, context.Canceled)
+		assert.Zero(t, got)
+	}
 	require.Equal(t, fault != "skip", sent, "send %v, receive %v", sendErr, recvErr)
 	require.Equal(t, fault != "skip", received, "send %v, receive %v", sendErr, recvErr)
 	if fault == "success" {

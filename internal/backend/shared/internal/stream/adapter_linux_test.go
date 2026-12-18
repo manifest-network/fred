@@ -157,6 +157,8 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 			case "joined":
 				refuse(right, f.transfer, desc)
 				refuse(left, migration.Transfer{}, desc)
+				require.False(t, exit.pendingNotice.publicationSpent.Load())
+				require.False(t, a.outbound.terminalSpent.Load())
 				type attempt struct {
 					proof Publication
 					err   error
@@ -177,6 +179,10 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 				require.Zero(t, second.proof)
 				published = first.proof
 				exit.AbandonPublication()
+			}
+			if scenario == "invalid" || scenario == "oversize" || scenario == "canceled" {
+				require.True(t, exit.pendingNotice.publicationSpent.Load())
+				require.False(t, a.outbound.terminalSpent.Load())
 			}
 			resultB := <-got
 			checkReaped(t, recv.wiredImport)
@@ -478,50 +484,100 @@ func TestRelayAdapterDiscardBeforeBinding(t *testing.T) {
 	receiver, err := recv.BindReceiver()
 	require.ErrorIs(t, err, errRelay)
 	require.Zero(t, receiver)
+	require.False(t, a.outbound.runBound.Load())
+	require.False(t, b.inbound.runBound.Load())
+}
+
+// Pause discard immediately after it acquired the pipes. The child is
+// still running and the session is live, so only pipesTaken can reject.
+func TestRelayAdapterBindAfterTakingPipes(t *testing.T) {
+	f := newPair(t)
+	a, b := f.connect(t, t.Context())
+	p, q := readyLinks(t, f, a, b)
+	left, right := pipeHelper(t, "stuck"), pipeHelper(t, "stuck")
+	send, err := p.PrepareSender(a, f.a, left)
+	require.NoError(t, err)
+	defer send.DiscardSender()
+	recv, err := q.PrepareReceiver(b, f.b, right)
+	require.NoError(t, err)
+	defer recv.DiscardReceiver()
+	for _, pipes := range []*processPipes{send.wiredExport, recv.wiredImport} {
+		cmd, session := pipes.pipeCommand, pipes.pipeSession
+		require.NoError(t, cmd.Start())
+		require.True(t, pipes.takePipes())
+		func() {
+			defer pipes.abortLaunch()
+			defer pipes.dropChildEnds()
+			require.True(t, startedProcess(cmd))
+			require.NoError(t, session.lease.ctx.Err())
+			require.False(t, session.bindProcess(cmd))
+			require.False(t, session.runBound.Load())
+		}()
+		checkReaped(t, pipes)
+	}
 }
 
 // Hold the terminal write on an empty traffic budget. A losing copy
 // must leave the session open until the winning publication completes.
 func TestRelayAdapterAbandonDuringPublication(t *testing.T) {
-	left, right := testChild(t, true), testChild(t, true)
-	synctest.Test(t, func(t *testing.T) {
-		f := newPair(t)
-		budget, err := NewTrafficBudget(1024)
-		require.NoError(t, err)
-		require.True(t, budget.relayMeter.AllowN(time.Now(), relayBurst))
-		f.offer.exporter.limits.Traffic = budget
-		a, b := f.pairPipe(t, "")
-		pair := noticePair(t, f, a, b, left, right)
-		exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
-		copyExit := exit
-		body := []byte("verified description")
-		ctx := t.Context()
-		sent, received := make(chan error, 1), make(chan error, 1)
-		var publication Publication
-		var notice terminalNotice
-		go func() {
-			var err error
-			publication, err = exit.PublishDescription(ctx, left, f.transfer, body)
-			sent <- err
-		}()
-		go func() {
-			var err error
-			notice, err = pair.recv.receiveNotice(ctx, pair.right)
-			received <- err
-		}()
-		synctest.Wait()
-		require.True(t, exit.pendingNotice.publicationSpent.Load())
-		require.True(t, a.outbound.terminalSpent.Load())
-		select {
-		case err := <-sent:
-			t.Fatalf("publication finished before the budget refilled: %v", err)
-		default:
-		}
-		copyExit.AbandonPublication()
-		require.True(t, a.outbound.runLive())
-		require.NoError(t, <-sent)
-		require.NoError(t, <-received)
-		require.Equal(t, body, notice.noticeBody)
-		require.NoError(t, publication.CheckSenderWindow(SenderLink{readySender: a.outbound}, left, f.transfer))
-	})
+	for _, mode := range []string{"complete", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			left, right := testChild(t, true), testChild(t, true)
+			synctest.Test(t, func(t *testing.T) {
+				f := newPair(t)
+				budget, err := NewTrafficBudget(1024)
+				require.NoError(t, err)
+				require.True(t, budget.relayMeter.AllowN(time.Now(), relayBurst))
+				f.offer.exporter.limits.Traffic = budget
+				a, b := f.pairPipe(t, "")
+				pair := noticePair(t, f, a, b, left, right)
+				exit := SenderExit{pendingNotice: &senderCompletion{joinedSender: pair.send, joinedExit: pair.left}}
+				copyExit := exit
+				body := []byte("verified description")
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				sent, received := make(chan error, 1), make(chan error, 1)
+				var publication Publication
+				var notice terminalNotice
+				go func() {
+					var err error
+					publication, err = exit.PublishDescription(ctx, left, f.transfer, body)
+					sent <- err
+				}()
+				go func() {
+					var err error
+					notice, err = pair.recv.receiveNotice(t.Context(), pair.right)
+					received <- err
+				}()
+				synctest.Wait()
+				require.True(t, exit.pendingNotice.publicationSpent.Load())
+				require.True(t, a.outbound.terminalSpent.Load())
+				select {
+				case err := <-sent:
+					t.Fatalf("publication finished before the budget refilled: %v", err)
+				default:
+				}
+				loser, err := copyExit.PublishDescription(t.Context(), left, f.transfer, body)
+				require.ErrorIs(t, err, errRelay)
+				require.Zero(t, loser)
+				copyExit.AbandonPublication()
+				require.True(t, a.outbound.runLive())
+				if mode == "cancel" {
+					now := time.Now()
+					cancel()
+					require.ErrorIs(t, <-sent, errRelay)
+					require.ErrorIs(t, <-received, errRelay)
+					require.Zero(t, publication)
+					require.Zero(t, notice)
+					require.False(t, a.outbound.runLive())
+					require.Equal(t, now, time.Now())
+					return
+				}
+				require.NoError(t, <-sent)
+				require.NoError(t, <-received)
+				require.Equal(t, body, notice.noticeBody)
+				require.NoError(t, publication.CheckSenderWindow(SenderLink{readySender: a.outbound}, left, f.transfer))
+			})
+		})
+	}
 }

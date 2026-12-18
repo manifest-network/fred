@@ -265,11 +265,13 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			}
 			var workers sync.WaitGroup
 			sends := make(chan error, 4)
+			publications := make(chan stream.Publication, cap(sends))
 			deliveries := make(chan deliveredStage, 4)
 			for range cap(sends) {
 				workers.Go(func() {
 					published, err := sender.publishReport(ctx, export)
 					if err == nil {
+						publications <- published
 						if published.CheckSenderWindow(pair.sender, a.cmd, scope) != nil {
 							t.Error("missing sender publication")
 						}
@@ -289,6 +291,7 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			}
 			workers.Wait()
 			close(sends)
+			close(publications)
 			close(deliveries)
 			success := 0
 			for err := range sends {
@@ -339,6 +342,55 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			}
 			_, err = delivered.authenticatedReport.ReadDelivery(stream.ReceiverLink{}, b.cmd, scope)
 			require.Error(t, err)
+
+			// Keep the successfully published session live while the caller
+			// expires, then close the session with a different, live caller.
+			published := <-publications
+			cmd := &loaderCommand{privateCommand: a.cmd}
+			sessionEnd, err := published.SenderDeadline(pair.sender, a.cmd, scope)
+			require.NoError(t, err)
+			alive, stop := context.WithDeadline(ctx, sessionEnd.Add(time.Minute))
+			defer stop()
+			later, ok := alive.Deadline()
+			require.True(t, ok)
+			require.True(t, later.After(sessionEnd))
+			by, err := cmd.publicationDeadline(alive, pair.sender, scope, published)
+			require.NoError(t, err)
+			require.Equal(t, sessionEnd, by)
+			earlier := sessionEnd.Add(-time.Until(sessionEnd) / 2)
+			require.True(t, earlier.Before(sessionEnd))
+			short, cancelShort := context.WithDeadline(alive, earlier)
+			defer cancelShort()
+			by, err = cmd.publicationDeadline(short, pair.sender, scope, published)
+			require.NoError(t, err)
+			require.Equal(t, earlier, by)
+			canceled, cancel := context.WithCancel(alive)
+			cancel()
+			expired, finish := context.WithDeadline(alive, time.Now().Add(-time.Second))
+			defer finish()
+			type nilContext struct{ context.Context }
+			reject := func(command *loaderCommand, work context.Context, link stream.SenderLink, claim migration.Transfer, receipt stream.Publication) {
+				t.Helper()
+				by, err := command.publicationDeadline(work, link, claim, receipt)
+				require.ErrorIs(t, err, errRootLoan)
+				require.Zero(t, by)
+			}
+			for _, lost := range []context.Context{nil, (*nilContext)(nil), canceled, expired, context.Background()} {
+				reject(cmd, lost, pair.sender, scope, published)
+			}
+			other := scope
+			other.Epoch++
+			reject(nil, alive, pair.sender, scope, published)
+			reject(&loaderCommand{privateCommand: b.cmd}, alive, pair.sender, scope, published)
+			reject(cmd, alive, stream.SenderLink{}, scope, published)
+			reject(cmd, alive, pair.sender, other, published)
+			reject(cmd, alive, pair.sender, scope, stream.Publication{})
+			require.NoError(t, published.CheckSenderWindow(pair.sender, a.cmd, scope))
+			_ = pair.source.Close()
+			require.NoError(t, alive.Err())
+			by, err = cmd.publicationDeadline(alive, pair.sender, scope, published)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, by)
 		})
 	}
 	for _, mode := range []string{"joined", "unavailable", "missing", "failed", "foreign", "malformed"} {
