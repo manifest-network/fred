@@ -191,8 +191,8 @@ func TestIntegration_WorkerExportRelease(t *testing.T) {
 				left.custody.claim = claim
 				switch name {
 				case "rotated":
-					// A newer assignment for the same cgroup has deliberately
-					// unusable loader bytes. It cannot replace an earlier claim.
+					// The replacement has an empty directory and different
+					// pins. Neither can displace the active assignment.
 					wrong := releaseFixturePins(t, install)
 					wrong.LoaderSHA256[0] ^= 1
 					path := filepath.Clean(install.releaseDir.Name())
@@ -200,7 +200,7 @@ func TestIntegration_WorkerExportRelease(t *testing.T) {
 					require.NoError(t, os.Mkdir(path, 0700))
 					replacement, err := os.Open(path)
 					require.NoError(t, err)
-					defer replacement.Close()
+					defer func() { require.NoError(t, replacement.Close()) }()
 					next, err := bare.BindRelease(replacement, wrong)
 					require.NoError(t, err)
 					require.Equal(t, d.assigned.stamp, next.assigned.stamp)
@@ -244,6 +244,79 @@ func TestIntegration_WorkerExportRelease(t *testing.T) {
 				left.checkExit(t, true)
 				right.checkExit(t, true)
 			}
+		})
+	}
+}
+
+// Reserve the replacement while the old assignment is in use. Its
+// independent handle must survive retirement of the original, and its
+// own digest must control the very next launch on the same group.
+func TestIntegration_WorkerReplacementRelease(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	to := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	for _, fault := range []string{"success", "wrong sender", "wrong receiver", "retired receiver"} {
+		t.Run(fault, func(t *testing.T) {
+			p := pairWorkers(t, scope)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			rotate := func(f *launchFixture, bad, retired bool) {
+				t.Helper()
+				old := f.install
+				role := f.custody.role
+				next := commandRelease(t, role)
+				require.NotSame(t, old.releaseDir, next.releaseDir)
+				if bad {
+					next.staticRelease.loaderSHA256[0] ^= 1
+				}
+				bare, err := Open(f.local, f.domain.assigned.policy)
+				require.NoError(t, err)
+				var replacement Domain
+				require.NoError(t, f.domain.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
+					claim, stamp, err := i.ReserveLaunch(f.local, f.dev)
+					require.NoError(t, err)
+					replacement, err = bare.BindRelease(next.releaseDir, releaseFixturePins(t, next))
+					require.NoError(t, err)
+					require.Equal(t, stamp, replacement.assigned.stamp)
+					pinned, err := claim.releaseFor(role)
+					require.NoError(t, err)
+					require.Equal(t, old, pinned)
+					return nil
+				}))
+				require.NoError(t, old.releaseDir.Close())
+				if !retired {
+					f.domain, f.install = replacement, next
+				}
+			}
+			left := newLaunchFixture(t, scope, p, stoppedTree, from, commandRelease(t, stoppedTree))
+			parent, err := os.MkdirTemp(to, "receiving-")
+			require.NoError(t, err)
+			right := newLaunchFixture(t, scope, p, stagedTree, freshTestStage(t, parent), commandRelease(t, stagedTree))
+			rotate(left, fault == "wrong sender", false)
+			rotate(right, fault == "wrong receiver", fault == "retired receiver")
+			if fault != "success" {
+				refused := right
+				if fault == "wrong sender" {
+					refused = left
+				}
+				require.ErrorIs(t, refused.run(ctx), errIsolation)
+				require.NoError(t, ctx.Err())
+				require.NotNil(t, refused.plan)
+				require.False(t, refused.plan.creationSpent)
+				require.Nil(t, refused.custody.claim.claimBinding.boundCommand)
+				require.Zero(t, refused.custody.checks)
+				require.Zero(t, refused.sent)
+				require.Zero(t, refused.imported)
+				return
+			}
+			done := runExportPeer(t, ctx, right)
+			require.NoError(t, left.run(ctx))
+			require.NoError(t, <-done)
+			left.checkExit(t, true)
+			right.checkExit(t, true)
+			require.NotZero(t, left.sent)
+			require.NotZero(t, right.imported)
+			require.NotNil(t, right.reader)
 		})
 	}
 }

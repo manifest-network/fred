@@ -67,6 +67,12 @@ func TestRelayAdapterZeroAndForeignInputs(t *testing.T) {
 	require.ErrorIs(t, err, errRelay)
 	send.DiscardSender()
 	recv.DiscardReceiver()
+	scope, err := send.CheckSenderStart(left)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, scope)
+	scope, err = recv.CheckReceiverStart(right)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, scope)
 	checkClosedPipes(t, send.wiredExport)
 	checkClosedPipes(t, recv.wiredImport)
 	require.Nil(t, left.Process)
@@ -100,6 +106,12 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 			require.NoError(t, err)
 			_, err = recv.BindReceiver()
 			require.ErrorIs(t, err, errRelay)
+			scope, err := sender.CheckSenderLoan(left)
+			require.NoError(t, err)
+			require.Equal(t, f.transfer, scope)
+			scope, err = receiver.CheckReceiverLoan(right)
+			require.NoError(t, err)
+			require.Equal(t, f.transfer, scope)
 			type result struct {
 				receipt Delivery
 				err     error
@@ -175,6 +187,14 @@ func TestRelayAdapterAfterProcessExit(t *testing.T) {
 				return
 			}
 			require.NoError(t, resultB.err)
+			require.True(t, a.outbound.runLive())
+			require.True(t, b.inbound.runLive())
+			scope, err = sender.CheckSenderLoan(left)
+			require.ErrorIs(t, err, errRelay)
+			require.Zero(t, scope)
+			scope, err = receiver.CheckReceiverLoan(right)
+			require.ErrorIs(t, err, errRelay)
+			require.Zero(t, scope)
 			refuse(left, f.transfer, desc)
 			require.ErrorIs(t, published.CheckSenderWindow(SenderLink{}, left, f.transfer), errRelay)
 			require.ErrorIs(t, published.CheckSenderWindow(SenderLink{readySender: &session{scope: f.transfer}}, left, f.transfer), errRelay)
@@ -239,12 +259,27 @@ func TestRelayAdapterChecksBeforeStartAndLoan(t *testing.T) {
 	refuse(ReceiverPipes{}.CheckReceiverStart(right))
 	refuse(BoundSender{}.CheckSenderLoan(left))
 	refuse(BoundReceiver{}.CheckReceiverLoan(right))
-	refuse(send.CheckSenderStart(right))
-	refuse(recv.CheckReceiverStart(left))
-	left.Stdin, right.Stdin = right.Stdin, left.Stdin
-	refuse(send.CheckSenderStart(left))
-	refuse(recv.CheckReceiverStart(right))
-	left.Stdin, right.Stdin = right.Stdin, left.Stdin
+	type gate func(*exec.Cmd) (migration.Transfer, error)
+	rejectChanges := func(sendGate, recvGate gate) {
+		t.Helper()
+		refuse(sendGate(nil))
+		refuse(recvGate(nil))
+		refuse(sendGate(right))
+		refuse(recvGate(left))
+		left.Stdin, right.Stdin = right.Stdin, left.Stdin
+		refuse(sendGate(left))
+		refuse(recvGate(right))
+		left.Stdin, right.Stdin = right.Stdin, left.Stdin
+		left.Stdout, right.Stdout = right.Stdout, left.Stdout
+		refuse(sendGate(left))
+		refuse(recvGate(right))
+		left.Stdout, right.Stdout = right.Stdout, left.Stdout
+		left.Stderr, right.Stderr = left.Stdout, right.Stdout
+		refuse(sendGate(left))
+		refuse(recvGate(right))
+		left.Stderr, right.Stderr = nil, nil
+	}
+	rejectChanges(send.CheckSenderStart, recv.CheckReceiverStart)
 	accept(send.CheckSenderStart(left))
 	accept(recv.CheckReceiverStart(right))
 	require.Nil(t, left.Process)
@@ -259,8 +294,7 @@ func TestRelayAdapterChecksBeforeStartAndLoan(t *testing.T) {
 	require.NoError(t, err)
 	refuse(send.CheckSenderStart(left))
 	refuse(recv.CheckReceiverStart(right))
-	refuse(sender.CheckSenderLoan(right))
-	refuse(receiver.CheckReceiverLoan(left))
+	rejectChanges(sender.CheckSenderLoan, receiver.CheckReceiverLoan)
 	accept(sender.CheckSenderLoan(left))
 	accept(receiver.CheckReceiverLoan(right))
 	require.NoError(t, a.Close())
@@ -273,23 +307,110 @@ func TestRelayAdapterChecksBeforeStartAndLoan(t *testing.T) {
 	checkReaped(t, recv.wiredImport)
 }
 
-func TestRelayAdapterChecksRaceWithDiscard(t *testing.T) {
+func TestRelayAdapterGrantExpiresBeforeStartOrLoan(t *testing.T) {
+	for _, role := range []string{"export", "import"} {
+		for _, phase := range []string{"start", "loan"} {
+			t.Run(role+"/"+phase, func(t *testing.T) {
+				left, right := testChild(t, true), testChild(t, true)
+				synctest.Test(t, func(t *testing.T) {
+					f := newPair(t)
+					a, b := f.pairPipe(t, role)
+					p, q := readyLinks(t, f, a, b)
+					send, err := p.PrepareSender(a, f.a, left)
+					require.NoError(t, err)
+					defer send.DiscardSender()
+					recv, err := q.PrepareReceiver(b, f.b, right)
+					require.NoError(t, err)
+					defer recv.DiscardReceiver()
+					checkSend, checkRecv := send.CheckSenderStart, recv.CheckReceiverStart
+					if phase == "loan" {
+						require.NoError(t, left.Start())
+						require.NoError(t, right.Start())
+						sender, err := send.BindSender()
+						require.NoError(t, err)
+						receiver, err := recv.BindReceiver()
+						require.NoError(t, err)
+						checkSend, checkRecv = sender.CheckSenderLoan, receiver.CheckReceiverLoan
+					}
+					check, cmd := checkSend, left
+					if role == "import" {
+						check, cmd = checkRecv, right
+					}
+					scope, err := check(cmd)
+					require.NoError(t, err)
+					require.Equal(t, f.transfer, scope)
+					time.Sleep(2 * time.Second)
+					require.NoError(t, a.outbound.lease.ctx.Err())
+					require.NoError(t, b.inbound.lease.ctx.Err())
+					scope, err = check(cmd)
+					require.ErrorIs(t, err, ErrPeer)
+					require.Zero(t, scope)
+				})
+			})
+		}
+	}
+}
+
+func stuckAdapter(t *testing.T) (BoundSender, BoundReceiver) {
+	t.Helper()
 	f := newPair(t)
 	a, b := f.connect(t, t.Context())
 	p, q := readyLinks(t, f, a, b)
 	left, right := pipeHelper(t, "stuck"), pipeHelper(t, "stuck")
 	send, err := p.PrepareSender(a, f.a, left)
 	require.NoError(t, err)
-	defer send.DiscardSender()
+	t.Cleanup(send.DiscardSender)
 	recv, err := q.PrepareReceiver(b, f.b, right)
 	require.NoError(t, err)
-	defer recv.DiscardReceiver()
+	t.Cleanup(recv.DiscardReceiver)
 	require.NoError(t, left.Start())
 	require.NoError(t, right.Start())
 	sender, err := send.BindSender()
 	require.NoError(t, err)
 	receiver, err := recv.BindReceiver()
 	require.NoError(t, err)
+	return sender, receiver
+}
+
+func TestRelayAdapterLoanDuringJoin(t *testing.T) {
+	sender, receiver := stuckAdapter(t)
+	left, right := sender.sendingRun.senderCommand, receiver.pullingRun.receiverCommand
+	_, err := sender.CheckSenderLoan(left)
+	require.NoError(t, err)
+	_, err = receiver.CheckReceiverLoan(right)
+	require.NoError(t, err)
+
+	// Keep both children blocked so neither Wait nor session closure can
+	// explain a refusal while the pumps own the pipes.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 2)
+	go func() { _, err := sender.JoinSender(ctx); done <- err }()
+	go func() { _, err := receiver.JoinReceiver(ctx); done <- err }()
+	require.Eventually(t, func() bool {
+		_, sendErr := sender.CheckSenderLoan(left)
+		_, recvErr := receiver.CheckReceiverLoan(right)
+		return sendErr != nil && recvErr != nil
+	}, 5*time.Second, time.Millisecond)
+	require.True(t, sender.sendingRun.senderSession.runLive())
+	require.True(t, receiver.pullingRun.receiverSession.runLive())
+	scope, err := sender.CheckSenderLoan(left)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, scope)
+	scope, err = receiver.CheckReceiverLoan(right)
+	require.ErrorIs(t, err, errRelay)
+	require.Zero(t, scope)
+	cancel()
+	require.ErrorIs(t, <-done, errRelay)
+	require.ErrorIs(t, <-done, errRelay)
+	checkReaped(t, sender.sendingPipes.wiredExport)
+	checkReaped(t, receiver.pullingPipes.wiredImport)
+}
+
+func TestRelayAdapterChecksRaceWithDiscard(t *testing.T) {
+	sender, receiver := stuckAdapter(t)
+	left, right := sender.sendingRun.senderCommand, receiver.pullingRun.receiverCommand
+	send, recv := sender.sendingPipes, receiver.pullingPipes
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -301,7 +422,7 @@ func TestRelayAdapterChecksRaceWithDiscard(t *testing.T) {
 		_, _ = receiver.CheckReceiverLoan(right)
 	}
 	<-done
-	_, err = sender.CheckSenderLoan(left)
+	_, err := sender.CheckSenderLoan(left)
 	require.ErrorIs(t, err, errRelay)
 	_, err = receiver.CheckReceiverLoan(right)
 	require.ErrorIs(t, err, errRelay)

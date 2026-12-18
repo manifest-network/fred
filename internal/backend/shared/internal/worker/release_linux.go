@@ -26,8 +26,9 @@ type domainRelease struct {
 // BindRelease returns a new assignment. Existing claims, including those
 // on an unconfigured domain, cannot acquire or change their release.
 // Retain a read-only, close-on-exec directory for the assignment. On
-// rotation, stop admitting new users and drain its WithIdle calls before
-// closing that handle. Each use still verifies the loader and runtime bytes.
+// rotation, stop admitting users of every assignment sharing that file
+// and drain all their WithIdle calls before closing it. Keep FD_CLOEXEC
+// set throughout. Each use still verifies the loader and runtime bytes.
 func (d Domain) BindRelease(dir *os.File, pins ReleasePins) (Domain, error) {
 	if d.assigned == nil || d.assigned.boundRelease != nil || dir == nil ||
 		pins.LoaderSHA256 == pins.SenderSHA256 || pins.LoaderSHA256 == pins.ReceiverSHA256 ||

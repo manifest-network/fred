@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
@@ -25,7 +27,7 @@ func TestMain(m *testing.M) {
 }
 
 func goodArgs() []string {
-	return []string{"source", "rsync", "--server", "--sender", "-qlHogtpAXrxSe.iLsfxCIvu", "--numeric-ids", ".", "/volume/"}
+	return []string{"source", "rsync", "--server", "--sender", "-q" + testutil.RsyncSenderOptions, "--numeric-ids", ".", "/volume/"}
 }
 
 func TestReceiverArgs(t *testing.T) {

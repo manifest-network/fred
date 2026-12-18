@@ -1334,11 +1334,12 @@ The [release model](../models/quint/migration_release.qnt) tracks
 configuration changes while an attempt holds the worker lock. Bind a
 trusted local directory, service identity, loader digest and both runtime
 digests to a new [domain assignment](../internal/backend/shared/internal/worker/release_linux.go).
-Keep the read-only, close-on-exec directory open for the lifetime of
-that assignment. Rotation creates another assignment even when the
-cgroup and its journal stamp stay the same. Stop admitting users of
-the old assignment and let all its `WithIdle` calls return before
-closing its directory. Existing claims keep their original handles.
+Keep the directory open read-only with `FD_CLOEXEC` set. Rotation creates
+another assignment even when the cgroup and its journal stamp stay the
+same. Stop admission and drain all `WithIdle` calls for every assignment
+sharing the file before closing it. Each claim keeps its original handle.
+Binding verifies the reference. Preparing the loader can still fail when
+duplicating the mount or verifying the runtime, spending the birth slot.
 An unconfigured domain remains usable for cleanup.
 
 The sender takes its installation from the original claim. The receiver

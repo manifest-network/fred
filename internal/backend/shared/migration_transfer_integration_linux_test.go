@@ -45,9 +45,9 @@ func newJournalWorker(t *testing.T, local migration.Peer, dir, project string, r
 	device := worker.Device{Major: unix.Major(st.Dev), Minor: unix.Minor(st.Dev)}
 	d, err := worker.Open(local, worker.Policy{
 		Group: testutil.NewRsyncTestGroup(t, st.Dev), Device: device,
-		MilliCPU: 1000, MemoryBytes: 256 << 20, Tasks: 48,
-		ReadBytesPerSecond: 16 << 20, WriteBytesPerSecond: 16 << 20,
-		ReadIOPS: 1024, WriteIOPS: 1024,
+		MilliCPU: testutil.RsyncTestMilliCPU, MemoryBytes: testutil.RsyncTestMemoryBytes, Tasks: testutil.RsyncTestTasks,
+		ReadBytesPerSecond: testutil.RsyncTestBytesPerSecond, WriteBytesPerSecond: testutil.RsyncTestBytesPerSecond,
+		ReadIOPS: testutil.RsyncTestIOPS, WriteIOPS: testutil.RsyncTestIOPS,
 	})
 	require.NoError(t, err)
 	d, err = d.BindRelease(release, pins)

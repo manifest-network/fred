@@ -155,7 +155,8 @@ func TestRelayRejectsTruncationAndUnpayableLengths(t *testing.T) {
 	}
 	for _, bad := range [][]byte{
 		relayHeaderBytes(0x22, 0), relayHeaderBytes(0, 2), relayHeaderBytes(0x21, 0),
-		relayHeaderBytes(0x21, 4), relayHeaderBytes(0x21, relayChunk+1), relayHeaderBytes(0x21, math.MaxUint64),
+		relayHeaderBytes(0x21, 4), // valid version length with a missing body
+		relayHeaderBytes(0x21, l.PayloadBytes+1), relayHeaderBytes(0x21, relayChunk+1), relayHeaderBytes(0x21, math.MaxUint64),
 	} {
 		require.Zero(t, refuse(receiverData, bad).Len())
 	}
@@ -223,17 +224,28 @@ func TestRelayFailedIOCannotIssueEnd(t *testing.T) {
 		require.Zero(t, end)
 		require.Zero(t, sink.closes)
 	}
-	for _, r := range []io.Reader{typedNil, bytes.NewReader(nil), iotest.ErrReader(failure),
-		relayReadFunc(func([]byte) (int, error) { return 0, nil }),
-		relayReadFunc(func(p []byte) (int, error) { return copy(p, rsyncVersion), failure }),
-		io.MultiReader(bytes.NewBufferString(rsyncVersion+"ab"), iotest.ErrReader(failure)),
-		io.MultiReader(bytes.NewBufferString(rsyncVersion+"ab"), bytes.NewBufferString("c")),
+	version := append(relayHeaderBytes(0x11, 4), rsyncVersion...)
+	data := bytes.Join([][]byte{version, relayHeaderBytes(0x11, 2), []byte("ab")}, nil)
+	for _, tc := range []struct {
+		input io.Reader
+		want  []byte
+	}{
+		{typedNil, nil},
+		{bytes.NewReader(nil), nil},
+		{iotest.ErrReader(failure), nil},
+		{relayReadFunc(func([]byte) (int, error) { return 0, nil }), nil},
+		{relayReadFunc(func(p []byte) (int, error) { return copy(p, rsyncVersion), failure }), nil},
+		{io.MultiReader(bytes.NewBufferString(rsyncVersion), relayReadFunc(func(p []byte) (int, error) {
+			return copy(p, "ab"), failure
+		})), version},
+		{io.MultiReader(bytes.NewBufferString(rsyncVersion+"ab"), iotest.ErrReader(failure)), data},
+		{io.MultiReader(bytes.NewBufferString(rsyncVersion+"ab"), bytes.NewBufferString("c")), data},
 	} {
 		var out bytes.Buffer
-		sent, err := l.sendFrames(ctx, senderData, r, &out)
+		sent, err := l.sendFrames(ctx, senderData, tc.input, &out)
 		require.ErrorIs(t, err, errRelay)
 		require.Zero(t, sent)
-		require.LessOrEqual(t, out.Len(), 2*relayHeader+6, "no terminal record on failed output")
+		require.Equal(t, tc.want, out.Bytes(), "only complete reads and no terminal record on failure")
 	}
 	sink := &relaySink{closeErr: failure}
 	got, err := l.receiveFrames(ctx, senderData, bytes.NewReader(raw), sink)

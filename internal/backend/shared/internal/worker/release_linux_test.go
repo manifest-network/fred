@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"math"
 	"os"
 	"testing"
@@ -72,5 +73,34 @@ func TestClaimWithoutRelease(t *testing.T) {
 		got, err := empty.releaseFor(stoppedTree)
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, got)
+	}
+}
+
+func TestReleaseSelectionRequiresLiveClaimLease(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	defer dir.Close()
+	release := &domainRelease{releaseRoot: dir, releasePins: sampleRelease()}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, edit := range map[string]func(*lease){
+		"closing":        func(l *lease) { l.closing = true },
+		"lost directory": func(l *lease) { l.directory = nil },
+		"no context":     func(l *lease) { l.ctx = nil },
+		"canceled":       func(l *lease) { l.ctx = canceled },
+		"lost owner":     func(l *lease) { l.owner = nil },
+		"no assignment":  func(l *lease) { l.owner.boundRelease = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := &lease{ctx: t.Context(), directory: dir, owner: &assignment{boundRelease: release}}
+			claim := LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
+			installed, err := claim.releaseFor(stagedTree)
+			require.NoError(t, err)
+			require.Same(t, dir, installed.releaseDir)
+			edit(l)
+			got, err := claim.releaseFor(stagedTree)
+			require.ErrorIs(t, err, errIsolation)
+			require.Zero(t, got)
+		})
 	}
 }
