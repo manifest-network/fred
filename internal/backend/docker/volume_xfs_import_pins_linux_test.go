@@ -14,6 +14,12 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared"
 )
 
+func (p importPreparer) prepareOnce(ctx context.Context, selected plannedInstance, permit shared.StagePermit, use func(importDelivery) error) error {
+	return withImportFiles(func(files *importFiles) error {
+		return p.prepareStage(ctx, selected, permit, files, use)
+	})
+}
+
 func TestPrepareStageBorrowLifetime(t *testing.T) {
 	for _, mode := range []string{"success", "partial", "missing marker", "failed postcheck", "canceled", "prepare panic", "callback error", "callback panic"} {
 		t.Run(mode, func(t *testing.T) {
@@ -58,7 +64,7 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 			}
 			calls := 0
 			run := func() error {
-				return p.prepareStage(ctx, plannedInstance{}, permit, func(delivery importDelivery) error {
+				return p.prepareOnce(ctx, plannedInstance{}, permit, func(delivery importDelivery) error {
 					h := delivery.deliveryView
 					calls++
 					copyOfLoan = delivery

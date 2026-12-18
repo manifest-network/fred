@@ -130,6 +130,8 @@ type transferTrial struct {
 	names             []managedVolumeName
 	selected          plannedInstance
 	destPlan          transferPlan
+	receiver          shared.ImportReceiver
+	booking           shared.DestinationReservation
 	preparer          importPreparer
 	sourcePlan        transferPlan
 	reader            exportReader
@@ -202,7 +204,7 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	return transferTrial{
 		ctx: ctx, scope: scope, source: a, retained: x, staging: y, names: names,
 		destination: b, selected: selected, destPlan: destPlan, preparer: write,
-		reader: read, sourcePlan: sourcePlan,
+		reader: read, sourcePlan: sourcePlan, receiver: right.ReceiverOn(receiver, devB), booking: booking,
 		runExport: func(send shared.SendRetained) error { return left.RunSender(ctx, sender, devA, send) },
 		runReceiver: func(receive shared.ReceivePrivate) (shared.PrivateImportReceipt, error) {
 			return right.RunReceiver(ctx, receiver, devB, receive)
