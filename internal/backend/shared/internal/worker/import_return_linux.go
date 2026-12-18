@@ -36,14 +36,17 @@ type claimedImportCustody struct {
 	innerOwner    importCustody
 }
 
-func (c claimedImportCustody) CheckImportClaim(link stream.ReceiverLink, scope migration.Transfer, attempt LaunchAttempt) error {
-	if util.IsNilInterface(c.innerOwner) {
+func (c claimedImportCustody) CheckImportClaim(ctx context.Context, link stream.ReceiverLink, scope migration.Transfer, attempt LaunchAttempt) error {
+	if util.IsNilInterface(c.innerOwner) || !liveDeadline(ctx) {
 		return ErrDomain
 	}
 	if err := c.expectedClaim.checkCustodyAttempt(attempt, func() error {
-		return c.innerOwner.CheckImportClaim(link, scope, attempt)
+		return c.innerOwner.CheckImportClaim(ctx, link, scope, attempt)
 	}); err != nil {
 		return err
+	}
+	if !liveDeadline(ctx) {
+		return ErrDomain
 	}
 	// Recheck the original read handles outside worker and journal locks.
 	_, err := c.expectedStage.PhaseAt(attempt, scope)

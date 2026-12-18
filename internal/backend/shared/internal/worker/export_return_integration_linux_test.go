@@ -331,7 +331,7 @@ func TestIntegration_WorkerExportSendRefusesMismatchedClaims(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 		checks := 0
-		omit := funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
+		omit := funcExportCustody(func(context.Context, stream.SenderLink, migration.Transfer, LaunchAttempt) error {
 			checks++
 			return nil
 		})

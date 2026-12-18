@@ -124,7 +124,7 @@ func (i attachedImport) CheckImportClaim(ctx context.Context, link stream.Receiv
 	if err := i.checkAttachment(ctx); err != nil {
 		return err
 	}
-	if err := i.journalOwner.checkImportJournal(link, t, attempt); err != nil {
+	if err := i.journalOwner.checkImportJournal(ctx, link, t, attempt); err != nil {
 		return err
 	}
 	if err := i.checkAttachment(ctx); err != nil {
@@ -137,7 +137,7 @@ func (i attachedImport) CheckImportClaim(ctx context.Context, link stream.Receiv
 	if err := i.checkStorage(ctx, phase); err != nil {
 		return err
 	}
-	if err := i.journalOwner.checkImportJournal(link, t, attempt); err != nil {
+	if err := i.journalOwner.checkImportJournal(ctx, link, t, attempt); err != nil {
 		return err
 	}
 	return i.checkAttachment(ctx)

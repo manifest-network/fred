@@ -59,13 +59,15 @@ func newJournalWorker(t *testing.T, local migration.Peer, dir, project string, r
 
 type orderedStageChecks struct {
 	checkedStageFixture
-	beforeStart context.CancelFunc
-	atReturn    func(context.Context) error
-	blockCheck  func(context.Context) error
+	beforeStart    context.CancelFunc
+	stepDeadline   time.Time
+	stopAttachment context.CancelFunc
+	atReturn       func(context.Context) error
+	blockCheck     func(context.Context) error
 }
 
 func (o *orderedStageChecks) CheckEmptyImport(ctx context.Context, pin StagePin) error {
-	if o.deliveredChecks != 0 || ctx.Err() != nil {
+	if o.deliveredChecks != 0 || ctx.Err() != nil || (o.emptyChecks > 0 && !o.inStep(ctx)) {
 		return ErrTransferConflict
 	}
 	if o.blockCheck != nil && o.emptyChecks == 1 {
@@ -77,12 +79,20 @@ func (o *orderedStageChecks) CheckEmptyImport(ctx context.Context, pin StagePin)
 	return o.checkedStageFixture.CheckEmptyImport(ctx, pin)
 }
 
+func (o *orderedStageChecks) inStep(ctx context.Context) bool {
+	by, ok := ctx.Deadline()
+	return ok && by.Equal(o.stepDeadline)
+}
+
 func (o *orderedStageChecks) CheckDeliveredImport(ctx context.Context, pin StagePin) error {
-	if o.emptyChecks != 3 || ctx.Err() != nil {
+	if o.emptyChecks != 3 || ctx.Err() != nil || !o.inStep(ctx) {
 		return ErrTransferConflict
 	}
 	if err := o.checkedStageFixture.CheckDeliveredImport(ctx, pin); err != nil {
 		return err
+	}
+	if o.deliveredChecks == 4 && o.stopAttachment != nil {
+		o.stopAttachment()
 	}
 	if o.deliveredChecks == 4 && o.atReturn != nil {
 		return o.atReturn(ctx)
@@ -107,7 +117,11 @@ func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 		ReceiverSHA256: testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestReceiver, ""),
 		ServiceUID:     64731, ServiceGID: 64731,
 	}
-	for _, after := range []string{"accepted", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "step-blocked", "step-panic", "step-return-blocked"} {
+	for _, after := range []string{
+		"accepted", "attachment-ended", "source-interrupted", "storage-error", "other-opening",
+		"missing", "caller-ended", "session-ended", "step-canceled", "step-blocked", "step-panic", "step-skipped",
+		"step-return-blocked", "postcheck-expired", "confirmation-expired",
+	} {
 		t.Run(after, func(t *testing.T) {
 			checkJournalTransfer(t, release, pins, from, to, after)
 		})
@@ -156,6 +170,22 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 			require.ErrorIs(t, err, ErrTransferConflict)
 			require.Zero(t, stage.emptyChecks)
 
+			if after == "source-interrupted" {
+				s := p.a.stores.retentions
+				watch := &interruptedSource{closeSession: x.exportAttemptReceipt.sending.channel.Close}
+				err := out.WithSender(ctx, s, p.scope, a.dev, func(g ExportGuard, v SourceSender) (SentSource, error) {
+					pin, err := g.PinSource(s, p.scope, a.dev, a.root, a.marker, a.paths)
+					if err != nil {
+						return SentSource{}, err
+					}
+					return v.SendSource(pin, watch)
+				})
+				require.Error(t, err)
+				require.NoError(t, ctx.Err())
+				require.Equal(t, 2, watch.visits)
+				require.True(t, watch.interrupted)
+				return nil
+			}
 			for _, bad := range []struct {
 				ctx     context.Context
 				storage stageStorage
@@ -170,17 +200,36 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 				require.Zero(t, got)
 			}
 			require.Zero(t, stage.emptyChecks)
-			if after == "step-canceled" || after == "step-blocked" || after == "step-panic" {
+			if after == "step-canceled" || after == "step-blocked" || after == "step-panic" || after == "step-skipped" {
 				switch after {
 				case "step-canceled":
 					checkCanceledStep(t, ctx, in, r, stage)
 				case "step-blocked":
 					checkBlockedStep(t, ctx, in, r, stage)
-				case "step-panic":
+				case "step-panic", "step-skipped":
+					var escaped StageReceiver
 					refused := errors.New("step failed before launch")
-					require.PanicsWithValue(t, refused, func() {
-						_, _ = in.WithReceiver(ctx, r, stage.want, stage, func(StageReceiver) (ReceivedStage, error) { panic(refused) })
-					})
+					skip := func(v StageReceiver) (ReceivedStage, error) {
+						escaped = v
+						if after == "step-panic" {
+							panic(refused)
+						}
+						return ReceivedStage{}, nil
+					}
+					if after == "step-panic" {
+						require.PanicsWithValue(t, refused, func() {
+							_, _ = in.WithReceiver(ctx, r, stage.want, stage, skip)
+						})
+					} else {
+						got, err := in.WithReceiver(ctx, r, stage.want, stage, skip)
+						require.ErrorIs(t, err, ErrTransferConflict)
+						require.Zero(t, got)
+					}
+					require.NotNil(t, escaped.receivingOpening)
+					require.True(t, escaped.receivingOpening.receiverSpent.Load(), "unused receiver escaped storage")
+					stale, err := escaped.ReceiveStage(ctx)
+					require.ErrorIs(t, err, ErrTransferBusy)
+					require.Zero(t, stale)
 					require.Equal(t, 1, stage.emptyChecks)
 				}
 				_, err := in.WithReceiver(ctx, r, stage.want, stage, unexpected)
@@ -246,7 +295,21 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 			}()
 			var returnWoke bool
 			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
-				bound, releaseStep := context.WithTimeout(recvCtx, 15*time.Second)
+				if after == "attachment-ended" {
+					// End just the original attachment on the final storage
+					// observation. The session and worker remain alive.
+					var caller context.Context
+					caller, stage.stopAttachment = context.WithCancel(recvCtx)
+					defer stage.stopAttachment()
+					v.receivingOpening.receiverOwner.attachmentCaller = caller
+				}
+				end, ok := recvCtx.Deadline()
+				require.True(t, ok)
+				// Always end strictly before the outer context, including
+				// on slow hosts where preparing storage consumed part of it.
+				by := end.Add(-time.Until(end) / 3)
+				bound, releaseStep := context.WithDeadline(recvCtx, by)
+				stage.stepDeadline = by
 				defer releaseStep()
 				if after == "step-return-blocked" {
 					stage.atReturn = func(work context.Context) error {
@@ -264,13 +327,13 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 				if err != nil {
 					return ReceivedStage{}, err
 				}
+				limit, limited := got.receivedWork.Deadline()
+				require.True(t, limited && limit.Equal(by))
 				if after == "accepted" {
 					// Normal step cleanup must not revoke the receipt. Expiry
 					// of its original shorter deadline still must, even when
 					// the actual context timers have not fired.
 					releaseStep()
-					by, ok := bound.Deadline()
-					require.True(t, ok)
 					_, _, err := got.receivedDomain.CheckReturnedImportDomain()
 					require.NoError(t, err)
 					synctest.Test(t, func(t *testing.T) {
@@ -292,6 +355,10 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 				switch after {
 				case "storage-error":
 					return got, postcheck
+				case "postcheck-expired":
+					got.receivedWork = pastClaimDeadline{got.receivedWork}
+				case "confirmation-expired":
+					got.receivedWork = &expireOnConfirmation{Context: got.receivedWork}
 				case "other-opening":
 					got.receivedOpening = &receiveOpening{}
 				case "missing":
@@ -310,6 +377,24 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 				return got, nil
 			})
 			sendErr := <-done
+			if after == "attachment-ended" {
+				require.NoError(t, sendErr)
+				require.True(t, sentOK)
+				require.False(t, receivedOK)
+				require.NoError(t, recvCtx.Err())
+				require.Equal(t, 4, stage.deliveredChecks)
+				require.ErrorIs(t, recvErr, context.Canceled)
+				require.Zero(t, result)
+				return nil
+			}
+			if after == "postcheck-expired" || after == "confirmation-expired" {
+				require.NoError(t, sendErr)
+				require.True(t, sentOK && receivedOK)
+				require.NoError(t, recvCtx.Err())
+				require.ErrorIs(t, recvErr, context.DeadlineExceeded)
+				require.Zero(t, result)
+				return nil
+			}
 			if after == "step-return-blocked" {
 				require.NoError(t, sendErr)
 				require.True(t, sentOK && returnWoke && !receivedOK)
@@ -354,7 +439,7 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 			return nil
 		})
 	}))
-	if after == "step-canceled" || after == "step-blocked" || after == "step-panic" {
+	if after == "source-interrupted" || after == "step-canceled" || after == "step-blocked" || after == "step-panic" || after == "step-skipped" {
 		entries, err := os.ReadDir(b.root.Name())
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
@@ -367,6 +452,46 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 	marker, err := os.ReadFile(b.marker.Name())
 	require.NoError(t, err)
 	require.Equal(t, "127", string(marker))
+}
+
+// The first check attaches the source. Close the session during the
+// second check, on the process-creating thread while the caller is live.
+type interruptedSource struct {
+	closeSession func() error
+	visits       int
+	interrupted  bool
+}
+
+func (s *interruptedSource) CheckRetainedExport(ctx context.Context, _ SourcePin) error {
+	s.visits++
+	if s.visits == 1 {
+		return nil
+	}
+	if err := s.closeSession(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		s.interrupted = true
+		return ctx.Err()
+	case <-time.After(5 * time.Second):
+		return ErrTransferConflict
+	}
+}
+
+// Keep Err live and expire the deadline only on the second check,
+// after the worker and journal have returned.
+type expireOnConfirmation struct {
+	context.Context
+	checked bool
+}
+
+func (e *expireOnConfirmation) Deadline() (time.Time, bool) {
+	if e.checked {
+		return time.Unix(1, 0), true
+	}
+	e.checked = true
+	return e.Context.Deadline()
 }
 
 // Delay the registered cancellation hook until the receiver has
@@ -393,6 +518,7 @@ func checkCanceledStep(t *testing.T, ctx context.Context, in ReceivePermit, r St
 	step, stop := context.WithCancel(ctx)
 	defer stop()
 	stage.beforeStart = stop
+	stage.stepDeadline, _ = step.Deadline()
 	got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
 		return v.ReceiveStage(&delayedStepCancellation{Context: step, release: resume})
 	})
@@ -411,6 +537,7 @@ func checkBlockedStep(t *testing.T, ctx context.Context, in ReceivePermit, r Sta
 	t.Helper()
 	step, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
+	stage.stepDeadline, _ = step.Deadline()
 	var observed time.Time
 	var woke bool
 	stage.blockCheck = func(work context.Context) error {

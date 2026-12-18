@@ -17,6 +17,11 @@ import (
 
 func TestIntegration_WorkerReleaseBinding(t *testing.T) {
 	bare, local, dev := exclusiveDomain(t)
+	type nilParent struct{ context.Context }
+	require.ErrorIs(t, bare.WithIdle((*nilParent)(nil), local, dev, func(Idle) error {
+		t.Fatal("nil parent reached an idle worker")
+		return nil
+	}), ErrDomain)
 	dir, err := os.Open(t.TempDir())
 	require.NoError(t, err)
 	defer dir.Close()

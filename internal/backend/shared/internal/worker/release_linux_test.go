@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -76,6 +77,11 @@ func TestClaimWithoutRelease(t *testing.T) {
 	}
 }
 
+// A delayed cancellation timer must not extend the caller's window.
+type elapsedReleaseContext struct{ context.Context }
+
+func (elapsedReleaseContext) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
 func TestReleaseSelectionRequiresLiveClaimLease(t *testing.T) {
 	dir, err := os.Open(t.TempDir())
 	require.NoError(t, err)
@@ -84,6 +90,7 @@ func TestReleaseSelectionRequiresLiveClaimLease(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	for name, edit := range map[string]func(*lease){
+		"elapsed":        func(l *lease) { l.ctx = elapsedReleaseContext{t.Context()} },
 		"closing":        func(l *lease) { l.closing = true },
 		"lost directory": func(l *lease) { l.directory = nil },
 		"no context":     func(l *lease) { l.ctx = nil },

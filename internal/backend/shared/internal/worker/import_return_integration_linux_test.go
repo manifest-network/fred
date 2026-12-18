@@ -209,7 +209,7 @@ func TestIntegration_WorkerImportChanges(t *testing.T) {
 
 type omittedImportClaim struct{ calls int }
 
-func (o *omittedImportClaim) CheckImportClaim(stream.ReceiverLink, migration.Transfer, LaunchAttempt) error {
+func (o *omittedImportClaim) CheckImportClaim(context.Context, stream.ReceiverLink, migration.Transfer, LaunchAttempt) error {
 	o.calls++
 	if o.calls > 1 {
 		return ErrDomain

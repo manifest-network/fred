@@ -137,7 +137,10 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 	}
 	defer r.discardReader()
 	w := d.destinationRun
-	if !w.holdsClaim(c) || !r.readerLoan.pinnedXFS() {
+	current := func() bool {
+		return d.inReaderWindow(ctx, c) && w.holdsClaim(ctx, c) && d.inReaderWindow(ctx, c)
+	}
+	if !current() || !r.readerLoan.pinnedXFS() {
 		return none, errRootLoan
 	}
 	cmd := r.readerExec
@@ -175,7 +178,7 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 		return none, errIsolation
 	}
 	child := loaderProcess{bornUnder: s.retainedBirth, loaderPID: cmd.Process.Pid, loaderPIDFD: r.readerHandle}
-	if !w.holdsClaim(c) || !r.readerLoan.pinnedXFS() {
+	if !current() || !r.readerLoan.pinnedXFS() {
 		return none, errRootLoan
 	}
 	stamp, err := s.occupiedBirth(child)
@@ -192,7 +195,7 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 		return none, errIsolation
 	}
 	out, err := r.readerOutput.collectResult(l.loanExpected, r.readerInput)
-	if err != nil || !w.holdsClaim(c) {
+	if err != nil || !current() {
 		return none, errRootLoan
 	}
 	// Compare against the populated snapshot lent to this exact reader,

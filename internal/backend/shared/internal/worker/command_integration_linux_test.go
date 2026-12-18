@@ -267,7 +267,8 @@ func TestIntegration_WorkerCommandRefusals(t *testing.T) {
 						}
 						if reason == "cancel-after-setup" {
 							require.NotNil(t, issued.commandInbox.pendingReport)
-							require.NotEmpty(t, issued.privateCommand.ExtraFiles)
+							require.Len(t, issued.privateCommand.ExtraFiles, 4)
+							require.Same(t, issued.commandInbox.pendingReport.reportOutlet, issued.privateCommand.ExtraFiles[3])
 							select {
 							case <-work.Done():
 							default:

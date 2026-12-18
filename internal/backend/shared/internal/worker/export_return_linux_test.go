@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -11,10 +12,10 @@ import (
 	"github.com/manifest-network/fred/internal/migration"
 )
 
-type funcExportCustody func(stream.SenderLink, migration.Transfer, LaunchAttempt) error
+type funcExportCustody func(context.Context, stream.SenderLink, migration.Transfer, LaunchAttempt) error
 
-func (f funcExportCustody) CheckExportClaim(link stream.SenderLink, scope migration.Transfer, a LaunchAttempt) error {
-	return f(link, scope, a)
+func (f funcExportCustody) CheckExportClaim(ctx context.Context, link stream.SenderLink, scope migration.Transfer, a LaunchAttempt) error {
+	return f(ctx, link, scope, a)
 }
 
 func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
@@ -60,6 +61,8 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 }
 
 func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	scope := sampleTransfer(t)
 	p := pairWorkers(t, scope)
 	l, cmd1 := issuedTestCommand(t)
@@ -68,17 +71,30 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	cmd2 := &loaderCommand{}
 	attempt := LaunchAttempt{checkingCommand: cmd1}
 
-	err := claimedExportCustody{expectedClaim: claim}.CheckExportClaim(p.sender, scope, attempt)
+	probe := claimedExportCustody{
+		expectedClaim: claim,
+		innerOwner: funcExportCustody(func(seen context.Context, _ stream.SenderLink, _ migration.Transfer, _ LaunchAttempt) error {
+			require.Same(t, ctx, seen)
+			return ErrOccupied
+		}),
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	for _, lost := range []context.Context{nil, stopped, context.Background()} {
+		require.ErrorIs(t, probe.CheckExportClaim(lost, p.sender, scope, attempt), ErrDomain)
+	}
+	require.ErrorIs(t, probe.CheckExportClaim(ctx, p.sender, scope, attempt), ErrOccupied)
+	err := claimedExportCustody{expectedClaim: claim}.CheckExportClaim(ctx, p.sender, scope, attempt)
 	require.ErrorIs(t, err, ErrDomain)
-	err = claimedExportCustody{expectedClaim: claim, innerOwner: funcExportCustody(nil)}.CheckExportClaim(p.sender, scope, attempt)
+	err = claimedExportCustody{expectedClaim: claim, innerOwner: funcExportCustody(nil)}.CheckExportClaim(ctx, p.sender, scope, attempt)
 	require.ErrorIs(t, err, ErrDomain)
 
 	err = claimedExportCustody{
 		expectedClaim: claim,
-		innerOwner: funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
+		innerOwner: funcExportCustody(func(context.Context, stream.SenderLink, migration.Transfer, LaunchAttempt) error {
 			return ErrOccupied
 		}),
-	}.CheckExportClaim(p.sender, scope, attempt)
+	}.CheckExportClaim(ctx, p.sender, scope, attempt)
 	require.ErrorIs(t, err, ErrOccupied)
 	require.Nil(t, claim.claimBinding.boundCommand)
 
@@ -86,10 +102,10 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	// mutating boundCommand.
 	err = claimedExportCustody{
 		expectedClaim: claim,
-		innerOwner: funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
+		innerOwner: funcExportCustody(func(context.Context, stream.SenderLink, migration.Transfer, LaunchAttempt) error {
 			return nil
 		}),
-	}.CheckExportClaim(p.sender, scope, attempt)
+	}.CheckExportClaim(ctx, p.sender, scope, attempt)
 	require.ErrorIs(t, err, ErrDomain)
 	require.Nil(t, claim.claimBinding.boundCommand)
 
@@ -97,14 +113,14 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	// the caller's claim.
 	err = claimedExportCustody{
 		expectedClaim: claim,
-		innerOwner: funcExportCustody(func(_ stream.SenderLink, _ migration.Transfer, a LaunchAttempt) error {
+		innerOwner: funcExportCustody(func(_ context.Context, _ stream.SenderLink, _ migration.Transfer, a LaunchAttempt) error {
 			l.mu.Lock()
 			competing.claimBinding.boundCommand = a.checkingCommand
 			a.checkingCommand.boundClaim = competing.claimBinding
 			l.mu.Unlock()
 			return nil
 		}),
-	}.CheckExportClaim(p.sender, scope, attempt)
+	}.CheckExportClaim(ctx, p.sender, scope, attempt)
 	require.ErrorIs(t, err, ErrDomain)
 	require.Nil(t, claim.claimBinding.boundCommand)
 	require.Same(t, cmd1, competing.claimBinding.boundCommand)
@@ -115,24 +131,24 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	l.mu.Unlock()
 	err = claimedExportCustody{
 		expectedClaim: claim,
-		innerOwner: funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
+		innerOwner: funcExportCustody(func(context.Context, stream.SenderLink, migration.Transfer, LaunchAttempt) error {
 			return nil
 		}),
-	}.CheckExportClaim(p.sender, scope, attempt)
+	}.CheckExportClaim(ctx, p.sender, scope, attempt)
 	require.ErrorIs(t, err, ErrDomain)
 
 	// A forward link alone cannot authorize another claim's command.
-	noop := funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error { return nil })
+	noop := funcExportCustody(func(context.Context, stream.SenderLink, migration.Transfer, LaunchAttempt) error { return nil })
 	custody := claimedExportCustody{expectedClaim: claim, innerOwner: noop}
 	l.mu.Lock()
 	claim.claimBinding.boundCommand = cmd1
 	l.mu.Unlock()
-	require.ErrorIs(t, custody.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	require.ErrorIs(t, custody.CheckExportClaim(ctx, p.sender, scope, attempt), ErrDomain)
 	require.Same(t, competing.claimBinding, cmd1.boundClaim)
 
 	// The original bidirectional binding also requires both source pins.
 	original := claimedExportCustody{expectedClaim: competing, innerOwner: noop}
-	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), errRootLoan)
+	require.ErrorIs(t, original.CheckExportClaim(ctx, p.sender, scope, attempt), errRootLoan)
 	tree, marker := stoppedPins(t)
 	source, err := CaptureSource(scope, tree.root.Dev, tree.volume, marker, tree.bindings)
 	require.NoError(t, err)
@@ -143,26 +159,26 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	defer loan.abandonLoan()
 	cmd1.commandLoan = loan
 	original.expectedSource = source
-	require.NoError(t, original.CheckExportClaim(p.sender, scope, attempt))
+	require.NoError(t, original.CheckExportClaim(ctx, p.sender, scope, attempt))
 	require.NoError(t, marker.Close())
-	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), errRootLoan)
+	require.ErrorIs(t, original.CheckExportClaim(ctx, p.sender, scope, attempt), errRootLoan)
 
 	// A reverse link alone cannot confer ownership. Neither can a
 	// complete pair presented under another lease.
 	competing.claimBinding.boundCommand = nil
-	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	require.ErrorIs(t, original.CheckExportClaim(ctx, p.sender, scope, attempt), ErrDomain)
 	require.Nil(t, competing.claimBinding.boundCommand)
 	competing.claimBinding.boundCommand = cmd1
 	cmd1.commandBirth.birthOwner.slot = &lease{}
-	original.innerOwner = funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
+	original.innerOwner = funcExportCustody(func(context.Context, stream.SenderLink, migration.Transfer, LaunchAttempt) error {
 		t.Fatal("foreign attempt reached the storage owner")
 		return nil
 	})
-	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
-	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, LaunchAttempt{}), ErrDomain)
+	require.ErrorIs(t, original.CheckExportClaim(ctx, p.sender, scope, attempt), ErrDomain)
+	require.ErrorIs(t, original.CheckExportClaim(ctx, p.sender, scope, LaunchAttempt{}), ErrDomain)
 	cmd1.commandBirth.birthOwner.slot = l
 
 	// Zero claim or nil command still fails even if the inner owner returns nil.
-	require.ErrorIs(t, claimedExportCustody{expectedClaim: LaunchClaim{}, innerOwner: noop}.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
-	require.ErrorIs(t, claimedExportCustody{expectedClaim: claim, innerOwner: noop}.CheckExportClaim(p.sender, scope, LaunchAttempt{}), ErrDomain)
+	require.ErrorIs(t, claimedExportCustody{expectedClaim: LaunchClaim{}, innerOwner: noop}.CheckExportClaim(ctx, p.sender, scope, attempt), ErrDomain)
+	require.ErrorIs(t, claimedExportCustody{expectedClaim: claim, innerOwner: noop}.CheckExportClaim(ctx, p.sender, scope, LaunchAttempt{}), ErrDomain)
 }

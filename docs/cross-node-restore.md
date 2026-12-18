@@ -2053,6 +2053,13 @@ worker derives the program, session, grant issuer and device from
 those owners. The inspection and preparation permits still have no
 method that can launch a child.
 
+During launch, root submission and verification the worker passes the
+session-bounded context to both claim owners. Carry the earlier deadline
+through each storage check. Refuse a busy destination pool during worker
+custody, leaving the booking and claim intact. A running filesystem call
+or bbolt read can still block. Check the clock again before granting the
+next effect and keep the original borrow until the call returns.
+
 The receiver checks the mutation context directly before and after
 each claim inspection. Its cancellation also stops an active worker.
 After a successful worker return, detach this cancellation path before

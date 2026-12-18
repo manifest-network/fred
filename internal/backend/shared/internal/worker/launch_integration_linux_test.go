@@ -30,15 +30,15 @@ type testClaim struct {
 	atCheck func(int) error
 }
 
-func (c *testClaim) CheckExportClaim(link stream.SenderLink, scope migration.Transfer, a LaunchAttempt) error {
-	if c.role != stoppedTree || !link.Matches(c.pair.source) {
+func (c *testClaim) CheckExportClaim(ctx context.Context, link stream.SenderLink, scope migration.Transfer, a LaunchAttempt) error {
+	if !liveDeadline(ctx) || c.role != stoppedTree || !link.Matches(c.pair.source) {
 		return ErrDomain
 	}
 	return c.current(scope, a)
 }
 
-func (c *testClaim) CheckImportClaim(link stream.ReceiverLink, scope migration.Transfer, a LaunchAttempt) error {
-	if c.role != stagedTree || !link.Matches(c.pair.target) {
+func (c *testClaim) CheckImportClaim(ctx context.Context, link stream.ReceiverLink, scope migration.Transfer, a LaunchAttempt) error {
+	if !liveDeadline(ctx) || c.role != stagedTree || !link.Matches(c.pair.target) {
 		return ErrDomain
 	}
 	return c.current(scope, a)
