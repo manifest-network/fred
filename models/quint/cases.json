@@ -7515,6 +7515,15 @@
     "exhaustive": true
   },
   {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "neverRefuseEffectFailed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
     "model": "migration_sync_window.qnt",
     "variant": "migrationSyncWindow",
     "invariant": "safe",

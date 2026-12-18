@@ -47,6 +47,9 @@ module migrationSyncWindow {
   // The first failed owner check spends the slot without entering storage.
   // Collapse its lock hold and retirement into one step. It can delay
   // closure, but it cannot issue a token. Assume the check returns.
+  // An overlapping offer during that hold can observe contention in
+  // Go. Omitting this observation is safe here: both outcomes discard
+  // the failed slot and neither can produce Original.
   action failPrecheck = all {
     available, not(live), s' = { ...s, phase: Failed },
   }

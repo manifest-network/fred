@@ -310,9 +310,12 @@ module migrationCommandClaim {
     attach, spend, checkBeforeStart(Enforce), loanStep(Enforce), publish, finishBirth, failEffect,
   }
 
-  action step = any {
-    openBorrow, enterSend(Enforce), advance, acceptReturn(Enforce), closeBorrow, s' = s,
+  // Keep the two return controls on the ordinary transition relation,
+  // excluding just the normal choice of claimant at return.
+  action advanceBorrow(allowReturn: bool): bool = any {
+    openBorrow, enterSend(Enforce), advance, all { allowReturn, acceptReturn(Enforce) }, closeBorrow, s' = s,
   }
+  action step = advanceBorrow(true)
 
   // Safety invariants.
   val noPreBoundBirth = not(s.preBoundEntered)
@@ -324,6 +327,10 @@ module migrationCommandClaim {
   val ownerWritesOnly = s.boundA == s.ownerBoundA and s.boundB == s.ownerBoundB
   val noInvalidReturn = not(s.invalidReturn)
   val originalClaimant = not(s.wrongClaimant)
+  // Require a real post-binding failure on the ordinary step relation.
+  // A change in the aggregate graph size is not the only witness.
+  val neverRefuseEffectFailed = not(s.lastRefusal == EffectFailed and s.stage == Returned
+    and s.currentCmd != NoCmd and faithful(s, s.caller))
   val failedResultHidden = s.lastRefusal == EffectFailed implies s.publishedCmd == NoCmd
   val exactReturn = noInvalidReturn
     and (s.accepted implies (s.stage == Returned and s.publishedCmd == s.currentCmd
@@ -350,18 +357,17 @@ module migrationCommandClaim {
   // Neither control includes step, which would allow the other claimant
   // to return through acceptReturn(Enforce) and mask a broken oracle.
   action lostCommand = any {
-    openBorrow, enterSend(Enforce), advance, loanStep(ShareCommand),
-    checkReturn(s.caller, ShareCommand), closeBorrow, s' = s,
+    advanceBorrow(false), loanStep(ShareCommand), checkReturn(s.caller, ShareCommand),
   }
   // Here the caller has the reverse pointer at return but lost the
   // first race. Require all effects to recognize that original winner.
   action lostFirstOwner = any {
-    openBorrow, enterSend(Enforce), advance,
+    advanceBorrow(false),
     all {
       (s.owner == BindBA and s.caller == ClaimA) or (s.owner == BindAB and s.caller == ClaimB),
       checkBeforeStart(ShareCommand),
     },
-    checkReturn(s.caller, Enforce), closeBorrow, s' = s,
+    checkReturn(s.caller, Enforce),
   }
   action returnOtherClaim = any {
     step, checkReturn(if (s.caller == ClaimA) ClaimB else ClaimA, ReturnOtherClaim),

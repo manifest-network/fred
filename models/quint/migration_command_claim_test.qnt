@@ -157,7 +157,7 @@ module migrationCommandClaimTests {
     .then(checkBeforeLoan(BindB, Enforce))
     .then(publish)
     .then(abortBirth(false))
-    .expect(safe and s.stage == Returned and s.publishedCmd == NoCmd and s.boundB == Cmd1)
+    .expect(safe and not(neverRefuseEffectFailed) and s.publishedCmd == NoCmd and s.boundB == Cmd1)
     .then(closeBorrow)
     .then(openBorrow)
     .then(rejectPreBirth(ClaimB))
