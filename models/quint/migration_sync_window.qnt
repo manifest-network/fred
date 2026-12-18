@@ -45,12 +45,16 @@ module migrationSyncWindow {
            badStart: s.badStart or not(available and live and matched) },
   }
   // The first failed owner check spends the slot without entering storage.
+  // Collapse its lock hold and retirement into one step. It can delay
+  // closure, but it cannot issue a token. Assume the check returns.
   action failPrecheck = all {
     available, not(live), s' = { ...s, phase: Failed },
   }
   // A wrong pin or spent attempt can hold the lock while refusing a
   // copy. A copy that misses TryLock is just a stutter. After the closing
   // store we elide transient rejections that cannot change the result.
+  // Progress assumes these callers release the mutex promptly and cannot
+  // starve the closer as it enters Lock and waits for ownership.
   action rejectCopy = all {
     admitting, not(busy), s' = { ...s, rejecting: true },
   }
