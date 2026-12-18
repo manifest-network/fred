@@ -40,6 +40,7 @@ func TestIntegration_WorkerPreparationSpend(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		require.ErrorIs(t, permit.rejectedStage(t, ctx, s, p.scope, dev, op), context.Canceled)
+		require.ErrorIs(t, permit.rejectedStage(t, pastClaimDeadline{t.Context()}, s, p.scope, dev, op), context.DeadlineExceeded)
 		require.ErrorIs(t, permit.rejectedStage(t, t.Context(), s, other, dev, op), ErrTransferConflict)
 		require.ErrorIs(t, permit.rejectedStage(t, t.Context(), p.a.stores.retentions, p.scope, dev, op), ErrTransferConflict)
 		require.ErrorIs(t, permit.rejectedStage(t, t.Context(), s, p.scope, dev+1, op), ErrTransferConflict)

@@ -80,9 +80,15 @@ func (s *session) withNotice(ctx context.Context, exchange func(context.Context)
 	defer cancel()
 	detach := context.AfterFunc(s.lease.ctx, cancel)
 	defer detach()
+	// Registration and the exchange can outlast the original caller.
+	// Its cancellation need not have reached work yet.
+	if ctx.Err() != nil || work.Err() != nil || !s.runLive() {
+		_ = s.close()
+		return errRelay
+	}
 	interrupt := context.AfterFunc(work, func() { _ = s.close() })
 	err := exchange(work)
-	if !interrupt() || err != nil || work.Err() != nil || !s.runLive() {
+	if !interrupt() || err != nil || ctx.Err() != nil || work.Err() != nil || !s.runLive() {
 		_ = s.close()
 		return errRelay
 	}
