@@ -182,6 +182,9 @@ func (b *sourceBinding) checkReturnedOwner(sent worker.ExportReturn) (worker.Che
 // The original journal can block after the last file inspection.
 // Repeat only the domain and session checks inside its transaction.
 func (a *sourceOpening) confirmSender(checked worker.CheckedExport) error {
+	if err := checkClaimContext(a.ctx); err != nil {
+		return err
+	}
 	l := a.launch
 	err := l.withExportOwner(l.sendingPair.senderLink, l.transfer, func(domain claimedWorkerDomain) error {
 		if err := checkClaimContext(a.ctx); err != nil {
