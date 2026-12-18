@@ -54,7 +54,7 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		util.IsNilInterface(ctx) || util.IsNilInterface(owner) || action == nil {
 		return none, ErrTransferConflict
 	}
-	if err := ctx.Err(); err != nil {
+	if err := checkClaimContext(ctx); err != nil {
 		return none, err
 	}
 	if _, err := l.afterSetup(r); err != nil {
@@ -84,11 +84,14 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if got.receivedOpening != a {
 			return ErrTransferConflict
 		}
+		if err := i.checkAttachment(work); err != nil {
+			return err
+		}
 		observed, err := i.journalOwner.confirmReader(got.receivedDomain)
 		if err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
+		if err := i.checkAttachment(work); err != nil {
 			return err
 		}
 		result = ComparedStage{localComparison: observed}
@@ -105,16 +108,17 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 type receivingStep struct {
 	stepContext context.Context
 	stepOwner   attachedImport
+	stepWork    context.Context
 }
 
 func (s receivingStep) CheckImportClaim(link stream.ReceiverLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
-	if util.IsNilInterface(s.stepContext) || s.stepContext.Err() != nil {
-		return ErrTransferConflict
-	}
-	if err := s.stepOwner.CheckImportClaim(link, t, attempt); err != nil {
+	if err := checkClaimContext(s.stepContext); err != nil {
 		return err
 	}
-	return s.stepContext.Err()
+	if err := s.stepOwner.CheckImportClaim(s.stepWork, link, t, attempt); err != nil {
+		return err
+	}
+	return checkClaimContext(s.stepContext)
 }
 
 // ReceiveStage joins cancellation of the storage mutation while the
@@ -132,11 +136,14 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 	}
 	detach := context.AfterFunc(bound, a.stopReceive)
 	defer detach()
-	if err := bound.Err(); err != nil {
+	if err := checkClaimContext(bound); err != nil {
 		return none, err
 	}
 	work := a.receiveContext
 	if by, ok := bound.Deadline(); ok {
+		// The domain receipt still depends on this deadline while the
+		// storage owner is doing its postcheck. The outer opening owns
+		// cleanup of the derived context, even on a failed receive.
 		limited, cancel := context.WithDeadline(work, by)
 		context.AfterFunc(work, cancel)
 		work = limited
@@ -145,17 +152,21 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 	l := i.journalOwner.preparedLaunch
 	pair := l.pullingPair
 	session := pair.importAttemptReceipt.pulling
-	step := receivingStep{stepContext: bound, stepOwner: i}
+	step := receivingStep{stepContext: bound, stepOwner: i, stepWork: work}
 	proof, err := l.executionClaim.ReceiveImport(work, a.receiverBorrow, l.launchGuard.volumeDevice,
 		pair.receiverLink, session.channel, session.store.migrationAuthority, step, i.attachedTree)
 	if err != nil {
 		return none, err
 	}
-	checked, err := i.checkImportReturn(a.receiverBorrow, proof)
+	// The cancellation callback can lag behind the step itself.
+	if err := checkClaimContext(bound); err != nil {
+		return none, err
+	}
+	checked, err := i.checkImportReturn(work, a.receiverBorrow, proof)
 	if err != nil {
 		return none, err
 	}
-	if !detach() || bound.Err() != nil || work.Err() != nil {
+	if !detach() || checkClaimContext(bound) != nil || i.checkAttachment(work) != nil {
 		return none, ErrTransferBusy
 	}
 	return ReceivedStage{receivedOpening: a, receivedDomain: checked}, nil
