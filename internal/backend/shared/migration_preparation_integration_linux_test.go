@@ -283,6 +283,17 @@ func TestIntegration_WorkerCustody(t *testing.T) {
 		require.ErrorIs(t, err, ErrTransferConflict)
 		receive, err := l.afterSetup(r)
 		require.NoError(t, err)
+		visits := 0
+		observe := func(domain claimedWorkerDomain) error {
+			visits++
+			return domain.requireDomain(g.checkWorker(p.scope.Source.Intent.Destination))
+		}
+		require.ErrorIs(t, receive.withImportOwner(y.receiverLink, p.scope, nil), ErrTransferConflict)
+		require.ErrorIs(t, receive.withImportOwner(foreignTarget.receiverLink, p.scope, observe), ErrTransferConflict)
+		require.ErrorIs(t, receive.withImportOwner(y.receiverLink, next, observe), ErrTransferConflict)
+		require.Zero(t, visits)
+		require.NoError(t, receive.withImportOwner(y.receiverLink, p.scope, observe))
+		require.Equal(t, 1, visits)
 		require.ErrorIs(t, receive.checkImportJournal(stream.ReceiverLink{}, p.scope, missing), ErrTransferConflict)
 		require.ErrorIs(t, receive.checkImportJournal(foreignTarget.receiverLink, p.scope, missing), ErrTransferConflict)
 		require.ErrorIs(t, receive.checkImportJournal(y.receiverLink, next, missing), ErrTransferConflict)
@@ -291,6 +302,8 @@ func TestIntegration_WorkerCustody(t *testing.T) {
 		require.NoError(t, g.drainRetainedImport(s, p.reservation, p.b.drain(t, p.scope)))
 		check = p.unchanged(t)
 		require.ErrorIs(t, receive.checkImportJournal(y.receiverLink, p.scope, missing), ErrTransferConflict)
+		require.ErrorIs(t, receive.withImportOwner(y.receiverLink, p.scope, observe), ErrTransferConflict)
+		require.Equal(t, 1, visits)
 		check()
 		return nil
 	}))

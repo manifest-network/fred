@@ -117,3 +117,47 @@ func (i attachedImport) CheckImportClaim(link stream.ReceiverLink, t migration.T
 	}
 	return i.journalOwner.checkImportJournal(link, t, attempt)
 }
+
+// checkImportReturn stays inside the receiving borrow and the storage
+// reservation. Only the second observation may escape the storage wait.
+// A failed check leaves the claim charged for independent reconciliation.
+func (i attachedImport) checkImportReturn(x worker.Exclusive, received worker.ImportReturn) (worker.Comparison, error) {
+	var none worker.Comparison
+	if i.checkStorage == nil {
+		return none, ErrTransferConflict
+	}
+	if _, err := i.checkReturnedImportOwner(x, received); err != nil {
+		return none, err
+	}
+	// The worker has checked authenticated delivery and a successful
+	// comparison. The stage is no longer eligible for the empty check.
+	if err := i.checkStorage(worker.StageDelivered); err != nil {
+		return none, err
+	}
+	return i.checkReturnedImportOwner(x, received)
+}
+
+func (i attachedImport) checkReturnedImportOwner(x worker.Exclusive, received worker.ImportReturn) (worker.Comparison, error) {
+	var none worker.Comparison
+	l := i.journalOwner.preparedLaunch
+	link := l.pullingPair.receiverLink
+	checked, err := l.executionClaim.CheckImportReturn(x, received, i.attachedTree, link, l.transfer, l.launchGuard.volumeDevice)
+	if err != nil {
+		return none, ErrTransferBusy
+	}
+	// The pool and journal can block after the file observations. Check
+	// the same receiver and session again inside the read transaction.
+	var result worker.Comparison
+	err = i.journalOwner.withImportOwner(link, l.transfer, func(domain claimedWorkerDomain) error {
+		stamp, compared, err := checked.CheckReturnedImportDomain()
+		if err := domain.requireDomain(stamp, err); err != nil {
+			return err
+		}
+		result = compared
+		return nil
+	})
+	if err != nil {
+		return none, err
+	}
+	return result, nil
+}

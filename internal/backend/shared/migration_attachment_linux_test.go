@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -54,4 +55,20 @@ func TestZeroStageCannotReachStorage(t *testing.T) {
 	}
 	require.Zero(t, watch.emptyChecks)
 	require.Zero(t, watch.deliveredChecks)
+}
+
+func TestImportReturnNeedsOriginalReaderBeforeStorage(t *testing.T) {
+	var x worker.Exclusive
+	var proof worker.ImportReturn
+	var stage attachedImport
+	observed, err := stage.checkImportReturn(x, proof)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, observed)
+	stage.checkStorage = func(worker.StagePhase) error {
+		t.Fatal("an empty worker receipt reached storage")
+		return nil
+	}
+	observed, err = stage.checkImportReturn(x, proof)
+	require.ErrorIs(t, err, ErrTransferBusy)
+	require.Zero(t, observed)
 }
