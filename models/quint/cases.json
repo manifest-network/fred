@@ -4937,6 +4937,15 @@
   {
     "model": "migration_result.qnt",
     "variant": "migrationResult",
+    "invariant": "intact",
+    "expect_violation": true,
+    "step": "rejectSplit",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_result.qnt",
+    "variant": "migrationResult",
     "invariant": "exact",
     "expect_violation": true,
     "step": "shortRead",
@@ -5031,7 +5040,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 5290
+    "distinct_states": 5344
   },
   {
     "model": "migration_verification.qnt",
@@ -5434,6 +5443,24 @@
     "invariant": "bounded",
     "expect_violation": true,
     "step": "markerBeforeStart",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "ignoreAccess",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "bounded",
+    "expect_violation": true,
+    "step": "reuseDenied",
     "exhaustive": true,
     "sample": false
   },
@@ -7562,6 +7589,14 @@
     "invariant": "reaped",
     "expect_violation": true,
     "step": "loseChild",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_teardown.qnt",
+    "variant": "migrationTeardown",
+    "invariant": "reaped",
+    "expect_violation": true,
+    "step": "loseRelayChild",
     "exhaustive": true
   },
   {

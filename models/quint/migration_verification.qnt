@@ -10,7 +10,7 @@ module migrationVerification {
   type Authority = Current | Canceled | Expired | Rebooked | NewGroup | Unlimited | WrongDevice
   type State = {
     phase: Phase, identity: Identity, input: Input, authority: Authority,
-    startGrantExpired: bool, deferred: bool,
+    startGrantExpired: bool, deferred: bool, deniedAtPreparation: bool,
     writer: bool, pending: bool, reader: bool, bornLate: bool, creationAttempted: bool,
     exact: bool, flushed: bool, report: bool, survived: bool,
     badEntry: bool, badStart: bool, badLoan: bool,
@@ -22,7 +22,7 @@ module migrationVerification {
   action joined(root: Identity, desc: Input, busy: bool): bool = {
     s' = {
       phase: Joined, identity: root, input: desc, authority: Current,
-      startGrantExpired: false, deferred: false,
+      startGrantExpired: false, deferred: false, deniedAtPreparation: false,
       writer: busy, pending: false, reader: false, bornLate: false, creationAttempted: false,
       exact: false, flushed: false, report: false, survived: false,
       badEntry: false, badStart: false, badLoan: false,
@@ -44,7 +44,6 @@ module migrationVerification {
   // assigned device, vacancy, group identity and limits. WrongDevice
   // denotes disagreement with the storage owner, not the cached device.
   val reservationLive = authorized or s.authority == Rebooked or s.authority == WrongDevice
-  val anchor = pinned or s.identity == AccessChanged
   val linked = s.input == Original or s.input == Invalid
   def ignoreAuthority(fault: str): bool = or {
     fault == "cancel" and s.authority == Canceled,
@@ -89,19 +88,20 @@ module migrationVerification {
            badEntry: not(quiet and reservationLive and linked) },
   }
 
-  // Populating the original inode can refresh the snapshot. The
-  // marker must still match. Original mode, uid and gid are required
-  // by stageHandles at the independent owner check before creation.
+  // Populated permits changed directory size, times and valid link
+  // counts. AccessChanged includes a changed mode, UID, GID or an
+  // invalid link count. populatedAnchor refuses it before preparation
+  // completes. A later substitution can still precede creation.
   action prepare(fault: str): bool = all {
     s.phase == Reserved,
     authentic or (fault == "parse" and s.input == Invalid),
-    anchor or ignoreIdentity(fault),
-    s' = { ...s, phase: Prepared, badEntry: s.badEntry or not(authentic and anchor) },
+    pinned or ignoreIdentity(fault),
+    s' = { ...s, phase: Prepared, badEntry: s.badEntry or not(authentic and pinned) },
   }
   action deny = all {
-    (s.phase == Reserved and not(authentic and anchor)) or
+    (s.phase == Reserved and not(authentic and pinned)) or
       (s.phase == Prepared and not(authorized and pinned)),
-    s' = { ...s, phase: Denied },
+    s' = { ...s, phase: Denied, deniedAtPreparation: s.phase == Reserved },
   }
 
   // A copy cannot start a second verification. A restart cannot turn
@@ -109,10 +109,10 @@ module migrationVerification {
   // retains the lock until the bounded reader appears or creation fails.
   action start(fault: str): bool = all {
     s.phase == Prepared or (fault == "copy" and s.phase == Waited)
-      or (fault == "restart" and s.phase == Lost),
+      or (fault == "restart" and s.phase == Lost) or (fault == "denied" and s.phase == Denied),
     quiet, authorized or ignoreAuthority(fault), pinned or ignoreIdentity(fault),
     s' = { ...s, phase: Starting, pending: true, creationAttempted: true,
-           badStart: s.creationAttempted or s.phase == Lost or not(authorized and pinned) },
+           badStart: s.creationAttempted or s.phase != Prepared or not(authorized and pinned) },
   }
   action appear = all {
     s.pending,
@@ -214,6 +214,8 @@ module migrationVerification {
   action trustPeer = any { step, prepare("parse") }
   action reopenPath = any { step, prepare("path") }
   action replaceMarker = any { step, prepare("marker") }
+  action ignoreAccess = any { step, prepare("access") }
+  action reuseDenied = any { step, start("denied") }
   action copyReceipt = any { step, start("copy") }
   action reuseAfterCrash = any { step, start("restart") }
   action staleStart = any { step, start("expired") }
@@ -259,9 +261,11 @@ module migrationVerification {
   // current custody too early would make these states unreachable.
   val noDeferredOwner = not(s.phase == Prepared and s.deferred and s.authority == Rebooked)
   val noDeferredDevice = not(s.phase == Prepared and s.deferred and s.authority == WrongDevice)
-  val noSpentInvalid = not(s.phase == Denied and s.input == Invalid and not(s.creationAttempted))
+  val noSpentInvalid = not(s.phase == Denied and s.deniedAtPreparation and s.input == Invalid and not(s.creationAttempted))
   val noDeferredRefusal = not(s.phase == Denied and s.deferred and authentic and pinned and not(s.creationAttempted))
-  val noChangedAccess = not(s.phase == Prepared and s.identity == AccessChanged)
+  // Substitution after preparation must not satisfy this witness.
+  val noChangedAccess = not(s.phase == Denied and s.deniedAtPreparation and authentic
+                          and s.identity == AccessChanged and not(s.creationAttempted))
   val noEarlyVacancy = not(s.phase == Measured and s.report and not(s.reader))
   val noLateGrantSuccess = not(s.phase == Compared and s.startGrantExpired)
   val noPopulatedComparison = not(s.phase == Compared and s.identity == Populated)

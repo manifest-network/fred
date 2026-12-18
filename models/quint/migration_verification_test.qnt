@@ -21,10 +21,21 @@ module migrationVerificationTests {
     .expect(safe and not(noDeferredDevice))
     .then(deny).expect(safe and not(noDeferredRefusal))
 
+  run wrongDeviceCreationTest = joined(Unchanged, Original, false)
+    .then(lose(WrongDevice)).then(reserve("normal")).then(prepare("normal"))
+    .then(start("device")).expect(not(bounded) and s.pending)
+
   run changedAccessBeforeReservationTest = joined(AccessChanged, Original, false)
-    .then(reserve("normal")).then(prepare("normal"))
-    .expect(safe and not(noChangedAccess))
-    .then(deny).expect(safe and quiet and not(s.creationAttempted))
+    .then(reserve("normal")).expect(safe and s.phase == Reserved)
+    .then(deny).expect(safe and not(noChangedAccess) and quiet and not(s.creationAttempted))
+
+  run ignoreAccessTest = joined(AccessChanged, Original, false)
+    .then(reserve("normal")).then(prepare("access"))
+    .expect(not(admitted) and s.phase == Prepared)
+
+  run deniedCreationTest = joined(Populated, Invalid, false)
+    .then(reserve("normal")).then(deny).expect(safe and not(noSpentInvalid))
+    .then(start("denied")).expect(not(bounded) and s.pending)
 
   run invalidDescriptionSpendsSlotTest = joined(Populated, Invalid, false)
     .then(reserve("normal")).expect(safe and s.phase == Reserved)

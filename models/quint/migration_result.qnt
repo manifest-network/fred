@@ -1,7 +1,8 @@
 // ENG-2310. Refine the private report in migrationVerification. The
 // supervisor will not read until the trusted child exits. A single
-// small atomic write either fits immediately or fails. Challenge the
-// decoder independently with malformed or substituted pipe contents.
+// nonblocking write of at most PIPE_BUF bytes either fits immediately
+// or fails. Use close-on-exec pipe ends. WriterOpen models a leaked
+// writer. Challenge the decoder with malformed or substituted data.
 module migrationResult {
   type Packet = Exact | Truncated | Extra | OtherFormat | OtherStage | OtherInput | ZeroDigest
   type Channel = Private | Full | WriterOpen
@@ -60,7 +61,8 @@ module migrationResult {
             CheckingEnd else Refused }
       else all {
         n <= s.remaining, consumed + n <= 2,
-        s' = { ...s, phase: if (consumed + n == 2) CheckingEnd else Reading,
+        s' = { ...s, phase: if (consumed + n == 2) CheckingEnd
+                      else if (fault == "rejectSplit") Refused else Reading,
                split: s.split or n == 1, remaining: s.remaining - n },
       },
     }
@@ -107,6 +109,7 @@ module migrationResult {
   action beforeWait = any { step, begin("early") }
   action ignoreExit = any { step, begin("failed") }
   action missing = any { step, read("empty") }
+  action rejectSplit = any { step, read("rejectSplit") }
   action shortRead = any { step, read("short") }
   action allowSuffix = any { step, check("suffix") }
   action retryIsEnd = any { step, check("again") }

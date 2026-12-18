@@ -11,9 +11,9 @@ import (
 )
 
 // The supervisor retains the original volume descriptor. Only the
-// directory metadata can change during import. Re-establish the snapshot
-// on that descriptor without looking up the volume by path. The marker
-// and the target set must still match the original, committed loan.
+// directory size, link count and timestamps can change during import.
+// Keep the mode and owners across both loans. pinPacket checks the full
+// original marker snapshot and target set on the retained descriptor.
 func (l *loanState) populatedAnchor() (treeAnchor, error) {
 	var none treeAnchor
 	if l == nil || !l.loanSpent.Load() || l.loanAnchor.volume == nil ||
@@ -33,7 +33,7 @@ func (l *loanState) populatedAnchor() (treeAnchor, error) {
 	defer func() { _ = unix.Close(fd) }()
 	var now unix.Stat_t
 	if unix.Fstat(fd, &now) != nil || now.Dev != p.Directory.Device || now.Ino != p.Directory.Inode ||
-		now.Mode&unix.S_IFMT != unix.S_IFDIR || now.Nlink == 0 {
+		now.Mode != p.Directory.Mode || now.Uid != p.Directory.UID || now.Gid != p.Directory.GID || now.Nlink < 2 {
 		return none, errRootLoan
 	}
 	p.Directory = snapshotInode(now)

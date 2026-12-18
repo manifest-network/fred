@@ -16,7 +16,7 @@ import (
 
 func TestPopulatedAnchorPinsRootAndUnchangedMarker(t *testing.T) {
 	scope := sampleTransfer(t)
-	for _, mode := range []string{"same", "populated", "other root", "removed", "marker", "link", "changed", "packet", "closed", "export"} {
+	for _, mode := range []string{"same", "populated", "changed root mode", "other root", "removed", "marker", "link", "changed", "packet", "closed", "export"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := treeFixture(t)
 			a := observeAnchor(t, dir)
@@ -37,6 +37,8 @@ func TestPopulatedAnchorPinsRootAndUnchangedMarker(t *testing.T) {
 			switch mode {
 			case "populated":
 				require.NoError(t, os.Mkdir(filepath.Join(dir, "new"), 0700))
+			case "changed root mode":
+				require.NoError(t, os.Chmod(dir, 0750))
 			case "other root":
 				l.loanAnchor.volume = observeAnchor(t, treeFixture(t)).volume
 			case "removed":
@@ -72,7 +74,7 @@ func TestPopulatedAnchorPinsRootAndUnchangedMarker(t *testing.T) {
 
 // Use a real, authenticated delivery from the duplex fixture. A losing
 // copy cannot freeze a second input or consume somebody else's transfer.
-func checkVerificationInput(t *testing.T, d deliveredStage, other relayChild, receiver relayChild, expected []byte) {
+func checkVerificationInput(t *testing.T, d, foreign deliveredStage, other relayChild, receiver relayChild, expected []byte) {
 	t.Helper()
 	c := &loaderCommand{commandLoan: receiver.root, privateCommand: receiver.cmd}
 	for _, wrong := range []*loaderCommand{nil, {}, {commandLoan: other.root, privateCommand: receiver.cmd},
@@ -83,6 +85,12 @@ func checkVerificationInput(t *testing.T, d deliveredStage, other relayChild, re
 	}
 	for _, change := range []func(*deliveredStage){
 		func(v *deliveredStage) { v.authenticatedReport = stream.Delivery{} },
+		func(v *deliveredStage) { v.authenticatedReport = foreign.authenticatedReport },
+		func(v *deliveredStage) { v.destinationRun.receivingLink = foreign.destinationRun.receivingLink },
+		func(v *deliveredStage) {
+			v.authenticatedReport = foreign.authenticatedReport
+			v.destinationRun.receivingLink = foreign.destinationRun.receivingLink
+		},
 		func(v *deliveredStage) { v.destinationRun.receivingLink = stream.ReceiverLink{} },
 		func(v *deliveredStage) { v.destinationRun.receivingLoan = nil },
 	} {
