@@ -1916,11 +1916,29 @@ A second claim on the same lock cannot take that command, even if two
 checks race or the owner changes between creation and submission.
 The worker verifies the exact pair after the custody callback before
 starting the loader and again before lending the root. A rejected
-attempt cannot publish a terminal notice. After teardown it requires the command that bound the
-claim, the exact exclusive borrow and its finished callback. It reopens
-the configured group, checks limits, descendants and occupancy, then
-checks the terminal write against the original session and caller. The
-ordinary unused-borrow check continues to reject this spent slot.
+attempt cannot publish a terminal notice. After teardown it requires the
+command that bound the claim, the exact exclusive borrow and its
+finished callback. It reopens the configured group, checks limits,
+descendants and occupancy, then checks the terminal write against
+the original session and caller. The ordinary unused-borrow check
+rejects both spent slots and previously bound claims.
+
+Before entering the birth callback, verify the original directory,
+the marker handle and its name. A stale reservation leaves the borrow
+unspent. Recheck the same files after each custody callback and before
+starting the sender or submitting the root. A successful claim check
+alone cannot replace either file.
+
+The result retains the exact source reservation. Before accepting it,
+recheck both read handles and the command’s root and marker commitments.
+Even a second capture of the same two files cannot replace the original pin.
+
+The [source owner](../internal/backend/shared/migration_source_attachment_linux.go)
+checks the completed sender and the current claim before and after the
+backend inspects its retained files. It reads no volume inside a journal
+transaction. Once the transaction has established custody, a check bound
+to the original sender confirms the worker domain and session again.
+The sender still owes independent drain even after a successful check.
 
 The reader does not invoke the worker yet. Keep both reservations
 until the child has drained.
