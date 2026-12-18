@@ -1,11 +1,14 @@
 """Regression checks for the exhaustive runner; no Quint or Java needed."""
 
+import io
+import json
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from unittest import mock
 
+import run
 import verify
 
 
@@ -17,6 +20,165 @@ def running(pid):
     # The read itself fails with ESRCH when the process is reaped during it.
     except (FileNotFoundError, ProcessLookupError):
         return False
+
+
+class CaseResultsTests(unittest.TestCase):
+    progress = {"temporal": "finishCommit", "expect_violation": False, "distinct_states": 3072}
+    blocked = {"temporal": "missingCustody", "expect_violation": True}
+    broken = {"expect_violation": True}
+    checked = "Checking temporal properties for the complete state space with 3072 total distinct states\n"
+    completed = "Model checking completed. No error has been found.\n"
+    violation = "[violation] Found an issue\n"
+    invariant = "Error: Invariant q_inv is violated.\n" + violation
+    temporal = (
+        "Error: Temporal property q_temporalProps was violated.\n"
+        "Error: The following behavior constitutes a counter-example:\n"
+        "State 1: <Initial predicate>\n"
+    )
+
+    def test_completion_needs_the_temporal_pass_and_state_count(self):
+        output = self.checked + self.completed
+        self.assertTrue(verify.matches(self.progress, output, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, self.completed, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, self.checked, 0, 3072))
+        self.assertFalse(verify.matches(self.progress, output, -1, 3072))
+        self.assertFalse(verify.matches(self.progress, output, 0, 3071))
+
+    def test_only_a_temporal_counterexample_satisfies_a_stall_control(self):
+        for edge in ("State 2: Stuttering", "Back to state 1: <readDecision>"):
+            output = self.temporal + edge + "\n" + self.violation
+            self.assertTrue(verify.matches(self.blocked, output, 1, 3072))
+            self.assertFalse(verify.matches(self.broken, output, 1, 3072))
+            self.assertFalse(verify.matches(self.blocked, output, -1, 3072))
+        self.assertTrue(verify.matches(self.broken, self.invariant, 1, 1))
+        for output in (self.invariant, self.violation, self.temporal + self.violation,
+                       "Error: Deadlock reached.\n" + self.violation, "error: error\n"):
+            with self.subTest(output=output):
+                self.assertFalse(verify.matches(self.blocked, output, 1, 1))
+
+    def test_negative_control_can_fail_in_the_initial_state(self):
+        output = "Error: Invariant q_inv is violated by the initial state:\nx = 0\n" + self.violation
+        self.assertTrue(verify.matches(self.broken, output, 1, 1))
+        self.assertFalse(verify.matches(self.blocked, output, 1, 1))
+        self.assertFalse(verify.matches(self.broken, self.violation, 1, 1))
+
+    def test_unpinned_count_still_requires_a_completed_search(self):
+        case = dict(self.progress, distinct_states=None)
+        output = self.checked + self.completed
+        self.assertTrue(verify.matches(case, output, 0, 3072))
+        self.assertFalse(verify.matches(case, output, 0, None))
+
+
+class CaseSelectionTests(unittest.TestCase):
+    def test_schedule_runs_once_after_version_check_in_both_runners(self):
+        case = dict(model="migration_export_inspection.qnt", variant="migrationExportInspection",
+                    step="step", invariant="safe", exhaustive=True)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "cases.json").write_text(json.dumps([case, case]))
+            cli = str((root / "cli").resolve())
+            for runner in (run, verify):
+                for version in ("unexpected", runner.VERSION):
+                    with (self.subTest(runner=runner.__name__, version=version),
+                          mock.patch.object(runner, "ROOT", root),
+                          mock.patch.object(runner.sys, "argv", [runner.__name__, "--quint", cli, "--out", folder]),
+                          mock.patch.object(runner.sys, "stderr", new_callable=io.StringIO),
+                          mock.patch.object(verify.shutil, "which", return_value="java"),
+                          mock.patch.object(runner.subprocess, "run") as invoke):
+                        failed = runner.subprocess.CalledProcessError(1, "schedule")
+                        invoke.side_effect = [mock.Mock(stdout=version), failed]
+                        if version != runner.VERSION:
+                            with self.assertRaises(SystemExit) as error:
+                                runner.main()
+                            self.assertEqual(error.exception.code, 2)
+                            self.assertEqual(invoke.call_count, 1)
+                        else:
+                            with self.assertRaises(runner.subprocess.CalledProcessError) as error:
+                                runner.main()
+                            self.assertIs(error.exception, failed)
+                            self.assertEqual(invoke.call_count, 2)
+                            self.assertEqual(invoke.call_args.args[0][:2], [cli, "test"])
+                            self.assertTrue(invoke.call_args.kwargs["check"])
+                        self.assertEqual(invoke.call_args_list[0].args[0], [cli, "--version"])
+
+    def test_schedules_follow_the_selected_model(self):
+        self.assertIs(verify.run_schedules, run.run_schedules)
+        required = (
+            ("migration_sync_window.qnt", "migrationSyncWindowTests", "migration_sync_window_test.qnt"),
+            ("migration_export_inspection.qnt", "migrationExportInspectionTests", "migration_export_inspection_test.qnt"),
+            ("migration_command_claim.qnt", "migrationCommandClaimTests", "migration_command_claim_test.qnt"),
+        )
+        for schedule in required:
+            self.assertIn(schedule, run.SCHEDULES)
+        with mock.patch.object(run.subprocess, "run") as invoke:
+            cases = [dict(model=model) for model, _, _ in required]
+            run.run_schedules("cli", cases + cases)
+            self.assertEqual(invoke.call_count, len(required))
+            invoke.assert_has_calls([
+                mock.call(["cli", "test", "--backend=typescript", f"--main={main}",
+                           str(run.ROOT / file)], check=True, timeout=600)
+                for _, main, file in required
+            ], any_order=True)
+        with mock.patch.object(run.subprocess, "run") as invoke:
+            run.run_schedules("cli", [dict(model="migration_reservation.qnt")])
+            invoke.assert_not_called()
+            for model, main_module, test_file in run.SCHEDULES:
+                invoke.reset_mock()
+                case = dict(model=model)
+                run.run_schedules("cli", [case, case])
+                invoke.assert_called_once_with(
+                    ["cli", "test", "--backend=typescript", f"--main={main_module}",
+                     str(run.ROOT / test_file)], check=True, timeout=600,
+                )
+
+    def test_both_runners_reject_invalid_temporal_cases(self):
+        self.assertIs(run.load_cases, verify.load_cases)
+        case = dict(temporal="recover", sample=False, exhaustive=True)
+        invalid = [case | bad for bad in (
+            {"temporal": None}, {"temporal": 1}, {"temporal": "a,b"}, {"temporal": ""},
+            {"sample": True}, {"sample": None}, {"sample": 0}, {"exhaustive": False},
+            {"exhaustive": 1}, {"exhaustive": None},
+        )]
+        for missing in ("sample", "exhaustive"):
+            invalid.append({key: value for key, value in case.items() if key != missing})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for bad in invalid:
+                (root / "cases.json").write_text(json.dumps([bad]))
+                for runner in (run, verify):
+                    with self.subTest(runner=runner.__name__, case=bad):
+                        with (mock.patch.object(runner, "ROOT", root),
+                              mock.patch.object(runner.sys, "argv", [runner.__name__, "--out", folder]),
+                              mock.patch.object(runner.sys, "stderr", new_callable=io.StringIO) as stderr,
+                              mock.patch.object(verify.shutil, "which", return_value="java"),
+                              mock.patch.object(runner.subprocess, "run", return_value=mock.Mock(stdout=runner.VERSION)),
+                              self.assertRaises(SystemExit) as error):
+                            runner.main()
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertIn("temporal cases", stderr.getvalue())
+
+    def test_temporal_only_keeps_the_safety_check_and_labels_the_log(self):
+        # Select a model with fixed schedules so running them here is observable.
+        model = "migration_export_inspection"
+        base = dict(model=f"{model}.qnt", variant="protocol", step="step", invariant="safe",
+                    exhaustive=True, expect_violation=False)
+        for selection in ((), ("--model", model)):
+            with self.subTest(selection=selection), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "cases.json").write_text(json.dumps([base, dict(base, sample=False, temporal="drains")]))
+                (root / base["model"]).write_text("module protocol {}\n")
+                output = CaseResultsTests.checked + CaseResultsTests.completed + "3072 distinct states found\n"
+                command = ["verify.py", "--temporal-only", *selection, "--out", folder]
+                with (mock.patch.object(verify, "ROOT", root), mock.patch.object(verify.sys, "argv", command),
+                      mock.patch.object(verify.shutil, "which", return_value="java"),
+                      mock.patch.object(verify.subprocess, "run", return_value=mock.Mock(stdout=verify.VERSION)) as invoke,
+                      mock.patch.object(verify, "run_checker", return_value=(output, 0)) as check):
+                    self.assertEqual(verify.main(), 0)
+                self.assertEqual([call.args[0][1] for call in invoke.call_args_list], ["--version", "typecheck"])
+                check.assert_called_once()
+                self.assertIn("--temporal=drains", check.call_args.args[0])
+                self.assertIn("--invariant=safe", check.call_args.args[0])
+                self.assertEqual((root / f"00-{model}-protocol-drains.log").read_text(), output)
 
 
 class RunCheckerTests(unittest.TestCase):
