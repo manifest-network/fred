@@ -104,15 +104,33 @@ func (v LaunchClaim) sendExport(ctx context.Context, x Exclusive, device Device,
 	return proof, nil
 }
 
+// CheckedExport rechecks only the worker and session in the journal
+// transaction. The original file inspection must happen before entry.
+// Copies expire with the same borrow, command, session and caller.
+type CheckedExport struct{ returnedDomain func() (string, error) }
+
+// CheckReturnedDomain takes no replacement parameters and performs no
+// storage inspection. It cannot be used to open the source again.
+func (c CheckedExport) CheckReturnedDomain() (string, error) {
+	if c.returnedDomain == nil {
+		return "", ErrDomain
+	}
+	return c.returnedDomain()
+}
+
 // CheckExportReturn rechecks the original source, group and command after any
 // blocking wait. Never reset the spent birth or revalidate a start grant
 // for a completed relay. The session and original caller still have to
 // be live at the end of the check. Run outside journal locks because
 // both files are inspected. Late lease cancellation may return the
 // context error directly. Every failure invalidates the result.
-func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, source SourceRoot, link stream.SenderLink, scope migration.Transfer, device Device) (string, error) {
-	if _, err := v.returnDomain(x, proof, source, link, scope, device); err != nil {
-		return "", err
+func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, source SourceRoot, link stream.SenderLink, scope migration.Transfer, device Device) (CheckedExport, error) {
+	var none CheckedExport
+	current := CheckedExport{returnedDomain: func() (string, error) {
+		return v.returnDomain(x, proof, source, link, scope, device)
+	}}
+	if _, err := current.CheckReturnedDomain(); err != nil {
+		return none, err
 	}
 	// Inspect the files without the worker mutex or a journal lock.
 	// Discarding a failed command also spends the loan, so check the
@@ -120,9 +138,12 @@ func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, source S
 	loan := proof.returnedExport.exportCommand.commandLoan.pendingLoan
 	if loan == nil || !loan.loanSpent.Load() || !loan.reportReserved.Load() || !loan.relayReserved.Load() ||
 		proof.returnedSource.checkSourceLoan(loan, scope) != nil {
-		return "", errRootLoan
+		return none, errRootLoan
 	}
-	return v.returnDomain(x, proof, source, link, scope, device)
+	if _, err := current.CheckReturnedDomain(); err != nil {
+		return none, err
+	}
+	return current, nil
 }
 
 func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source SourceRoot, link stream.SenderLink, scope migration.Transfer, device Device) (string, error) {

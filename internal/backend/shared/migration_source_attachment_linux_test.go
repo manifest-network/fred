@@ -26,8 +26,11 @@ func TestIncompleteExportCannotReachStorage(t *testing.T) {
 			require.ErrorIs(t, err, ErrTransferConflict)
 			require.Zero(t, got)
 			unbound := attachedExport{boundRead: pin, retainedStorage: f}
+			require.ErrorIs(t, unbound.checkExportReturn(worker.ExportReturn{}), ErrTransferConflict)
 			require.ErrorIs(t, unbound.CheckExportClaim(stream.SenderLink{}, migration.Transfer{}, worker.LaunchAttempt{}), ErrTransferConflict)
 		}
 	}
+	var missing *neverReadSource
+	require.ErrorIs(t, (attachedExport{retainedStorage: missing}).checkExportReturn(worker.ExportReturn{}), ErrTransferConflict)
 	require.Zero(t, f.calls)
 }

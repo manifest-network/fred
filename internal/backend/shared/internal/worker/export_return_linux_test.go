@@ -48,7 +48,10 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 		require.Zero(t, got)
 	}
 	for _, r := range []ExportReturn{{}, {returnedExport: &publishedExport{}}, {returnedExport: &publishedExport{exportCommand: &loaderCommand{}}}} {
-		stamp, err := c.CheckExportReturn(x, r, source, p.sender, scope, Device{})
+		checked, err := c.CheckExportReturn(x, r, source, p.sender, scope, Device{})
+		require.ErrorIs(t, err, ErrDomain)
+		require.Zero(t, checked)
+		stamp, err := checked.CheckReturnedDomain()
 		require.ErrorIs(t, err, ErrDomain)
 		require.Empty(t, stamp)
 	}
