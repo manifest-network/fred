@@ -1910,8 +1910,9 @@ notice. A descendant could still occupy the group at publication.
 A later drain must preserve any concurrent loss of the session,
 journal or storage identity. The model records occupancy at the write
 and requires a path from that write to successful drain and return.
-It records authority when each action runs. A loss after a valid
-check cannot hide the same loss just before a check. Separate traces
+It records authority at each guarded effect and occupancy at each
+empty-leaf check. A later loss cannot hide the same loss just before
+a check. Joining and cleanup can finish after a loss. Separate traces
 require a drain after loss of the journal, session or storage identity.
 Wait for the same group to become an empty leaf, then let the launch
 callback finish cleanup. An empty group after a failed command proves
@@ -1946,6 +1947,32 @@ alone cannot replace either file.
 The result retains the exact source reservation. Before accepting it,
 recheck both read handles and the command’s root and marker commitments.
 Even a second capture of the same two files cannot replace the original pin.
+
+The [receiver return model](../models/quint/migration_import_return.qnt)
+follows the stage from the independent comparison through cleanup,
+storage inspection and the final journal check. A caller may lose its
+session or its borrow during any of these waits. A failed check leaves
+the destination charged. The short grant to start rsync may expire
+during a successful receive.
+
+The [receiver return check](../internal/backend/shared/internal/worker/import_return_linux.go)
+requires the original claim, receiver, authenticated delivery, reader
+and empty worker group. Check the reciprocal claim and command binding
+after the owner callback at writer start, writer loan, reader start,
+reader loan and comparison. An omitted initial binding or a different
+claim from the same lease must fail before the next effect.
+Before birth, match the empty directory and the original marker. After
+each custody callback, verify that the same handles still match the
+current phase. Then match the reader’s populated directory and unchanged
+project marker against the same open handles and comparison. Directory
+timestamps can change between the two loans. A second capture of the
+same handles cannot take the first reservation’s place.
+
+Keep storage exclusion across the file checks and the transaction.
+The storage owner still owes project and quota checks. After a journal
+wait, recheck the domain, session, caller and deadline without reading
+the volume. The comparison alone cannot make a volume live. This step
+does not publish the stage or release either claim.
 
 The [source owner](../internal/backend/shared/migration_source_attachment_linux.go)
 checks the completed sender and the current claim before and after the

@@ -41,23 +41,12 @@ func (c claimedExportCustody) CheckExportClaim(link stream.SenderLink, scope mig
 	if util.IsNilInterface(c.innerOwner) {
 		return ErrDomain
 	}
-	if err := c.innerOwner.CheckExportClaim(link, scope, attempt); err != nil {
+	if err := c.expectedClaim.checkCustodyAttempt(attempt, func() error {
+		return c.innerOwner.CheckExportClaim(link, scope, attempt)
+	}); err != nil {
 		return err
 	}
-	claim, cmd := c.expectedClaim.claimBinding, attempt.checkingCommand
-	if claim == nil || claim.claimLease == nil || cmd == nil || cmd.commandBirth == nil ||
-		cmd.commandBirth.birthOwner == nil || cmd.commandBirth.birthOwner.slot != claim.claimLease {
-		return ErrDomain
-	}
-	l := claim.claimLease
-	l.mu.Lock()
-	matched := claim.ownsCommandLocked(cmd)
-	l.mu.Unlock()
-	if !matched {
-		return ErrDomain
-	}
-	// Check the original read handles after the owner returns. Do
-	// not hold a lease or journal lock during filesystem operations.
+	// Recheck the original read handles outside worker and journal locks.
 	return c.expectedSource.CheckSource(attempt, scope)
 }
 
@@ -151,32 +140,17 @@ func (v LaunchClaim) CheckExportReturn(x Exclusive, proof ExportReturn, source S
 }
 
 func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source SourceRoot, link stream.SenderLink, scope migration.Transfer, device Device) (string, error) {
-	claim, b, r := v.claimBinding, x.activeBorrow, proof.returnedExport
-	if claim == nil || claim.claimLease == nil || b == nil || b.slot != claim.claimLease ||
+	claim, r := v.claimBinding, proof.returnedExport
+	if claim == nil || claim.claimLease == nil || r == nil ||
 		proof.returnedSource == nil || proof.returnedSource != source.sourcePins || proof.returnedSource.sourceScope != scope ||
-		r == nil || r.exportCommand == nil || r.exportCommand.commandBirth == nil || scope.Validate() != nil {
+		scope.Validate() != nil {
 		return "", ErrDomain
 	}
 	l, c := claim.claimLease, r.exportCommand
-	t, local := c.commandBirth, scope.Source.Intent.Source
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if b.birth != t || t.birthOwner != b || t.birthPeer != local || t.birthDevice != device ||
-		t.issuedCommand != c || t.issuedReader != nil || !claim.ownsCommandLocked(c) || !c.creationSpent {
-		return "", ErrDomain
-	}
-	select {
-	case <-t.returned:
-	default:
-		return "", ErrDomain
-	}
-	if err := l.boundLocked(local, device, b); err != nil {
-		return "", err
-	}
-	if c.commandStamp == "" || c.commandStamp != l.owner.stamp || !leafDomain(readControl(l.directory, "cgroup.stat")) {
-		return "", ErrDomain
-	}
-	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
+	stamp, err := claim.completedLocked(x, c, nil, scope.Source.Intent.Source, device)
+	if err != nil {
 		return "", err
 	}
 	// This leaf check reads the session window and joined exit without
@@ -188,5 +162,5 @@ func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source Source
 	if err := l.ctx.Err(); err != nil {
 		return "", err
 	}
-	return c.commandStamp, nil
+	return stamp, nil
 }

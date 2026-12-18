@@ -222,49 +222,60 @@ func (c *loaderCommand) publicationDeadline(work context.Context, link stream.Se
 }
 
 func (s birthSlot) runImport(ctx context.Context, link stream.ReceiverLink, session stream.ImportSession, issuer migration.Authority,
-	owner importCustody, installed loaderInstall, a treeAnchor) (Comparison, error) {
-	var none Comparison
+	owner importCustody, installed loaderInstall, a treeAnchor) (*comparedImport, error) {
 	work, release, err := link.ImportContext(ctx, session, issuer)
 	if err != nil {
-		return none, errRootLoan
+		return nil, errRootLoan
 	}
 	defer release()
 	scope, err := stream.ConfirmImport(session, issuer)
 	if err != nil || util.IsNilInterface(owner) {
-		return none, errRootLoan
+		return nil, errRootLoan
 	}
 	c, err := s.prepareCommand(work, installed, stagedTree, scope, a)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	defer c.discardCommand()
 	w, err := c.commandLoan.attachReceiver(link, session, issuer, c.privateCommand, owner)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer w.discardReceiver()
 	child, err := s.startLoader(work, c, w)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	bound, err := w.bindInput()
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	submitted, err := child.lendRoot(work, s, bound)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	stage, err := bound.acceptReport(work, submitted)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	if err := s.afterChild(work, c); err != nil {
-		return none, err
+		return nil, err
 	}
-	return s.inspectDelivery(work, c, installed, stage)
+	observed, err := s.inspectDelivery(work, c, installed, stage)
+	if err != nil {
+		return nil, err
+	}
+	by, ok := work.Deadline()
+	if !ok || !stage.inReaderWindow(work, c) {
+		return nil, errRootLoan
+	}
+	return &comparedImport{
+		importCommand: c, importReader: s.retainedBirth.issuedReader,
+		importNotice: stage.authenticatedReport, importComparison: observed,
+		importCaller: ctx, importUntil: by,
+	}, nil
 }
 
 // Wait can precede the last task disappearing from cgroup.events. Only

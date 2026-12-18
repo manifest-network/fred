@@ -151,7 +151,12 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	require.Nil(t, competing.claimBinding.boundCommand)
 	competing.claimBinding.boundCommand = cmd1
 	cmd1.commandBirth.birthOwner.slot = &lease{}
+	original.innerOwner = funcExportCustody(func(stream.SenderLink, migration.Transfer, LaunchAttempt) error {
+		t.Fatal("foreign attempt reached the storage owner")
+		return nil
+	})
 	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, LaunchAttempt{}), ErrDomain)
 	cmd1.commandBirth.birthOwner.slot = l
 
 	// Zero claim or nil command still fails even if the inner owner returns nil.

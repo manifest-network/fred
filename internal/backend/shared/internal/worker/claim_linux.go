@@ -35,7 +35,7 @@ func (i Idle) ReserveLaunch(local migration.Peer, device Device) (LaunchClaim, s
 // CheckBorrow requires both an unbound claim and a clean borrow.
 // Check both under the same lease lock before reserving storage.
 // Even after the command exits, a spent borrow cannot pass this check.
-// A successful export has its own command-bound CheckExportReturn.
+// Successful sends and receives have separate command-bound return checks.
 func (v LaunchClaim) CheckBorrow(x Exclusive, local migration.Peer, device Device) (string, error) {
 	b, a := v.claimBinding, x.activeBorrow
 	if b == nil || a == nil || b.claimLease == nil || a.slot != b.claimLease {
@@ -89,4 +89,56 @@ func (v LaunchClaim) CheckSendingAttempt(x Exclusive, a LaunchAttempt, local mig
 		return "", ErrDomain
 	}
 	return v.CheckAttempt(a, local, device)
+}
+
+// Reject foreign attempts before invoking the owner. The callback can
+// block and takes the lease mutex itself. On return, only observe the
+// pair it established. Never fill in a missing half of a binding.
+func (v LaunchClaim) checkCustodyAttempt(attempt LaunchAttempt, check func() error) error {
+	claim, cmd := v.claimBinding, attempt.checkingCommand
+	if check == nil || claim == nil || claim.claimLease == nil || cmd == nil || cmd.commandBirth == nil ||
+		cmd.commandBirth.birthOwner == nil || cmd.commandBirth.birthOwner.slot != claim.claimLease {
+		return ErrDomain
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	l := claim.claimLease
+	l.mu.Lock()
+	matched := claim.ownsCommandLocked(cmd)
+	l.mu.Unlock()
+	if !matched {
+		return ErrDomain
+	}
+	return nil
+}
+
+// completedLocked requires the caller to hold claimLease.mu through the
+// subsequent session and deadline checks. Only a sender has no reader.
+// A returned callback proves cleanup, never successful delivery by itself.
+func (claim *launchBinding) completedLocked(x Exclusive, c *loaderCommand, reader *readerCommand, local migration.Peer, device Device) (string, error) {
+	l, b := claim.claimLease, x.activeBorrow
+	if b == nil || b.slot != l || c == nil || c.commandBirth == nil {
+		return "", ErrDomain
+	}
+	t := c.commandBirth
+	if b.birth != t || t.birthOwner != b || t.birthPeer != local || t.birthDevice != device ||
+		t.issuedCommand != c || t.issuedReader != reader || !claim.ownsCommandLocked(c) || !c.creationSpent {
+		return "", ErrDomain
+	}
+	select {
+	case <-t.returned:
+	default:
+		return "", ErrDomain
+	}
+	if err := l.boundLocked(local, device, b); err != nil {
+		return "", err
+	}
+	if c.commandStamp == "" || c.commandStamp != l.owner.stamp || !leafDomain(readControl(l.directory, "cgroup.stat")) {
+		return "", ErrDomain
+	}
+	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
+		return "", err
+	}
+	return c.commandStamp, nil
 }
