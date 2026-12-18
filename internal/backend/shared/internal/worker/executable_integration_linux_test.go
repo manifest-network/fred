@@ -141,11 +141,11 @@ func TestIntegration_ConfinedRsyncLoaderRefusals(t *testing.T) {
 	}
 }
 
-// A policy can deny explicit executable memfds even when the legacy
-// call would succeed. Simulate that denial on just this test thread.
+// Simulate explicit policy denials and an older kernel that does not
+// recognize the flag. Only EINVAL may use the legacy call.
 // The host's memfd policy and the loader's own filter stay unchanged.
 func TestIntegration_WorkerLoaderPolicyDenial(t *testing.T) {
-	for _, denied := range []unix.Errno{unix.EACCES, unix.EPERM} {
+	for _, denied := range []unix.Errno{unix.EACCES, unix.EPERM, unix.EINVAL} {
 		t.Run(denied.Error(), func(t *testing.T) {
 			// The runtime discards the locked OS thread on goroutine exit.
 			// Never return a thread with this filter to the scheduler.
@@ -153,6 +153,8 @@ func TestIntegration_WorkerLoaderPolicyDenial(t *testing.T) {
 			require.NoError(t, unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
 			const flagsOffset = 16 + 8 // seccomp_data.args[1], low word on amd64
 			program := [...]unix.SockFilter{
+				{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 4}, // seccomp_data.arch
+				{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: unix.AUDIT_ARCH_X86_64, Jf: 5},
 				{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0},
 				{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: unix.SYS_MEMFD_CREATE, Jf: 3},
 				{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: flagsOffset},
@@ -175,6 +177,12 @@ func TestIntegration_WorkerLoaderPolicyDenial(t *testing.T) {
 			file, seals, err := loaderMemory()
 			if file != nil {
 				defer file.Close()
+			}
+			if denied == unix.EINVAL {
+				require.NoError(t, err)
+				require.NotNil(t, file)
+				require.Equal(t, unix.F_SEAL_SEAL, seals)
+				return
 			}
 			require.ErrorIs(t, err, errIsolation)
 			require.Nil(t, file)
