@@ -161,26 +161,29 @@ func TestImportSetupRejectsIncompleteAuthority(t *testing.T) {
 
 func TestImportReceiptRequiresReceiverAndDrain(t *testing.T) {
 	ctx := t.Context()
-	var receiver shared.ImportReceiver
-	var plan transferPlan
+	var target plannedReceiver
 	request := func(context.Context, migration.Transfer) (migration.DrainImport, error) {
 		t.Fatal("asked for drain before successful dispatch")
 		return migration.DrainImport{}, nil
 	}
 	var preparer importPreparer
-	require.ErrorIs(t, preparer.receiveAndRecord(ctx, plan, receiver, request), errImportSetup)
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, request), errImportSetup)
 	preparer.preparePrivate = func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error) {
 		t.Fatal("started preparation without a paired worker")
 		return freshImport{}, nil
 	}
-	require.ErrorIs(t, preparer.receiveAndRecord(ctx, plan, receiver, request), errImportSetup)
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, request), errImportSetup)
 	preparer.receivePrivate = func(context.Context, importDelivery, shared.ReceivePermit) (shared.ComparedStage, error) {
 		t.Fatal("used receiver without an issued prepare permit")
 		return shared.ComparedStage{}, nil
 	}
-	require.ErrorIs(t, preparer.receiveAndRecord(ctx, plan, receiver, nil), shared.ErrTransferConflict)
-	require.ErrorIs(t, preparer.receiveAndRecord(ctx, plan, receiver, request), shared.ErrTransferConflict)
+	// A valid local plan cannot stand in for the paired worker or the drain.
+	plan, err := planCase(t).layout()
+	require.NoError(t, err)
+	target.receiverPlan = plan
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, nil), shared.ErrTransferConflict)
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, request), shared.ErrTransferConflict)
 	canceled, stop := context.WithCancel(ctx)
 	stop()
-	require.ErrorIs(t, preparer.receiveAndRecord(canceled, plan, receiver, request), context.Canceled)
+	require.ErrorIs(t, preparer.receiveAndRecord(canceled, target, request), context.Canceled)
 }

@@ -160,14 +160,21 @@ func (p importPreparer) receiverFor(plan transferPlan) shared.ReceivePrivate {
 	}
 }
 
+// plannedReceiver binds one local layout to its assigned receiver.
+// The signed scope must select an exact instance of that layout.
+type plannedReceiver struct {
+	receiverPlan     transferPlan
+	assignedReceiver shared.ImportReceiver
+}
+
 // Keep both inodes open while the worker group is released and then
 // independently drained. Only the local journal can accept the result.
-func (p importPreparer) receiveAndRecord(ctx context.Context, plan transferPlan, receiver shared.ImportReceiver, request shared.RequestImportDrain) error {
+func (p importPreparer) receiveAndRecord(ctx context.Context, target plannedReceiver, request shared.RequestImportDrain) error {
 	if p.preparePrivate == nil || p.receivePrivate == nil {
 		return errImportSetup
 	}
 	return withImportFiles(func(files *importFiles) error {
-		return receiver.ReceiveAndRecord(ctx, p.pinnedReceiver(plan, files), request)
+		return target.assignedReceiver.ReceiveAndRecord(ctx, p.pinnedReceiver(target.receiverPlan, files), request)
 	})
 }
 

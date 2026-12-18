@@ -1598,7 +1598,10 @@ func bypass() {
 			"receiveAndRecord":      {"importPreparer.receiveAndRecord"},
 			"ReceiveAndRecord":      {"importPreparer.receiveAndRecord"},
 			"RequestImportDrain":    {"importPreparer.receiveAndRecord"},
-			"ImportReceiver":        {"importPreparer.receiveAndRecord"},
+			"ImportReceiver":        {"type plannedReceiver"},
+			"plannedReceiver":       {"type plannedReceiver", "importPreparer.receiveAndRecord"},
+			"receiverPlan":          {"type plannedReceiver", "importPreparer.receiveAndRecord"},
+			"assignedReceiver":      {"type plannedReceiver", "importPreparer.receiveAndRecord"},
 			"DrainPrivateImport":    {},
 			"ReceiverOn":            {},
 			"CommitPrivateImport":   {},
@@ -1989,6 +1992,9 @@ func repriceOnRestart() {
     _=sys.ReceiveAndRecord
     _=sys.RequestImportDrain
     _=sys.ImportReceiver
+    _=sys.plannedReceiver
+    _=sys.assignedReceiver
+    _=sys.receiverPlan
     _=sys.DrainPrivateImport
     _=sys.ReceiverOn
     _=sys.CommitPrivateImport

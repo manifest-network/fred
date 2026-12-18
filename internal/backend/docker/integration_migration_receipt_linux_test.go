@@ -106,12 +106,13 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 				b := p.destination
 				return b.verifier.VerifyDrainImport(b.signed(t, migration.DrainImportPath, scope))
 			}
+			target := plannedReceiver{receiverPlan: p.destPlan, assignedReceiver: p.receiver}
 			record := func() error {
-				return p.preparer.receiveAndRecord(ctx, p.destPlan, p.receiver, request)
+				return p.preparer.receiveAndRecord(ctx, target, request)
 			}
 			// Missing dispatch or authorization must not spend the attempt.
-			require.Error(t, p.preparer.receiveAndRecord(ctx, p.destPlan, shared.ImportReceiver{}, request))
-			require.Error(t, p.preparer.receiveAndRecord(ctx, p.destPlan, p.receiver, nil))
+			require.Error(t, p.preparer.receiveAndRecord(ctx, plannedReceiver{receiverPlan: p.destPlan}, request))
+			require.Error(t, p.preparer.receiveAndRecord(ctx, target, nil))
 			require.Zero(t, requests)
 			done := make(chan error, 1)
 			go func() { done <- p.runSender() }()
@@ -146,7 +147,7 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			release, err := saved.HoldDeliveredImport(p.ctx, saved.setupFacts.stageBinding)
 			require.ErrorIs(t, err, errImportSetup)
 			require.Nil(t, release)
-			require.Error(t, p.preparer.receiveAndRecord(p.ctx, p.destPlan, p.receiver, request))
+			require.Error(t, p.preparer.receiveAndRecord(p.ctx, target, request))
 			require.Equal(t, 1, requests)
 			p.checkReceiptProgress(t, tc.success)
 			p.unchanged(t)
