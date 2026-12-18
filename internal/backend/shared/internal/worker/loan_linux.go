@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -94,7 +95,8 @@ type rootDelivery struct{ pendingLoan *loanState }
 type loanState struct {
 	loanSocket     *os.File
 	loanEndpoint   *os.File
-	relayReserved  atomic.Bool
+	relayMu        sync.Mutex
+	relayReserved  bool
 	loanAnchor     treeAnchor
 	loanPacket     rootPacket
 	loanExpected   rootExpectation
