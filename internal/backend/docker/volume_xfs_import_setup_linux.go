@@ -68,7 +68,12 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 		if setupErr != nil {
 			return setupErr
 		}
-		stage.stageBinding, setupErr = guard.PinStage(store, t, device, files.heldDirectory, files.heldMarker, selected.instanceVolume.durableBindings)
+		layout := shared.StageLayout{
+			Bindings:  selected.instanceVolume.durableBindings,
+			Durable:   selected.durableCount,
+			ProjectID: stage.freshName.importID,
+		}
+		stage.stageBinding, setupErr = guard.PinStage(store, t, device, files.heldDirectory, files.heldMarker, layout)
 		return setupErr
 	})
 	if err != nil {

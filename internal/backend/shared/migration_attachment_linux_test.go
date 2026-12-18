@@ -2,11 +2,12 @@ package shared
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
+	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
 )
@@ -35,7 +36,7 @@ func (f *checkedStageFixture) CheckDeliveredImport(_ context.Context, pin StageP
 
 func TestZeroStageCannotReachStorage(t *testing.T) {
 	var guard StageGuard
-	zero, err := guard.PinStage(nil, migration.Transfer{}, 0, nil, nil, volumetree.Bindings{})
+	zero, err := guard.PinStage(nil, migration.Transfer{}, 0, nil, nil, StageLayout{})
 	require.ErrorIs(t, err, ErrTransferConflict)
 	require.Zero(t, zero)
 	var launch importLaunch
@@ -75,4 +76,29 @@ func TestImportReturnNeedsOriginalReaderBeforeStorage(t *testing.T) {
 	observed, err = stage.checkImportReturn(t.Context(), x, proof)
 	require.ErrorIs(t, err, ErrTransferBusy)
 	require.Zero(t, observed)
+}
+
+func TestStageLayoutUsesOriginalBookingAndPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		volume, durable, limit int
+		project                uint32
+		fits                   bool
+	}{
+		{1, 1, 3, 17, true}, // two services are ephemeral
+		{1, 3, 3, 17, true},
+		{2, 3, 3, 17, true},
+		{3, 3, 3, 17, true},
+		{2, 2, 3, 17, false}, // first receipt fixed the count at three
+		{2, 3, 2, 17, false},
+		{3, 2, 2, 17, false},
+		{1, 4, 3, 17, false},
+		{1, 0, 1, 17, false},
+		{0, 1, 1, 17, false},
+		{1, 1, 1, 0, false},
+		{1, 1, 1, math.MaxUint32, false},
+		{1, 1, backend.MaxOperationQuantity + 1, 17, false},
+	} {
+		layout := StageLayout{Durable: tc.durable, ProjectID: tc.project}
+		require.Equal(t, tc.fits, layout.coversInstance(migration.Transfer{Volume: tc.volume}, tc.limit), "%+v", tc)
+	}
 }

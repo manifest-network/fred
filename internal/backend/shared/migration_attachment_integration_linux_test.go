@@ -4,6 +4,7 @@ package shared
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,7 +19,7 @@ import (
 
 func TestIntegration_WorkerStageAttachment(t *testing.T) {
 	mount := testutil.SetupXFSLoopback(t)
-	for _, scenario := range []string{"accepted", "failed capture", "failed setup", "refused storage", "canceled"} {
+	for _, scenario := range []string{"accepted", "no volumes", "over booking", "no project", "reserved project", "failed capture", "failed setup", "refused storage", "canceled"} {
 		t.Run(scenario, func(t *testing.T) {
 			// Bind io.max and the storage guard to the very same whole
 			// loop device. The normal runner may use a partition for /tmp.
@@ -41,6 +42,20 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 			require.NoError(t, unix.Fstat(int(d.Fd()), &st))
 			paths, err := volumetree.Parse([]string{"/data"})
 			require.NoError(t, err)
+			layout := StageLayout{Bindings: paths, Durable: 1, ProjectID: 31}
+			badLayout := true
+			switch scenario {
+			case "no volumes":
+				layout.Durable = 0
+			case "over booking":
+				layout.Durable = 2
+			case "no project":
+				layout.ProjectID = 0
+			case "reserved project":
+				layout.ProjectID = math.MaxUint32
+			default:
+				badLayout = false
+			}
 			require.NoError(t, run(func(g workerGuard) error {
 				l, err := g.claimImport(y)
 				require.NoError(t, err)
@@ -51,15 +66,18 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				var escaped StageGuard
 				r, err := l.stagePermit().WithStage(ctx, s, p.scope, dev, func(guard StageGuard) error {
 					escaped = guard
-					bad, err := guard.PinStage(s, p.scope, dev+1, d, m, paths)
+					bad, err := guard.PinStage(s, p.scope, dev+1, d, m, layout)
 					require.ErrorIs(t, err, ErrTransferConflict)
 					require.Zero(t, bad)
 					key := m
 					if scenario == "failed capture" {
 						key = d
 					}
-					pin, err = guard.PinStage(s, p.scope, dev, d, key, paths)
-					if scenario == "failed capture" {
+					pin, err = guard.PinStage(s, p.scope, dev, d, key, layout)
+					if badLayout {
+						require.ErrorIs(t, err, ErrTransferConflict)
+						require.Zero(t, pin)
+					} else if scenario == "failed capture" {
 						require.Error(t, err)
 						require.Zero(t, pin)
 					} else {
@@ -67,7 +85,7 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 						require.NotZero(t, pin)
 					}
 					copyOfGuard := guard
-					again, err := copyOfGuard.PinStage(s, p.scope, dev, d, m, paths)
+					again, err := copyOfGuard.PinStage(s, p.scope, dev, d, m, StageLayout{Bindings: paths, Durable: 1, ProjectID: 31})
 					require.ErrorIs(t, err, ErrTransferBusy)
 					require.Zero(t, again)
 					if scenario == "failed setup" {
@@ -81,7 +99,7 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				} else {
 					require.NoError(t, err)
 				}
-				bad, err := escaped.PinStage(s, p.scope, dev, d, m, paths)
+				bad, err := escaped.PinStage(s, p.scope, dev, d, m, layout)
 				require.Error(t, err)
 				require.Zero(t, bad)
 				f := &checkedStageFixture{want: pin}
@@ -91,7 +109,7 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				none, err = l.attachStorage(ctx, StageReceipt{}, pin, f)
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
-				if scenario == "failed capture" || scenario == "failed setup" {
+				if badLayout || scenario == "failed capture" || scenario == "failed setup" {
 					none, err = l.attachStorage(ctx, r, pin, f)
 					require.ErrorIs(t, err, ErrTransferConflict)
 					require.Zero(t, none)

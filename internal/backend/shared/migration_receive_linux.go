@@ -42,6 +42,7 @@ type ReceivedStage struct {
 type ComparedStage struct {
 	localComparison worker.Comparison
 	comparedSetup   StageReceipt
+	comparedLayout  StageLayout
 	comparedUntil   time.Time
 }
 
@@ -105,7 +106,10 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err := checkAdapterReturn(ctx, issued.receivedUntil); err != nil {
 			return err
 		}
-		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: issued.receivedUntil}
+		result = ComparedStage{
+			localComparison: observed, comparedSetup: r,
+			comparedLayout: b.setupLayout, comparedUntil: issued.receivedUntil,
+		}
 		return nil
 	})
 	if err != nil {

@@ -111,6 +111,7 @@ func TestMigrationPlanJoinsProtectedSetAndOrderedVolume(t *testing.T) {
 		picked, err := p.selectInstance(scope)
 		require.NoError(t, err)
 		require.Equal(t, scope, picked.instanceScope)
+		require.Equal(t, 2, picked.durableCount, "exclude the service without a volume")
 		require.Equal(t, "db", picked.instanceVolume.durableService)
 		require.Equal(t, i, picked.instanceVolume.serviceIndex)
 		require.Equal(t, retainedName(canonicalVolumeName(f.source.OriginalLeaseUUID, "db", i)), picked.instanceVolume.retainedInstanceName.value())
