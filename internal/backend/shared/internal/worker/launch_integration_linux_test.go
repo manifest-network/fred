@@ -89,7 +89,7 @@ func releaseFixturePins(t *testing.T, installed loaderInstall) ReleasePins {
 			return installed.qualifiedImage.imageDigest
 		}
 		image := filepath.Join(installed.releaseDir.Name(), "runtime")
-		return testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestRole(role), "")
+		return testutil.RsyncRuntimeDigest(t, image, runtimeTestRole(t, role), "")
 	}
 	return ReleasePins{
 		LoaderSHA256: installed.staticRelease.loaderSHA256,
