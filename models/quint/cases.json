@@ -4909,6 +4909,87 @@
     "exhaustive": true
   },
   {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 50
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "assigned",
+    "expect_violation": true,
+    "step": "unlockLoader",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "assigned",
+    "expect_violation": true,
+    "step": "unlockReader",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "ordered",
+    "expect_violation": true,
+    "step": "staleCopy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "intended",
+    "expect_violation": true,
+    "step": "switched",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "assigned",
+    "expect_violation": true,
+    "step": "otherDescriptor",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "assigned",
+    "expect_violation": true,
+    "step": "noPlacement",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "noCompletedLoader",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "noCompletedReader",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_spawn.qnt",
+    "variant": "migrationSpawn",
+    "invariant": "noFailure",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true
+  },
+  {
     "model": "migration_report_admission.qnt",
     "variant": "migrationReportAdmission",
     "invariant": "safe",

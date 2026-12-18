@@ -177,7 +177,16 @@ func (f *launchFixture) checkExit(t *testing.T, success bool) {
 	require.NotNil(t, c.privateCommand.ProcessState)
 	require.Equal(t, success, c.privateCommand.ProcessState.Success(), c.privateCommand.ProcessState.String())
 	require.NotNil(t, c.childHandle)
-	for _, file := range append([]*os.File{c.childHandle, c.commandLoan.pendingLoan.loanSocket}, c.privateCommand.ExtraFiles...) {
+	files := []*os.File{c.childHandle, c.commandLoan.pendingLoan.loanSocket}
+	for _, handle := range []any{c.privateCommand.Stdin, c.privateCommand.Stdout} {
+		f, ok := handle.(*os.File)
+		require.True(t, ok)
+		files = append(files, f)
+	}
+	if inbox := c.commandInbox.pendingReport; inbox != nil {
+		files = append(files, inbox.reportSocket)
+	}
+	for _, file := range append(files, c.privateCommand.ExtraFiles...) {
 		_, err := file.Stat()
 		require.ErrorIs(t, err, os.ErrClosed)
 	}
@@ -404,7 +413,7 @@ func TestIntegration_WorkerPairedReaderRefusals(t *testing.T) {
 		{"retired-before-create", 3}, {"retired-before-loan", 4}, {"retired-before-result", 5},
 		{"marker-before-loan", 4}, {"marker-before-result", 5},
 		{"closed-session", 3}, {"closed-before-result", 5}, {"canceled", 4},
-		{"corrupt-contents", 4},
+		{"corrupt-contents", 4}, {"reader-placement", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(fs, tc.name)
@@ -429,6 +438,9 @@ func TestIntegration_WorkerPairedReaderRefusals(t *testing.T) {
 				case "marker-before-loan", "marker-before-result":
 					want = "999"
 					require.NoError(t, os.WriteFile(marker, []byte(want), 0600))
+				case "reader-placement":
+					cmd := right.custody.claim.claimBinding.boundCommand
+					cmd.commandBirth.issuedReader.readerExec.SysProcAttr.UseCgroupFD = false
 				case "corrupt-contents":
 					require.NoError(t, os.WriteFile(filepath.Join(to, "var/db/x"), []byte("384"), 0600))
 				default:
