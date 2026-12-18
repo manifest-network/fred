@@ -25,20 +25,33 @@ func commandDomain(t *testing.T, local migration.Peer, a treeAnchor) (Domain, De
 	dev := Device{Major: unix.Major(a.root.Dev), Minor: unix.Minor(a.root.Dev)}
 	p := Policy{
 		Group: testutil.NewRsyncTestGroup(t, a.root.Dev), Device: dev,
-		MilliCPU: 1000, MemoryBytes: 256 << 20, Tasks: 48,
-		ReadBytesPerSecond: 16 << 20, WriteBytesPerSecond: 16 << 20,
-		ReadIOPS: 1024, WriteIOPS: 1024,
+		MilliCPU: testutil.RsyncTestMilliCPU, MemoryBytes: testutil.RsyncTestMemoryBytes, Tasks: testutil.RsyncTestTasks,
+		ReadBytesPerSecond: testutil.RsyncTestBytesPerSecond, WriteBytesPerSecond: testutil.RsyncTestBytesPerSecond,
+		ReadIOPS: testutil.RsyncTestIOPS, WriteIOPS: testutil.RsyncTestIOPS,
 	}
 	d, err := Open(local, p)
 	require.NoError(t, err)
 	return d, dev
 }
 
+func runtimeTestRole(t *testing.T, role treeSide) testutil.RsyncTestRole {
+	t.Helper()
+	switch role {
+	case stoppedTree:
+		return testutil.RsyncTestSender
+	case stagedTree:
+		return testutil.RsyncTestReceiver
+	default:
+		t.Fatalf("unexpected tree role %v", role)
+		return 0
+	}
+}
+
 func commandRelease(t *testing.T, role treeSide) loaderInstall {
 	t.Helper()
 	root, loader := testutil.NewRsyncTestRelease(t)
 	image := filepath.Join(root.Name(), "runtime")
-	digest := testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestRole(role), "")
+	digest := testutil.RsyncRuntimeDigest(t, image, runtimeTestRole(t, role), "")
 	return loaderInstall{
 		releaseDir:     root,
 		staticRelease:  loaderRelease{loaderSHA256: loader},

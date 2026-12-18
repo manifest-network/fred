@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// RsyncTestRole is the role byte in the test runtime digest.
+// RsyncTestRole is encoded as a big-endian uint64 in the test runtime digest.
 type RsyncTestRole uint8
 
 const (
@@ -113,7 +115,7 @@ func RsyncRuntimeDigest(t *testing.T, image string, role RsyncTestRole, suffix s
 	root, err := os.OpenRoot(image)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, root.Close()) }()
-	list, err := os.ReadDir(image)
+	list, err := fs.ReadDir(root.FS(), ".")
 	require.NoError(t, err)
 	number(len(list))
 	for _, entry := range list {
@@ -148,6 +150,15 @@ func NewRsyncTestRelease(t *testing.T) (*os.File, [sha256.Size]byte) {
 	return root, sha256.Sum256(data)
 }
 
+// Keep the kernel limits and the matching worker policy together.
+const (
+	RsyncTestMilliCPU       = 1000
+	RsyncTestMemoryBytes    = 256 << 20
+	RsyncTestTasks          = 48
+	RsyncTestBytesPerSecond = 16 << 20
+	RsyncTestIOPS           = 1024
+)
+
 // NewRsyncTestGroup limits an empty, private group on the specified
 // XFS loop device. Return its name relative to the cgroup root.
 func NewRsyncTestGroup(t *testing.T, device uint64) string {
@@ -156,13 +167,15 @@ func NewRsyncTestGroup(t *testing.T, device uint64) string {
 	dev := workerDevice{Major: unix.Major(device), Minor: unix.Minor(device)}
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
-	defer root.Close()
+	defer func() { require.NoError(t, root.Close()) }()
+	const period = 100000
 	for control, limit := range map[string]string{
-		"cpu.max":         "100000 100000",
-		"memory.max":      "268435456",
+		"cpu.max":         fmt.Sprintf("%d %d", RsyncTestMilliCPU*period/1000, period),
+		"memory.max":      fmt.Sprint(RsyncTestMemoryBytes),
 		"memory.swap.max": "0",
-		"pids.max":        "48",
-		"io.max":          dev.name() + " rbps=16777216 wbps=16777216 riops=1024 wiops=1024",
+		"pids.max":        fmt.Sprint(RsyncTestTasks),
+		"io.max": fmt.Sprintf("%s rbps=%d wbps=%d riops=%d wiops=%d", dev.name(),
+			RsyncTestBytesPerSecond, RsyncTestBytesPerSecond, RsyncTestIOPS, RsyncTestIOPS),
 	} {
 		f, err := root.OpenFile(control, os.O_WRONLY, 0)
 		require.NoError(t, err)
@@ -172,5 +185,6 @@ func NewRsyncTestGroup(t *testing.T, device uint64) string {
 	}
 	name, err := filepath.Rel(groupRoot, dir)
 	require.NoError(t, err)
+	require.True(t, name != "." && filepath.IsLocal(name))
 	return name
 }
