@@ -46,12 +46,21 @@ func planWithFitCase(t *testing.T, f fitCase) plannedCase {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	bindBackendToRetentionFixtureStore(t, b, store)
+	q := shared.DestinationQuote{Sizing: f.sizing(), PolicyRevision: 9, TransferDiskMB: 64, TransferInodes: 100}
+	destination := migration.Peer{Backend: "other", StorageID: uuid.NewString()}
+	plan, _, _ := pinTestPlan(t, b, f, destination, q, verifier, secret)
+	return plan
+}
+
+func pinTestPlan(t *testing.T, b *Backend, f fitCase, destination migration.Peer, q shared.DestinationQuote,
+	verifier migration.Verifier, secret string) (plannedCase, shared.RetainedSourcePin, migration.DestinationRequest) {
+	t.Helper()
+	store := b.retentionStore
 	f.source.CreatedAt = time.Now()
 	entry := putActiveRetentionViaSettlement(t, store, f.source)
 	old, err := json.Marshal(entry.ResourceProfiles)
 	require.NoError(t, err)
 	hash := sha256.Sum256(old)
-	q := shared.DestinationQuote{Sizing: f.sizing(), PolicyRevision: 9, TransferDiskMB: 64, TransferInodes: 100}
 	quoteHash, err := q.Digest()
 	require.NoError(t, err)
 	target := migration.Target{Items: f.target, DestinationQuoteSHA256: quoteHash, SourceProfilesSHA256: hex.EncodeToString(hash[:]), PolicyRevision: q.PolicyRevision}
@@ -61,7 +70,7 @@ func planWithFitCase(t *testing.T, f fitCase) plannedCase {
 	require.NoError(t, err)
 	observed, err := store.ObserveRetainedSource(migration.Intent{Version: migration.Version, MigrationID: id, ProviderUUID: entry.ProviderUUID,
 		Tenant: entry.Tenant, SourceLease: entry.OriginalLeaseUUID, PlacementRevision: 2, Source: migration.Peer{Backend: b.storageAuthority.BackendName(), StorageID: b.storageIdentity.String()},
-		Destination: migration.Peer{Backend: "other", StorageID: uuid.NewString()}, IntentSHA256: revision})
+		Destination: destination, IntentSHA256: revision})
 	require.NoError(t, err)
 	body, err := json.Marshal(observed)
 	require.NoError(t, err)
@@ -77,7 +86,8 @@ func planWithFitCase(t *testing.T, f fitCase) plannedCase {
 	require.NoError(t, err)
 	f.source, err = store.PinnedSource(pin)
 	require.NoError(t, err)
-	return plannedCase{fitCase: f, sourceID: protected, destination: target, booked: q}
+	return plannedCase{fitCase: f, sourceID: protected, destination: target, booked: q}, pin,
+		migration.DestinationRequest{Source: observed, Target: target}
 }
 
 func (f plannedCase) layout() (transferPlan, error) {

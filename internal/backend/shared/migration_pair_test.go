@@ -14,6 +14,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -260,20 +261,20 @@ func (r replyRelay) Write(data []byte) (int, error) {
 
 func TestTransferPairLostReplyKeepsBothHolds(t *testing.T) {
 	p := newAdmissionPair(t)
-	upstream := p.peers.ln.Addr().(*net.TCPAddr)
+	upstream := p.peers.Listener.Addr().(*net.TCPAddr)
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 	defer ln.Close()
 	intent := p.scope.Source.Intent
 	route := stream.Route{Source: intent.Source, Destination: intent.Destination, SourceAddress: upstream.AddrPort()}
-	cert, certB := epochTestCredentials(t, route)
+	cert, certB := transfertest.Credentials(t, route)
 	traffic, err := stream.NewTrafficBudget(1 << 20)
 	require.NoError(t, err)
 	limits := stream.Limits{Concurrent: 1, Handshake: 5 * time.Second, Lifetime: time.Minute, PayloadBytes: 1 << 20, Traffic: traffic}
-	p.peers.a, err = stream.NewSource(p.a.stores.retentions.migrationAuthority, route, cert, limits)
+	p.peers.Source, err = stream.NewSource(p.a.stores.retentions.migrationAuthority, route, cert, limits)
 	require.NoError(t, err)
 	route.SourceAddress = ln.Addr().(*net.TCPAddr).AddrPort()
-	p.peers.b, err = stream.NewDestination(p.b.store.migrationAuthority, route, certB, limits)
+	p.peers.Destination, err = stream.NewDestination(p.b.store.migrationAuthority, route, certB, limits)
 	require.NoError(t, err)
 	drop := make(chan struct{})
 	relayed := make(chan error, 1)

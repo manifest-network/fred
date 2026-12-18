@@ -39,6 +39,12 @@ func makeExportDisk(t *testing.T, mount string) exportDiskFixture {
 	f := planWithFitCase(t, fit)
 	plan, err := f.layout()
 	require.NoError(t, err)
+	x, names := createRetainedDisk(t, mount, plan, 32)
+	return exportDiskFixture{manager: x, backend: &Backend{volumes: projectVolumeRead(x)}, plan: plan, scope: f.scope(t), names: names}
+}
+
+func createRetainedDisk(t *testing.T, mount string, plan transferPlan, diskMB int64) (*xfsVolumeManager, []managedVolumeName) {
+	t.Helper()
 	parent, err := os.MkdirTemp(mount, "retained-")
 	require.NoError(t, err)
 	x := importTestManager(t, mount, parent)
@@ -46,7 +52,7 @@ func makeExportDisk(t *testing.T, mount string) exportDiskFixture {
 	for _, v := range plan.plannedLayout.volumes() {
 		name := v.retainedInstanceName
 		canonical := canonicalFromRetained(name.value())
-		root, created, err := x.Create(t.Context(), canonical, 32)
+		root, created, err := x.Create(t.Context(), canonical, diskMB)
 		require.NoError(t, err)
 		require.True(t, created)
 		for _, target := range v.durableBindings.Targets() {
@@ -56,8 +62,7 @@ func makeExportDisk(t *testing.T, mount string) exportDiskFixture {
 		names = append(names, name)
 	}
 	require.Len(t, names, 2)
-	x = importTestManager(t, mount, parent)
-	return exportDiskFixture{manager: x, backend: &Backend{volumes: projectVolumeRead(x)}, plan: plan, scope: f.scope(t), names: names}
+	return importTestManager(t, mount, parent), names
 }
 
 // These checks are below the source journal and daemon inventory.

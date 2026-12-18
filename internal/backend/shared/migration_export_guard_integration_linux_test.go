@@ -253,7 +253,7 @@ func TestIntegration_WorkerExportExpired(t *testing.T) {
 				}
 				grant, err := p.a.verifier.VerifyExport(req, body)
 				require.NoError(t, err)
-				out, in := p.peers.connect(t, t.Context(), grant, p.b.receive(t, p.scope))
+				out, in := p.peers.Connect(t, t.Context(), grant, p.b.receive(t, p.scope))
 				a, b := p.admit(t, out, in)
 				x, _ := pairAdmitted(t, a, b)
 				store := p.a.stores.retentions

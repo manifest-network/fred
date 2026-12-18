@@ -2,14 +2,7 @@ package shared
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
-	"net"
 	"reflect"
 	"slices"
 	"testing"
@@ -21,89 +14,10 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
 	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/migration"
 )
-
-// Issue dedicated, short-lived loopback identities with no deployment
-// credentials. Tests must complete the real peer handshake on both hosts.
-func epochTestCredentials(t *testing.T, route stream.Route) (stream.Credentials, stream.Credentials) {
-	t.Helper()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	ca := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test issuer"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign,
-	}
-	root, err := x509.CreateCertificate(rand.Reader, ca, ca, pub, key)
-	require.NoError(t, err)
-	issue := func(name string, role x509.ExtKeyUsage) stream.Credentials {
-		t.Helper()
-		p, k, err := ed25519.GenerateKey(rand.Reader)
-		require.NoError(t, err)
-		cert, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
-			SerialNumber: big.NewInt(int64(role) + 2), DNSNames: []string{name},
-			NotBefore: ca.NotBefore, NotAfter: ca.NotAfter, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{role},
-		}, ca, p, key)
-		require.NoError(t, err)
-		raw, err := x509.MarshalPKCS8PrivateKey(k)
-		require.NoError(t, err)
-		return stream.Credentials{
-			RootsPEM:       pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root}),
-			CertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert}),
-			PrivateKeyPEM:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: raw}),
-		}
-	}
-	return issue(route.Source.StorageID+".export.transfer.fred.internal", x509.ExtKeyUsageServerAuth), issue(route.Destination.StorageID+".import.transfer.fred.internal", x509.ExtKeyUsageClientAuth)
-}
-
-type peerChannel struct {
-	a  stream.Source
-	b  stream.Destination
-	ln *net.TCPListener
-}
-
-func linkTestPeers(t *testing.T, intent migration.Intent, a, b migration.Authority) peerChannel {
-	t.Helper()
-	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
-	route := stream.Route{Source: intent.Source, Destination: intent.Destination, SourceAddress: ln.Addr().(*net.TCPAddr).AddrPort()}
-	server, client := epochTestCredentials(t, route)
-	traffic, err := stream.NewTrafficBudget(1 << 20)
-	require.NoError(t, err)
-	limits := stream.Limits{Concurrent: 8, Handshake: 5 * time.Second, Lifetime: time.Minute, PayloadBytes: 1 << 20, Traffic: traffic}
-	source, err := stream.NewSource(a, route, server, limits)
-	require.NoError(t, err)
-	dest, err := stream.NewDestination(b, route, client, limits)
-	require.NoError(t, err)
-	return peerChannel{a: source, b: dest, ln: ln}
-}
-
-func (p peerChannel) connect(t *testing.T, ctx context.Context, out migration.ExportGrant, in migration.ImportGrant) (stream.ExportSession, stream.ImportSession) {
-	t.Helper()
-	type answer struct {
-		c   stream.ExportSession
-		err error
-	}
-	accepted := make(chan answer, 1)
-	go func() {
-		raw, err := p.ln.AcceptTCP()
-		if err != nil {
-			accepted <- answer{err: err}
-			return
-		}
-		c, err := p.a.Accept(ctx, raw, out)
-		accepted <- answer{c, err}
-	}()
-	b, err := p.b.Pull(ctx, in)
-	require.NoError(t, err)
-	a := <-accepted
-	require.NoError(t, a.err)
-	t.Cleanup(func() { _ = a.c.Close(); _ = b.Close() })
-	return a.c, b
-}
 
 type admissionPair struct {
 	a           *sourceFixture
@@ -113,7 +27,7 @@ type admissionPair struct {
 	reservation DestinationReservation
 	booking     migration.DestinationRequest
 	scope       migration.Transfer
-	peers       peerChannel
+	peers       transfertest.Peers
 }
 
 func newAdmissionPair(t *testing.T) admissionPair {
@@ -151,7 +65,7 @@ func newAdmissionPair(t *testing.T) admissionPair {
 	source, err := a.settlement.ObserveExportSource(pin, target)
 	require.NoError(t, err)
 	return admissionPair{a: a, b: b, cfg: cfg, pin: pin, reservation: receipt, booking: booking,
-		scope: transferExample(source, receipt.Fence()), peers: linkTestPeers(t, intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)}
+		scope: transferExample(source, receipt.Fence()), peers: transfertest.Link(t, intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)}
 }
 
 func (p admissionPair) signer() *runningFixture {
@@ -160,7 +74,7 @@ func (p admissionPair) signer() *runningFixture {
 
 func (p admissionPair) connect(t *testing.T, scope migration.Transfer) (stream.ExportSession, stream.ImportSession) {
 	t.Helper()
-	return p.peers.connect(t, t.Context(), p.signer().export(t, scope), p.b.receive(t, scope))
+	return p.peers.Connect(t, t.Context(), p.signer().export(t, scope), p.b.receive(t, scope))
 }
 
 func (p admissionPair) reopen(t *testing.T) admissionPair {
@@ -174,7 +88,7 @@ func (p admissionPair) reopen(t *testing.T) admissionPair {
 	cmd, _ := p.b.commands(t, p.booking)
 	p.reservation, err = p.b.store.ReserveDestination(cmd)
 	require.NoError(t, err)
-	p.peers = linkTestPeers(t, p.scope.Source.Intent, p.a.stores.retentions.migrationAuthority, p.b.store.migrationAuthority)
+	p.peers = transfertest.Link(t, p.scope.Source.Intent, p.a.stores.retentions.migrationAuthority, p.b.store.migrationAuthority)
 	return p
 }
 
@@ -248,7 +162,7 @@ func TestTransferAdmissionSpendsOnceAcrossHostsAndRestart(t *testing.T) {
 	var connections []pair
 	exp, imp := p.signer().export(t, p.scope), p.b.receive(t, p.scope)
 	for range 2 {
-		a, b := p.peers.connect(t, t.Context(), exp, imp)
+		a, b := p.peers.Connect(t, t.Context(), exp, imp)
 		connections = append(connections, pair{a, b})
 	}
 	start := make(chan struct{})
@@ -386,8 +300,8 @@ func TestTransferAdmissionBoundAfterDowngrade(t *testing.T) {
 	source, err := stopped.Protected()
 	require.NoError(t, err)
 	scope := transferExample(source, waiting.Fence())
-	peers := linkTestPeers(t, intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)
-	out, in := peers.connect(t, t.Context(), a.export(t, scope), b.receive(t, scope))
+	peers := transfertest.Link(t, intent, a.stores.retentions.migrationAuthority, b.store.migrationAuthority)
+	out, in := peers.Connect(t, t.Context(), a.export(t, scope), b.receive(t, scope))
 	held := b.pool.destinations.total
 	// Even manufacturing the right stopped receipt in the test cannot
 	// substitute for the still-missing recorded binding.
@@ -562,7 +476,7 @@ func TestTransferAdmissionRejectsInactiveSessions(t *testing.T) {
 					require.NoError(t, err)
 					imp, err := p.b.verifier.VerifyImport(reqB, bodyB)
 					require.NoError(t, err)
-					out, in := p.peers.connect(t, ctx, exp, imp)
+					out, in := p.peers.Connect(t, ctx, exp, imp)
 					var a ExportAttempt
 					var b ImportAttempt
 					if when == "after admission" {
