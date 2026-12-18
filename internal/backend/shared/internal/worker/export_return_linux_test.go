@@ -24,7 +24,9 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 	scope := sampleTransfer(t)
 	p := pairWorkers(t, scope)
 	other := pairWorkers(t, scope)
-	tree := observeAnchor(t, treeFixture(t))
+	a, marker := stoppedPins(t)
+	source, err := CaptureSource(scope, a.root.Dev, a.volume, marker, a.bindings)
+	require.NoError(t, err)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	var c LaunchClaim
@@ -38,14 +40,15 @@ func TestExportReturnRefusesIncompleteAuthority(t *testing.T) {
 		{canceled, p.sender, noCustody{}},
 		{t.Context(), other.sender, noCustody{}},
 		{t.Context(), p.sender, nil},
+		{t.Context(), p.sender, funcExportCustody(nil)},
 		{t.Context(), p.sender, noCustody{}},
 	} {
-		got, err := c.sendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, loaderInstall{}, tree)
+		got, err := c.sendExport(tc.ctx, x, Device{}, tc.link, p.source, p.a, tc.owner, loaderInstall{}, source)
 		require.Error(t, err)
 		require.Zero(t, got)
 	}
 	for _, r := range []ExportReturn{{}, {returnedExport: &publishedExport{}}, {returnedExport: &publishedExport{exportCommand: &loaderCommand{}}}} {
-		stamp, err := c.CheckExportReturn(x, r, p.sender, scope, Device{})
+		stamp, err := c.CheckExportReturn(x, r, source, p.sender, scope, Device{})
 		require.ErrorIs(t, err, ErrDomain)
 		require.Empty(t, stamp)
 	}
@@ -57,7 +60,7 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	l := &lease{}
 	claim := LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
 	competing := LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
-	cmd1 := &loaderCommand{}
+	cmd1 := &loaderCommand{commandBirth: &birthLease{birthOwner: &borrow{slot: l}}}
 	cmd2 := &loaderCommand{}
 	attempt := LaunchAttempt{checkingCommand: cmd1}
 
@@ -121,9 +124,32 @@ func TestExportReturnRefusesMismatchedCustodyWrapper(t *testing.T) {
 	require.ErrorIs(t, custody.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
 	require.Same(t, competing.claimBinding, cmd1.boundClaim)
 
-	// Only the original bidirectional binding passes.
+	// The original bidirectional binding also requires both source pins.
 	original := claimedExportCustody{expectedClaim: competing, innerOwner: noop}
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), errRootLoan)
+	tree, marker := stoppedPins(t)
+	source, err := CaptureSource(scope, tree.root.Dev, tree.volume, marker, tree.bindings)
+	require.NoError(t, err)
+	require.ErrorIs(t, source.sourcePins.checkSourceLoan(nil, scope), errRootLoan)
+	loan, peer, err := tree.prepareLoan(scope, stoppedTree)
+	require.NoError(t, err)
+	defer peer.Close()
+	defer loan.abandonLoan()
+	cmd1.commandLoan = loan
+	original.expectedSource = source
 	require.NoError(t, original.CheckExportClaim(p.sender, scope, attempt))
+	require.NoError(t, marker.Close())
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), errRootLoan)
+
+	// A reverse link alone cannot confer ownership. Neither can a
+	// complete pair presented under another lease.
+	competing.claimBinding.boundCommand = nil
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	require.Nil(t, competing.claimBinding.boundCommand)
+	competing.claimBinding.boundCommand = cmd1
+	cmd1.commandBirth.birthOwner.slot = &lease{}
+	require.ErrorIs(t, original.CheckExportClaim(p.sender, scope, attempt), ErrDomain)
+	cmd1.commandBirth.birthOwner.slot = l
 
 	// Zero claim or nil command still fails even if the inner owner returns nil.
 	require.ErrorIs(t, claimedExportCustody{expectedClaim: LaunchClaim{}, innerOwner: noop}.CheckExportClaim(p.sender, scope, attempt), ErrDomain)

@@ -75,6 +75,13 @@ func TestIntegration_WorkerLaunchClaim(t *testing.T) {
 			refuse(spent, impostor)
 		})
 		// No Start occurred. Even this outcome binds all copies.
+		require.NoError(t, i.WithExclusive(local, p.Device, func(x Exclusive) error {
+			got, err := v.CheckBorrow(x, local, p.Device)
+			require.ErrorIs(t, err, ErrDomain)
+			require.Empty(t, got)
+			_, err = unused.CheckBorrow(x, local, p.Device)
+			return err
+		}))
 		refuse(v, old)
 		try(i, func(s birthSlot, a LaunchAttempt) {
 			require.True(t, s.spendCreation(a.checkingCommand))
@@ -192,6 +199,7 @@ func TestIntegration_WorkerCompetingClaims(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, stamp, got)
 				require.Same(t, cmd, winner.claim.claimBinding.boundCommand)
+				require.Same(t, winner.claim.claimBinding, cmd.boundClaim)
 				require.Nil(t, cmd.privateCommand)
 				return nil
 			})

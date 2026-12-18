@@ -67,6 +67,7 @@ type launchFixture struct {
 	dev     Device
 	install loaderInstall
 	tree    treeAnchor
+	source  SourceRoot
 	plan    *loaderCommand
 	sent    ExportReturn
 	stage   Comparison
@@ -80,10 +81,18 @@ func newLaunchFixture(t *testing.T, scope migration.Transfer, pair relayPair, ro
 	if role == stagedTree {
 		local = scope.Source.Intent.Destination
 	}
+	var source SourceRoot
+	if role == stoppedTree {
+		m, err := os.Open(filepath.Join(root, volumetree.ProjectMarker))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = m.Close() })
+		source, err = CaptureSource(scope, a.root.Dev, a.volume, m, a.bindings)
+		require.NoError(t, err)
+	}
 	d, dev := commandDomain(t, local, a)
 	return &launchFixture{
 		custody: &testClaim{scope: scope, pair: pair, role: role, stamp: d.assigned.stamp, dev: dev},
-		local:   local, domain: d, dev: dev, install: installed, tree: a,
+		local:   local, domain: d, dev: dev, install: installed, tree: a, source: source,
 	}
 }
 
@@ -109,7 +118,7 @@ func (f *launchFixture) run(ctx context.Context) error {
 	if f.custody.role == stoppedTree {
 		return f.withLaunchBorrow(ctx, func(x Exclusive) error {
 			var err error
-			f.sent, err = f.custody.claim.sendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.install, f.tree)
+			f.sent, err = f.custody.claim.sendExport(ctx, x, f.dev, p.sender, p.source, p.a, f.custody, f.install, f.source)
 			if birth := x.activeBorrow.birth; birth != nil {
 				f.plan = birth.issuedCommand
 				f.reader = birth.issuedReader
