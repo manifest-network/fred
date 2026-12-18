@@ -157,7 +157,7 @@ module migrationCommandClaimTests {
     .then(checkBeforeLoan(BindB, Enforce))
     .then(publish)
     .then(abortBirth(false))
-    .expect(safe and not(neverRefuseEffectFailed) and s.publishedCmd == NoCmd and s.boundB == Cmd1)
+    .expect(safe and not(neverLosePublication) and s.publishedCmd == NoCmd and s.boundB == Cmd1)
     .then(closeBorrow)
     .then(openBorrow)
     .then(rejectPreBirth(ClaimB))
@@ -202,7 +202,7 @@ module migrationCommandClaimTests {
     .then(checkBeforeLoan(BindB, Enforce))
     .then(publish)
     .then(abortBirth(true))
-    .expect(s.lastRefusal == EffectFailed and not(failedResultHidden) and noInvalidReturn)
+    .expect(s.lastRefusal == TeardownFailed and not(failedResultHidden) and noInvalidReturn)
     .then(checkReturn(ClaimB, Enforce))
     .expect(s.accepted and originalClaimant and uniqueBinding and not(noInvalidReturn))
 }

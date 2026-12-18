@@ -7136,7 +7136,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 428
+    "distinct_states": 444
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7390,7 +7390,7 @@
     "step": "step",
     "sample": false,
     "exhaustive": true,
-    "distinct_states": 428
+    "distinct_states": 444
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7401,7 +7401,7 @@
     "step": "step",
     "sample": false,
     "exhaustive": true,
-    "distinct_states": 428
+    "distinct_states": 444
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7412,7 +7412,7 @@
     "step": "step",
     "sample": false,
     "exhaustive": true,
-    "distinct_states": 428
+    "distinct_states": 444
   },
   {
     "model": "migration_command_claim.qnt",
@@ -7518,6 +7518,15 @@
     "model": "migration_command_claim.qnt",
     "variant": "migrationCommandClaim",
     "invariant": "neverRefuseEffectFailed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_command_claim.qnt",
+    "variant": "migrationCommandClaim",
+    "invariant": "neverLosePublication",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
