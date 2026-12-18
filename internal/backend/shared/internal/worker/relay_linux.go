@@ -37,7 +37,7 @@ type receiverWiring struct {
 func (l *loanState) reserveRelay(cmd *exec.Cmd, report *reportState) bool {
 	l.relayMu.Lock()
 	defer l.relayMu.Unlock()
-	if l.relayReserved || l.loanSpent.Load() || cmd == nil {
+	if l.relayReserved || l.loanSpent.Load() || l.loanEndpoint == nil || cmd == nil {
 		return false
 	}
 	// A different loan has its own mutex. Reject it using the immutable

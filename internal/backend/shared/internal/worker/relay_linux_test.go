@@ -669,3 +669,20 @@ func checkRelayContenders(t *testing.T, shared bool) {
 	require.Equal(t, shared, right.cmd.Stdin != nil)
 	require.Equal(t, shared, right.cmd.Stdout != nil)
 }
+
+func TestRelayReservationRequiresEndpoint(t *testing.T) {
+	scope := sampleTransfer(t)
+	child := prepareRelayChild(t, scope, stagedTree, "")
+	cmd := child.cmd
+	loan := child.root.pendingLoan
+	// A malformed loan and a missing first inheritance slot cannot
+	// authenticate one another. Refusal must not spend the live loan.
+	endpoint := cmd.ExtraFiles[0]
+	cmd.ExtraFiles[0] = nil
+	other := &loanState{loanPacket: loan.loanPacket}
+	require.False(t, other.reserveRelay(cmd, nil))
+	require.False(t, loan.reserveRelay(cmd, nil))
+	cmd.ExtraFiles[0] = endpoint
+	require.True(t, loan.reserveRelay(cmd, nil))
+	require.False(t, loan.reserveRelay(cmd, nil))
+}

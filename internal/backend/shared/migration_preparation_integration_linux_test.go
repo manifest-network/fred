@@ -220,7 +220,16 @@ func (p StagePermit) rejectedStage(t *testing.T, ctx context.Context, s *Retenti
 func TestIntegration_WorkerCustody(t *testing.T) {
 	p := newAdmissionPair(t)
 	x, y := p.paired(t)
-	foreignSource, foreignTarget := newAdmissionPair(t).paired(t)
+	foreign := newAdmissionPair(t)
+	foreignSource, foreignTarget := foreign.paired(t)
+	var prior StageReceipt
+	require.NoError(t, liveWorker(t, foreign.scope.Source.Intent.Destination)(func(g workerGuard) error {
+		l, err := g.claimImport(foreignTarget)
+		require.NoError(t, err)
+		dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
+		prior, err = l.stagePermit().WithStage(t.Context(), foreign.b.store, foreign.scope, dev, func(StageGuard) error { return nil })
+		return err
+	}))
 	missing := worker.LaunchAttempt{}
 	next := p.scope
 	next.Epoch++
@@ -260,7 +269,8 @@ func TestIntegration_WorkerCustody(t *testing.T) {
 		dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
 		check := p.unchanged(t)
 		type nilContext struct{ context.Context }
-		_, err = l.stagePermit().WithStage((*nilContext)(nil), s, p.scope, dev, func(StageGuard) error { t.Fatal("entered with a nil context"); return nil })
+		unexpected := func(StageGuard) error { t.Fatal("entered without a live, unused permit"); return nil }
+		err = l.stagePermit().rejectedStage(t, (*nilContext)(nil), s, p.scope, dev, unexpected)
 		require.ErrorIs(t, err, ErrTransferConflict)
 		_, err = l.afterSetup(StageReceipt{})
 		require.ErrorIs(t, err, ErrTransferConflict)
@@ -273,6 +283,9 @@ func TestIntegration_WorkerCustody(t *testing.T) {
 			return guard.Check(s, p.scope, dev)
 		})
 		require.NoError(t, err)
+		require.ErrorIs(t, l.stagePermit().rejectedStage(t, t.Context(), s, p.scope, dev, unexpected), ErrTransferBusy)
+		_, err = l.afterSetup(prior)
+		require.ErrorIs(t, err, ErrTransferConflict)
 		other := l
 		other.preparationSpent = new(atomic.Bool)
 		other.preparationSpent.Store(true)
@@ -350,8 +363,17 @@ func TestIntegration_WorkerPreparationFinalCheck(t *testing.T) {
 					return nil
 				})
 				require.Equal(t, 1, count)
-				require.Error(t, err)
+				if fault == "closed" {
+					require.ErrorIs(t, err, ErrTransferConflict)
+				} else {
+					require.ErrorIs(t, err, context.Canceled)
+				}
 				require.Zero(t, r)
+				require.ErrorIs(t, l.stagePermit().rejectedStage(t, t.Context(), s, p.scope, dev, func(StageGuard) error {
+					count++
+					return nil
+				}), ErrTransferBusy)
+				require.Equal(t, 1, count)
 				_, err = l.afterSetup(r)
 				require.ErrorIs(t, err, ErrTransferConflict)
 				check()

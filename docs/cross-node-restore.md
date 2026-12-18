@@ -2073,6 +2073,25 @@ After a successful worker return, detach this cancellation path before
 normal cleanup of the storage step. Keep the earlier deadline, original
 caller and session through the last journal observation.
 
+The [dispatch model](../models/quint/migration_dispatch.qnt) covers
+the outer adapter. [RunSender and RunReceiver](../internal/backend/shared/migration_dispatch_linux.go)
+take the peer from the paired transfer, acquire its local worker domain
+and commit a launch claim before entering storage. The source adapter
+returns a publication for its own permit. The destination adapter
+returns a comparison carrying the receipt from its own preparation.
+Even another permit for an equal launch fails the identity check.
+
+The exclusive storage operation ends before the adapter returns. Keep
+the original domain lock until the journal owner rechecks that the group
+is idle and the session and deadlines remain live. Check the caller
+directly before the claim, before entering storage and after releasing
+the group. Propagation to the adapter can lag behind cancellation.
+An adapter error discards even a genuine result. Neither result authorizes activation,
+acknowledges the peer's storage outcome or clears the claim.
+The [dispatch tests](../internal/backend/shared/migration_dispatch_integration_linux_test.go)
+also try an empty response, a substituted receipt, a late storage error
+and cancellation after successful local work.
+
 The [journal integration tests](../internal/backend/shared/migration_transfer_integration_linux_test.go)
 use separate XFS devices, workers and stores. They count the storage
 callbacks in place of Docker project and quota checks. They close the

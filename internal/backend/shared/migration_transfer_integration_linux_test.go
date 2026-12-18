@@ -173,7 +173,7 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 			if after == "source-interrupted" {
 				s := p.a.stores.retentions
 				watch := &interruptedSource{closeSession: x.exportAttemptReceipt.sending.channel.Close}
-				err := out.WithSender(ctx, s, p.scope, a.dev, func(g ExportGuard, v SourceSender) (SentSource, error) {
+				pub, err := out.WithSender(ctx, s, p.scope, a.dev, func(g ExportGuard, v SourceSender) (SentSource, error) {
 					pin, err := g.PinSource(s, p.scope, a.dev, a.root, a.marker, a.paths)
 					if err != nil {
 						return SentSource{}, err
@@ -182,6 +182,7 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 				})
 				require.Error(t, err)
 				require.NoError(t, ctx.Err())
+				require.Zero(t, pub)
 				require.Equal(t, 2, watch.visits)
 				require.True(t, watch.interrupted)
 				return nil
@@ -236,10 +237,12 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 				require.Error(t, err)
 				s := p.a.stores.retentions
 				require.NoError(t, start.exportPermit().WithSource(ctx, s, p.scope, a.dev, func(ExportGuard) error { return nil }))
-				require.ErrorIs(t, out.WithSender(ctx, s, p.scope, a.dev, func(ExportGuard, SourceSender) (SentSource, error) {
+				again, err := out.WithSender(ctx, s, p.scope, a.dev, func(ExportGuard, SourceSender) (SentSource, error) {
 					t.Fatal("inspection left the sending slot available")
 					return SentSource{}, nil
-				}), ErrTransferBusy)
+				})
+				require.ErrorIs(t, err, ErrTransferBusy)
+				require.Zero(t, again)
 				return nil
 			}
 			sendCtx, stopSend := context.WithCancel(ctx)
@@ -248,11 +251,13 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 			defer stopRecv()
 			postcheck := errors.New("storage completion failed")
 			var sentOK, receivedOK bool
+			var published PublishedSource
 			sentReady, receivedReady := make(chan struct{}), make(chan struct{})
 			done := make(chan error, 1)
 			go func() {
 				s := p.a.stores.retentions
-				done <- out.WithSender(sendCtx, s, p.scope, a.dev, func(g ExportGuard, v SourceSender) (SentSource, error) {
+				var err error
+				published, err = out.WithSender(sendCtx, s, p.scope, a.dev, func(g ExportGuard, v SourceSender) (SentSource, error) {
 					pin, err := g.PinSource(s, p.scope, a.dev, a.root, a.marker, a.paths)
 					if err != nil {
 						return SentSource{}, err
@@ -292,6 +297,7 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 					}
 					return sent, nil
 				})
+				done <- err
 			}()
 			var returnWoke bool
 			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
@@ -407,10 +413,12 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 				return nil
 			}
 			require.True(t, sentOK && receivedOK, "send %v, receive %v", sendErr, recvErr)
-			require.Error(t, out.WithSender(ctx, p.a.stores.retentions, p.scope, a.dev, func(ExportGuard, SourceSender) (SentSource, error) {
+			again, err := out.WithSender(ctx, p.a.stores.retentions, p.scope, a.dev, func(ExportGuard, SourceSender) (SentSource, error) {
 				t.Fatal("retired source opened twice")
 				return SentSource{}, nil
-			}))
+			})
+			require.Error(t, err)
+			require.Zero(t, again)
 			_, err = in.WithReceiver(ctx, r, stage.want, stage, unexpected)
 			require.Error(t, err)
 			require.Error(t, start.exportPermit().WithSource(ctx, p.a.stores.retentions, p.scope, a.dev, func(ExportGuard) error {
@@ -422,6 +430,7 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 			require.Equal(t, 4, stage.deliveredChecks)
 			if after != "accepted" {
 				require.Error(t, sendErr)
+				require.Zero(t, published)
 				require.Error(t, recvErr)
 				require.Zero(t, result)
 				if after == "storage-error" {
@@ -432,6 +441,9 @@ func checkJournalTransfer(t *testing.T, release *os.File, pins worker.ReleasePin
 			}
 			require.NoError(t, sendErr)
 			require.NoError(t, recvErr)
+			require.Same(t, out.sourcePermit.claimedExport, published.publishedFor)
+			require.Same(t, in.setupPermit.claimedImport, result.comparedSetup.completedSetup)
+			require.Equal(t, stage.stepDeadline, result.comparedUntil)
 			facts, err := result.localComparison.Facts(p.scope)
 			require.NoError(t, err)
 			require.Equal(t, b.dev, facts.Device)
