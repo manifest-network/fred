@@ -2110,10 +2110,11 @@ func bypass(v Verifier,a AbortSource) {
 			"stopReceive":                     {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiverBorrow":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiverOwner":                   {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
-			"receiverSpent":                   {"type receiveOpening", "StageReceiver.ReceiveStage"},
+			"receiverSpent":                   {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"ReceivedStage{}":                 {"StageReceiver.ReceiveStage"},
 			"receivedOpening":                 {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receivedDomain":                  {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"receivedWork":                    {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"ComparedStage{}":                 {"ReceivePermit.WithReceiver"},
 			"localComparison":                 {"type ComparedStage", "ReceivePermit.WithReceiver"},
 			"WithReceiver":                    {"ReceivePermit.WithReceiver"},
@@ -2187,7 +2188,7 @@ func bypass(v Verifier,a AbortSource) {
 			"journalOwner":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"attachedTree":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "StageReceiver.ReceiveStage"},
 			"attachmentCaller":                {"type attachedImport", "importLaunch.attachStorage", "attachedImport.checkAttachment"},
-			"checkAttachment":                 {"attachedImport.checkAttachment", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner"},
+			"checkAttachment":                 {"attachedImport.checkAttachment", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"checkStorage":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkImportReturn"},
 			"PhaseAt":                         {"attachedImport.CheckImportClaim"},
 			"CheckEmptyImport":                {"type stageStorage", "importLaunch.attachStorage"},
@@ -2398,6 +2399,7 @@ func bypass(store *RetentionStore) {
     _=ReceivedStage{}
     _=x.receivedOpening
     _=x.receivedDomain
+    _=x.receivedWork
     _=ComparedStage{}
     _=x.localComparison
     _=x.WithReceiver
