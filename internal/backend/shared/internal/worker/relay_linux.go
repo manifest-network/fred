@@ -34,23 +34,41 @@ type receiverWiring struct {
 // pipes into it. Check the reservation before reading mutable fields.
 // Release this lock before calling the session or preparing any pipes.
 // There is no rollback once a clean command has taken the slot.
-func (l *loanState) reserveRelay(cmd *exec.Cmd) bool {
+func (l *loanState) reserveRelay(cmd *exec.Cmd, report *reportState) bool {
 	l.relayMu.Lock()
 	defer l.relayMu.Unlock()
-	if l.relayReserved || l.loanSpent.Load() || cmd == nil ||
+	if l.relayReserved || l.loanSpent.Load() || cmd == nil {
+		return false
+	}
+	// A different loan has its own mutex. Reject it using the immutable
+	// inheritance slots before reading any stream or process field.
+	if report != nil {
+		if l.loanPacket.Role != stoppedTree || report.reportSpent.Load() ||
+			report.reportLoan != l || report.reportCommand != cmd ||
+			len(cmd.ExtraFiles) != 4 || cmd.ExtraFiles[3] != report.reportOutlet {
+			return false
+		}
+	} else if l.loanPacket.Role != stagedTree || len(cmd.ExtraFiles) != 3 {
+		return false
+	}
+	if cmd.ExtraFiles[0] != l.loanEndpoint ||
 		cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil ||
 		cmd.Process != nil || cmd.ProcessState != nil {
 		return false
 	}
-	// The role-specific caller has checked the fixed slot count and
-	// endpoints. Neither the runtime nor the executable may alias them.
 	for index, file := range cmd.ExtraFiles {
 		if file == nil || slices.Contains(cmd.ExtraFiles[:index], file) {
 			return false
 		}
 	}
+	// Both spends are monotone. A loss observed before reservation
+	// costs no slot. A later loss can stop preparation but cannot
+	// refund the slot. Launch and submission recheck their own inputs.
+	if l.loanSpent.Load() || (report != nil && report.reportSpent.Load()) {
+		return false
+	}
 	l.relayReserved = true
-	return !l.loanSpent.Load()
+	return !l.loanSpent.Load() && (report == nil || !report.reportSpent.Load())
 }
 
 func (l *loanState) hasRelay() bool {
@@ -68,8 +86,7 @@ func (i reportInbox) attachSender(link stream.SenderLink, session stream.ExportS
 	scope, err := stream.ConfirmExport(session, a)
 	l, cmd := r.reportLoan, r.reportCommand
 	if err != nil || l == nil || l.loanPacket.Role != stoppedTree || l.loanPacket.Scope != scope ||
-		cmd == nil || len(cmd.ExtraFiles) != 4 || cmd.ExtraFiles[0] != l.loanEndpoint ||
-		cmd.ExtraFiles[3] != r.reportOutlet || !l.reserveRelay(cmd) || r.reportSpent.Load() {
+		!l.reserveRelay(cmd, r) {
 		return none, errRootLoan
 	}
 	p, err := link.PrepareSender(session, a, cmd)
@@ -87,8 +104,7 @@ func (d rootDelivery) attachReceiver(link stream.ReceiverLink, session stream.Im
 	}
 	scope, err := stream.ConfirmImport(session, a)
 	if err != nil || l.loanPacket.Role != stagedTree || l.loanPacket.Scope != scope ||
-		cmd == nil || len(cmd.ExtraFiles) != 3 || cmd.ExtraFiles[0] != l.loanEndpoint ||
-		!l.reserveRelay(cmd) {
+		!l.reserveRelay(cmd, nil) {
 		return none, errRootLoan
 	}
 	p, err := link.PrepareReceiver(session, a, cmd)
