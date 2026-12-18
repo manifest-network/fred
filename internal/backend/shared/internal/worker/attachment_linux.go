@@ -86,11 +86,17 @@ func (v *pinnedStage) stageHandles() (unix.Stat_t, error) {
 		return unix.Stat_t{}, errRootLoan
 	}
 	root, err := readReference(tree.volume)
-	if err != nil || root.Dev != tree.root.Dev || root.Ino != tree.root.Ino || root.Mode != tree.root.Mode ||
-		root.Uid != tree.root.Uid || root.Gid != tree.root.Gid || root.Nlink < 2 {
+	if err != nil || !sameStageIdentity(tree.root, root) {
 		return unix.Stat_t{}, errRootLoan
 	}
 	return root, nil
+}
+
+// The writer can populate the directory but cannot replace it, change
+// its ownership or change its mode. Check the reader snapshot too.
+func sameStageIdentity(initial, current unix.Stat_t) bool {
+	return initial.Ino != 0 && current.Dev == initial.Dev && current.Ino == initial.Ino &&
+		current.Mode == initial.Mode && current.Uid == initial.Uid && current.Gid == initial.Gid && current.Nlink >= 2
 }
 
 // The phase selects a mandatory storage check. It grants no authority.

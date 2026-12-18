@@ -58,6 +58,9 @@ func TestIntegration_WorkerImportReturn(t *testing.T) {
 				return nil
 			}
 			require.ErrorIs(t, check(), ErrDomain)
+			missing, err := claim.CheckImportReturn(x, ImportReturn{returnedStage: pins}, right.target, p.receiver, scope, right.dev)
+			require.ErrorIs(t, err, ErrDomain)
+			require.Zero(t, missing)
 			received, err = claim.receiveImport(ctx, x, right.dev, p.receiver, p.target, p.b, right.custody, right.target)
 			require.NoError(t, err)
 			require.Same(t, pins, received.returnedStage)
@@ -82,10 +85,15 @@ func TestIntegration_WorkerImportReturn(t *testing.T) {
 			_, err = claim.CheckImportReturn(x, received, right.target, reconnected.receiver, scope, right.dev)
 			require.ErrorIs(t, err, ErrDomain)
 
+			canceled, end := context.WithCancel(ctx)
+			end()
 			for _, change := range []func(*comparedImport){
+				func(r *comparedImport) { r.importCaller = nil },
+				func(r *comparedImport) { r.importCaller = canceled },
 				func(r *comparedImport) { c := *r.importCommand; r.importCommand = &c },
 				func(r *comparedImport) { reader := *r.importReader; r.importReader = &reader },
 				func(r *comparedImport) { r.importReader = nil },
+				func(r *comparedImport) { r.importCommand = nil },
 				func(r *comparedImport) { r.importNotice = stream.Delivery{} },
 				func(r *comparedImport) { r.importUntil = time.Now() },
 			} {
@@ -96,6 +104,12 @@ func TestIntegration_WorkerImportReturn(t *testing.T) {
 				require.ErrorIs(t, err, ErrDomain)
 				require.Zero(t, got)
 			}
+			missingResult := *received.returnedImport
+			missingResult.importComparison = Comparison{}
+			noResult := ImportReturn{returnedImport: &missingResult, returnedStage: pins}
+			rejected, err := claim.CheckImportReturn(x, noResult, right.target, p.receiver, scope, right.dev)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, rejected)
 			require.NoError(t, check())
 			child, _ := liveProcessFixture(t, i.idleLease.directory)
 			got, compared, err := verified.CheckReturnedImportDomain()
@@ -314,6 +328,8 @@ func TestIntegration_WorkerImportPins(t *testing.T) {
 			marker := right.target.stagedPins.markerReference
 			if edge == 0 {
 				require.NoError(t, marker.Close())
+				checkImportPreflight(t, ctx, right, right.target, errRootLoan)
+				return
 			}
 			right.custody.atCheck = func(turn int) error {
 				if turn > edge {
@@ -330,9 +346,6 @@ func TestIntegration_WorkerImportPins(t *testing.T) {
 			require.Zero(t, right.stage)
 			require.Equal(t, edge, right.custody.checks)
 			switch edge {
-			case 0:
-				require.Nil(t, right.plan)
-				require.Nil(t, right.custody.claim.claimBinding.boundCommand)
 			case 1:
 				require.NotNil(t, right.plan)
 				require.Nil(t, right.plan.privateCommand.Process)
@@ -350,4 +363,112 @@ func TestIntegration_WorkerImportPins(t *testing.T) {
 			right.checkReader(t, edge >= 4, edge == 5)
 		})
 	}
+}
+
+func checkImportPreflight(t *testing.T, ctx context.Context, f *launchFixture, stage StageRoot, want error) {
+	t.Helper()
+	p := f.custody.pair
+	check := func(x Exclusive) error {
+		claim := f.custody.claim
+		got, err := claim.receiveImport(ctx, x, f.dev, p.receiver, p.target, p.b, f.custody, stage)
+		require.ErrorIs(t, err, want)
+		require.Zero(t, got)
+		require.Zero(t, f.custody.checks)
+		require.Nil(t, claim.claimBinding.boundCommand)
+		require.Nil(t, x.activeBorrow.birth)
+		stamp, err := claim.CheckBorrow(x, f.local, f.dev)
+		require.NoError(t, err)
+		require.Equal(t, f.custody.stamp, stamp)
+		return ctx.Err()
+	}
+	if want != errIsolation {
+		require.NoError(t, f.withLaunchBorrow(ctx, check))
+		return
+	}
+	// withLaunchBorrow requires an installed release. Exercise a real
+	// assignment before BindRelease on the very same cgroup.
+	bare, err := Open(f.local, f.domain.assigned.policy)
+	require.NoError(t, err)
+	require.NoError(t, bare.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
+		claim, stamp, err := i.ReserveLaunch(f.local, f.dev)
+		require.NoError(t, err)
+		f.custody.claim, f.custody.stamp = claim, stamp
+		return i.WithExclusive(f.local, f.dev, check)
+	}))
+}
+
+func TestIntegration_WorkerImportPreflight(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	recv := commandRelease(t, stagedTree)
+	for _, fault := range []string{"marker changed", "root closed", "root populated", "other scope", "no release"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := filepath.Join(fs, fault)
+			require.NoError(t, os.Mkdir(dir, 0700))
+			to := freshTestStage(t, dir)
+			p := pairWorkers(t, scope)
+			f := newLaunchFixture(t, scope, p, stagedTree, to, recv)
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			target := f.target
+			marker := target.stagedPins.markerReference
+			want := errRootLoan
+			switch fault {
+			case "marker changed":
+				require.NoError(t, os.WriteFile(marker.Name(), []byte("432101"), 0600))
+			case "root closed":
+				require.NoError(t, f.tree.volume.Close())
+			case "root populated":
+				require.NoError(t, os.Mkdir(filepath.Join(to, "occupied"), 0700))
+			case "other scope":
+				other := scope
+				other.Epoch++
+				var err error
+				target, err = CaptureStage(other, f.tree.root.Dev, f.tree.volume, marker, f.tree.bindings)
+				require.NoError(t, err)
+			case "no release":
+				want = errIsolation
+			}
+			checkImportPreflight(t, ctx, f, target, want)
+		})
+	}
+}
+
+func TestIntegration_WorkerImportAfterGrant(t *testing.T) {
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
+	send, recv := commandRelease(t, stoppedTree), commandRelease(t, stagedTree)
+	scope := sampleTransfer(t)
+	// The subprocess and session use the real clock. Leave 25 seconds
+	// for setup and both transfers, then observe actual grant expiry.
+	issued := time.Now().Add(-4*time.Minute - 35*time.Second)
+	p := pairWorkersAt(t, scope, issued)
+	left := newLaunchFixture(t, scope, p, stoppedTree, from, send)
+	right := newLaunchFixture(t, scope, p, stagedTree, to, recv)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	done := runExportPeer(t, ctx, left)
+	require.NoError(t, right.withLaunchBorrow(ctx, func(x Exclusive) error {
+		claim := right.custody.claim
+		proof, err := claim.receiveImport(ctx, x, right.dev, p.receiver, p.target, p.b, right.custody, right.target)
+		require.NoError(t, err)
+		require.NoError(t, <-done)
+		_, err = stream.ConfirmImport(p.target, p.b)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			if !time.Now().After(issued.Add(5 * time.Minute)) {
+				return false
+			}
+			_, err := stream.ConfirmImport(p.target, p.b)
+			return err != nil
+		}, 35*time.Second, 100*time.Millisecond)
+		require.NoError(t, ctx.Err())
+		checked, err := claim.CheckImportReturn(x, proof, right.target, p.receiver, scope, right.dev)
+		require.NoError(t, err)
+		stamp, comparison, err := checked.CheckReturnedImportDomain()
+		require.NoError(t, err)
+		require.Equal(t, right.custody.stamp, stamp)
+		require.Same(t, proof.returnedImport.importComparison.compared, comparison.compared)
+		return nil
+	}))
 }

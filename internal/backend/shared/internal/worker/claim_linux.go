@@ -67,8 +67,7 @@ func (v LaunchClaim) CheckAttempt(a LaunchAttempt, local migration.Peer, device 
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if t.issuedCommand != c || !c.creationSpent || t.currentBirthLocked() != nil ||
-		c.commandStamp == "" || c.commandStamp != l.owner.stamp || l.ctx.Err() != nil {
+	if !c.liveAttemptLocked() || t.currentBirthLocked() != nil || l.ctx.Err() != nil {
 		return "", ErrDomain
 	}
 	if b.boundCommand == nil && c.boundClaim == nil {
@@ -78,6 +77,24 @@ func (v LaunchClaim) CheckAttempt(a LaunchAttempt, local migration.Peer, device 
 		return "", ErrDomain
 	}
 	return c.commandStamp, nil
+}
+
+// The caller has checked the birth owner and holds its lease mutex.
+// Bracket the owner callback with the in-memory lifetime checks. Keep
+// the cgroup reads in CheckAttempt and the phase-specific birth checks.
+// A copied command can have the right stamp without ever being issued.
+func (c *loaderCommand) liveAttemptLocked() bool {
+	t := c.commandBirth
+	b := t.birthOwner
+	l := b.slot
+	select {
+	case <-t.returned:
+		return false
+	default:
+	}
+	return t.issuedCommand == c && c.creationSpent && b.birth == t && l.borrower == b &&
+		!b.retiring && !l.closing && l.owner != nil && c.commandStamp != "" &&
+		c.commandStamp == l.owner.stamp && l.ctx != nil && l.ctx.Err() == nil
 }
 
 // CheckSendingAttempt requires the command born inside the same
@@ -100,12 +117,21 @@ func (v LaunchClaim) checkCustodyAttempt(attempt LaunchAttempt, check func() err
 		cmd.commandBirth.birthOwner == nil || cmd.commandBirth.birthOwner.slot != claim.claimLease {
 		return ErrDomain
 	}
+	// Only a fresh pair or an existing reciprocal binding can be
+	// presented. Never invoke the owner to repair a partial binding.
+	l := claim.claimLease
+	l.mu.Lock()
+	pair := (claim.boundCommand == nil && cmd.boundClaim == nil) || claim.ownsCommandLocked(cmd)
+	eligible := pair && cmd.liveAttemptLocked()
+	l.mu.Unlock()
+	if !eligible {
+		return ErrDomain
+	}
 	if err := check(); err != nil {
 		return err
 	}
-	l := claim.claimLease
 	l.mu.Lock()
-	matched := claim.ownsCommandLocked(cmd)
+	matched := claim.ownsCommandLocked(cmd) && cmd.liveAttemptLocked()
 	l.mu.Unlock()
 	if !matched {
 		return ErrDomain

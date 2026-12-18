@@ -8752,7 +8752,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 86
+    "distinct_states": 90
   },
   {
     "model": "migration_import_return.qnt",
@@ -8911,6 +8911,15 @@
     "model": "migration_import_return.qnt",
     "variant": "migrationImportReturn",
     "invariant": "noLateSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_import_return.qnt",
+    "variant": "migrationImportReturn",
+    "invariant": "noDeferredJournal",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,

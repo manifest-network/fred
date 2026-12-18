@@ -139,13 +139,14 @@ func (r *comparedImport) checkComparedStage(stage StageRoot, scope migration.Tra
 		return errRootLoan
 	}
 	loan := r.importReader.readerLoan.pendingLoan
-	if loan == nil || !loan.loanSpent.Load() {
+	if loan == nil || loan == r.importCommand.commandLoan.pendingLoan ||
+		loan.verificationReserved.Load() || !loan.loanSpent.Load() {
 		return errRootLoan
 	}
 	initial := stage.stagedPins.initialTree
 	populated, err := loan.pinOriginal()
 	if err != nil || !populated.matchesAttachment(loan, scope, stagedTree) ||
-		populated.volume != initial.volume || populated.root.Dev != initial.root.Dev || populated.root.Ino != initial.root.Ino ||
+		populated.volume != initial.volume || !sameStageIdentity(initial.root, populated.root) ||
 		!sameObservation(populated.marker, initial.marker) || !slices.Equal(populated.bindings.Targets(), initial.bindings.Targets()) {
 		return errRootLoan
 	}
