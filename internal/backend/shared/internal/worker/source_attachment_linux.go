@@ -61,10 +61,20 @@ func (p SourceRoot) CheckSource(a LaunchAttempt, t migration.Transfer) error {
 // dispatch. Only the phase-specific callers can admit an unspent loan
 // or a successfully published one.
 func (v *pinnedSource) checkSourceLoan(l *loanState, t migration.Transfer) error {
-	if v == nil || v.sourceScope != t || t.Validate() != nil ||
+	if v == nil || l == nil || v.sourceScope != t || t.Validate() != nil ||
 		!v.sourceAnchor.matchesAttachment(l, t, stoppedTree) || l.verificationReserved.Load() {
 		return errRootLoan
 	}
+	if err := v.checkSourceHandles(); err != nil {
+		return err
+	}
+	_, err := l.pinOriginal()
+	return err
+}
+
+// Check both originals even when the root still contains an unchanged
+// marker at its expected name. A closed handle ends this reservation.
+func (v *pinnedSource) checkSourceHandles() error {
 	tree := v.sourceAnchor
 	id, err := readReference(v.sourceReference)
 	if err != nil || !sameObservation(id, tree.marker) {
@@ -74,6 +84,5 @@ func (v *pinnedSource) checkSourceLoan(l *loanState, t migration.Transfer) error
 	if err != nil || !sameObservation(dir, tree.root) {
 		return errRootLoan
 	}
-	_, err = l.pinOriginal()
-	return err
+	return nil
 }

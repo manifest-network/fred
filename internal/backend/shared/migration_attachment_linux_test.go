@@ -69,6 +69,10 @@ func TestImportReturnNeedsOriginalReaderBeforeStorage(t *testing.T) {
 		return nil
 	}
 	observed, err = stage.checkImportReturn(t.Context(), x, proof)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, observed)
+	stage.attachmentCaller = t.Context()
+	observed, err = stage.checkImportReturn(t.Context(), x, proof)
 	require.ErrorIs(t, err, ErrTransferBusy)
 	require.Zero(t, observed)
 }
