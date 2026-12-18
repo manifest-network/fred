@@ -31,7 +31,8 @@ type loaderInstall struct {
 type loaderCommand struct {
 	commandBirth   *birthLease
 	commandStamp   string
-	creationSpent  bool // protected by the borrow mutex
+	creationSpent  bool           // protected by the borrow mutex
+	boundClaim     *launchBinding // protected by the same mutex
 	childHandle    *os.File
 	privateCommand *exec.Cmd
 	parentPIDFD    int
@@ -58,7 +59,8 @@ func (c loaderInstall) inheritBundle(volume unix.Stat_t) (*os.File, error) {
 	defer func() { _ = unix.Close(dir) }()
 	// Check the exact parent before resolving either release member.
 	// A later check by pinLoader cannot cover this earlier lookup.
-	if !trustedReleaseRoot(dir) {
+	var root unix.Stat_t
+	if unix.Fstat(dir, &root) != nil || !trustedReleaseRoot(root) {
 		return nil, errIsolation
 	}
 	fd, err := unix.Openat2(dir, "runtime", &unix.OpenHow{Flags: readDirectory, Resolve: resolveVolume})
@@ -66,7 +68,7 @@ func (c loaderInstall) inheritBundle(volume unix.Stat_t) (*os.File, error) {
 		return nil, errIsolation
 	}
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Mode&0022 != 0 ||
+	if unix.Fstat(fd, &st) != nil || !trustedReleaseRoot(st) ||
 		(st.Dev == volume.Dev && st.Ino == volume.Ino) {
 		_ = unix.Close(fd)
 		return nil, errIsolation

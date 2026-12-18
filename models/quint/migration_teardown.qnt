@@ -40,9 +40,10 @@ module migrationTeardown {
            joined: s.joined or success },
   }
 
-  // SenderExit copies share a separate spend. The writer can block
-  // after taking it, before the report reaches the wire. A failed
-  // write also consumes it, including cancellation and invalid input.
+  // A foreign command or scope fails before spending (a stutter).
+  // SenderExit copies share one spend. The writer can block after
+  // taking it. A bad body, cancellation and a failed write all spend it.
+  // Abstract session shutdown and the separate terminal frame guard.
   action publish(fault: str): bool = all {
     s.joined or (fault == "early" and s.owners.contains(Relay)),
     not(s.abandoned) or fault == "abandoned",
@@ -80,6 +81,7 @@ module migrationTeardown {
   action bindAfterTake = any { step, bind(true) }
   action sharedWait = any { step, take(Cleanup,true) }
   action loseChild = any { step, finish(Cleanup,false,true) }
+  action loseRelayChild = any { step, finish(Relay,false,true) }
   action raceWrite = any { step, publish("race") }
   action retryFailed = any { step, publish("retry") }
   action writeBeforeWait = any { step, publish("early") }

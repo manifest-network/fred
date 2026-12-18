@@ -5,6 +5,7 @@ import (
 	"context"
 	"os/exec"
 	"sync/atomic"
+	"time"
 
 	"github.com/manifest-network/fred/internal/migration"
 )
@@ -122,6 +123,19 @@ func (pub Publication) CheckSenderWindow(p SenderLink, cmd *exec.Cmd, t migratio
 		return errRelay
 	}
 	return nil
+}
+
+// SenderDeadline returns the original authenticated deadline only while
+// this publication is still valid. The caller may shorten that window.
+func (pub Publication) SenderDeadline(p SenderLink, cmd *exec.Cmd, t migration.Transfer) (time.Time, error) {
+	if err := pub.CheckSenderWindow(p, cmd, t); err != nil {
+		return time.Time{}, err
+	}
+	end, ok := p.readySender.lease.ctx.Deadline()
+	if !ok || !time.Now().Before(end) {
+		return time.Time{}, errRelay
+	}
+	return end, nil
 }
 
 // PublishDescription is restricted to the worker's sealed report reader.

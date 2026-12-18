@@ -7,10 +7,12 @@ import (
 	"errors"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/backendidentity"
 )
 
 // Stop at the handoff between the real preparation and delivery steps.
@@ -136,4 +138,63 @@ func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 	require.Equal(t, id, saved.setupFacts.freshName.importID)
 	checkRetainedTree(t, dest)
 	p.unchanged(t)
+}
+
+// Complete a real write and comparison, then fail the independent
+// storage attestation on return from the second mutation step. The
+// first postcheck covers allocation and must still succeed.
+func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
+	p := newTransferRig(t).prepare(t, 32, 4)
+	b := p.destination.backend
+	outer, ok := p.ctx.Deadline()
+	require.True(t, ok)
+	// RunStep's postcheck has its own read budget. Giving it a later
+	// deadline distinguishes it from calls bounded by the session,
+	// without sleeping or counting the worker's internal inspections.
+	b.recoveryDockerReadTimeout = time.Hour
+	verifier := b.storageVerifier
+	var postchecks int
+	lost := errors.New("private receiver postcheck unavailable")
+	installMutationTestVerifier(t, b, func(ctx context.Context) error {
+		if err := verifier.Verify(ctx); err != nil {
+			return err
+		}
+		if by, ok := ctx.Deadline(); ok && by.After(outer) {
+			postchecks++
+			if postchecks == 2 {
+				return lost
+			}
+		}
+		return nil
+	})
+	receive := p.preparer.receivePrivate
+	var compared, afterStep bool
+	p.preparer.receivePrivate = func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		observe := h.observeImport
+		h.observeImport = func(work context.Context, phase importContents) error {
+			if phase == importDelivered && work == ctx {
+				afterStep = true
+			}
+			err := observe(work, phase)
+			if phase == importDelivered && work != ctx && err == nil {
+				compared = true
+			}
+			return err
+		}
+		return receive(ctx, h, permit)
+	}
+	got, sendErr, recvErr := p.exchange()
+	require.NoError(t, sendErr)
+	require.NoError(t, p.ctx.Err())
+	require.Equal(t, 2, postchecks)
+	require.True(t, compared)
+	require.False(t, afterStep)
+	require.ErrorIs(t, recvErr, lost)
+	require.ErrorIs(t, recvErr, backendidentity.ErrMutationOutcomeAmbiguous)
+	require.ErrorIs(t, b.terminalStorageAuthorityError(), backendidentity.ErrMutationOutcomeAmbiguous)
+	require.Zero(t, got)
+	dest, _ := p.stage(t)
+	checkRetainedTree(t, dest)
+	// The ambiguous write freezes accounting while retaining every charge.
+	p.checkRetained(t, true)
 }
