@@ -10,7 +10,7 @@ module migrationCommandClaim {
   type Owner = BindA | BindB | BindAB | BindBA | OmitBind | Reject
   type Binding = Free | HeldA | HeldB
   type Stage = Idle | Borrowed | Birth | Attached | Spent | Started | Lent | Published | Returned
-  type Refusal = NoRefusal | PreBirth | Competing | Omitted | OwnerDenied | LoanDenied | EffectFailed
+  type Refusal = NoRefusal | PreBirth | Competing | Omitted | OwnerDenied | LoanDenied | EffectFailed | PublishFailed | TeardownFailed
   type Fault = Enforce | SkipPreBirth | SkipWrapper | ForwardOnly | WrapperBinds | WrapperCalls | SkipLoanCheck
              | ShareCommand | RebindClaim | ReturnOtherClaim | ReturnBeforeExit
 
@@ -255,11 +255,17 @@ module migrationCommandClaim {
   // Preparation, child start, report publication or final teardown can
   // fail. An unsuccessful command never releases its local publication
   // to the caller. CheckAttempt bindings survive the failure.
+  // Started includes failures in the checks after binding but before
+  // cmd.Start. Lent includes failure to publish after lending the root.
+  // A post-birth return refusal can close the borrow without acceptance.
   pure val birthStages = Set(Birth, Attached, Spent, Started, Lent, Published)
   val inBirth = birthStages.contains(s.stage)
+  val failedEffect = Set(EffectFailed, PublishFailed, TeardownFailed).contains(s.lastRefusal)
   action abortBirth(leak: bool): bool = all {
     inBirth,
-    s' = { ...s, stage: Returned, lastRefusal: EffectFailed,
+    s' = { ...s, stage: Returned,
+           lastRefusal: if (s.stage == Published) TeardownFailed
+                        else if (s.stage == Lent) PublishFailed else EffectFailed,
            publishedCmd: if (leak) s.publishedCmd else NoCmd },
   }
 
@@ -278,7 +284,7 @@ module migrationCommandClaim {
     val exact = s.stage == Returned and claimedBy == s.caller
       and s.publishedCmd == cmd and cmd != NoCmd
       and faithful(s, claimedBy)
-      and s.lastRefusal != EffectFailed
+      and not(failedEffect)
     all {
       validStage,
       not(s.accepted),
@@ -310,9 +316,12 @@ module migrationCommandClaim {
     attach, spend, checkBeforeStart(Enforce), loanStep(Enforce), publish, finishBirth, failEffect,
   }
 
-  action step = any {
-    openBorrow, enterSend(Enforce), advance, acceptReturn(Enforce), closeBorrow, s' = s,
+  // Keep the two return controls on the ordinary transition relation,
+  // excluding just the normal choice of claimant at return.
+  action advanceBorrow(allowReturn: bool): bool = any {
+    openBorrow, enterSend(Enforce), advance, all { allowReturn, acceptReturn(Enforce) }, closeBorrow, s' = s,
   }
+  action step = advanceBorrow(true)
 
   // Safety invariants.
   val noPreBoundBirth = not(s.preBoundEntered)
@@ -324,7 +333,7 @@ module migrationCommandClaim {
   val ownerWritesOnly = s.boundA == s.ownerBoundA and s.boundB == s.ownerBoundB
   val noInvalidReturn = not(s.invalidReturn)
   val originalClaimant = not(s.wrongClaimant)
-  val failedResultHidden = s.lastRefusal == EffectFailed implies s.publishedCmd == NoCmd
+  val failedResultHidden = failedEffect implies s.publishedCmd == NoCmd
   val exactReturn = noInvalidReturn
     and (s.accepted implies (s.stage == Returned and s.publishedCmd == s.currentCmd
       and faithful(s, s.caller)))
@@ -347,21 +356,20 @@ module migrationCommandClaim {
   action shareCommand = any { shareAtStart, loanStep(ShareCommand), acceptReturn(ShareCommand) }
   // Isolate a return by the original caller after losing the reverse
   // pointer from a return by a different claimant.
-  // Neither control includes step, which would allow the other claimant
-  // to return through acceptReturn(Enforce) and mask a broken oracle.
+  // Restrict both controls to the original caller. A different claimant
+  // would test the identity of the presenter instead of the binding.
   action lostCommand = any {
-    openBorrow, enterSend(Enforce), advance, loanStep(ShareCommand),
-    checkReturn(s.caller, ShareCommand), closeBorrow, s' = s,
+    advanceBorrow(false), loanStep(ShareCommand), checkReturn(s.caller, ShareCommand),
   }
   // Here the caller has the reverse pointer at return but lost the
   // first race. Require all effects to recognize that original winner.
   action lostFirstOwner = any {
-    openBorrow, enterSend(Enforce), advance,
+    advanceBorrow(false),
     all {
       (s.owner == BindBA and s.caller == ClaimA) or (s.owner == BindAB and s.caller == ClaimB),
       checkBeforeStart(ShareCommand),
     },
-    checkReturn(s.caller, Enforce), closeBorrow, s' = s,
+    checkReturn(s.caller, Enforce),
   }
   action returnOtherClaim = any {
     step, checkReturn(if (s.caller == ClaimA) ClaimB else ClaimA, ReturnOtherClaim),
@@ -374,6 +382,12 @@ module migrationCommandClaim {
   val neverRefuseCompeting = s.lastRefusal != Competing
   val neverRefuseOmitted = s.lastRefusal != Omitted
   val neverRefuseLoan = s.lastRefusal != LoanDenied
+  // Witness failures both before and after local publication. Each
+  // requires an actual command faithfully bound to the original caller.
+  val boundFailure = s.stage == Returned and faithful(s, s.caller)
+  val neverRefuseEffectFailed = not(boundFailure and s.lastRefusal == EffectFailed)
+  val neverFailPublication = not(boundFailure and s.lastRefusal == PublishFailed)
+  val neverLosePublication = not(boundFailure and s.lastRefusal == TeardownFailed)
   val neverReuseCleanBorrow = not(s.reusedCleanBorrow)
 
   // Conditional progress and temporal safety:

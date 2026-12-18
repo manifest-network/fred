@@ -148,22 +148,45 @@ module migrationCommandClaimTests {
     .then(checkReturn(ClaimA, ShareCommand))
     .expect(s.accepted and originalClaimant and not(noInvalidReturn))
 
-  run failedPublicationSpendsClaimTest = init
+  run boundCommand = init
     .then(openBorrow)
     .then(beginExport(ClaimB, BindB, Enforce))
     .then(attach)
     .then(spend)
     .then(checkBeforeStart(Enforce))
-    .then(checkBeforeLoan(BindB, Enforce))
-    .then(publish)
+    .expect(safe and s.stage == Started and s.boundB == Cmd1)
+
+  run failedStartSpendsClaimTest = boundCommand
     .then(abortBirth(false))
-    .expect(safe and s.stage == Returned and s.publishedCmd == NoCmd and s.boundB == Cmd1)
+    .expect(safe and not(neverRefuseEffectFailed) and s.publishedCmd == NoCmd)
     .then(closeBorrow)
     .then(openBorrow)
     .then(rejectPreBirth(ClaimB))
+    .expect(safe and s.borrowClean and s.lastRefusal == PreBirth and s.boundB == Cmd1)
+
+  run failedPublicationSpendsClaimTest = boundCommand
+    .then(checkBeforeLoan(BindB, Enforce))
+    .expect(safe and s.stage == Lent)
+    .then(abortBirth(false))
+    .expect(safe and not(neverFailPublication) and s.publishedCmd == NoCmd)
+    .then(closeBorrow)
+    .then(openBorrow)
+    .then(rejectPreBirth(ClaimB))
+    .expect(safe and s.borrowClean and s.lastRefusal == PreBirth and s.boundB == Cmd1)
+
+  run failedTeardownSpendsClaimTest = boundCommand
+    .then(checkBeforeLoan(BindB, Enforce))
+    .then(publish)
+    .then(abortBirth(false))
+    .expect(safe and not(neverLosePublication) and s.publishedCmd == NoCmd and s.boundB == Cmd1)
+    .then(closeBorrow)
+    .then(openBorrow)
+    .then(rejectPreBirth(ClaimB))
+    .expect(safe and s.borrowClean and s.lastRefusal == PreBirth and s.boundB == Cmd1)
     .then(beginExport(ClaimA, BindA, Enforce))
     .then(abortBirth(false))
-    .expect(safe and s.stage == Returned and s.boundA == NoCmd and s.boundB == Cmd1)
+    .expect(safe and s.stage == Returned and s.lastRefusal == EffectFailed
+      and s.boundA == NoCmd and s.boundB == Cmd1)
 
   run differentClaimCannotReturnTest = init
     .then(openBorrow)
@@ -202,7 +225,7 @@ module migrationCommandClaimTests {
     .then(checkBeforeLoan(BindB, Enforce))
     .then(publish)
     .then(abortBirth(true))
-    .expect(s.lastRefusal == EffectFailed and not(failedResultHidden) and noInvalidReturn)
+    .expect(s.lastRefusal == TeardownFailed and not(failedResultHidden) and noInvalidReturn)
     .then(checkReturn(ClaimB, Enforce))
     .expect(s.accepted and originalClaimant and uniqueBinding and not(noInvalidReturn))
 }
