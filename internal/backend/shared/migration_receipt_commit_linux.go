@@ -2,7 +2,6 @@ package shared
 
 import (
 	"context"
-	"math"
 
 	bolt "go.etcd.io/bbolt"
 
@@ -87,7 +86,7 @@ func (r *destinationRecord) recordMember(v PrivateImportReceipt) (*destinationRe
 	e := r.importCheckpoint
 	t, err := r.describedImport(e.Volume, e.Epoch)
 	if err != nil || t != v.receiptScope || v.receiptMember.Epoch != e.Epoch ||
-		v.receiptMember.ProjectID == 0 || v.receiptMember.ProjectID == math.MaxUint32 {
+		!validImportProject(v.receiptMember.ProjectID) {
 		return nil, ErrTransferConflict
 	}
 	if err := v.receiptDomain.requireDomain(e.DomainSHA256, nil); err != nil {
