@@ -160,6 +160,22 @@ func TestIntegration_WorkerCommand(t *testing.T) {
 	}
 }
 
+// Arm cancellation only when the sender owns every descriptor. The
+// command has no goroutines before Start, so this observation is local
+// to the goroutine preparing it and independent of loader copy timing.
+type cancelAfterReportSetup struct {
+	context.Context
+	slot birthSlot
+	stop context.CancelFunc
+}
+
+func (c cancelAfterReportSetup) Err() error {
+	if issued := c.slot.retainedBirth.issuedCommand; issued != nil && issued.commandInbox.pendingReport != nil {
+		c.stop()
+	}
+	return c.Context.Err()
+}
+
 func TestIntegration_WorkerCommandRefusals(t *testing.T) {
 	fs := testutil.SetupXFSLoopback(t)
 	scope := sampleTransfer(t)
@@ -176,11 +192,34 @@ func TestIntegration_WorkerCommandRefusals(t *testing.T) {
 	file, err := cfg.inheritBundle(alias)
 	require.Nil(t, file)
 	require.ErrorIs(t, err, errIsolation)
-	for _, reason := range []string{"unsafe-runtime", "mismatched-loader", "replaced-marker"} {
+	// A matched loan alone cannot qualify an ordinary filesystem.
+	other := observeAnchor(t, treeFixtureIn(t, nonXFSFixture(t)))
+	loan, endpoint, err := other.prepareLoan(scope, stoppedTree)
+	require.NoError(t, err)
+	defer loan.abandonLoan()
+	defer endpoint.Close()
+	_, err = loan.pendingLoan.pinOriginal()
+	require.NoError(t, err)
+	require.False(t, loan.pinnedXFS())
+
+	for _, reason := range []string{"unsafe-release", "unsafe-runtime", "mismatched-loader", "invalid-loan", "cancel-after-setup", "replaced-marker"} {
 		t.Run(reason, func(t *testing.T) {
-			bad := cfg
+			bad, anchor := cfg, a
 			want := errIsolation
 			switch reason {
+			case "unsafe-release":
+				require.NoError(t, cfg.releaseDir.Chmod(0770))
+				t.Cleanup(func() { require.NoError(t, cfg.releaseDir.Chmod(0700)) })
+				// A later pinLoader check could mask a missing early check.
+				file, err := cfg.inheritBundle(a.root)
+				if file != nil {
+					_ = file.Close()
+				}
+				require.Nil(t, file)
+				require.ErrorIs(t, err, errIsolation)
+			case "invalid-loan":
+				anchor.marker.Nlink = 2
+				want = errRootLoan
 			case "unsafe-runtime":
 				require.NoError(t, os.Chmod(assets, 0777))
 				t.Cleanup(func() { require.NoError(t, os.Chmod(assets, 0700)) })
@@ -195,10 +234,33 @@ func TestIntegration_WorkerCommandRefusals(t *testing.T) {
 			require.NoError(t, d.WithIdle(ctx, local, dev, func(i Idle) error {
 				return i.WithExclusive(local, dev, func(x Exclusive) error {
 					return x.withBirth(local, dev, func(s birthSlot) error {
-						got, err := s.prepareCommand(ctx, bad, stoppedTree, scope, a)
+						work := ctx
+						if reason == "cancel-after-setup" {
+							child, stop := context.WithCancel(ctx)
+							defer stop()
+							work = cancelAfterReportSetup{Context: child, slot: s, stop: stop}
+						}
+						got, err := s.prepareCommand(work, bad, stoppedTree, scope, anchor)
 						require.Nil(t, got)
 						require.ErrorIs(t, err, want)
-						requireDiscarded(t, s.retainedBirth.issuedCommand)
+						issued := s.retainedBirth.issuedCommand
+						require.NotNil(t, issued)
+						if reason == "invalid-loan" {
+							require.Nil(t, issued.privateCommand)
+							require.Nil(t, issued.commandLoan.pendingLoan)
+							require.Nil(t, issued.commandInbox.pendingReport)
+						} else {
+							requireDiscarded(t, issued)
+						}
+						if reason == "cancel-after-setup" {
+							require.NotNil(t, issued.commandInbox.pendingReport)
+							require.NotEmpty(t, issued.privateCommand.ExtraFiles)
+							select {
+							case <-work.Done():
+							default:
+								t.Fatal("command did not observe cancellation after setup")
+							}
+						}
 						_, err = s.prepareCommand(ctx, cfg, stoppedTree, scope, a)
 						require.ErrorIs(t, err, ErrDomain)
 						_, err = s.vacantBirth()
