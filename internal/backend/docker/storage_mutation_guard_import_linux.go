@@ -5,6 +5,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
+	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/util"
 )
 
@@ -14,6 +15,7 @@ import (
 type importPreparer struct {
 	importInspection storageInspection
 	preparePrivate   func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
+	receivePrivate   func(context.Context, heldImport, shared.ReceivePermit) (shared.ComparedStage, error)
 }
 
 // Keep both original inodes open across the storage postcheck. Neither
@@ -62,7 +64,33 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}
 		return nil
 	}}
-	return importPreparer{importInspection: importInspection, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
+	// The delivery changes an existing private stage. Give it its
+	// own authority check and postcheck, separate from allocation.
+	receive := func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		pin := h.setupFacts.stageBinding
+		return permit.WithReceiver(ctx, h.setupFacts.setupReceipt, pin, h, func(v shared.StageReceiver) (shared.ReceivedStage, error) {
+			var none, got shared.ReceivedStage
+			const operation = "receive private XFS import"
+			result := substratemutation.RunStep(ctx, operation, b.authorizeStorageMutation, b.completeStorageMutation, func(bound context.Context) error {
+				var err error
+				got, err = v.ReceiveStage(bound)
+				return err
+			})
+			if err := b.resolveBackgroundStorageStep(operation, result); err != nil {
+				return none, err
+			}
+			if result.Kind() != substratemutation.Attested {
+				return none, errImportSetup
+			}
+			// The mutation context is now closed. Recheck the same
+			// pins and quota with the original session still held.
+			if err := h.CheckDeliveredImport(ctx, pin); err != nil {
+				return none, err
+			}
+			return got, nil
+		})
+	}
+	return importPreparer{importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 		var none, stage freshImport
 		destination := selected.instanceScope.Source.Intent.Destination
 		if selected.instanceScope.Validate() != nil || destination.Backend != storage.BackendName() ||
@@ -89,4 +117,29 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}
 		return stage, nil
 	}}, nil
+}
+
+// receiverFor selects exactly the signed instance in this local plan.
+// Hold the files continuously from allocation through verification.
+// The caller never receives a path, a mutation function or an open file.
+func (p importPreparer) receiverFor(plan transferPlan) shared.ReceivePrivate {
+	if p.preparePrivate == nil || p.receivePrivate == nil {
+		return nil
+	}
+	return func(ctx context.Context, scope migration.Transfer, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		var none, result shared.ComparedStage
+		selected, err := plan.selectInstance(scope)
+		if err != nil {
+			return none, err
+		}
+		err = p.prepareStage(ctx, selected, permit.Preparation(), func(h heldImport) error {
+			var err error
+			result, err = p.receivePrivate(ctx, h, permit)
+			return err
+		})
+		if err != nil {
+			return none, err
+		}
+		return result, nil
+	}
 }
