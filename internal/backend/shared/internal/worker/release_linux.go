@@ -25,8 +25,9 @@ type domainRelease struct {
 
 // BindRelease returns a new assignment. Existing claims, including those
 // on an unconfigured domain, cannot acquire or change their release.
-// The administrator retains the directory handle for the lifetime of the
-// assignment. Each use still verifies the loader and runtime bytes.
+// Retain a read-only, close-on-exec directory for the assignment. On
+// rotation, stop admitting new users and drain its WithIdle calls before
+// closing that handle. Each use still verifies the loader and runtime bytes.
 func (d Domain) BindRelease(dir *os.File, pins ReleasePins) (Domain, error) {
 	if d.assigned == nil || d.assigned.boundRelease != nil || dir == nil ||
 		pins.LoaderSHA256 == pins.SenderSHA256 || pins.LoaderSHA256 == pins.ReceiverSHA256 ||
@@ -40,12 +41,8 @@ func (d Domain) BindRelease(dir *os.File, pins ReleasePins) (Domain, error) {
 	if _, err := release.installFor(stagedTree); err != nil {
 		return Domain{}, err
 	}
-	fd, err := duplicateMount(dir)
-	if err != nil {
-		return Domain{}, errIsolation
-	}
-	defer func() { _ = unix.Close(fd) }()
-	if !trustedReleaseRoot(fd) {
+	root, err := readReference(dir)
+	if err != nil || !trustedReleaseRoot(root) {
 		return Domain{}, errIsolation
 	}
 	assigned := *d.assigned
@@ -53,9 +50,8 @@ func (d Domain) BindRelease(dir *os.File, pins ReleasePins) (Domain, error) {
 	return Domain{assigned: &assigned}, nil
 }
 
-func trustedReleaseRoot(fd int) bool {
-	var root unix.Stat_t
-	return unix.Fstat(fd, &root) == nil && root.Uid == 0 && root.Mode&unix.S_IFMT == unix.S_IFDIR && root.Mode&0022 == 0
+func trustedReleaseRoot(root unix.Stat_t) bool {
+	return root.Uid == 0 && root.Mode&unix.S_IFMT == unix.S_IFDIR && root.Mode&0022 == 0
 }
 
 func (r domainRelease) installFor(role treeSide) (loaderInstall, error) {
@@ -84,16 +80,17 @@ func (r domainRelease) installFor(role treeSide) (loaderInstall, error) {
 // Resolve configuration only through the original lock. Another opening
 // can have the same group stamp but different trusted binaries.
 func (v LaunchClaim) releaseFor(role treeSide) (loaderInstall, error) {
+	var none loaderInstall
 	b := v.claimBinding
 	if b == nil || b.claimLease == nil {
-		return loaderInstall{}, errIsolation
+		return none, errIsolation
 	}
 	l := b.claimLease
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closing || l.directory == nil || l.ctx == nil || l.ctx.Err() != nil ||
 		l.owner == nil || l.owner.boundRelease == nil {
-		return loaderInstall{}, errIsolation
+		return none, errIsolation
 	}
 	// Selection reads immutable configuration only. Opening the release
 	// and verifying its contents happen after this lock is released.

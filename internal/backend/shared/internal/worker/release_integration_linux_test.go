@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/testutil"
 )
@@ -21,9 +22,11 @@ func TestIntegration_WorkerReleaseBinding(t *testing.T) {
 	defer dir.Close()
 	pins := sampleRelease()
 	var first, second Domain
+	window, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
 	claim := func(d Domain, run func(LaunchClaim)) {
 		t.Helper()
-		require.NoError(t, d.WithIdle(t.Context(), local, dev, func(i Idle) error {
+		require.NoError(t, d.WithIdle(window, local, dev, func(i Idle) error {
 			locked, stamp, err := i.ReserveLaunch(local, dev)
 			require.NoError(t, err)
 			require.Equal(t, bare.assigned.stamp, stamp)
@@ -44,6 +47,11 @@ func TestIntegration_WorkerReleaseBinding(t *testing.T) {
 			installed, err := locked.releaseFor(role)
 			require.NoError(t, err)
 			require.True(t, installed.installedFor(role))
+			other := stoppedTree
+			if role == stoppedTree {
+				other = stagedTree
+			}
+			require.False(t, installed.installedFor(other))
 			require.Same(t, dir, installed.releaseDir)
 			require.Equal(t, want.LoaderSHA256, installed.staticRelease.loaderSHA256)
 			require.Equal(t, expected, installed.qualifiedImage.imageDigest)
@@ -67,6 +75,12 @@ func TestIntegration_WorkerReleaseBinding(t *testing.T) {
 		second, err = bare.BindRelease(dir, pins)
 		require.NoError(t, err)
 		require.NotSame(t, first.assigned, second.assigned)
+		// Rotating a release cannot open a second lock on this group.
+		err = second.WithIdle(window, local, dev, func(Idle) error {
+			t.Fatal("a replacement entered the original worker group")
+			return nil
+		})
+		require.ErrorIs(t, err, ErrOccupied)
 		check(frozen, sampleRelease())
 	})
 	var escaped LaunchClaim
@@ -93,6 +107,33 @@ func TestIntegration_WorkerReleaseBinding(t *testing.T) {
 
 func TestIntegration_WorkerReleaseRoots(t *testing.T) {
 	bare, _, _ := exclusiveDomain(t)
+	for _, mode := range []os.FileMode{0750, 0755} {
+		t.Run(mode.String(), func(t *testing.T) {
+			path := t.TempDir()
+			require.NoError(t, os.Chmod(path, mode))
+			dir, err := os.Open(path)
+			require.NoError(t, err)
+			defer dir.Close()
+			bound, err := bare.BindRelease(dir, sampleRelease())
+			require.NoError(t, err)
+			require.NotZero(t, bound)
+		})
+	}
+	for name, flags := range map[string]int{
+		"path-only":   unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		"inheritable": unix.O_RDONLY | unix.O_DIRECTORY,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := t.TempDir()
+			fd, err := unix.Open(path, flags, 0)
+			require.NoError(t, err)
+			dir := os.NewFile(uintptr(fd), path)
+			defer dir.Close()
+			got, err := bare.BindRelease(dir, sampleRelease())
+			require.ErrorIs(t, err, errIsolation)
+			require.Zero(t, got)
+		})
+	}
 	for _, tc := range []struct {
 		name string
 		mode os.FileMode
@@ -154,7 +195,13 @@ func TestIntegration_WorkerExportRelease(t *testing.T) {
 					// unusable loader bytes. It cannot replace an earlier claim.
 					wrong := releaseFixturePins(t, install)
 					wrong.LoaderSHA256[0] ^= 1
-					next, err := bare.BindRelease(install.releaseDir, wrong)
+					path := filepath.Clean(install.releaseDir.Name())
+					require.NoError(t, os.Rename(path, filepath.Join(t.TempDir(), "original")))
+					require.NoError(t, os.Mkdir(path, 0700))
+					replacement, err := os.Open(path)
+					require.NoError(t, err)
+					defer replacement.Close()
+					next, err := bare.BindRelease(replacement, wrong)
 					require.NoError(t, err)
 					require.Equal(t, d.assigned.stamp, next.assigned.stamp)
 				case "closed":

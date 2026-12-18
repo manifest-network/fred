@@ -4,9 +4,6 @@ package worker
 
 import (
 	"context"
-	"crypto/sha256"
-	"debug/elf"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -24,98 +21,10 @@ import (
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
-// Copy the trusted test runner's rsync and only its ELF dependencies.
-// Resolve no executable, library or path from the volume. Production
-// provisioning must independently qualify an immutable runtime.
-func rsyncTestImage(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	copyFile := func(source, target string) {
-		t.Helper()
-		require.True(t, filepath.IsLocal(target))
-		dst := filepath.Join(dir, filepath.Base(target))
-		body, err := os.ReadFile(source)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(dst, body, 0555))
-	}
-	path, err := exec.LookPath("rsync")
-	require.NoError(t, err)
-	copyFile(path, "rsync")
-	bridge := testutil.BuildRsyncBridge(t)
-	copyFile(bridge, "bridge")
-	const loader = "lib64/ld-linux-x86-64.so.2"
-	copyFile("/"+loader, loader)
-	pending := []string{path, bridge, "/" + loader}
-	included := map[string]bool{filepath.Base(loader): true}
-	for len(pending) > 0 {
-		sourceFile := pending[0]
-		file, err := elf.Open(sourceFile)
-		require.NoError(t, err)
-		pending = pending[1:]
-		// Qualify only the fixture's fixed system library layout. Reject
-		// custom interpreter and library search paths instead of silently
-		// substituting different libraries in the confined tree.
-		for _, p := range file.Progs {
-			// libc can itself be executable, but we only load it as a DSO.
-			if (sourceFile == path || sourceFile == bridge) && p.Type == elf.PT_INTERP {
-				interp, err := io.ReadAll(io.LimitReader(p.Open(), 256))
-				require.NoError(t, err)
-				require.Equal(t, "/"+loader+"\x00", string(interp))
-			}
-		}
-		for _, tag := range []elf.DynTag{elf.DT_RPATH, elf.DT_RUNPATH} {
-			paths, err := file.DynString(tag)
-			require.NoError(t, err)
-			require.Empty(t, paths)
-		}
-		libs, err := file.ImportedLibraries()
-		require.NoError(t, err)
-		require.NoError(t, file.Close())
-		for _, lib := range libs {
-			if included[lib] {
-				continue
-			}
-			require.True(t, filepath.IsLocal(lib))
-			require.Equal(t, filepath.Base(lib), lib)
-			for _, prefix := range []string{"usr/lib/x86_64-linux-gnu", "lib/x86_64-linux-gnu", "usr/lib", "lib", "lib64"} {
-				target := filepath.Join(prefix, lib)
-				source := "/" + target
-				if info, err := os.Stat(source); err == nil && info.Mode().IsRegular() {
-					copyFile(source, target)
-					included[lib] = true
-					pending = append(pending, source)
-					break
-				}
-			}
-			require.True(t, included[lib], "missing test dependency %q", lib)
-		}
-	}
-	return dir
-}
-
-// The trusted test parent qualifies the fixture independently of the
-// child's copier. This is never a production trust-on-first-use path.
 func testRuntimeDigest(t *testing.T, image string, role treeSide, suffix string) string {
 	t.Helper()
-	var host unix.Utsname
-	require.NoError(t, unix.Uname(&host))
-	h := sha256.New()
-	_, _ = h.Write([]byte("fred/rsync-runtime/v1\x00"))
-	number := func(n int) { _, _ = h.Write(binary.BigEndian.AppendUint64(nil, uint64(n))) }
-	field := func(p []byte) { number(len(p)); _, _ = h.Write(p) }
-	field([]byte("amd64"))
-	field([]byte(unix.ByteSliceToString(host.Release[:]) + suffix))
-	number(int(role))
-	list, err := os.ReadDir(image)
-	require.NoError(t, err)
-	number(len(list))
-	for _, entry := range list {
-		field([]byte(entry.Name()))
-		data, err := os.ReadFile(filepath.Join(image, entry.Name()))
-		require.NoError(t, err)
-		field(data)
-	}
-	return hex.EncodeToString(h.Sum(nil))
+	digest := testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestRole(role), suffix)
+	return hex.EncodeToString(digest[:])
 }
 
 type testLoaderRun struct {
@@ -269,7 +178,7 @@ func TestIntegration_ConfinedRsync(t *testing.T) {
 
 func (f loaderFixture) transfer(t *testing.T) {
 	t.Helper()
-	image := rsyncTestImage(t)
+	image := testutil.RsyncTestImage(t)
 	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
 	to := filepath.Join(testutil.SetupXFSLoopback(t), "stage")
 	require.NoError(t, os.Mkdir(to, 0700))
@@ -332,7 +241,7 @@ func TestIntegration_ConfinedRsyncInvalidBinary(t *testing.T) {
 }
 
 func TestIntegration_ConfinedRsyncSpent(t *testing.T) {
-	checkRefusedExec(t, rsyncTestImage(t), true)
+	checkRefusedExec(t, testutil.RsyncTestImage(t), true)
 }
 
 func checkRefusedExec(t *testing.T, image string, spent bool) {
@@ -468,7 +377,7 @@ func TestRsyncLoaderChild(t *testing.T) {
 
 func TestIntegration_ConfinedRsyncInspectionRefusals(t *testing.T) {
 	fs := testutil.SetupXFSLoopback(t)
-	image := rsyncTestImage(t)
+	image := testutil.RsyncTestImage(t)
 	for _, scenario := range []string{"foreign-link", "special", "dirty-stage", "non-xfs"} {
 		t.Run(scenario, func(t *testing.T) {
 			role := stoppedTree
@@ -537,7 +446,7 @@ func requireEmptyReport(t *testing.T, inbox reportInbox) {
 }
 
 func TestIntegration_ConfinedRsyncCommandRefusals(t *testing.T) {
-	image := rsyncTestImage(t)
+	image := testutil.RsyncTestImage(t)
 	binaryPath := testutil.BuildRsyncLoader(t)
 	fs := testutil.SetupXFSLoopback(t)
 	from := comparableFixtureIn(t, filepath.Join(fs, "source"), "933")
