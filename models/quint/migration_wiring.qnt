@@ -3,12 +3,13 @@
 // writes the pipe fields after leaving the reservation lock.
 module migrationWiring {
   type Candidate = First | Second
+  type OtherLoan = NotPresented | RejectedEndpoint | ReadingFields
   type Shape = Clean | Occupied | Aliased
   type Phase = New | Inspecting | Rejected | Reserved | Wiring | Ready | Failed
   type Loss = None | LoanSpent | ReportSpent
   type State = {
     phases: Candidate -> Phase, shapes: Candidate -> Shape, taken: bool,
-    loss: Loss, late: bool,
+    loss: Loss, late: bool, other: OtherLoan,
   }
   var s: State
   pure val peers = Set(First, Second)
@@ -18,7 +19,7 @@ module migrationWiring {
     s' = {
       phases: Map(First -> New, Second -> New),
       shapes: Map(First -> shape, Second -> Clean),
-      taken: false, loss: None, late: false,
+      taken: false, loss: None, late: false, other: NotPresented,
     }
   }
 
@@ -46,8 +47,11 @@ module migrationWiring {
     nondet loss = Set(LoanSpent, ReportSpent).oneOf()
     all { s.loss == None, s' = { ...s, loss: loss } }
   }
-  // Only the original reservation proceeds to pipe preparation. A
-  // subsequent loss is checked again by the launch and loan owners.
+  // prepare denotes the final spend observations under relayMu. With
+  // monotone spends, two successful loads witness a joint live instant.
+  // Wiring includes the gap after these loads and the unlocked pipe
+  // call. Loss there does not refund the slot or authorize launch.
+  // Launch and submission enforce their own checks.
   action prepare(c: Candidate, fault: str): bool = {
     val admit = s.loss == None or (s.loss == LoanSpent and fault == "loan")
                 or (s.loss == ReportSpent and fault == "report")
@@ -65,22 +69,34 @@ module migrationWiring {
              taken: not(refund and result == Failed) },
     }
   }
+  // Another loan holds an independent mutex. Its immutable endpoint
+  // differs. Probe at the point where the winner writes the fields,
+  // with the losing session otherwise live. The first observed spend
+  // suffices to forbid admission regardless of any later spend.
+  action foreignProbe(early: bool): bool = all {
+    s.other == NotPresented, s.loss == None,
+    peers.exists(c => s.phases.get(c) == Wiring),
+    s' = { ...s, other: if (early) ReadingFields else RejectedEndpoint },
+  }
   action step = {
     nondet c = peers.oneOf()
     any {
       inspect(c,"ok"), reserve(c,"ok"), prepare(c,"ok"), finish(c,false),
-      spend, s' = s,
+      spend, foreignProbe(false), s' = s,
     }
   }
 
   val holders = peers.filter(c => Set(Reserved, Wiring, Ready, Failed).contains(s.phases.get(c)))
   val once = holders.size() <= 1
   val spent = holders.size() > 0 implies s.taken
-  val exclusive = checking implies not(peers.exists(c => s.phases.get(c) == Wiring))
+  val exclusive = checking implies holders == Set()
+  val owned = s.other != ReadingFields
   val valid = holders.forall(c => s.shapes.get(c) == Clean)
   val current = not(s.late)
-  val safe = and { once, spent, exclusive, valid, current }
+  val safe = and { once, spent, exclusive, owned, valid, current }
 
+  action crossLoan = any { step, foreignProbe(true) }
+  val noForeignRejection = s.other != RejectedEndpoint
   action unsynchronized = any { step, inspect(Second,"unlocked") }
   action readAfterSpend = any { step, inspect(Second,"spent") }
   action duplicate = any { readAfterSpend, reserve(Second,"duplicate") }
