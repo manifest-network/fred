@@ -1,13 +1,16 @@
 package shared
 
 import (
+	"context"
 	"fmt"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
+	"github.com/manifest-network/fred/internal/util"
 )
 
 // A paired receipt ceases to be current at claim time. A claimed
@@ -43,6 +46,21 @@ func (s *RetentionStore) importClaimAt(tx *bolt.Tx, t migration.Transfer) (claim
 		return none, err
 	}
 	return r.importCheckpoint.requireWorkerClaim(t)
+}
+
+// A session or mutation can expire while a local read is blocked. The
+// timer that cancels work may run later than the actual deadline.
+func checkClaimContext(ctx context.Context) error {
+	if util.IsNilInterface(ctx) {
+		return ErrTransferConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if by, ok := ctx.Deadline(); ok && !time.Now().Before(by) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // checkExportJournal checks local custody only. The stream owner still

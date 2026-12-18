@@ -53,9 +53,10 @@ type stageStorage interface {
 }
 
 type attachedImport struct {
-	journalOwner preparedImport
-	attachedTree worker.StageRoot
-	checkStorage func(worker.StagePhase) error
+	attachmentCaller context.Context
+	journalOwner     preparedImport
+	attachedTree     worker.StageRoot
+	checkStorage     func(context.Context, worker.StagePhase) error
 }
 
 // Obtain this value only inside the storage postcheck's synchronous
@@ -74,78 +75,112 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 	if !p.setupAttached.CompareAndSwap(false, true) {
 		return none, ErrTransferBusy
 	}
-	check := func(phase worker.StagePhase) error {
-		if err := ctx.Err(); err != nil {
+	check := func(work context.Context, phase worker.StagePhase) error {
+		if err := checkClaimContext(work); err != nil {
+			return err
+		}
+		if err := checkClaimContext(ctx); err != nil {
 			return err
 		}
 		var err error
 		switch phase {
 		case worker.StageEmpty:
-			err = owner.CheckEmptyImport(ctx, pin)
+			err = owner.CheckEmptyImport(work, pin)
 		case worker.StageDelivered:
-			err = owner.CheckDeliveredImport(ctx, pin)
+			err = owner.CheckDeliveredImport(work, pin)
 		default:
 			return ErrTransferConflict
 		}
 		if err != nil {
 			return err
 		}
-		return ctx.Err()
+		if err := checkClaimContext(ctx); err != nil {
+			return err
+		}
+		return checkClaimContext(work)
 	}
-	if err := check(worker.StageEmpty); err != nil {
+	if err := check(ctx, worker.StageEmpty); err != nil {
 		return none, err
 	}
-	return attachedImport{journalOwner: journal, attachedTree: p.setupTree, checkStorage: check}, nil
+	return attachedImport{attachmentCaller: ctx, journalOwner: journal, attachedTree: p.setupTree, checkStorage: check}, nil
+}
+
+// The caller that lent the stage can end independently of the worker.
+// Observe both contexts directly across blocking operations.
+func (i attachedImport) checkAttachment(work context.Context) error {
+	if err := checkClaimContext(i.attachmentCaller); err != nil {
+		return err
+	}
+	return checkClaimContext(work)
 }
 
 // CheckImportClaim joins independent checks at both starts, both root
 // submissions and the comparison. Never run a storage callback while
 // holding a bbolt transaction, the capacity mutex or the worker mutex.
-func (i attachedImport) CheckImportClaim(link stream.ReceiverLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
+func (i attachedImport) CheckImportClaim(ctx context.Context, link stream.ReceiverLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
 	if i.checkStorage == nil {
 		return ErrTransferConflict
 	}
+	if err := i.checkAttachment(ctx); err != nil {
+		return err
+	}
 	if err := i.journalOwner.checkImportJournal(link, t, attempt); err != nil {
+		return err
+	}
+	if err := i.checkAttachment(ctx); err != nil {
 		return err
 	}
 	phase, err := i.attachedTree.PhaseAt(attempt, t)
 	if err != nil {
 		return ErrTransferConflict
 	}
-	if err := i.checkStorage(phase); err != nil {
+	if err := i.checkStorage(ctx, phase); err != nil {
 		return err
 	}
-	return i.journalOwner.checkImportJournal(link, t, attempt)
+	if err := i.journalOwner.checkImportJournal(link, t, attempt); err != nil {
+		return err
+	}
+	return i.checkAttachment(ctx)
 }
 
 // checkImportReturn stays inside the receiving borrow and the storage
 // reservation. Only the second observation may escape the storage wait.
 // A failed check leaves the claim charged for independent reconciliation.
-func (i attachedImport) checkImportReturn(x worker.Exclusive, received worker.ImportReturn) (worker.CheckedImport, error) {
+func (i attachedImport) checkImportReturn(ctx context.Context, x worker.Exclusive, received worker.ImportReturn) (worker.CheckedImport, error) {
 	var none worker.CheckedImport
 	if i.checkStorage == nil {
 		return none, ErrTransferConflict
 	}
-	if _, err := i.checkReturnedImportOwner(x, received); err != nil {
+	if _, err := i.checkReturnedImportOwner(ctx, x, received); err != nil {
 		return none, err
 	}
 	// The worker has checked authenticated delivery and a successful
 	// comparison. The stage is no longer eligible for the empty check.
-	if err := i.checkStorage(worker.StageDelivered); err != nil {
+	if err := i.checkStorage(ctx, worker.StageDelivered); err != nil {
 		return none, err
 	}
-	return i.checkReturnedImportOwner(x, received)
+	return i.checkReturnedImportOwner(ctx, x, received)
 }
 
-func (i attachedImport) checkReturnedImportOwner(x worker.Exclusive, received worker.ImportReturn) (worker.CheckedImport, error) {
+func (i attachedImport) checkReturnedImportOwner(ctx context.Context, x worker.Exclusive, received worker.ImportReturn) (worker.CheckedImport, error) {
 	var none worker.CheckedImport
+	if err := i.checkAttachment(ctx); err != nil {
+		return none, err
+	}
 	l := i.journalOwner.preparedLaunch
 	link := l.pullingPair.receiverLink
 	checked, err := l.executionClaim.CheckImportReturn(x, received, i.attachedTree, link, l.transfer, l.launchGuard.volumeDevice)
+	if stopped := i.checkAttachment(ctx); stopped != nil {
+		return none, stopped
+	}
 	if err != nil {
 		return none, ErrTransferBusy
 	}
-	if _, err := i.journalOwner.confirmReader(checked); err != nil {
+	_, err = i.journalOwner.confirmReader(checked)
+	if stopped := i.checkAttachment(ctx); stopped != nil {
+		return none, stopped
+	}
+	if err != nil {
 		return none, err
 	}
 	return checked, nil
