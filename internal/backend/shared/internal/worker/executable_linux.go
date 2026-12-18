@@ -37,7 +37,8 @@ func (r loaderRelease) pinLoader(ctx context.Context, install *os.File) (pinnedL
 		return none, errIsolation
 	}
 	defer func() { _ = unix.Close(dir) }()
-	if !trustedReleaseRoot(dir) {
+	var root unix.Stat_t
+	if unix.Fstat(dir, &root) != nil || !trustedReleaseRoot(root) {
 		return none, errIsolation
 	}
 	entry, err := listedIdentity(dir, "loader")
