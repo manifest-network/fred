@@ -55,7 +55,7 @@ func (p ReceivePermit) Preparation() StagePermit { return p.setupPermit }
 // WithReceiver holds the original worker through the storage step and
 // its postcheck. A failed or missing receipt never exports a comparison.
 func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin StagePin, owner stageStorage,
-	action func(StageReceiver) (ReceivedStage, error)) (ComparedStage, error) {
+	action func(StageReceiver) (SyncedStage, error)) (ComparedStage, error) {
 	var none ComparedStage
 	l, b := p.setupPermit.claimedImport, pin.pinnedSetup
 	if l == nil || r.completedSetup != l || b == nil || b.setupOrigin != l ||
@@ -85,28 +85,25 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 			return err
 		}
 		a := &receiveOpening{receiveContext: work, stopReceive: stop, receiverBorrow: x, receiverOwner: i, syncWindow: stageSyncWindow{windowPin: pin}}
-		var syncErr error
-		got, err := func() (ReceivedStage, error) {
-			defer func() { syncErr = a.syncWindow.closeSyncWindow() }()
+		var issued *ReceivedStage
+		got, err := func() (SyncedStage, error) {
+			defer func() { issued = a.syncWindow.closeSyncWindow() }()
 			return action(StageReceiver{receivingOpening: a})
 		}()
 		if err != nil {
 			return err
 		}
-		if syncErr != nil {
-			return syncErr
-		}
-		if got.receivedOpening != a {
+		if issued == nil || got.syncResult != issued || issued.receivedOpening != a {
 			return ErrTransferConflict
 		}
-		observed, err := i.journalOwner.confirmReader(got.receivedDomain)
+		observed, err := i.journalOwner.confirmReader(issued.receivedDomain)
 		if err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: got.receivedUntil}
+		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: issued.receivedUntil}
 		return nil
 	})
 	if err != nil {

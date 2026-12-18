@@ -172,7 +172,7 @@ func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
 	var synced, afterStep bool
 	p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
 		receiveAndSync := delivery.receiveAndSync
-		delivery.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+		delivery.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
 			got, err := receiveAndSync(bound, receiver)
 			synced = err == nil
 			return got, err

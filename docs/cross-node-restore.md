@@ -475,6 +475,14 @@ receiver. A failed check invalidates the comparison even when a caller
 suppresses the error. The borrow carries no file handles and supplies
 no proof of a completed filesystem operation.
 
+The receiving adapter must return a `SyncedStage` from the same opening.
+The shared owner only issues that handle after the storage callback
+succeeds and all live checks pass. A copy identifies that issuance.
+Rebuilding equal fields, omitting sync, or returning another opening's
+handle fails. A racing sync must finish before the receiver can leave,
+and its result is discarded. The storage owner remains responsible for
+the actual filesystem operations.
+
 The [XFS storage owner](../internal/backend/docker/volume_xfs_import_sync_linux.go)
 keeps the delivery operation separate from the worker's read-only
 inspection. Only a comparison from the original receiving step can
@@ -484,7 +492,9 @@ private staging root's modification time by one nanosecond with
 and checks the new value on the same descriptor. That fresh inode
 transaction follows the independent tree flush. No tenant file or
 symlink supplies a path for the update. The owner then syncs the root
-and the containing directory on the original mount.
+and the containing directory on the original mount. The root stays
+private under one storage owner. The timestamp read and update are
+separate syscalls and cannot exclude a concurrent privileged writer.
 
 Check the comparison, worker, session, journal, storage identity, pins
 and project limits between operations and on return. A failed check or

@@ -112,8 +112,12 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		if err != nil {
 			return ComparedStage{}, err
 		}
-		got, err := in.WithReceiver(work, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
-			return v.ReceiveStage(work)
+		got, err := in.WithReceiver(work, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
+			got, err := v.ReceiveStage(work)
+			if err != nil {
+				return SyncedStage{}, err
+			}
+			return got.WithStageSync(stage.want, func(s StageSync) error { return s.CheckStageSync(stage.want) })
 		})
 		if err != nil {
 			return ComparedStage{}, err

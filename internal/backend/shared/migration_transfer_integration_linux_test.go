@@ -93,7 +93,7 @@ func (w journalWorker) borrow(ctx context.Context, f func(workerGuard) error) er
 func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, after := range []string{"accepted", "grant-expired", "attachment-ended", "sync-failed", "sync-canceled", "sync-mismatch", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
+	for _, after := range []string{"accepted", "grant-expired", "attachment-ended", "sync-failed", "sync-canceled", "sync-mismatch", "sync-omitted", "sync-rebuilt", "storage-error", "other-opening", "missing", "caller-ended", "session-ended", "step-canceled", "source-interrupted"} {
 		t.Run(after, func(t *testing.T) {
 			if after == "grant-expired" {
 				synctest.Test(t, func(t *testing.T) {
@@ -151,9 +151,9 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				return err
 			})
 			require.NoError(t, err)
-			unexpected := func(StageReceiver) (ReceivedStage, error) {
+			unexpected := func(StageReceiver) (SyncedStage, error) {
 				t.Fatal("unrelated receipt reached storage")
-				return ReceivedStage{}, nil
+				return SyncedStage{}, nil
 			}
 			// The same launch can issue an equal-valued copy, but it does
 			// not own this exact setup. A wrong pin is also harmless.
@@ -245,7 +245,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					}
 					sentOK = true
 					switch after {
-					case "storage-error", "sync-failed", "sync-canceled", "sync-mismatch":
+					case "storage-error", "sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch":
 						return sent, postcheck
 					case "other-opening":
 						sent.sentOpening = &sourceOpening{}
@@ -264,7 +264,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			}()
 			var escaped ReceivedStage
 			unexpectedSync := func(StageSync) error { t.Fatal("unexpected repeated sync"); return nil }
-			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
+			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
 				if after == "attachment-ended" {
 					// End just the original attachment on the final storage
 					// observation. The session and worker remain alive.
@@ -278,21 +278,22 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				defer releaseStep()
 				got, err := v.ReceiveStage(bound)
 				if err != nil {
-					return ReceivedStage{}, err
+					return SyncedStage{}, err
 				}
 				if _, err := v.ReceiveStage(bound); !errors.Is(err, ErrTransferBusy) {
-					return ReceivedStage{}, errors.New("repeated receive")
+					return SyncedStage{}, errors.New("repeated receive")
 				}
 				escaped = got
-				switch after {
-				case "accepted", "sync-failed", "sync-canceled", "sync-mismatch":
+				var synced SyncedStage
+				if after != "sync-omitted" {
 					other := StagePin{pinnedSetup: &setupBinding{setupOrigin: stage.want.pinnedSetup.setupOrigin}}
-					require.ErrorIs(t, got.WithStageSync(other, unexpectedSync), ErrTransferConflict)
+					refusedSync(t, got, other, unexpectedSync, ErrTransferConflict)
 					var saved StageSync
-					syncErr := got.WithStageSync(stage.want, func(s StageSync) error {
+					var syncErr error
+					synced, syncErr = got.WithStageSync(stage.want, func(s StageSync) error {
 						saved = s
 						require.NoError(t, s.CheckStageSync(stage.want))
-						require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferBusy)
+						refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferBusy)
 						switch after {
 						case "sync-failed":
 							return postcheck
@@ -314,29 +315,39 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					default:
 						require.NoError(t, syncErr)
 					}
+					if syncErr != nil {
+						require.Zero(t, synced)
+					}
 					// Suppressing syncErr must still lose the comparison.
 					require.ErrorIs(t, saved.CheckStageSync(stage.want), ErrTransferConflict)
-					require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferBusy)
+					refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferBusy)
 				}
 				if err := errors.Join(b.root.Close(), b.marker.Close()); err != nil {
-					return ReceivedStage{}, err
+					return SyncedStage{}, err
 				}
 				receivedOK = true
 				switch after {
 				case "storage-error":
-					return got, postcheck
+					return synced, postcheck
 				case "other-opening":
-					got.receivedOpening = &receiveOpening{}
+					synced.syncResult.receivedOpening = &receiveOpening{}
+				case "sync-rebuilt":
+					other := *synced.syncResult
+					synced.syncResult = &other
+				case "sync-omitted":
+					// Even a forged token around the real comparison
+					// cannot substitute for issuance by the window.
+					synced = SyncedStage{syncResult: &got}
 				case "missing":
-					return ReceivedStage{}, nil
+					return SyncedStage{}, nil
 				case "caller-ended":
 					stopRecv()
 				case "session-ended":
 					_ = y.importAttemptReceipt.pulling.channel.Close()
 				}
-				return got, nil
+				return synced, nil
 			})
-			require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferConflict)
+			refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferConflict)
 			sendErr := <-done
 			if after == "attachment-ended" {
 				require.NoError(t, sendErr)
@@ -371,7 +382,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.Zero(t, published)
 				require.Error(t, recvErr)
 				require.Zero(t, result)
-				if after == "sync-failed" || after == "sync-canceled" || after == "sync-mismatch" {
+				if after == "sync-omitted" || after == "sync-rebuilt" || after == "sync-failed" || after == "sync-canceled" || after == "sync-mismatch" {
 					require.ErrorIs(t, recvErr, ErrTransferConflict)
 				}
 				if after == "storage-error" {
@@ -457,8 +468,10 @@ func checkCanceledStep(t *testing.T, ctx context.Context, in ReceivePermit, r St
 	defer stop()
 	stage.beforeStart = stop
 	stage.stepDeadline, _ = step.Deadline()
-	got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
-		return v.ReceiveStage(&delayedStepCancellation{Context: step, release: resume})
+	got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
+		_, err := v.ReceiveStage(&delayedStepCancellation{Context: step, release: resume})
+		require.Error(t, err)
+		return SyncedStage{}, err
 	})
 	require.Error(t, err)
 	require.Zero(t, got)

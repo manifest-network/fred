@@ -16,37 +16,35 @@ import (
 // the read-only inspection, never this operation or the descriptors.
 type importDelivery struct {
 	deliveryView   heldImport
-	receiveAndSync func(context.Context, shared.StageReceiver) (syncedImport, error)
+	receiveAndSync func(context.Context, shared.StageReceiver) (shared.SyncedStage, error)
 }
 
-// A comparison may leave the mutation step only after storage sync.
-// The outer authority postcheck and the worker return are still due.
-type syncedImport struct {
-	syncedComparison shared.ReceivedStage
-}
-
-func (v storageInspection) receiveImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, receiver shared.StageReceiver) (syncedImport, error) {
-	var none syncedImport
-	if util.IsNilInterface(ctx) || v.stageManager == nil || v.refreshBackend == nil || v.stillLocal == nil || files == nil {
+func (v storageInspection) receiveImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, receiver shared.StageReceiver) (shared.SyncedStage, error) {
+	var none shared.SyncedStage
+	if util.IsNilInterface(ctx) || v.stageManager == nil || v.refreshBackend == nil || v.stillLocal == nil {
 		return none, errImportSetup
+	}
+	// A copied delivery must fail after prepareStage returns. Release
+	// this lock before ReceiveStage reenters the pin checks.
+	if err := files.whilePinned(ctx.Err); err != nil {
+		return none, err
 	}
 	received, err := receiver.ReceiveStage(ctx)
 	if err != nil {
 		return none, err
 	}
-	err = received.WithStageSync(stage.stageBinding, func(grant shared.StageSync) error {
+	return received.WithStageSync(stage.stageBinding, func(grant shared.StageSync) error {
 		return v.syncPinnedImport(ctx, selected, stage, files, grant)
 	})
-	if err != nil {
-		return none, err
-	}
-	return syncedImport{syncedComparison: received}, nil
 }
 
 // Check the original comparison on both sides of each storage wait.
 // CheckStageSync takes no storage callbacks and returns with all journal
 // and worker locks released. Only the two private pins stay locked here.
 func (v storageInspection) syncPinnedImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, grant shared.StageSync) error {
+	if util.IsNilInterface(ctx) || v.stageManager == nil || v.refreshBackend == nil || v.stillLocal == nil {
+		return errImportSetup
+	}
 	return files.whilePinned(func() (err error) {
 		live := func() error {
 			if err := grant.CheckStageSync(stage.stageBinding); err != nil {
@@ -90,6 +88,8 @@ func (v storageInspection) syncPinnedImport(ctx context.Context, selected planne
 
 		// Sync the containing directory through a descriptor bound to
 		// the scanned root on the same mount as both original pins.
+		// Check local authority before opening it read-only. Refresh
+		// backend inventory after open and before syncing the parent.
 		x := v.stageManager
 		x.mu.Lock()
 		scanned := x.scannedVolumeRoot
@@ -115,6 +115,9 @@ func (v storageInspection) syncPinnedImport(ctx context.Context, selected planne
 		}
 		if parent.VerifyPath() != nil || !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
 			return errImportSetup
+		}
+		if err := live(); err != nil {
+			return err
 		}
 		if err := dir.Sync(); err != nil {
 			return err

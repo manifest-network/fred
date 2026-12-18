@@ -1584,13 +1584,11 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
-			"importDelivery":        {"type importDelivery", "type importPreparer", "newImportPreparer", "importPreparer.prepareStage", "importPreparer.receiverFor"},
-			"importDelivery{}":      {"importPreparer.prepareStage"},
-			"deliveryView":          {"type importDelivery", "importPreparer.prepareStage", "newImportPreparer"},
-			"receiveAndSync":        {"type importDelivery", "importPreparer.prepareStage", "newImportPreparer"},
-			"syncedImport":          {"type syncedImport", "type importDelivery", "importPreparer.prepareStage", "newImportPreparer", "storageInspection.receiveImport"},
-			"syncedImport{}":        {"storageInspection.receiveImport"},
-			"syncedComparison":      {"type syncedImport", "newImportPreparer", "storageInspection.receiveImport"},
+			"importDelivery":   {"type importDelivery", "type importPreparer", "newImportPreparer", "importPreparer.prepareStage", "importPreparer.receiverFor"},
+			"importDelivery{}": {"importPreparer.prepareStage"},
+			"deliveryView":     {"type importDelivery", "importPreparer.prepareStage", "newImportPreparer"},
+			"receiveAndSync":   {"type importDelivery", "importPreparer.prepareStage", "newImportPreparer"},
+
 			"receiveImport":         {"importPreparer.prepareStage", "storageInspection.receiveImport"},
 			"inspectLockedImport":   {"storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.syncPinnedImport"},
 			"syncPinnedImport":      {"storageInspection.receiveImport", "storageInspection.syncPinnedImport"},
@@ -1615,7 +1613,8 @@ func bypass() {
 			"ReceivePermit":         {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
 			"ReceivePrivate":        {"importPreparer.receiverFor"},
 			"StageReceiver":         {"newImportPreparer", "importPreparer.prepareStage", "type importDelivery", "storageInspection.receiveImport"},
-			"ReceivedStage":         {"newImportPreparer", "type syncedImport"},
+			"SyncedStage":           {"type importDelivery", "importPreparer.prepareStage", "newImportPreparer", "storageInspection.receiveImport"},
+			"ReceivedStage":         {},
 			"ComparedStage":         {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
 			"observeImport":         {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
 			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
@@ -1707,8 +1706,8 @@ func bypass() {
 			"checkProjectMarker":    {"checkProjectMarker", "xfsImportName.confirmImportMarker", "retainedReservation.inspectSourceFiles"},
 			"pinLock":               {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles"},
 			"pinsReturned":          {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles"},
-			"whilePinned":           {"importFiles.whilePinned", "storageInspection.checkHeldImport", "storageInspection.syncPinnedImport"},
-			"refreshBackend":        {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport"},
+			"whilePinned":           {"importFiles.whilePinned", "storageInspection.checkHeldImport", "storageInspection.syncPinnedImport", "storageInspection.receiveImport"},
+			"refreshBackend":        {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport"},
 			"StagePin":              {"type freshImport", "heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
 			"PinStage":              {"xfsVolumeManager.prepareImport"},
 			"stageBinding":          {"type freshImport", "xfsVolumeManager.prepareImport", "heldImport.inspectStorage", "newImportPreparer", "storageInspection.receiveImport", "storageInspection.syncPinnedImport"},
@@ -1837,9 +1836,7 @@ func repriceOnRestart() {
     _=importDelivery{}
     _=x.deliveryView
     _=x.receiveAndSync
-    var _ syncedImport
-    _=syncedImport{}
-    _=x.syncedComparison
+    _=x.SyncedStage
     _=x.receiveImport
     _=x.inspectLockedImport
     _=x.syncPinnedImport
@@ -2180,7 +2177,7 @@ func bypass(v Verifier,a AbortSource) {
 			"windowClosing":                   {"type stageSyncWindow", "ReceivedStage.WithStageSync", "stageSyncWindow.closeSyncWindow"},
 			"windowPin":                       {"type stageSyncWindow", "ReceivedStage.WithStageSync", "stageSyncWindow.closeSyncWindow", "ReceivePermit.WithReceiver"},
 			"syncAttempted":                   {"type stageSyncWindow", "ReceivedStage.WithStageSync"},
-			"syncFailure":                     {"type stageSyncWindow", "stageSyncWindow.closeSyncWindow", "ReceivedStage.WithStageSync"},
+			"issuedSync":                      {"type stageSyncWindow", "stageSyncWindow.closeSyncWindow", "ReceivedStage.WithStageSync"},
 			"closeSyncWindow":                 {"ReceivePermit.WithReceiver", "stageSyncWindow.closeSyncWindow"},
 			"checkSyncOwner":                  {"ReceivedStage.WithStageSync", "ReceivedStage.checkSyncOwner"},
 			"receivedStep":                    {"type ReceivedStage", "StageReceiver.ReceiveStage", "ReceivedStage.WithStageSync", "ReceivedStage.checkSyncOwner"},
@@ -2230,6 +2227,8 @@ func bypass(v Verifier,a AbortSource) {
 			"receiverBorrow":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiverOwner":                   {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "ReceivedStage.checkSyncOwner"},
 			"receiverSpent":                   {"type receiveOpening", "StageReceiver.ReceiveStage"},
+			"SyncedStage{}":                   {"ReceivedStage.WithStageSync"},
+			"syncResult":                      {"type SyncedStage", "ReceivedStage.WithStageSync", "ReceivePermit.WithReceiver"},
 			"ReceivedStage{}":                 {"StageReceiver.ReceiveStage"},
 			"receivedOpening":                 {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "ReceivedStage.WithStageSync", "ReceivedStage.checkSyncOwner"},
 			"receivedDomain":                  {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "ReceivedStage.checkSyncOwner"},
@@ -2501,7 +2500,7 @@ func bypass(store *RetentionStore) {
     _=x.windowClosing
     _=x.windowPin
     _=x.syncAttempted
-    _=x.syncFailure
+    _=x.issuedSync
     _=x.closeSyncWindow
     _=x.checkSyncOwner
     _=x.receivedStep
@@ -2551,6 +2550,8 @@ func bypass(store *RetentionStore) {
     _=x.receiverBorrow
     _=x.receiverOwner
     _=x.receiverSpent
+    _=SyncedStage{}
+    _=x.syncResult
     _=ReceivedStage{}
     _=x.receivedOpening
     _=x.receivedDomain
