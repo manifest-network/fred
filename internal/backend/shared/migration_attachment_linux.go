@@ -71,6 +71,9 @@ func (g StageGuard) PinStage(s *RetentionStore, t migration.Transfer, device uin
 type stageStorage interface {
 	CheckEmptyImport(context.Context, StagePin) error
 	CheckDeliveredImport(context.Context, StagePin) error
+	// Recheck the original allocation after drain. On success the
+	// caller owes one release, including on journal error or panic.
+	HoldDeliveredImport(context.Context, StagePin) (release func(), err error)
 }
 
 type attachedImport struct {
