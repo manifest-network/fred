@@ -125,6 +125,7 @@ type transferTrial struct {
 	ctx               context.Context
 	scope             migration.Transfer
 	source            transferHost
+	destination       transferHost
 	retained, staging *xfsVolumeManager
 	names             []managedVolumeName
 	selected          plannedInstance
@@ -134,7 +135,12 @@ type transferTrial struct {
 	reader            exportReader
 	runExport         func(shared.SendRetained) error
 	runReceiver       func(shared.ReceivePrivate) (shared.ComparedStage, error)
-	unchanged         func(*testing.T)
+	checkRetained     func(t *testing.T, accountingHeld bool)
+}
+
+func (p transferTrial) unchanged(t *testing.T) {
+	t.Helper()
+	p.checkRetained(t, false)
 }
 
 // Use independent store authorities, XFS filesystems, cgroups and journal keys.
@@ -158,6 +164,7 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	require.NoError(t, err)
 	charged := cfg.Pool.Stats()
 	require.Positive(t, charged.AllocatedDiskMB)
+	require.False(t, charged.AccountingHeld)
 	sourcePlan, err := planned.layout()
 	require.NoError(t, err)
 	destPlan, err := planTransfer(planned.sourceID, planned.source, planned.images, request.Target, quote)
@@ -194,13 +201,13 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	require.NoError(t, err)
 	return transferTrial{
 		ctx: ctx, scope: scope, source: a, retained: x, staging: y, names: names,
-		selected: selected, destPlan: destPlan, preparer: write,
+		destination: b, selected: selected, destPlan: destPlan, preparer: write,
 		reader: read, sourcePlan: sourcePlan,
 		runExport: func(send shared.SendRetained) error { return left.RunSender(ctx, sender, devA, send) },
 		runReceiver: func(receive shared.ReceivePrivate) (shared.ComparedStage, error) {
 			return right.RunReceiver(ctx, receiver, devB, receive)
 		},
-		unchanged: func(t *testing.T) {
+		checkRetained: func(t *testing.T, accountingHeld bool) {
 			t.Helper()
 			access := &a.backend.volumeAccess
 			access.mu.Lock()
@@ -211,7 +218,9 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 			stillHeld, err := a.backend.retentionStore.PinnedSource(pin)
 			require.NoError(t, err)
 			require.Equal(t, retained, stillHeld)
-			require.Equal(t, charged, cfg.Pool.Stats())
+			want := charged
+			want.AccountingHeld = accountingHeld
+			require.Equal(t, want, cfg.Pool.Stats())
 			checkRetainedTree(t, old)
 			visible, err := y.ListForProof(t.Context())
 			require.NoError(t, err)
