@@ -41,9 +41,21 @@ func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstan
 	}
 	// Only this frame holds the pair being closed. The worker
 	// borrows a check. The adapter alone can receive and sync the stage.
-	view := heldImport{setupFacts: stage, observeImport: func(ctx context.Context, phase importContents) error {
-		return p.importInspection.checkHeldImport(ctx, selected, stage, files, phase)
-	}}
+	view := heldImport{
+		setupFacts: stage,
+		observeImport: func(ctx context.Context, phase importContents) error {
+			return p.importInspection.checkHeldImport(ctx, selected, stage, files, phase)
+		},
+		holdDelivery: func(caller context.Context) (func(), error) {
+			v := p.importInspection
+			if v.refreshBackend == nil || v.stillLocal == nil || v.stageManager == nil {
+				return nil, errImportSetup
+			}
+			return files.holdForJournal(func() error {
+				return v.inspectLockedImport(caller, selected, stage, files, importDelivered)
+			})
+		},
+	}
 	return use(importDelivery{deliveryView: view, receiveAndSync: func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
 		return p.importInspection.receiveImport(bound, selected, stage, files, receiver)
 	}})
