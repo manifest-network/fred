@@ -2020,7 +2020,11 @@ transfer. A sender or receiver may return a private receipt only once.
 The storage owner can still fail its postcheck, skip the worker, or
 present a receipt from another opening. Require both the exact receipt
 and successful storage completion. For an import, distinguish cancellation
-during the worker from normal release of the storage step after its work.
+before or during the worker from normal release of the storage step
+after its work. A canceled attempt can spend its slot without launching.
+Check liveness before launch and before issuing the worker receipt.
+Detach the step cancellation callback at successful worker return.
+Step cleanup may then overlap the postcheck without revoking the proof.
 
 Keep the exclusive worker borrow through that storage wait. After the
 callback, check the original caller, session, borrow and journal without

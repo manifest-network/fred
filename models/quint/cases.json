@@ -7284,7 +7284,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 227
+    "distinct_states": 418
   },
   {
     "model": "migration_storage_return.qnt",
@@ -7437,6 +7437,78 @@
     "model": "migration_storage_return.qnt",
     "variant": "migrationStorageReturn",
     "invariant": "noRevokedReturn",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "freshEffects",
+    "expect_violation": true,
+    "step": "startStopped",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "freshEffects",
+    "expect_violation": true,
+    "step": "staleStart",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "freshEffects",
+    "expect_violation": true,
+    "step": "staleFinish",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "stoppedInTime",
+    "expect_violation": true,
+    "step": "skipDetach",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "original",
+    "expect_violation": true,
+    "step": "unissued",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "localOnly",
+    "expect_violation": true,
+    "step": "acknowledge",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noReleasedStep",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noSpentStop",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,

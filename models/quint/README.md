@@ -158,7 +158,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_export_return](migration_export_return.qnt) | Join the child and both pumps in any order, validate the private report and send the terminal notice. An occupant can linger through publication and drain before completion. Record authority at each effect and occupancy at each empty-leaf check. Draining cannot restore lost authority. Require inspection after cleanup and recheck the same empty leaf, link and borrow at return. | 870 |
 | [migration_release](migration_release.qnt) | Rotate the local worker configuration before and after taking a claim. Check one loader, role, runtime and reader revision per attempt. | 30 |
 | [migration_import_return](migration_import_return.qnt) | Follow the receiver and reader through cleanup and storage inspection. Permit an earlier journal change to survive both worker and file inspection. Require the original stage, borrow, session and live claim at the final journal check. | 90 |
-| [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. | 227 |
+| [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Cover spent attempts, revoked launch or return, detachment and cleanup after work. | 418 |
 | [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Keep verified instances across unused grants and failed retries. Recheck volatile evidence after power loss and keep the whole booking until all remaining work is reclaimed or committed. Rebuild a lost comparison over the same synchronized stage after restart. Require an empty recorded prefix and no remaining trees at refund. | 1,200 normally, 2,484 with a missed removal, 1,380 with a pending record |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
@@ -394,6 +394,16 @@ and remediation. No private session transcript or agent execution prompt is
 required to run the suite.
 
 ### Reader reservation and creation
+
+The [storage return schedules](migration_storage_return_test.qnt)
+pin revocation before, during and after the postcheck. They also try
+copied callbacks at every phase, exercise normal step cancellation
+after detachment and distinguish a canceled attempt from a stale effect.
+
+```sh
+quint test --backend=typescript --main=migrationStorageReturnTests migration_storage_return_test.qnt
+quint test --backend=rust --main=migrationStorageReturnTests migration_storage_return_test.qnt
+```
 
 The [reader schedules](migration_verification_test.qnt) fix the point
 where a booking or device check is lost. They also cover creation after
