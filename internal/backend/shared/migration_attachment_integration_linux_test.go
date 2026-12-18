@@ -158,6 +158,12 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 					require.ErrorIs(t, stage.checkStorage(use, 0), ErrTransferConflict)
 					require.NoError(t, stage.checkStorage(use, worker.StageDelivered))
 					require.Equal(t, 1, f.deliveredChecks)
+					cancel()
+					require.ErrorIs(t, stage.CheckImportClaim(ctx, y.receiverLink, p.scope, worker.LaunchAttempt{}), context.Canceled)
+					got, err := stage.checkImportReturn(ctx, worker.Exclusive{}, worker.ImportReturn{})
+					require.ErrorIs(t, err, context.Canceled)
+					require.Zero(t, got)
+					require.Equal(t, 1, f.deliveredChecks)
 				}
 				calls := *f
 				none, err = l.attachStorage(ctx, r, pin, f)

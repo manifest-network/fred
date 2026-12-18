@@ -14,6 +14,17 @@ import (
 // storage check nor authority to refund, expose data or advance the epoch.
 type DrainedImport struct{ drainedReceipt PrivateImportReceipt }
 
+// receiptOwner is stricter than ordinary drain reconciliation. Do not
+// issue progress evidence on a host with incomplete accounting. Cleanup
+// can still use the normal drain command without minting a receipt.
+func (s *RetentionStore) receiptOwner(tx *bolt.Tx, v PrivateImportReceipt) (*destinationRecord, error) {
+	if s.destinationConfig.Pool.accountingBlockedLocked() {
+		return nil, ErrResourceAccountingIncomplete
+	}
+	t := v.receiptScope
+	return s.importOwner(tx, v.receiptStore, t.Source.Intent.Key(), t.DestinationFence)
+}
+
 // DrainPrivateImport reacquires the original worker group on the original
 // device, independently of the completed transfer. Replaying a lost reply
 // requires the same checks, including the live drain grant. Persist only
@@ -44,7 +55,7 @@ func (s *RetentionStore) DrainPrivateImport(ctx context.Context, r PrivateImport
 	local := t.Source.Intent.Destination
 	err := withinWorkerDomain(ctx, group, local, r.receiptDevice, func(g workerGuard) error {
 		return s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
-			record, err := s.importOwner(tx, r.receiptStore, t.Source.Intent.Key(), t.DestinationFence)
+			record, err := s.receiptOwner(tx, r)
 			if err != nil {
 				return nil, err
 			}

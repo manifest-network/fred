@@ -28,11 +28,7 @@ func (s *RetentionStore) recordPrivateImport(i inspectedImport) error {
 		return err
 	}
 	err := s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
-		if s.destinationConfig.Pool.accountingBlockedLocked() {
-			return nil, ErrResourceAccountingIncomplete
-		}
-		scope := v.receiptScope
-		r, err := s.importOwner(tx, v.receiptStore, scope.Source.Intent.Key(), scope.DestinationFence)
+		r, err := s.receiptOwner(tx, v)
 		if err != nil {
 			return nil, err
 		}
