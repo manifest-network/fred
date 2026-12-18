@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -60,7 +61,7 @@ func TestWorkerClaimRequiresRoleAndPreparation(t *testing.T) {
 		CheckExportClaim(stream.SenderLink, migration.Transfer, worker.LaunchAttempt) error
 	}
 	type target interface {
-		CheckImportClaim(stream.ReceiverLink, migration.Transfer, worker.LaunchAttempt) error
+		CheckImportClaim(context.Context, stream.ReceiverLink, migration.Transfer, worker.LaunchAttempt) error
 	}
 	p := newAdmissionPair(t)
 	x, y := p.paired(t)
@@ -78,7 +79,7 @@ func TestWorkerClaimRequiresRoleAndPreparation(t *testing.T) {
 		in  target = attachedImport{}
 	)
 	require.ErrorIs(t, out.CheckExportClaim(x.senderLink, p.scope, worker.LaunchAttempt{}), ErrTransferConflict)
-	require.ErrorIs(t, in.CheckImportClaim(y.receiverLink, p.scope, worker.LaunchAttempt{}), ErrTransferConflict)
+	require.ErrorIs(t, in.CheckImportClaim(t.Context(), y.receiverLink, p.scope, worker.LaunchAttempt{}), ErrTransferConflict)
 	none, err := (importLaunch{}).afterSetup(StageReceipt{})
 	require.ErrorIs(t, err, ErrTransferConflict)
 	require.Zero(t, none)

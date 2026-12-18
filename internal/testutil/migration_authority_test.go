@@ -2083,6 +2083,7 @@ func bypass(v Verifier,a AbortSource) {
 		allowed: map[string][]string{
 			"receivingStep{}":                 {"StageReceiver.ReceiveStage"},
 			"stepOwner":                       {"type receivingStep", "receivingStep.CheckImportClaim", "StageReceiver.ReceiveStage"},
+			"stepWork":                        {"type receivingStep", "receivingStep.CheckImportClaim", "StageReceiver.ReceiveStage"},
 			"stepContext":                     {"type receivingStep", "receivingStep.CheckImportClaim", "StageReceiver.ReceiveStage"},
 			"borrowSource":                    {"ExportPermit.WithSource", "SendPermit.WithSender", "ExportPermit.borrowSource"},
 			"sendPermit":                      {"exportLaunch.sendPermit"},
@@ -2183,6 +2184,8 @@ func bypass(v Verifier,a AbortSource) {
 			"checkImportJournal":              {"preparedImport.checkImportJournal", "attachedImport.CheckImportClaim"},
 			"journalOwner":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"attachedTree":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "StageReceiver.ReceiveStage"},
+			"attachmentCaller":                {"type attachedImport", "importLaunch.attachStorage", "attachedImport.checkAttachment"},
+			"checkAttachment":                 {"attachedImport.checkAttachment", "attachedImport.CheckImportClaim", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"checkStorage":                    {"type attachedImport", "importLaunch.attachStorage", "attachedImport.CheckImportClaim", "attachedImport.checkImportReturn"},
 			"PhaseAt":                         {"attachedImport.CheckImportClaim"},
 			"CheckEmptyImport":                {"type stageStorage", "importLaunch.attachStorage"},
@@ -2364,6 +2367,7 @@ func bypass(v Verifier,a AbortSource) {
 func bypass(store *RetentionStore) {
     _=receivingStep{}
     _=x.stepOwner
+    _=x.stepWork
     _=x.stepContext
     _=x.borrowSource
     _=x.sendPermit
@@ -2464,6 +2468,8 @@ func bypass(store *RetentionStore) {
     _=x.checkImportJournal
     _=x.journalOwner
     _=x.attachedTree
+    _=x.attachmentCaller
+    _=x.checkAttachment
     _=x.checkStorage
     _=sys.PhaseAt
     _=sys.CheckEmptyImport
