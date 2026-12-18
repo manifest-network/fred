@@ -9340,7 +9340,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 177
+    "distinct_states": 213
   },
   {
     "model": "migration_wiring.qnt",
@@ -9356,6 +9356,16 @@
     "invariant": "noForeignRejection",
     "expect_violation": true,
     "step": "step",
+    "sample": false,
+    "exhaustive": true
+  },
+  {
+    "model": "migration_wiring.qnt",
+    "variant": "migrationWiring",
+    "invariant": "noLateRejection",
+    "expect_violation": true,
+    "step": "step",
+    "sample": false,
     "exhaustive": true
   },
   {

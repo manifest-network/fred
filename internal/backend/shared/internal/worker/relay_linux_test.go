@@ -362,10 +362,14 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			require.NoError(t, err)
 			alive, stop := context.WithDeadline(ctx, sessionEnd.Add(time.Minute))
 			defer stop()
+			later, ok := alive.Deadline()
+			require.True(t, ok)
+			require.True(t, later.After(sessionEnd))
 			by, err := cmd.publicationDeadline(alive, pair.sender, scope, published)
 			require.NoError(t, err)
 			require.Equal(t, sessionEnd, by)
-			earlier := sessionEnd.Add(-time.Second)
+			earlier := sessionEnd.Add(-time.Until(sessionEnd) / 2)
+			require.True(t, earlier.Before(sessionEnd))
 			short, cancelShort := context.WithDeadline(alive, earlier)
 			defer cancelShort()
 			by, err = cmd.publicationDeadline(short, pair.sender, scope, published)
@@ -477,6 +481,11 @@ func TestRelayReservationRejectsDirtyCommands(t *testing.T) {
 	require.Nil(t, abandoned.cmd.Stdout)
 	require.False(t, abandoned.root.pendingLoan.loanSpent.Load())
 	require.True(t, abandoned.inbox.pendingReport.reportSpent.Load())
+	// The report refusal left this session unused.
+	replacement := prepareRelayChild(t, scope, stoppedTree, "")
+	reused, err := replacement.inbox.attachSender(p.sender, p.source, p.a, noCustody{})
+	require.NoError(t, err)
+	defer reused.discardSender()
 	p = pairWorkers(t, scope)
 	for _, c := range []relayChild{prepareRelayChild(t, scope, stoppedTree, ""), prepareRelayChild(t, scope, stagedTree, "")} {
 		require.False(t, c.root.pendingLoan.loanSpent.Load())
@@ -497,6 +506,37 @@ func TestRelayReservationRejectsDirtyCommands(t *testing.T) {
 	cleanIn, err := receiver.root.attachReceiver(p.receiver, p.target, p.b, receiver.cmd, noCustody{})
 	require.NoError(t, err)
 	defer cleanIn.discardReceiver()
+}
+
+func TestRelayPreparationFailureSpendsReservation(t *testing.T) {
+	scope := sampleTransfer(t)
+	used, fresh := pairWorkers(t, scope), pairWorkers(t, scope)
+	first := prepareRelayChild(t, scope, stoppedTree, "")
+	second := prepareRelayChild(t, scope, stagedTree, "")
+	out, err := first.inbox.attachSender(used.sender, used.source, used.a, noCustody{})
+	require.NoError(t, err)
+	defer out.discardSender()
+	in, err := second.root.attachReceiver(used.receiver, used.target, used.b, second.cmd, noCustody{})
+	require.NoError(t, err)
+	defer in.discardReceiver()
+
+	// Both new commands are clean. Failing to prepare pipes on the
+	// occupied session spends their slots, even for a fresh retry.
+	left := prepareRelayChild(t, scope, stoppedTree, "")
+	right := prepareRelayChild(t, scope, stagedTree, "")
+	for _, pair := range []relayPair{used, fresh} {
+		sender, err := left.inbox.attachSender(pair.sender, pair.source, pair.a, noCustody{})
+		require.ErrorIs(t, err, errRootLoan)
+		require.Zero(t, sender)
+		receiver, err := right.root.attachReceiver(pair.receiver, pair.target, pair.b, right.cmd, noCustody{})
+		require.ErrorIs(t, err, errRootLoan)
+		require.Zero(t, receiver)
+		for _, child := range []relayChild{left, right} {
+			require.True(t, child.root.pendingLoan.hasRelay())
+			require.Nil(t, child.cmd.Stdin)
+			require.Nil(t, child.cmd.Stdout)
+		}
+	}
 }
 
 func TestRelayConcurrentReservation(t *testing.T) {
@@ -534,6 +574,12 @@ func checkRelayContenders(t *testing.T, shared bool) {
 			a.in.discardReceiver()
 		})
 	}
+	// Build every fixture before starting waiters. Give each foreign
+	// loan the real command's immutable slots except for its endpoint.
+	unrelated := prepareRelayChild(t, scope, stagedTree, "")
+	foreign := prepareRelayChild(t, scope, stoppedTree, "")
+	report := &reportState{reportLoan: foreign.root.pendingLoan, reportCommand: left.cmd, reportOutlet: left.cmd.ExtraFiles[3]}
+	probe := pairWorkers(t, scope)
 	for i := range attempts {
 		a := &attempts[i]
 		workers.Go(func() {
@@ -547,21 +593,26 @@ func checkRelayContenders(t *testing.T, shared bool) {
 			a.in, a.inErr = right.root.attachReceiver(p.receiver, p.target, p.b, a.cmd, noCustody{})
 		})
 	}
-	// The foreign loan has its own mutex. Only the immutable endpoint
-	// can identify the mismatch before any mutable command field is read.
-	unrelated := prepareRelayChild(t, scope, stagedTree, "")
-	probe := pairWorkers(t, scope)
 	workers.Go(func() {
 		<-start
-		wiring, err := unrelated.root.attachReceiver(probe.receiver, probe.target, probe.b, attempts[0].cmd, noCustody{})
-		defer wiring.discardReceiver()
-		if err != errRootLoan || !reflect.ValueOf(wiring).IsZero() {
-			t.Error("foreign loan attached to a relay")
+		if foreign.root.pendingLoan.reserveRelay(left.cmd, report) {
+			t.Error("foreign loan reserved the sender command")
 		}
 	})
+	for i := range attempts {
+		workers.Go(func() {
+			<-start
+			wiring, err := unrelated.root.attachReceiver(probe.receiver, probe.target, probe.b, attempts[i].cmd, noCustody{})
+			defer wiring.discardReceiver()
+			if err != errRootLoan || !reflect.ValueOf(wiring).IsZero() {
+				t.Error("foreign loan attached to a relay")
+			}
+		})
+	}
 	close(start)
 	workers.Wait()
 	require.False(t, unrelated.root.pendingLoan.hasRelay())
+	require.False(t, foreign.root.pendingLoan.hasRelay())
 	senders, receivers := 0, 0
 	for i := range attempts {
 		a := &attempts[i]

@@ -11,6 +11,7 @@ import (
 // ExportContext bounds local loader preparation, execution and supervision
 // by the session clock started before the handshake. It grants no right to
 // launch or lend a volume. Recheck the original grant at both decisions.
+// Session expiry can report context.Canceled or context.DeadlineExceeded.
 func (p SenderLink) ExportContext(ctx context.Context, c ExportSession, a migration.Authority) (context.Context, context.CancelFunc, error) {
 	if !p.Matches(c) {
 		return nil, nil, ErrPeer
@@ -23,6 +24,7 @@ func (p SenderLink) ExportContext(ctx context.Context, c ExportSession, a migrat
 
 // ImportContext uses only the paired receiver's original admission. Release
 // the returned context after reaping. Its cancellation never frees a slot.
+// Session expiry can report context.Canceled or context.DeadlineExceeded.
 func (p ReceiverLink) ImportContext(ctx context.Context, c ImportSession, a migration.Authority) (context.Context, context.CancelFunc, error) {
 	if !p.Matches(c) {
 		return nil, nil, ErrPeer
@@ -48,7 +50,7 @@ func (s *session) loaderContext(ctx context.Context) (context.Context, context.C
 	// Cancellation callbacks and deadline timers can run late. Compare
 	// the actual earlier deadline as well as checking both parents.
 	by, ok := work.Deadline()
-	if !ok || !time.Now().Before(by) || original.Err() != nil || work.Err() != nil {
+	if !ok || !time.Now().Before(by) || original.Err() != nil || ctx.Err() != nil || work.Err() != nil {
 		release()
 		return nil, nil, ErrPeer
 	}

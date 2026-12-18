@@ -3,7 +3,7 @@
 // writes the pipe fields after leaving the reservation lock.
 module migrationWiring {
   type Candidate = First | Second
-  type OtherLoan = NotPresented | RejectedEndpoint | ReadingFields
+  type OtherLoan = NotPresented | RejectedEndpoint | RejectedAfterSpend | ReadingFields
   type Shape = Clean | Occupied | Aliased
   type Phase = New | Inspecting | Rejected | Reserved | Wiring | Ready | Failed
   type Loss = None | LoanSpent | ReportSpent
@@ -69,14 +69,17 @@ module migrationWiring {
              taken: not(refund and result == Failed) },
     }
   }
-  // Another loan holds an independent mutex. Its immutable endpoint
-  // differs. Probe at the point where the winner writes the fields,
-  // with the losing session otherwise live. The first observed spend
-  // suffices to forbid admission regardless of any later spend.
-  action foreignProbe(early: bool): bool = all {
-    s.other == NotPresented, s.loss == None,
-    peers.exists(c => s.phases.get(c) == Wiring),
-    s' = { ...s, other: if (early) ReadingFields else RejectedEndpoint },
+  // The foreign loan remains live under its own mutex. Spending the
+  // winning loan does not protect its command from a foreign probe.
+  // Endpoint identity is immutable, so collapse the local short circuit
+  // into one step while the winning command's pipe fields are mutable.
+  action foreignProbe(early: bool): bool = {
+    val rejection = if (s.loss == None) RejectedEndpoint else RejectedAfterSpend
+    all {
+      s.other == NotPresented,
+      peers.exists(c => s.phases.get(c) == Wiring),
+      s' = { ...s, other: if (early) ReadingFields else rejection },
+    }
   }
   action step = {
     nondet c = peers.oneOf()
@@ -97,6 +100,7 @@ module migrationWiring {
 
   action crossLoan = any { step, foreignProbe(true) }
   val noForeignRejection = s.other != RejectedEndpoint
+  val noLateRejection = s.other != RejectedAfterSpend
   action unsynchronized = any { step, inspect(Second,"unlocked") }
   action readAfterSpend = any { step, inspect(Second,"spent") }
   action duplicate = any { readAfterSpend, reserve(Second,"duplicate") }
