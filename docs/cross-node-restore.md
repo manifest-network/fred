@@ -463,9 +463,21 @@ before starting a single local reader. The reader is a separate,
 bounded inspection under the original claim. It has no peer connection,
 rsync role or right to restart a transfer. Closing the data connection
 does not renew local authority. The rsync start grant may already have
-expired when verification begins. Check the original session deadline,
-custody record, device and group limits again at reservation, creation,
-loan and result acceptance.
+expired when verification begins.
+
+Reservation consumes the reader slot. It checks the original session
+and caller window, the exact command and delivery, the locked worker
+group, its configured device and limits, and vacancy. Preparing the
+command then checks the description and the populated inode and marker.
+Reject changed mode, UID, GID or a directory link count below two during
+preparation. A refusal after reservation leaves the slot spent.
+
+Creation is a separate decision. A changed booking or a device mismatch
+with the storage owner can leave a prepared command. Check the current
+journal owner, storage custody, directory mode and ownership, group
+and deadline before starting the reader. Repeat the checks before
+lending the root and accepting the result. A spent reservation alone
+never authorizes a reader, root loan or comparison.
 
 Pin the stage throughout. Populating it can change the directory's
 timestamps and link count. Require the original device and inode plus
@@ -1122,8 +1134,10 @@ A failed pipe setup cannot restore the reservation.
 The [worker](../internal/backend/shared/internal/worker/relay_linux.go)
 checks each private endpoint against the original loan before wiring
 the command. The source must also present the matching report socket.
-Each loan can reserve one relay. A different loan of the same tree
-cannot finish it. After the receiver joins, validate the authenticated
+Each loan can reserve one relay. Different loans have independent locks.
+First compare the fixed inheritance slots against the loan. This rejects
+a foreign loan before inspecting stream or process fields that its own
+lock cannot protect. After the receiver joins, validate the authenticated
 description against the transfer before retaining it together with the
 local loan. These checks issue comparison input only. Leave the flush
 and tree scan to a separately bounded process after excluding writers.
@@ -1315,11 +1329,12 @@ The [release model](../models/quint/migration_release.qnt) tracks
 configuration changes while an attempt holds the worker lock. Bind a
 trusted local directory, service identity, loader digest and both runtime
 digests to a new [domain assignment](../internal/backend/shared/internal/worker/release_linux.go).
-Keep the read-only, close-on-exec directory open for the lifetime of
-that assignment. Rotation creates another assignment even when the
-cgroup and its journal stamp stay the same. Stop admitting users of
-the old assignment and let all its `WithIdle` calls return before
-closing its directory. Existing claims keep their original handles.
+Keep the directory open read-only with `FD_CLOEXEC` set. Rotation creates
+another assignment even when the cgroup and its journal stamp stay the
+same. Stop admission and drain all `WithIdle` calls for every assignment
+sharing the file before closing it. Each claim keeps its original handle.
+Binding verifies the reference. Preparing the loader can still fail when
+duplicating the mount or verifying the runtime, spending the birth slot.
 An unconfigured domain remains usable for cleanup.
 
 The sender takes its installation from the original claim. The receiver
