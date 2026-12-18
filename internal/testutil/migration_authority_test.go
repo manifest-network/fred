@@ -38,6 +38,7 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"SenderDeadline":            {"loaderCommand.publicationDeadline"},
 			"completedLocked":           {"launchBinding.completedLocked", "LaunchClaim.returnDomain", "LaunchClaim.importDomain"},
 			"receiveImport":             {"LaunchClaim.receiveImport"},
 			"ImportReturn{}":            {"LaunchClaim.receiveImport"},
@@ -138,7 +139,7 @@ func bypass(){
 			"readerHandle":       {"type readerCommand", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
 			"inReaderWindow":     {"deliveredStage.inReaderWindow", "birthSlot.prepareReader", "birthSlot.inspectDelivery", "birthSlot.runImport"},
 			"CheckReaderWindow":  {"deliveredStage.inReaderWindow", "LaunchClaim.importDomain"},
-			"CheckSenderWindow":  {"loaderCommand.publicationDeadline", "LaunchClaim.returnDomain"},
+			"CheckSenderWindow":  {"LaunchClaim.returnDomain"},
 			"reserveReader":      {"birthSlot.reserveReader", "birthSlot.prepareReader"},
 			"prepareReader":      {"birthSlot.prepareReader", "birthSlot.inspectDelivery"},
 			"closeReaderFiles":   {"readerCommand.closeReaderFiles", "readerCommand.discardReader", "birthSlot.inspectDelivery"},
@@ -567,7 +568,7 @@ func bypass(){
 			"activeBorrow":          {"type Exclusive", "Idle.WithExclusive", "Exclusive.Check", "Exclusive.withBirth", "LaunchClaim.CheckBorrow", "LaunchClaim.CheckSendingAttempt", "launchBinding.completedLocked"},
 			"borrow{}":              {"Idle.WithExclusive"},
 			"borrower":              {"type lease", "lease.release", "lease.boundLocked", "borrow.begin", "borrow.finish"},
-			"closing":               {"type lease", "lease.release", "lease.boundLocked"},
+			"closing":               {"type lease", "lease.release", "lease.boundLocked", "LaunchClaim.releaseFor"},
 			"begin":                 {"Idle.WithExclusive", "borrow.begin"},
 			"finish":                {"Idle.WithExclusive", "borrow.finish"},
 			"finished":              {"type borrow", "Idle.WithExclusive", "lease.release", "borrow.finish"},
@@ -642,7 +643,7 @@ func bypass(){
 			"lease{}":               {"Domain.WithIdle"},
 			"assigned":              {"type Domain", "Open", "Domain.WithIdle", "Domain.BindRelease"},
 			"idleLease":             {"type Idle", "Domain.WithIdle", "Idle.Check", "Idle.WithExclusive", "Idle.ReserveLaunch"},
-			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked", "lease.boundLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.reserveCommand", "birthSlot.reserveReader", "launchBinding.completedLocked"},
+			"directory":             {"type lease", "Domain.WithIdle", "lease.release", "lease.checkLocked", "lease.boundLocked", "birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.reserveCommand", "birthSlot.reserveReader", "launchBinding.completedLocked", "LaunchClaim.releaseFor"},
 			"lockGroup":             {"lockGroup", "Domain.WithIdle"},
 			"openGroup":             {"openGroup", "Domain.WithIdle", "Open", "lease.boundLocked"},
 			"checkLocked":           {"lease.checkLocked", "Idle.Check", "borrow.begin", "Exclusive.Check", "LaunchClaim.CheckBorrow", "Exclusive.withBirth"},
@@ -656,6 +657,7 @@ func bypass(){
 		violation: `package worker
 import "debug/elf"
 func bypass(){
+    _=sys.SenderDeadline
     _=x.completedLocked
     _=x.receiveImport
     _=ImportReturn{}
@@ -1236,6 +1238,7 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/stream",
 		allowed: map[string][]string{
+			"SenderDeadline": {"Publication.SenderDeadline"},
 
 			"CheckReaderWindow":    {"Delivery.CheckReaderWindow"},
 			"deliveryFor":          {"Delivery.deliveryFor", "Delivery.ReadDelivery", "Delivery.CheckReaderWindow"},
@@ -1246,7 +1249,7 @@ func bypass(){
 			"CheckSenderLoan":      {"BoundSender.CheckSenderLoan"},
 			"CheckReceiverLoan":    {"BoundReceiver.CheckReceiverLoan"},
 			"loaderContext":        {"session.loaderContext", "SenderLink.ExportContext", "ReceiverLink.ImportContext"},
-			"lease":                {"type session", "admission.attach", "session.shutdown", "session.authenticate", "session.ready", "session.startPair", "session.finishPair", "session.validFor", "session.runLive", "relayExit.completed", "session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise", "session.loaderContext"},
+			"lease":                {"type session", "admission.attach", "session.shutdown", "session.authenticate", "session.ready", "session.startPair", "session.finishPair", "session.validFor", "session.runLive", "relayExit.completed", "session.withNotice", "senderRun.sendNotice", "receiverRun.receiveNotice", "processPipes.supervise", "session.loaderContext", "Publication.SenderDeadline"},
 			"SenderPipes{}":        {"SenderLink.PrepareSender"},
 			"ReceiverPipes{}":      {"ReceiverLink.PrepareReceiver"},
 			"BoundSender{}":        {"SenderPipes.BindSender"},
@@ -1254,7 +1257,7 @@ func bypass(){
 			"SenderExit{}":         {"BoundSender.JoinSender"},
 			"Publication{}":        {"SenderExit.PublishDescription"},
 			"sentNotice":           {"type Publication", "SenderExit.PublishDescription", "Publication.CheckSenderWindow"},
-			"CheckSenderWindow":    {"Publication.CheckSenderWindow"},
+			"CheckSenderWindow":    {"Publication.CheckSenderWindow", "Publication.SenderDeadline"},
 			"senderCompletion{}":   {"BoundSender.JoinSender"},
 			"Delivery{}":           {"BoundReceiver.JoinReceiver"},
 			"wiredExport":          {"type SenderPipes", "SenderLink.PrepareSender", "SenderPipes.BindSender", "SenderPipes.Discard", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan", "BoundSender.JoinSender"},
@@ -1376,7 +1379,7 @@ func bypass(){
 			"deliveredPayload":     {"type deliveredEnd", "Limits.receiveFrames", "relayExit.completed", "senderRun.sendNotice", "receiverRun.receiveNotice"},
 			"SenderLink{}":         {"PairExport"},
 			"ReceiverLink{}":       {"PairImport"},
-			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport", "SenderLink.bindSender", "SenderLink.senderPipes", "SenderLink.ExportContext", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan", "Publication.CheckSenderWindow"},
+			"readySender":          {"type SenderLink", "SenderLink.Matches", "PairExport", "SenderLink.bindSender", "SenderLink.senderPipes", "SenderLink.ExportContext", "SenderPipes.CheckSenderStart", "BoundSender.CheckSenderLoan", "Publication.CheckSenderWindow", "Publication.SenderDeadline"},
 			"readyReceiver":        {"type ReceiverLink", "ReceiverLink.Matches", "PairImport", "ReceiverLink.bindReceiver", "ReceiverLink.receiverPipes", "Delivery.deliveryFor", "ReceiverLink.ImportContext", "ReceiverPipes.CheckReceiverStart", "BoundReceiver.CheckReceiverLoan"},
 			"pairing":              {"type session", "session.startPair"},
 			"startPair":            {"session.startPair", "PairExport", "PairImport"},
@@ -1414,6 +1417,7 @@ func bypass(){
 		},
 		violation: `package stream
 func bypass() {
+    _=sys.SenderDeadline
 
     _=sys.CheckReaderWindow
     _=sys.CheckSenderWindow
@@ -2536,7 +2540,10 @@ func loaderParserReferences(file *ast.File) (map[*ast.Ident]bool, bool) {
 		}
 		return true
 	})
-	return refs, clearName
+	if !clearName {
+		return nil, false
+	}
+	return refs, true
 }
 
 func TestMigrationLoaderFileAuthority(t *testing.T) {
@@ -2567,6 +2574,8 @@ func (elf loaderRelease) matchesLoader(){ _ = elf.NewFile }`, false},
 func (r loaderRelease) matchesLoader(elf other){ _ = elf.NewFile }`, false},
 		{`import parser "debug/elf"
 func (r loaderRelease) matchesLoader(){ parser := other{}; _ = parser.NewFile }`, false},
+		{`import parser "debug/elf"
+func (r loaderRelease) copyLoader(parser other){ _ = parser.NewFile }`, false},
 	} {
 		file, err := parser.ParseFile(token.NewFileSet(), "file.go", "package worker\n"+tc.code, parser.SkipObjectResolution)
 		require.NoError(t, err)
@@ -2581,14 +2590,16 @@ func (r loaderRelease) matchesLoader(){ parser := other{}; _ = parser.NewFile }`
 			}
 		}
 		require.NotEmpty(t, got, tc.code)
-		require.Equal(t, tc.want, !slices.Contains(got, false), tc.code)
+		for _, allowed := range got {
+			require.Equal(t, tc.want, allowed, tc.code)
+		}
 	}
 }
 
 func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)) {
 	var parsers map[*ast.Ident]bool
+	unambiguous := true
 	if _, guard := b.allowed["debug/elf.NewFile"]; guard {
-		var unambiguous bool
 		parsers, unambiguous = loaderParserReferences(file)
 		if !unambiguous {
 			visit("ambiguous debug/elf import", "debug/elf.NewFile", false)
@@ -2621,7 +2632,10 @@ func (b migrationBoundary) scan(file *ast.File, visit func(string, string, bool)
 						name = "debug/elf.NewFile"
 					}
 					if allowed, guarded := b.allowed[name]; guarded {
-						visit(site, name, slices.Contains(allowed, site))
+						// With an ambiguous import even a site allowed to call
+						// os.NewFile cannot prove which NewFile it selected.
+						knownSelector := name != "NewFile" || unambiguous
+						visit(site, name, knownSelector && slices.Contains(allowed, site))
 					}
 				}
 				return true
@@ -2667,7 +2681,7 @@ func TestMigrationTransportRequiresOwner(t *testing.T) {
 func TestMigrationRelayNeedsWorker(t *testing.T) {
 	const stream = "internal/backend/shared/internal/stream"
 	const worker = "internal/backend/shared/internal/worker"
-	names := []string{"PrepareSender", "PrepareReceiver", "BindSender", "BindReceiver", "JoinSender", "JoinReceiver", "PublishDescription", "ReadDelivery", "CheckReaderWindow", "CheckSenderWindow"}
+	names := []string{"PrepareSender", "PrepareReceiver", "BindSender", "BindReceiver", "JoinSender", "JoinReceiver", "PublishDescription", "ReadDelivery", "CheckReaderWindow", "CheckSenderWindow", "SenderDeadline"}
 	b := migrationBoundary{allowed: map[string][]string{}}
 	for _, name := range names {
 		b.allowed[name] = nil

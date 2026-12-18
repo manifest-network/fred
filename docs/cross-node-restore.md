@@ -1369,7 +1369,7 @@ root owned and deny group and other writes. Require a single-link regular
 file of at most 64 MiB, without set-ID bits. Copy to a private memory
 file, seal writes and size, then hash the actual sealed bytes. Parse only
 the qualified copy. Require a static amd64 ELF executable with no interpreter
-or dynamic section and an entry in executable file data. Each loadable
+or dynamic segment and an entry in executable file data. Each loadable
 segment’s file range must fit both the sealed copy and its declared
 memory size.
 
