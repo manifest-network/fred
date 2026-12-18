@@ -117,7 +117,7 @@ jobs:
         # pre-pull step below runs after the switch.
         run: |
           sudo install -m 0755 -d /etc/apt/keyrings
-          sudo curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          sudo curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 --retry 2 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
           sudo chmod a+r /etc/apt/keyrings/docker.asc
           # Fetch from one signed Ubuntu archive per attempt. APT's mirror
           # transport can hang between upstreams or mix different index
@@ -125,10 +125,13 @@ jobs:
           # Try different domains before ubuntu.com in case its DNS is down.
           docker_package_version="5:${DOCKER_ENGINE_VERSION}-1~ubuntu.24.04~noble"
           packages=("docker-ce=$docker_package_version" "docker-ce-cli=$docker_package_version" containerd.io rsync)
+          staging=$(sudo mktemp -d /var/tmp/fred-apt.XXXXXXXX)
+          sudo chmod 0755 "$staging"
+          trap 'sudo rm -rf -- "$staging"' EXIT
           staged=false
-          for archive in https://mirror.math.princeton.edu/pub/ubuntu https://mirrors.edge.kernel.org/ubuntu https://archive.ubuntu.com/ubuntu; do
+          for archive in https://mirror.math.princeton.edu/pub/ubuntu https://mirror.csclub.uwaterloo.ca/ubuntu https://archive.ubuntu.com/ubuntu; do
             echo "Fetching integration packages via $archive"
-            root=$(sudo mktemp -d /var/tmp/fred-apt.XXXXXXXX)
+            root=$(sudo mktemp -d "$staging/attempt.XXXXXXXX")
             sudo chmod 0755 "$root"
             sudo install -d -m 0755 "$root/lists" "$root/archives"
             {
@@ -139,6 +142,7 @@ jobs:
             } | sudo tee "$root/packages.list" >/dev/null
             apt=(apt-get -o "Dir::Etc::sourcelist=$root/packages.list" -o Dir::Etc::sourceparts=-
                  -o "Dir::State::lists=$root/lists" -o "Dir::Cache::archives=$root/archives"
+                 -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=
                  -o Acquire::Languages=none -o Acquire::Retries=1 -o Acquire::https::Timeout=15)
             install=(install -y --allow-downgrades --no-install-recommends "${packages[@]}")
             # Only index and package downloads can be interrupted and retried.
@@ -151,7 +155,7 @@ jobs:
             echo "::warning::Failed to stage integration packages via $archive"
           done
           if [[ "$staged" != true ]]; then
-            echo "::error::No Ubuntu archive provided the full signed package set"
+            echo "::error::Could not stage all required Ubuntu and Docker packages"
             exit 1
           fi
           sudo "${apt[@]}" --no-download "${install[@]}"
