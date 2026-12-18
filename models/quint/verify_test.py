@@ -108,6 +108,7 @@ class CaseSelectionTests(unittest.TestCase):
             ("migration_export_inspection.qnt", "migrationExportInspectionTests", "migration_export_inspection_test.qnt"),
             ("migration_command_claim.qnt", "migrationCommandClaimTests", "migration_command_claim_test.qnt"),
             ("migration_receipt_commit.qnt", "migrationReceiptCommitTests", "migration_receipt_commit_test.qnt"),
+            ("migration_receipt_recovery.qnt", "migrationReceiptRecoveryTests", "migration_receipt_recovery_test.qnt"),
         )
         for schedule in required:
             self.assertIn(schedule, run.SCHEDULES)
