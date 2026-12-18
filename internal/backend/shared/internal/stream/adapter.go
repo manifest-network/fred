@@ -11,7 +11,7 @@ import (
 )
 
 // The worker adapter supplies the command. The stream never starts
-// one or returns a command pointer. The launcher defers Discard before
+// one or returns a command pointer. The launcher defers cleanup before
 // attempting Start. Start must finish before either binding or disposal.
 type SenderPipes struct {
 	wiredExport    *processPipes
@@ -43,11 +43,12 @@ func (p ReceiverLink) PrepareReceiver(c ImportSession, a migration.Authority, cm
 	return ReceiverPipes{wiredImport: pipes, importLink: p, importChannel: c, importVerifier: a}, nil
 }
 
-func (p SenderPipes) Discard()   { p.wiredExport.discardPipes() }
-func (p ReceiverPipes) Discard() { p.wiredImport.discardPipes() }
+func (p SenderPipes) DiscardSender()     { p.wiredExport.discardPipes() }
+func (p ReceiverPipes) DiscardReceiver() { p.wiredImport.discardPipes() }
 
-// Binding consumes the original grant on the already prepared command.
-// No later phase can select a different role, session or verifier.
+// Binding rechecks the original grant and spends this session’s only
+// binding for the prepared command. No later phase can select a different
+// role, session or verifier.
 type BoundSender struct {
 	sendingRun   senderRun
 	sendingPipes SenderPipes
@@ -156,9 +157,9 @@ func (e SenderExit) PublishDescription(ctx context.Context, cmd *exec.Cmd, t mig
 	return Publication{sentNotice: n}, nil
 }
 
-// Abandon closes the transfer when the joined command has no valid
+// AbandonPublication closes the transfer when the joined command has no valid
 // local report. A losing copy cannot interrupt a publication in flight.
-func (e SenderExit) Abandon() {
+func (e SenderExit) AbandonPublication() {
 	n := e.pendingNotice
 	if n != nil && n.publicationSpent.CompareAndSwap(false, true) {
 		_ = n.joinedSender.senderSession.close()
