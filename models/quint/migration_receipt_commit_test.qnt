@@ -63,4 +63,58 @@ module migrationReceiptCommitTests {
 
   run missingSurveyTest = collect.then(reserve)
     .then(record(Sound, "unchecked")).expect(not(exact))
+
+  run lostUnauthorizedDrainTest = init.then(damage(OtherGroup, false))
+    .then(drain(OtherGroup, true))
+    .expect(s.phase == Compared and s.checkpoint == Dirty and not(drained))
+    .then(crash).expect(not(drained))
+
+  run canceledDrainTest = init.then(damage(CallerEnded, false))
+    .then(drain(CallerEnded, false)).expect(not(drained))
+
+  run staleFundingTest = init.then(damage(LostFunding, false))
+    .then(drain(LostFunding, false)).expect(not(drained))
+
+  run staleBookingTest = init.then(damage(Superseded, false))
+    .then(drain(Superseded, false)).expect(not(drained))
+
+  run lostReplyGrantTest = init.then(drain(Sound, true)).then(damage(InvalidGrant, false))
+    .then(drain(InvalidGrant, false)).expect(not(drained) and s.dirtyWrites == 1)
+
+  run releaseFailedInspectionTest = collect.then(damage(ChangedRoot, false))
+    .then(reserve).then(release(false))
+    .expect(safe and s.phase == Drained and not(s.locked) and not(s.inspected))
+
+  run cancelDuringInspectionTest = collect.then(reserve).then(damage(CallerEnded, false))
+    .then(release(false)).then(retry)
+    .expect(safe and s.phase == Drained and not(s.locked) and not(s.inspected))
+    .then(reserve).then(inspect(Sound)).then(record(Sound, "exact")).then(acknowledge(false))
+    .expect(safe and not(neverRetried) and s.appends == 1)
+
+  run cancelAfterInspectionTest = check.then(damage(CallerEnded, false)).then(release(false))
+    .expect(safe and s.checkpoint == Dirty and not(s.inspected) and not(s.locked))
+    .then(retry).then(reserve).then(inspect(Sound)).then(record(Sound, "exact"))
+    .then(acknowledge(false)).expect(safe and not(neverRetried) and s.appends == 1)
+
+  run retainCheckTest = check.then(damage(CallerEnded, false))
+    .then(release(true)).expect(not(exact))
+
+  run cancelAfterCommitTest = commit.then(damage(CallerEnded, false)).then(retry)
+    .expect(safe and s.phase == Drained and s.checkpoint == Received and not(s.inspected))
+    .then(reserve).then(inspect(Sound)).then(record(Sound, "exact")).then(acknowledge(false))
+    .expect(safe and not(neverRetried) and s.appends == 1 and s.dirtyWrites == 1)
+
+  run changedReplayMemberTest = commit.then(missReply).then(damage(WrongMember, false))
+    .then(reserve).then(inspect(Sound)).then(record(WrongMember, "exact"))
+    .expect(not(authorized) and linear)
+
+  run changedReplaySetTest = commit.then(missReply).then(damage(WrongDurable, false))
+    .then(reserve).then(inspect(Sound)).then(record(WrongDurable, "exact"))
+    .expect(not(authorized) and linear)
+
+  run loseDrainTwiceTest = init.then(drain(Sound, true))
+    .then(drainOnce(Sound, false, true)).expect(not(singleDrain))
+
+  run splitCommitTest = check.then(record(Sound, "split"))
+    .expect(s.checkpoint == Received and s.prefix == prior and not(linear))
 }

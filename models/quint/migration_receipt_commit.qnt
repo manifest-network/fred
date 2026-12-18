@@ -7,68 +7,90 @@ module migrationReceiptCommit {
   type Phase = Compared | Drained | Inspecting | Checked | Written | Answered | Gone
   type Damage = Sound | ForeignStore | OtherScope | OtherGroup | Occupied | InvalidGrant
               | ChangedRoot | ChangedProject | ChangedLayout | LostFunding | Superseded | CallerEnded
+              | WrongMember | WrongDurable
   type Member = First | Second | Impostor
   type State = {
-    checkpoint: Checkpoint, phase: Phase, prefix: List[Member], damage: Damage, atWrite: Damage,
-    locked: bool, inspected: bool, recovered: bool, lostDrain: bool, lostCommit: bool,
+    checkpoint: Checkpoint, phase: Phase, prefix: List[Member], damage: Damage,
+    atDrain: Damage, atWrite: Damage, locked: bool, inspected: bool, recovered: bool,
+    lostDrain: bool, lostCommit: bool, retried: bool,
     dirtyWrites: int, appends: int, charged: bool, privateStage: bool,
   }
   var s: State
   pure val prior = [First]
   pure val whole = [First, Second]
   pure val storageLoss = Set(ChangedRoot, ChangedProject, ChangedLayout)
-  pure val drainLoss = Set(ForeignStore, OtherScope, OtherGroup, Occupied, InvalidGrant)
+  pure val groupLoss = Set(OtherGroup, Occupied, InvalidGrant)
+  pure val authorityLoss = Set(ForeignStore, OtherScope, LostFunding, Superseded, CallerEnded)
+  pure val replayLoss = Set(WrongMember, WrongDurable)
 
   action init = s' = {
-    checkpoint: Claimed, phase: Compared, prefix: prior, damage: Sound, atWrite: Sound,
-    locked: false, inspected: false, recovered: false, lostDrain: false, lostCommit: false,
+    checkpoint: Claimed, phase: Compared, prefix: prior, damage: Sound,
+    atDrain: Sound, atWrite: Sound, locked: false, inspected: false, recovered: false,
+    lostDrain: false, lostCommit: false, retried: false,
     dirtyWrites: 0, appends: 0, charged: true, privateStage: true,
   }
 
-  // One adverse event. Worker identity/vacancy and the signed command
-  // are inputs at drain. The worker lock spans that transaction only.
-  // A separate storage reservation excludes replacement until the
-  // progress transaction returns. The ledger can still change.
+  // Allow one outstanding fault, one fresh caller after cancellation,
+  // and one lost reply at each boundary. The worker lock spans only
+  // the drain transaction. Storage stays reserved across the second
+  // transaction, but funding, the epoch and the caller can change.
   action damage(d: Damage, bypass: bool): bool = all {
     s.damage == Sound, d != Sound, s.phase != Answered,
-    not(drainLoss.contains(d)) or s.phase == Compared,
+    not(groupLoss.contains(d)) or s.phase == Compared,
     not(storageLoss.contains(d)) or not(s.locked) or bypass,
+    not(replayLoss.contains(d)) or (s.checkpoint == Received and s.phase == Drained),
     s' = { ...s, damage: d },
   }
 
-  // A missing reply leaves the original comparison, not a drain token.
-  // Another signed request must check the same live group even on retry.
-  action drain(ignore: Damage, lose: bool): bool = all {
+  // The durable write and its authorization are observable even when
+  // no drain token escapes. A retry must check the same live group.
+  action drainOnce(ignore: Damage, lose: bool, duplicate: bool): bool = all {
     s.phase == Compared, s.checkpoint != Received, not(lose and s.lostDrain),
-    s.damage == Sound or storageLoss.contains(s.damage) or s.damage == ignore,
+    not(groupLoss.union(authorityLoss).contains(s.damage)) or s.damage == ignore,
     s' = { ...s, checkpoint: Dirty, phase: if (lose) Compared else Drained,
-           dirtyWrites: if (s.checkpoint == Claimed) s.dirtyWrites + 1 else s.dirtyWrites,
-           lostDrain: s.lostDrain or lose },
+           atDrain: s.damage, lostDrain: s.lostDrain or lose,
+           dirtyWrites: if (s.checkpoint == Claimed or duplicate) s.dirtyWrites + 1 else s.dirtyWrites },
   }
-  action reserve = all {
+  action drain(ignore: Damage, lose: bool): bool = drainOnce(ignore, lose, false)
+  action takePin(bypass: bool): bool = all {
     s.phase == Drained, not(s.locked),
-    s' = { ...s, phase: Inspecting, locked: true },
+    s' = { ...s, phase: Inspecting, locked: not(bypass) },
   }
+  action reserve = takePin(false)
   action inspect(ignore: Damage): bool = all {
     s.phase == Inspecting, s.locked,
     not(storageLoss.contains(s.damage)) or s.damage == ignore,
+    s.damage != CallerEnded,
     s' = { ...s, phase: Checked, inspected: true },
+  }
+  // Release on both failed inspection and refused transaction. A new
+  // caller inherits the drain result but never the inspection.
+  action release(keep: bool): bool = all {
+    s.locked, s.damage != Sound,
+    s' = { ...s, phase: Drained, locked: false, inspected: keep and s.inspected },
+  }
+  action retry = all {
+    s.damage == CallerEnded, not(s.retried),
+    s.phase == Compared or s.phase == Drained or s.phase == Written,
+    s' = { ...s, phase: if (s.phase == Written) Drained else s.phase,
+           damage: Sound, retried: true, inspected: false },
   }
   // Commit the exact dirty predecessor, epoch, ordinal and member in
   // one transaction. A replay after a lost reply is read-only. A fresh
   // process can inspect a received record, never recreate an abandoned
   // comparison from directory names or the dirty checkpoint alone.
   action record(ignore: Damage, fault: str): bool = {
-    val appendNew = s.checkpoint == Dirty or fault == "duplicate"
+    val appendNew = (s.checkpoint == Dirty and fault != "split") or fault == "duplicate"
     val member = if (fault == "foreign") Impostor else Second
     val before = if (fault == "shrink") [] else s.prefix
     all {
       s.phase == Checked or (s.phase == Inspecting and fault == "unchecked"),
       s.locked, s.checkpoint != Claimed,
-      (s.damage != LostFunding and s.damage != Superseded and s.damage != CallerEnded) or s.damage == ignore,
+      not(authorityLoss.union(replayLoss).contains(s.damage)) or s.damage == ignore,
       if (s.checkpoint == Dirty) s.prefix == prior else s.prefix == whole,
       s' = { ...s, checkpoint: Received, phase: Written, locked: false, atWrite: s.damage,
              prefix: if (appendNew) before.append(member) else s.prefix,
+             charged: s.charged and fault != "refund", privateStage: s.privateStage and fault != "activate",
              appends: if (appendNew) s.appends + 1 else s.appends },
     }
   }
@@ -89,25 +111,31 @@ module migrationReceiptCommit {
     s' = { ...s, phase: Drained, recovered: true },
   }
 
-  action establish = any { drain(Sound, false), recover(false) }
+  action establish = drain(Sound, false)
   action survey = any { reserve, inspect(Sound) }
   action publish = any { record(Sound, "exact"), acknowledge(false) }
-  action progress = any { establish, survey, publish }
+  action unwind = release(false)
   action step = any {
-    progress, crash, drain(Sound, true), missReply, s' = s,
-    { nondet d = drainLoss.union(storageLoss).union(Set(LostFunding, Superseded, CallerEnded)).oneOf()
+    establish, survey, publish, unwind, retry, crash, recover(false),
+    drain(Sound, true), missReply, s' = s,
+    { nondet d = groupLoss.union(storageLoss).union(authorityLoss).union(replayLoss).oneOf()
       damage(d, false) },
   }
 
-  val drained = s.phase != Compared and s.phase != Gone implies
-    s.checkpoint != Claimed and not(drainLoss.contains(s.damage))
+  // Independent witnesses survive lost replies, cancellation and crash.
+  val drained = and {
+    s.checkpoint != Claimed implies (s.atDrain == Sound or storageLoss.contains(s.atDrain)),
+    s.phase != Compared and s.phase != Gone implies s.checkpoint != Claimed,
+  }
   val exclusive = s.locked == (s.phase == Inspecting or s.phase == Checked)
   val checked = s.phase == Checked implies not(storageLoss.contains(s.damage))
   val linear = if (s.checkpoint == Received) s.prefix == whole and s.appends == 1
                else s.prefix == prior and s.appends == 0
   val singleDrain = s.dirtyWrites == (if (s.checkpoint == Claimed) 0 else 1)
-  val exact = (s.phase == Written or s.phase == Answered) implies
-    s.checkpoint == Received and s.inspected
+  val exact = and {
+    s.inspected == Set(Checked, Written, Answered).contains(s.phase),
+    (s.phase == Written or s.phase == Answered) implies s.checkpoint == Received,
+  }
   val fresh = s.recovered implies s.checkpoint == Received
   val authorized = s.atWrite == Sound
   val current = s.phase == Answered implies s.damage != CallerEnded
@@ -119,7 +147,21 @@ module migrationReceiptCommit {
   action otherWorker = any { step, drain(OtherGroup, false) }
   action stillWriting = any { step, drain(Occupied, false) }
   action badGrant = any { step, drain(InvalidGrant, false) }
-  action replayWithoutCheck = any { step, all { s.lostDrain, drain(OtherGroup, false) } }
+  action unfundedDrain = any { step, drain(LostFunding, false) }
+  action supersededDrain = any { step, drain(Superseded, false) }
+  action canceledDrain = any { step, drain(CallerEnded, false) }
+  action unauthorizedLoss = any { step, drain(OtherGroup, true) }
+  action replayIgnoring(d: Damage): bool = any { step, all { s.lostDrain, drain(d, false) } }
+  action replayWithoutCheck = replayIgnoring(OtherGroup)
+  action replayOldStore = replayIgnoring(ForeignStore)
+  action replayWrongScope = replayIgnoring(OtherScope)
+  action replayOccupied = replayIgnoring(Occupied)
+  action replayBadGrant = replayIgnoring(InvalidGrant)
+  action replayLostFunding = replayIgnoring(LostFunding)
+  action replaySuperseded = replayIgnoring(Superseded)
+  action replayCanceled = replayIgnoring(CallerEnded)
+  action unpinned = any { step, takePin(true) }
+  action reusedInspection = any { step, release(true) }
   action unlockedReplacement = any { step, damage(ChangedRoot, true) }
   action stalePin = any { step, inspect(ChangedRoot) }
   action staleQuota = any { step, inspect(ChangedProject) }
@@ -127,38 +169,37 @@ module migrationReceiptCommit {
   action lostBudget = any { step, record(LostFunding, "exact") }
   action lostEpoch = any { step, record(Superseded, "exact") }
   action staleCaller = any { step, record(CallerEnded, "exact") }
+  action wrongStoreAtWrite = any { step, record(ForeignStore, "exact") }
+  action wrongScopeAtWrite = any { step, record(OtherScope, "exact") }
+  action replayOtherMember = any { step, record(WrongMember, "exact") }
+  action replayOtherSet = any { step, record(WrongDurable, "exact") }
   action staleAnswer = any { step, acknowledge(true) }
   action noSurvey = any { step, record(Sound, "unchecked") }
   action lostPrefix = any { step, record(Sound, "shrink") }
   action wrongMember = any { step, record(Sound, "foreign") }
   action replayAppend = any { step, record(Sound, "duplicate") }
   action reuseAfterCrash = any { step, recover(true) }
-  action doubleDrain = any { step, all {
-    s.phase == Compared, s.lostDrain, s.dirtyWrites == 1,
-    s' = { ...s, dirtyWrites: 2 },
-  } }
-  action splitCommit = any { step, all {
-    s.phase == Checked, s.checkpoint == Dirty, s' = { ...s, checkpoint: Received },
-  } }
-  action refund = any { step, all {
-    s.checkpoint == Received, s' = { ...s, charged: false },
-  } }
-  action activate = any { step, all {
-    s.phase == Answered, s' = { ...s, privateStage: false },
-  } }
+  action doubleDrain = any { step, drainOnce(Sound, false, true) }
+  action splitCommit = any { step, record(Sound, "split") }
+  action refund = any { step, record(Sound, "refund") }
+  action activate = any { step, record(Sound, "activate") }
 
   val neverAnswered = s.phase != Answered
   val neverReplayed = not(s.lostDrain and s.lostCommit and s.phase == Answered)
   val neverRecovered = not(s.recovered and s.phase == Answered)
+  val neverRetried = not(s.retried and s.phase == Answered and not(s.recovered))
   val neverStranded = not(s.phase == Gone and s.checkpoint == Dirty)
   val neverRevoked = not(s.checkpoint == Received and s.damage == CallerEnded and s.phase == Written)
 
-  // Only a stable attempt owes progress. An interruption permits a
-  // charged hold. A recovered reader of an already committed member has
-  // the same progress obligation once it starts inspecting again.
+  // Stable work owes progress. No assumption obliges a crashed process
+  // to recover or a caller to retry. Even failed calls must let go of
+  // storage under fair unwinding, without requiring a crash.
   temporal settles = ((s.phase != Gone and s.damage == Sound) leadsTo
     (s.phase == Answered or s.phase == Gone or s.damage != Sound))
+  temporal unlocks = (s.locked leadsTo not(s.locked))
   temporal finishes = (weakFair(establish, s) and weakFair(survey, s) and weakFair(publish, s)) implies settles
+  temporal releases = (weakFair(survey, s) and weakFair(publish, s) and weakFair(unwind, s)) implies unlocks
+  temporal noUnwind = (weakFair(survey, s) and weakFair(publish, s)) implies unlocks
   temporal noEstablish = (weakFair(survey, s) and weakFair(publish, s)) implies settles
   temporal noSurveyFairness = (weakFair(establish, s) and weakFair(publish, s)) implies settles
   temporal noPublish = (weakFair(establish, s) and weakFair(survey, s)) implies settles
