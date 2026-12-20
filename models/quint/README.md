@@ -160,6 +160,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_export_return](migration_export_return.qnt) | Join the child and both pumps in any order, validate the private report and send the terminal notice. An occupant can linger through publication and drain before completion. Record authority at each effect and occupancy at each empty-leaf check. Draining cannot restore lost authority. Require inspection after cleanup and recheck the same empty leaf, link and borrow at return. | 870 |
 | [migration_release](migration_release.qnt) | Rotate the local worker configuration before and after taking a claim. Check one loader, role, runtime and reader revision per attempt. | 30 |
 | [migration_import_return](migration_import_return.qnt) | Follow the receiver and reader through cleanup and storage inspection. Permit an earlier journal change to survive both worker and file inspection. Require the original stage, borrow, session and live claim at the final journal check. | 90 |
+| [migration_opening](migration_opening.qnt) | Both roles can race storage exit or panic with one active call. Seal copies, cancel and join before returning the exclusive borrow. Model delayed delivery independently of loss. | 750 |
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Cover spent attempts, revoked launch or return, detachment and cleanup after work. | 1,542 |
 | [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Keep verified instances across unused grants and failed retries. Recheck volatile evidence after power loss and keep the whole booking until all remaining work is reclaimed or committed. Rebuild a lost comparison over the same synchronized stage after restart. Require an empty recorded prefix and no remaining trees at refund. | 1,200 normally, 2,484 with a missed removal, 1,380 with a pending record |
 | [migration_receipt_commit](migration_receipt_commit.qnt) | Second private instance after an unused epoch. Separate signed drain, exclusive storage recheck, atomic ordered append and acknowledgment. Lose either reply, drop a volatile comparison on restart and recheck a recorded member before reporting it. A failed inspection or canceled commit releases the pin under fair cleanup. A fresh caller must acquire a new pin and inspect again. Authenticate the worker stamp at drain and append, including both retries. Stable progress requires fair drain, inspection and publication. | 1,210 |
@@ -560,7 +561,32 @@ wrappers, inline-callback model, budget and restore-recovery models, and runner 
 and remediation. No private session transcript or agent execution prompt is
 required to run the suite.
 
-### Reader reservation and creation
+### Storage callbacks and exclusive borrows
+
+The [opening schedules](migration_opening_test.qnt) race callback exit
+against a sender or receiver that already started. A copy can acquire
+the single start before retirement seals the opening. Cancellation and
+the join happen after unlocking. The exclusive borrow cannot end until
+the active call unwinds, even if either side panics. Direct caller checks
+cover the interval before cancellation reaches derived work. A receiver
+checks the storage step around a whole claim. An in-flight claim may
+finish read-only storage and journal observations before detecting step
+cancellation. It must refuse the claim before starting a worker.
+
+Each run follows one local role and at most one lifetime loss. The
+journal and file checks are gates around waits. The model abstracts
+the contents of each observation, the peer and storage attestation.
+It treats a successfully checked step as detached while preserving
+its earlier deadline. A concurrent success after sealing is discarded.
+Progress begins at retirement. It assumes fair cancellation, eventual
+unwinding of canceled operations and a scheduled join. Omitting any
+one permits a stuttering counterexample. A stuck filesystem call can
+therefore still delay return. No wall clock bound follows.
+
+```sh
+quint test --backend=typescript --main=migrationOpeningTests migration_opening_test.qnt
+quint test --backend=rust --main=migrationOpeningTests migration_opening_test.qnt
+```
 
 The [storage return schedules](migration_storage_return_test.qnt)
 pin revocation before, during and after the postcheck. They also try
@@ -571,6 +597,8 @@ after detachment and distinguish a canceled attempt from a stale effect.
 quint test --backend=typescript --main=migrationStorageReturnTests migration_storage_return_test.qnt
 quint test --backend=rust --main=migrationStorageReturnTests migration_storage_return_test.qnt
 ```
+
+### Reader reservation and creation
 
 The [reader schedules](migration_verification_test.qnt) fix the point
 where a booking or device check is lost. They also cover creation after
