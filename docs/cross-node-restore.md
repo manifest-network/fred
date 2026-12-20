@@ -2060,9 +2060,19 @@ custody, leaving the booking and claim intact. A running filesystem call
 or bbolt read can still block. Check the clock again before granting the
 next effect and keep the original borrow until the call returns.
 
+All copies of a sender or receiver share one start. On callback return
+or panic, seal the opening, cancel the work and join the active call
+before releasing the exclusive worker borrow. Never wait under the
+opening mutex. Storage must keep its own pins and reservations until
+the call ends. Cancellation cannot interrupt every filesystem operation.
+
+The sender checks the original caller directly around journal, file
+and storage observations. The cancelable opening wakes blocked work
+even if storage returns early. The session can end independently.
+
 The receiver checks the mutation context directly before and after
 each claim inspection. Its cancellation also stops an active worker.
-After a successful worker return, detach this cancellation path before
+After verifying the worker return, detach this cancellation path before
 normal cleanup of the storage step. Keep the earlier deadline, original
 caller and session through the last journal observation.
 
