@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -12,6 +13,32 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
 )
+
+// Model a timer whose cancellation has not run yet.
+type pastClaimDeadline struct{ context.Context }
+
+func (pastClaimDeadline) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
+func TestWorkerClaimRefusesExpiredInspection(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	for _, tc := range []struct {
+		ctx  context.Context
+		want error
+	}{
+		{nil, ErrTransferConflict},
+		{(*pastClaimDeadline)(nil), ErrTransferConflict},
+		{ctx, context.Canceled},
+		{pastClaimDeadline{t.Context()}, context.DeadlineExceeded},
+	} {
+		var sender exportLaunch
+		var reader preparedImport
+		var scope migration.Transfer
+		var attempt worker.LaunchAttempt
+		require.ErrorIs(t, sender.checkExportJournal(tc.ctx, stream.SenderLink{}, scope, worker.Exclusive{}, attempt), tc.want)
+		require.ErrorIs(t, reader.checkImportJournal(tc.ctx, stream.ReceiverLink{}, scope, attempt), tc.want)
+	}
+}
 
 func TestWorkerClaimDomainIsBoundToExactTransfer(t *testing.T) {
 	_, _, _, scope := newEpochSource(t)
@@ -58,7 +85,7 @@ func TestWorkerClaimDomainIsBoundToExactTransfer(t *testing.T) {
 
 func TestWorkerClaimRequiresRoleAndPreparation(t *testing.T) {
 	type source interface {
-		CheckExportClaim(stream.SenderLink, migration.Transfer, worker.LaunchAttempt) error
+		CheckExportClaim(context.Context, stream.SenderLink, migration.Transfer, worker.LaunchAttempt) error
 	}
 	type target interface {
 		CheckImportClaim(context.Context, stream.ReceiverLink, migration.Transfer, worker.LaunchAttempt) error
@@ -78,7 +105,7 @@ func TestWorkerClaimRequiresRoleAndPreparation(t *testing.T) {
 		out source = attachedExport{}
 		in  target = attachedImport{}
 	)
-	require.ErrorIs(t, out.CheckExportClaim(x.senderLink, p.scope, worker.LaunchAttempt{}), ErrTransferConflict)
+	require.ErrorIs(t, out.CheckExportClaim(t.Context(), x.senderLink, p.scope, worker.LaunchAttempt{}), ErrTransferConflict)
 	require.ErrorIs(t, in.CheckImportClaim(t.Context(), y.receiverLink, p.scope, worker.LaunchAttempt{}), ErrTransferConflict)
 	none, err := (importLaunch{}).afterSetup(StageReceipt{})
 	require.ErrorIs(t, err, ErrTransferConflict)

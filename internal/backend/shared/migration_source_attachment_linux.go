@@ -74,7 +74,11 @@ func (p ExportPermit) attachSource(pin SourcePin, owner sourceStorage) (attached
 	if !b.readAttached.CompareAndSwap(false, true) {
 		return none, ErrTransferBusy
 	}
-	if err := owner.CheckRetainedExport(b.readOrigin.ctx, pin); err != nil {
+	err := owner.CheckRetainedExport(b.readOrigin.sourceWork, pin)
+	if stopped := b.readOrigin.checkSourceContext(); stopped != nil {
+		return none, stopped
+	}
+	if err != nil {
 		return none, err
 	}
 	if err := guard.Check(b.readStore, scope, b.readDevice); err != nil {
@@ -86,33 +90,58 @@ func (p ExportPermit) attachSource(pin SourcePin, owner sourceStorage) (attached
 // CheckExportClaim runs before creating the loader and before handing
 // it a directory. No journal lock crosses a storage check. The stream
 // lifetime and original grant are checked by the caller after this.
-func (e attachedExport) CheckExportClaim(link stream.SenderLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
+func (e attachedExport) CheckExportClaim(ctx context.Context, link stream.SenderLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
 	b := e.boundRead.pinnedRead
-	if b == nil || !b.readAttached.Load() || util.IsNilInterface(e.retainedStorage) {
+	if util.IsNilInterface(e.retainedStorage) {
 		return ErrTransferConflict
 	}
-	a := b.readOrigin
-	if err := a.ctx.Err(); err != nil {
+	a, err := b.attachedOpening()
+	if err != nil {
 		return err
 	}
-	if err := a.launch.checkExportJournal(link, t, a.borrow, attempt); err != nil {
+	// The session can expire independently of both opening lifetimes.
+	checkLive := func() error {
+		if err := a.checkSourceContext(); err != nil {
+			return err
+		}
+		return checkClaimContext(ctx)
+	}
+	checkJournal := func() error {
+		err := a.launch.checkExportJournal(ctx, link, t, a.borrow, attempt)
+		if stopped := checkLive(); stopped != nil {
+			return stopped
+		}
 		return err
 	}
-	if err := b.readTree.CheckSource(attempt, t); err != nil {
-		return ErrTransferConflict
-	}
-	if err := e.retainedStorage.CheckRetainedExport(a.ctx, e.boundRead); err != nil {
+	if err := checkJournal(); err != nil {
 		return err
 	}
-	if err := a.ctx.Err(); err != nil {
+	checkFiles := func() error {
+		err := b.readTree.CheckSource(attempt, t)
+		if stopped := checkLive(); stopped != nil {
+			return stopped
+		}
+		if err != nil {
+			return ErrTransferConflict
+		}
+		return nil
+	}
+	if err := checkFiles(); err != nil {
+		return err
+	}
+	err = e.retainedStorage.CheckRetainedExport(ctx, e.boundRead)
+	if stopped := checkLive(); stopped != nil {
+		return stopped
+	}
+	if err != nil {
 		return err
 	}
 	// The storage observation may have blocked. Recheck both original
 	// handles and the exact loan before the final journal check.
-	if err := b.readTree.CheckSource(attempt, t); err != nil {
-		return ErrTransferConflict
+	if err := checkFiles(); err != nil {
+		return err
 	}
-	return a.launch.checkExportJournal(link, t, a.borrow, attempt)
+	return checkJournal()
 }
 
 // checkExportReturn is a final observation inside the original source
@@ -129,28 +158,45 @@ func (e attachedExport) checkExportReturn(sent worker.ExportReturn) (worker.Chec
 	}
 	// Backend readiness and the XFS observation can block. Hold no
 	// journal lock or worker mutex while the owner rechecks the pin.
-	if err := e.retainedStorage.CheckRetainedExport(b.readOrigin.ctx, e.boundRead); err != nil {
+	err := e.retainedStorage.CheckRetainedExport(b.readOrigin.sourceWork, e.boundRead)
+	if stopped := b.readOrigin.checkSourceContext(); stopped != nil {
+		return none, stopped
+	}
+	if err != nil {
 		return none, err
 	}
 	return b.checkReturnedOwner(sent)
 }
 
-func (b *sourceBinding) checkReturnedOwner(sent worker.ExportReturn) (worker.CheckedExport, error) {
-	var none worker.CheckedExport
+// A successful attachment spends both the opening and the file pin.
+// A copied or partial binding must never reach a worker or storage check.
+func (b *sourceBinding) attachedOpening() (*sourceOpening, error) {
 	if b == nil || !b.readAttached.Load() || b.readOrigin == nil {
-		return none, ErrTransferConflict
+		return nil, ErrTransferConflict
 	}
 	a := b.readOrigin
 	l := a.launch
-	if l == nil || !a.sourcePinSpent.Load() || util.IsNilInterface(a.ctx) ||
-		!l.matchesSource(b.readStore, l.transfer, b.readDevice) || !l.sourceOpenSpent.Load() {
-		return none, ErrTransferConflict
+	if l == nil || !a.sourcePinSpent.Load() || !l.matchesSource(b.readStore, l.transfer, b.readDevice) || !l.sourceOpenSpent.Load() {
+		return nil, ErrTransferConflict
 	}
-	if err := a.ctx.Err(); err != nil {
+	if err := a.checkSourceContext(); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (b *sourceBinding) checkReturnedOwner(sent worker.ExportReturn) (worker.CheckedExport, error) {
+	var none worker.CheckedExport
+	a, err := b.attachedOpening()
+	if err != nil {
 		return none, err
 	}
+	l := a.launch
 	link := l.sendingPair.senderLink
 	checked, err := l.executionClaim.CheckExportReturn(a.borrow, sent, b.readTree, link, l.transfer, l.launchGuard.volumeDevice)
+	if stopped := a.checkSourceContext(); stopped != nil {
+		return none, stopped
+	}
 	if err != nil {
 		return none, ErrTransferBusy
 	}
@@ -163,14 +209,20 @@ func (b *sourceBinding) checkReturnedOwner(sent worker.ExportReturn) (worker.Che
 // The original journal can block after the last file inspection.
 // Repeat only the domain and session checks inside its transaction.
 func (a *sourceOpening) confirmSender(checked worker.CheckedExport) error {
-	if err := checkClaimContext(a.ctx); err != nil {
+	if err := a.checkSourceContext(); err != nil {
 		return err
 	}
 	l := a.launch
-	return l.withExportOwner(l.sendingPair.senderLink, l.transfer, func(domain claimedWorkerDomain) error {
-		if err := domain.requireDomain(checked.CheckReturnedDomain()); err != nil {
+	err := l.withExportOwner(l.sendingPair.senderLink, l.transfer, func(domain claimedWorkerDomain) error {
+		if err := a.checkSourceContext(); err != nil {
 			return err
 		}
-		return checkClaimContext(a.ctx)
+		return domain.requireDomain(checked.CheckReturnedDomain())
 	})
+	// Journal contention and a failed worker check can both coincide
+	// with expiry. Preserve the caller's cancellation in either case.
+	if stopped := a.checkSourceContext(); stopped != nil {
+		return stopped
+	}
+	return err
 }

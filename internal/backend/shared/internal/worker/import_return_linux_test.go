@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -50,13 +51,15 @@ func TestImportReturnRefusesIncompleteAuthority(t *testing.T) {
 		require.Zero(t, got)
 	}
 	var missing claimedImportCustody
-	require.ErrorIs(t, missing.CheckImportClaim(p.receiver, scope, LaunchAttempt{}), ErrDomain)
-	// A typed nil must be refused even if all command lifetime checks
-	// succeed. Its value-receiver method would panic if invoked.
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	require.ErrorIs(t, missing.CheckImportClaim(ctx, p.receiver, scope, LaunchAttempt{}), ErrDomain)
+	// Keep a live command and deadline so only the typed nil blocks
+	// admission. Invoking its value-receiver method would panic.
 	l, cmd := issuedTestCommand(t)
 	missing.expectedClaim = LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
 	missing.innerOwner = nilOwner
-	require.ErrorIs(t, missing.CheckImportClaim(p.receiver, scope, LaunchAttempt{checkingCommand: cmd}), ErrDomain)
+	require.ErrorIs(t, missing.CheckImportClaim(ctx, p.receiver, scope, LaunchAttempt{checkingCommand: cmd}), ErrDomain)
 	for _, proof := range []ImportReturn{{}, {returnedImport: &comparedImport{}}, {returnedStage: stage.stagedPins, returnedImport: &comparedImport{importCommand: &loaderCommand{}, importReader: &readerCommand{}}}} {
 		checked, err := claim.CheckImportReturn(x, proof, stage, p.receiver, scope, Device{})
 		require.ErrorIs(t, err, ErrDomain)

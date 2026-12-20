@@ -63,11 +63,26 @@ func checkClaimContext(ctx context.Context) error {
 	return nil
 }
 
+// The worker may observe its cancellation later than the caller that
+// opened the storage reservation. Check each lifetime directly.
+func checkClaimPair(caller, work context.Context) error {
+	if err := checkClaimContext(caller); err != nil {
+		return err
+	}
+	return checkClaimContext(work)
+}
+
 // checkExportJournal checks local custody only. The stream owner still
 // checks the live grant and session after these potentially blocking
 // reads. No source lock or transaction crosses process creation.
-func (l exportLaunch) checkExportJournal(link stream.SenderLink, t migration.Transfer, x worker.Exclusive, a worker.LaunchAttempt) error {
+func (l exportLaunch) checkExportJournal(ctx context.Context, link stream.SenderLink, t migration.Transfer, x worker.Exclusive, a worker.LaunchAttempt) error {
+	if err := checkClaimContext(ctx); err != nil {
+		return err
+	}
 	return l.withExportOwner(link, t, func(domain claimedWorkerDomain) error {
+		if err := checkClaimContext(ctx); err != nil {
+			return err
+		}
 		return domain.requireDomain(l.executionClaim.CheckSendingAttempt(x, a, t.Source.Intent.Source, l.launchGuard.volumeDevice))
 	})
 }
@@ -129,8 +144,14 @@ func (l importLaunch) afterSetup(r StageReceipt) (preparedImport, error) {
 // checkImportJournal remains required after the data exchange. The reader
 // checks the original session window separately. Neither the checkpoint
 // nor a spent preparation can renew a grant or extend the session.
-func (i preparedImport) checkImportJournal(link stream.ReceiverLink, t migration.Transfer, a worker.LaunchAttempt) error {
+func (i preparedImport) checkImportJournal(ctx context.Context, link stream.ReceiverLink, t migration.Transfer, a worker.LaunchAttempt) error {
+	if err := checkClaimContext(ctx); err != nil {
+		return err
+	}
 	return i.withImportOwner(link, t, func(domain claimedWorkerDomain) error {
+		if err := checkClaimContext(ctx); err != nil {
+			return err
+		}
 		l := i.preparedLaunch
 		return domain.requireDomain(l.executionClaim.CheckAttempt(a, t.Source.Intent.Destination, l.launchGuard.volumeDevice))
 	})
@@ -151,7 +172,12 @@ func (i preparedImport) withImportOwner(link stream.ReceiverLink, t migration.Tr
 	if err != nil {
 		return err
 	}
-	pool.mu.Lock()
+	// An active loader may be waiting for its volume. As on the source,
+	// leave the claim in place on contention, without waiting for a
+	// competing capacity transaction on the process-creating thread.
+	if !pool.mu.TryLock() {
+		return ErrTransferBusy
+	}
 	defer pool.mu.Unlock()
 	return s.view(func(tx *bolt.Tx) error {
 		domain, err := s.importClaimAt(tx, t)

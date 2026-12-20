@@ -201,7 +201,7 @@ func bypass(){
 			"beforeSubmission":    {"type boundLoader", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "startedLoader.lendRoot"},
 			"confirmScope":        {"loaderCommand.confirmScope", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission"},
 			"spendCreation":       {"birthSlot.spendCreation", "birthSlot.startLoader"},
-			"liveDeadline":        {"liveDeadline", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.afterChild", "deliveredStage.inReaderWindow"},
+			"liveDeadline":        {"liveDeadline", "claimedExportCustody.CheckExportClaim", "claimedImportCustody.CheckImportClaim", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.afterChild", "deliveredStage.inReaderWindow"},
 			"startedLoader{}":     {"birthSlot.startLoader"},
 			"startedPlan":         {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
 			"exactChild":          {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
@@ -2083,7 +2083,6 @@ func bypass(v Verifier,a AbortSource) {
 		allowed: map[string][]string{
 			"receivingStep{}":                 {"StageReceiver.ReceiveStage"},
 			"stepOwner":                       {"type receivingStep", "receivingStep.CheckImportClaim", "StageReceiver.ReceiveStage"},
-			"stepWork":                        {"type receivingStep", "receivingStep.CheckImportClaim", "StageReceiver.ReceiveStage"},
 			"stepContext":                     {"type receivingStep", "receivingStep.CheckImportClaim", "StageReceiver.ReceiveStage"},
 			"borrowSource":                    {"ExportPermit.WithSource", "SendPermit.WithSender", "ExportPermit.borrowSource"},
 			"sendPermit":                      {"exportLaunch.sendPermit"},
@@ -2097,6 +2096,15 @@ func bypass(v Verifier,a AbortSource) {
 			"WithSender":                      {"SendPermit.WithSender"},
 			"SendSource":                      {"SourceSender.SendSource"},
 			"SendExport":                      {"SourceSender.SendSource"},
+			"sourceWork":                      {"type sourceOpening", "ExportPermit.borrowSource", "SendPermit.WithSender", "SourceSender.SendSource", "sourceOpening.checkSourceContext", "ExportPermit.attachSource", "attachedExport.checkExportReturn"},
+			"checkSourceContext":              {"sourceOpening.checkSourceContext", "ExportGuard.Check", "SendPermit.WithSender", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn", "sourceBinding.attachedOpening", "sourceBinding.checkReturnedOwner", "sourceOpening.confirmSender"},
+			"stopSend":                        {"type sourceOpening", "SendPermit.WithSender", "sourceOpening.retireSend"},
+			"sendState":                       {"type sourceOpening", "sourceOpening.beginSend", "sourceOpening.retireSend"},
+			"sendStarted":                     {"type sourceOpening", "sourceOpening.beginSend"},
+			"sendRetiring":                    {"type sourceOpening", "sourceOpening.beginSend", "sourceOpening.retireSend"},
+			"sendDone":                        {"type sourceOpening", "sourceOpening.beginSend", "sourceOpening.retireSend"},
+			"beginSend":                       {"sourceOpening.beginSend", "SourceSender.SendSource"},
+			"retireSend":                      {"sourceOpening.retireSend", "SendPermit.WithSender"},
 			"confirmSender":                   {"sourceOpening.confirmSender", "sourceBinding.checkReturnedOwner", "SendPermit.WithSender"},
 			"receivePermit":                   {"importLaunch.receivePermit"},
 			"ReceivePermit{}":                 {"importLaunch.receivePermit"},
@@ -2106,13 +2114,19 @@ func bypass(v Verifier,a AbortSource) {
 			"receivingOpening":                {"type StageReceiver", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiveOpening{}":                {"ReceivePermit.WithReceiver"},
 			"receiveContext":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
-			"stopReceive":                     {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"stopReceive":                     {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "receiveOpening.retireReceive"},
 			"receiverBorrow":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiverOwner":                   {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
-			"receiverSpent":                   {"type receiveOpening", "StageReceiver.ReceiveStage"},
+			"receiveState":                    {"type receiveOpening", "receiveOpening.beginReceive", "receiveOpening.retireReceive"},
+			"receiveStarted":                  {"type receiveOpening", "receiveOpening.beginReceive"},
+			"receiveRetiring":                 {"type receiveOpening", "receiveOpening.beginReceive", "receiveOpening.retireReceive"},
+			"receiveDone":                     {"type receiveOpening", "receiveOpening.beginReceive", "receiveOpening.retireReceive"},
+			"beginReceive":                    {"receiveOpening.beginReceive", "StageReceiver.ReceiveStage"},
+			"retireReceive":                   {"receiveOpening.retireReceive", "ReceivePermit.WithReceiver"},
 			"ReceivedStage{}":                 {"StageReceiver.ReceiveStage"},
 			"receivedOpening":                 {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receivedDomain":                  {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"receivedWork":                    {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"ComparedStage{}":                 {"ReceivePermit.WithReceiver"},
 			"localComparison":                 {"type ComparedStage", "ReceivePermit.WithReceiver"},
 			"WithReceiver":                    {"ReceivePermit.WithReceiver"},
@@ -2130,18 +2144,18 @@ func bypass(v Verifier,a AbortSource) {
 			"CheckImportReturn":               {"attachedImport.checkReturnedImportOwner"},
 			"BindRelease":                     {},
 			"ReleasePins":                     {},
-			"sourcePinSpent":                  {"type sourceOpening", "ExportGuard.PinSource", "sourceBinding.checkReturnedOwner"},
+			"sourcePinSpent":                  {"type sourceOpening", "ExportGuard.PinSource", "sourceBinding.attachedOpening"},
 			"SourcePin{}":                     {"ExportGuard.PinSource"},
 			"sourceBinding{}":                 {"ExportGuard.PinSource"},
 			"PinSource":                       {"ExportGuard.PinSource"},
 			"CaptureSource":                   {"ExportGuard.PinSource"},
 			"SourceRoot":                      {"type sourceBinding"},
 			"pinnedRead":                      {"type SourcePin", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn", "SourceSender.SendSource"},
-			"readOrigin":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "sourceBinding.checkReturnedOwner", "attachedExport.checkExportReturn", "SourceSender.SendSource"},
+			"readOrigin":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "sourceBinding.attachedOpening", "attachedExport.checkExportReturn", "SourceSender.SendSource"},
 			"readTree":                        {"type sourceBinding", "ExportGuard.PinSource", "attachedExport.CheckExportClaim", "sourceBinding.checkReturnedOwner", "SourceSender.SendSource"},
-			"readStore":                       {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "sourceBinding.checkReturnedOwner", "SourceSender.SendSource"},
-			"readDevice":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "sourceBinding.checkReturnedOwner"},
-			"readAttached":                    {"type sourceBinding", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "sourceBinding.checkReturnedOwner"},
+			"readStore":                       {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "sourceBinding.attachedOpening", "SourceSender.SendSource"},
+			"readDevice":                      {"type sourceBinding", "ExportGuard.PinSource", "ExportPermit.attachSource", "sourceBinding.attachedOpening"},
+			"readAttached":                    {"type sourceBinding", "ExportPermit.attachSource", "sourceBinding.attachedOpening"},
 			"attachedExport{}":                {"ExportPermit.attachSource"},
 			"attachSource":                    {"ExportPermit.attachSource", "SourceSender.SendSource"},
 			"boundRead":                       {"type attachedExport", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn"},
@@ -2155,17 +2169,18 @@ func bypass(v Verifier,a AbortSource) {
 			"ExportReturn":                    {"sourceBinding.checkReturnedOwner", "attachedExport.checkExportReturn"},
 			"checkExportReturn":               {"attachedExport.checkExportReturn", "SourceSender.SendSource"},
 			"checkReturnedOwner":              {"sourceBinding.checkReturnedOwner", "attachedExport.checkExportReturn"},
+			"attachedOpening":                 {"sourceBinding.attachedOpening", "sourceBinding.checkReturnedOwner", "attachedExport.CheckExportClaim"},
 			"CheckSource":                     {"attachedExport.CheckExportClaim"},
 			"CheckReservations":               {"ExportGuard.CheckReservations"},
 			"reservedSourceIDs":               {"reservedSourceIDs", "ExportGuard.CheckReservations"},
 			"errExportLockBusy":               {"declaration errExportLockBusy", "exportLaunch.withExportOwner", "ExportPermit.borrowSource"},
 			"withExportOwner":                 {"exportLaunch.withExportOwner", "exportLaunch.checkExportJournal", "ExportGuard.Check", "sourceOpening.confirmSender"},
 			"CheckBorrow":                     {"ExportGuard.Check", "importLaunch.checkStageBorrow"},
-			"sourceOpenSpent":                 {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.exportPermit", "exportLaunch.matchesSource", "ExportPermit.borrowSource", "sourceBinding.checkReturnedOwner"},
+			"sourceOpenSpent":                 {"type exportLaunch", "workerGuard.claimExport", "exportLaunch.exportPermit", "exportLaunch.matchesSource", "ExportPermit.borrowSource", "sourceBinding.attachedOpening"},
 			"ExportPermit{}":                  {"exportLaunch.exportPermit", "SourceSender.SendSource"},
 			"exportPermit":                    {"exportLaunch.exportPermit", "exportLaunch.sendPermit"},
 			"claimedExport":                   {"type ExportPermit", "exportLaunch.exportPermit", "ExportPermit.borrowSource", "ExportPermit.attachSource", "SourceSender.SendSource"},
-			"matchesSource":                   {"exportLaunch.matchesSource", "ExportPermit.borrowSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner"},
+			"matchesSource":                   {"exportLaunch.matchesSource", "ExportPermit.borrowSource", "ExportGuard.Check", "sourceBinding.attachedOpening"},
 			"activeSource":                    {"type ExportGuard", "ExportPermit.borrowSource", "ExportGuard.Check", "ExportGuard.CheckReservations", "ExportGuard.PinSource", "ExportPermit.attachSource", "SendPermit.WithSender"},
 			"sourceOpening{}":                 {"ExportPermit.borrowSource"},
 			"ExportGuard{}":                   {"ExportPermit.borrowSource", "ExportPermit.attachSource"},
@@ -2367,7 +2382,6 @@ func bypass(v Verifier,a AbortSource) {
 func bypass(store *RetentionStore) {
     _=receivingStep{}
     _=x.stepOwner
-    _=x.stepWork
     _=x.stepContext
     _=x.borrowSource
     _=x.sendPermit
@@ -2381,6 +2395,15 @@ func bypass(store *RetentionStore) {
     _=x.WithSender
     _=x.SendSource
     _=x.SendExport
+    _=x.sourceWork
+    _=x.checkSourceContext
+    _=x.stopSend
+    _=x.sendState
+    _=x.sendStarted
+    _=x.sendRetiring
+    _=x.sendDone
+    _=x.beginSend
+    _=x.retireSend
     _=x.confirmSender
     _=x.receivePermit
     _=ReceivePermit{}
@@ -2393,10 +2416,16 @@ func bypass(store *RetentionStore) {
     _=x.stopReceive
     _=x.receiverBorrow
     _=x.receiverOwner
-    _=x.receiverSpent
+    _=x.receiveState
+    _=x.receiveStarted
+    _=x.receiveRetiring
+    _=x.receiveDone
+    _=x.beginReceive
+    _=x.retireReceive
     _=ReceivedStage{}
     _=x.receivedOpening
     _=x.receivedDomain
+    _=x.receivedWork
     _=ComparedStage{}
     _=x.localComparison
     _=x.WithReceiver
@@ -2433,6 +2462,7 @@ func bypass(store *RetentionStore) {
     _=sys.CheckRetainedExport
     _=x.checkExportJournal
     _=x.checkReturnedOwner
+    _=x.attachedOpening
     _=x.checkExportReturn
     _=sys.CheckReturnedDomain
     _=worker.ExportReturn{}
