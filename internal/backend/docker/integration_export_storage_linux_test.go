@@ -247,6 +247,45 @@ func TestIntegration_XFS_ExportParentMountSwap(t *testing.T) {
 		identities = append(identities, d.Identity())
 		require.NoError(t, d.Close())
 	}
+	// A bind mount present before writer inventory and measurement must be
+	// rejected against the allocator's startup scan on every volume selection.
+	for _, volume := range []int{1, 2} {
+		name := "pre-inventory-volume-" + string(rune('0'+volume))
+		t.Run(name, func(t *testing.T) {
+			f.scope.Volume = volume
+			require.NoError(t, unix.Mount(f.manager.dataPath, f.manager.dataPath, "", unix.MS_BIND, ""))
+			defer func() { require.NoError(t, unix.Unmount(f.manager.dataPath, 0)) }()
+			checks := 0
+			err := f.backend.volumeAccess.mutateNamespace(ctx, f.names, func(ctx context.Context) error {
+				roots, err := f.backend.reserveManagedNamespaceRoots(ctx, f.names)
+				if err != nil {
+					return err
+				}
+				defer roots.reservation.release()
+				set := retainedReservation{
+					retainedManager: f.manager,
+					reservedRoots:   roots,
+					inspectGrant: func(ctx context.Context) error {
+						checks++
+						return ctx.Err()
+					},
+				}
+				_, invErr := set.writerInventory(f.scope.Source.Intent.SourceLease)
+				require.ErrorIs(t, invErr, errExportStorage)
+				return set.measureSource(ctx, f.plan, f.scope, func(heldExport) error {
+					t.Fatal("used a pre-inventory swapped parent mount")
+					return nil
+				})
+			})
+			require.Zero(t, checks)
+			require.ErrorIs(t, err, errExportStorage)
+			require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+			require.NotContains(t, err.Error(), f.manager.dataPath)
+			for _, id := range identities {
+				requireNoOpenNamespaceInode(t, id)
+			}
+		})
+	}
 	for _, volume := range []int{1, 2} {
 		for _, swapAt := range []int{1, 2, 3} {
 			name := "volume-" + string(rune('0'+volume)) + "-at-" + string(rune('0'+swapAt))

@@ -70,7 +70,7 @@ func (x *xfsVolumeManager) sourceProject(name managedVolumeName, parent fsidenti
 	defer x.mu.Unlock()
 	raw := name.value()
 	id, ok, err := x.mappedProjectIDLocked(raw)
-	if err != nil || !ok || id == math.MaxUint32 || !x.scannedVolumeRoot.Equal(parent) {
+	if err != nil || !ok || id == math.MaxUint32 || !x.scannedVolumeRoot.Equal(parent) || !x.scannedVolumeMount.valid() {
 		return 0, errExportStorage
 	}
 	_, staged := x.durableStages[raw]

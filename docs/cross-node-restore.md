@@ -1851,9 +1851,14 @@ The destination must still measure its own allocation after copying.
 Before inspecting a grant or opening a retained root for measurement,
 match every planned name to a distinct live directory reservation.
 An absent directory or incomplete set is a storage failure on every tier.
-Pin the scanned XFS parent across the whole measurement so a bind over
-that parent between volumes cannot shift the mount before the selected
-volume is opened, then close it once the selected pins take over.
+Record the parent mount identity during the allocator's startup scan
+(using `STATX_MNT_ID_UNIQUE` when available and falling back to
+`STATX_MNT_ID`) and verify the parent mount against that startup scan at
+writer inventory, import setup, and every transfer mount check so a bind
+mount already present before inventory is refused. Keep pinning the
+scanned XFS parent across the whole measurement so a bind over that
+parent between volumes cannot shift or recycle the mount before the
+selected volume is opened, then close it once the selected pins take over.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.

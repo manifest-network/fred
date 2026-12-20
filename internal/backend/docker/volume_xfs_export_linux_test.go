@@ -147,7 +147,16 @@ func TestTransferMountPinChecks(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, closed.Close())
 
+	// An unscanned manager must fail closed even when the handles share a mount.
+	unscanned := &xfsVolumeManager{dataPath: dir}
+	require.False(t, unscanned.sameTransferMount(parent))
+	require.False(t, unscanned.sameTransferMount(parent, file))
+
 	x := &xfsVolumeManager{dataPath: dir}
+	require.NoError(t, x.PinIdentityRoot())
+	require.NoError(t, x.loadProjectIDs())
+	require.True(t, x.scannedVolumeMount.valid())
+	require.Equal(t, pinnedMountID(parent), x.scannedVolumeMount)
 	require.True(t, x.sameTransferMount(parent))
 	require.True(t, x.sameTransferMount(parent, file))
 	require.False(t, x.sameTransferMount(nil, parent))
@@ -155,7 +164,7 @@ func TestTransferMountPinChecks(t *testing.T) {
 	require.False(t, x.sameTransferMount(closed, parent))
 	require.False(t, x.sameTransferMount(parent, closed))
 	require.False(t, (*xfsVolumeManager)(nil).sameTransferMount(parent))
-	require.False(t, (&xfsVolumeManager{dataPath: filepath.Join(dir, "missing")}).sameTransferMount(parent))
+	require.False(t, (&xfsVolumeManager{dataPath: filepath.Join(dir, "missing"), scannedVolumeMount: x.scannedVolumeMount}).sameTransferMount(parent))
 
 	// A descriptor on another mount (procfs) must fail the mount-ID check.
 	proc, err := os.Open("/proc/self")
@@ -164,8 +173,19 @@ func TestTransferMountPinChecks(t *testing.T) {
 	require.False(t, x.sameTransferMount(parent, proc))
 	require.False(t, x.sameTransferMount(proc, parent))
 
-	// pinTransferParent must fail closed on nil, empty, or non-XFS roots.
-	for _, mgr := range []*xfsVolumeManager{nil, {}, x} {
+	// A parent mount that differs from the allocator's startup scan must
+	// fail even when all open descriptors and dataPath share the new mount.
+	drifted := &xfsVolumeManager{dataPath: dir, scannedVolumeRoot: x.scannedVolumeRoot, scannedVolumeMount: pinnedMountID(proc)}
+	require.NotEqual(t, x.scannedVolumeMount, drifted.scannedVolumeMount)
+	require.False(t, drifted.sameTransferMount(parent))
+	require.False(t, drifted.sameTransferMount(parent, file))
+
+	// Unique and 32-bit mount IDs must never compare equal even with the same value.
+	require.NotEqual(t, transferMountID{id: 7, unique: true}, transferMountID{id: 7, unique: false})
+	require.False(t, (transferMountID{}).valid())
+
+	// pinTransferParent must fail closed on nil, empty, unscanned, or non-XFS roots.
+	for _, mgr := range []*xfsVolumeManager{nil, {}, unscanned, x, drifted} {
 		got, err := mgr.pinTransferParent()
 		require.Nil(t, got)
 		require.ErrorIs(t, err, errExportStorage)
