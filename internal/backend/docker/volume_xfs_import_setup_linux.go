@@ -181,14 +181,22 @@ func (x *xfsVolumeManager) checkLiveImport(selected plannedInstance, n xfsImport
 	if err != nil || sum != n.attemptHash || n.importID == 0 {
 		return errImportSetup
 	}
-	key := importAllocation(sum)
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if x.liveImports[sum] != n || x.importNames[sum] != n || x.activeIDs[n.importID] != key ||
-		x.volumeToID[key] != n.importID {
+	if x.liveImports[sum] != n || !x.indexedImportLocked(n) {
 		return errImportSetup
 	}
 	return nil
+}
+
+// Restart reserves the namespace and project without reviving a setup
+// attempt. Only a still-live setup may additionally rely on liveImports.
+func (x *xfsVolumeManager) indexedImportLocked(n xfsImportName) bool {
+	sum := n.attemptHash
+	expected, err := newXFSImportName(n.importID, sum)
+	key := importAllocation(sum)
+	return err == nil && n == expected && x.importNames[sum] == n &&
+		x.activeIDs[n.importID] == key && x.volumeToID[key] == n.importID
 }
 
 // allocatedImport exists only after exclusive mkdir, parent sync and

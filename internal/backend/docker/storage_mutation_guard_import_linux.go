@@ -83,6 +83,18 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}
 		return nil
 	}}
+	importInspection.currentMember = func(ctx context.Context, v shared.RecordedImport) (migration.Transfer, error) {
+		scope, err := store.CheckRecordedImport(ctx, v)
+		if err != nil {
+			return migration.Transfer{}, err
+		}
+		dst := scope.Source.Intent.Destination
+		if dst.Backend != storage.BackendName() || dst.StorageID != storage.ID().String() {
+			return migration.Transfer{}, shared.ErrTransferConflict
+		}
+		return scope, nil
+	}
+	importInspection.compareMember = store.CheckRecordedStage
 	// The delivery changes an existing private stage. Give it its
 	// own authority check and postcheck, separate from allocation.
 	receive := func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {

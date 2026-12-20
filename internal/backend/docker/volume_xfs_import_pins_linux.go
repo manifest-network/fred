@@ -8,6 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
+	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/util"
 )
 
@@ -37,6 +39,8 @@ const (
 )
 
 type storageInspection struct {
+	currentMember  func(context.Context, shared.RecordedImport) (migration.Transfer, error)
+	compareMember  func(context.Context, shared.RecordedImport, shared.RecordedStageFacts) error
 	stageManager   *xfsVolumeManager
 	refreshBackend func(context.Context) error
 	stillLocal     func(context.Context) error
@@ -199,15 +203,37 @@ func (x *xfsVolumeManager) confirmFreshImport(ctx context.Context, selected plan
 }
 
 func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, phase importContents) error {
+	if x == nil || x.checkLiveImport(selected, stage.freshName) != nil {
+		return errImportSetup
+	}
+	id := importIdentity{directoryName: stage.freshName, directoryID: stage.freshRoot, importMarkerInode: stage.freshMarker}
+	if err := x.inspectImportObjects(ctx, selected, id, files, phase); err != nil {
+		return err
+	}
+	if err := x.checkLiveImport(selected, stage.freshName); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+// A pair of filesystem identities carries no setup receipt or worker
+// authority. Recovery shares the object checks without minting freshImport.
+type importIdentity struct {
+	directoryName     xfsImportName
+	directoryID       fsidentity.Identity
+	importMarkerInode uint64
+}
+
+func (x *xfsVolumeManager) inspectImportObjects(ctx context.Context, selected plannedInstance, id importIdentity, files *importFiles, phase importContents) error {
 	if x == nil || util.IsNilInterface(ctx) || files == nil || files.heldDirectory == nil || files.heldMarker == nil ||
-		!stage.freshRoot.Valid() || stage.freshMarker == 0 {
+		!id.directoryID.Valid() || id.importMarkerInode == 0 {
 		return errImportSetup
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	n := stage.freshName
-	if x.VerifyIdentityRoot() != nil || x.checkLiveImport(selected, n) != nil {
+	n := id.directoryName
+	if x.VerifyIdentityRoot() != nil {
 		return errImportSetup
 	}
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
@@ -230,7 +256,7 @@ func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected pla
 	st, err := importEntryStat(dir, n.importEntry)
 	var pinned unix.Stat_t
 	if err != nil || !ownedImportRoot(st, parent.Identity().Device) ||
-		st.Dev != stage.freshRoot.Device || st.Ino != stage.freshRoot.Inode ||
+		st.Dev != id.directoryID.Device || st.Ino != id.directoryID.Inode ||
 		unix.Fstat(int(files.heldDirectory.Fd()), &pinned) != nil || pinned.Dev != st.Dev || pinned.Ino != st.Ino {
 		return errImportSetup
 	}
@@ -238,8 +264,8 @@ func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected pla
 	if err != nil || attr.ProjectID != n.importID || attr.XFlags&(linuxFSXFlagProjInherit|linuxRTInherit) != linuxFSXFlagProjInherit {
 		return errImportSetup
 	}
-	id, err := n.confirmImportMarker(files.heldDirectory, stage.freshRoot, files.heldMarker)
-	if err != nil || id != stage.freshMarker || !containsProjectID(files.heldMarker, n.importID) {
+	marker, err := n.confirmImportMarker(files.heldDirectory, id.directoryID, files.heldMarker)
+	if err != nil || marker != id.importMarkerInode || !containsProjectID(files.heldMarker, n.importID) {
 		return errImportSetup
 	}
 	row, err := readImportQuota(ctx, files.heldDirectory, n.importID)
@@ -266,7 +292,7 @@ func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected pla
 	default:
 		return errImportSetup
 	}
-	if parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil || x.checkLiveImport(selected, n) != nil ||
+	if parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil ||
 		!x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
 		return errImportSetup
 	}

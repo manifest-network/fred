@@ -119,8 +119,9 @@ type xfsVolumeManager struct {
 	importNames map[[sha256.Size]byte]xfsImportName
 	// Runtime reservations can precede their directory entries. A
 	// startup scan must never replace these indexes during setup.
-	liveImports       map[[sha256.Size]byte]xfsImportName
-	scannedVolumeRoot fsidentity.Identity
+	liveImports        map[[sha256.Size]byte]xfsImportName
+	scannedVolumeRoot  fsidentity.Identity
+	scannedImportMount uint64
 	// durableTombstones holds the tombstones this process recorded before
 	// their rename (rememberPendingTombstone), until the rename positively did
 	// not happen or the tombstone is gone. Like the two maps below, it is
@@ -2896,7 +2897,7 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 		candidateRecovered[stage.volumeID.value()] = recoveredXFSStage{stage: stage}
 	}
 
-	imports, err := scanXFSImports(root, entries, candidateActive, candidateReverse)
+	imports, mount, err := scanXFSImports(root, entries, candidateActive, candidateReverse)
 	if err != nil {
 		return fmt.Errorf("reserve xfs imports: %w", err)
 	}
@@ -2927,6 +2928,7 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	x.recoveredStages = candidateRecovered
 	x.importNames = imports
 	x.scannedVolumeRoot = parent.Identity()
+	x.scannedImportMount = mount
 	x.recoveredTombstones = candidateRecoveredDeletes
 	// Each recovered tombstone is counted in admission from here on.
 	x.deleteHolds = nil

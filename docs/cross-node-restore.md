@@ -2193,11 +2193,24 @@ store blocks the lookup. Rechecking compares the complete observation,
 including the latest checkpoint checksum. Any intervening retirement or
 new admission requires a fresh lookup.
 
-Each observation describes the journal at one read. It does not hold a
-worker or storage lock. Before using the data, recovery still owes a fresh
-inspection of the filesystem, canonical marker, quota and project, plus
-a comparison of the tree by a bounded isolated reader. Never derive a
-stage path, expected digest or project from the caller.
+Each observation describes the journal at one locked read. A retirement
+can invalidate it before the caller sees the reply. Keep journal and
+pool locks out of filesystem checks.
+
+The [XFS recovery check](../internal/backend/docker/volume_xfs_import_recovery_linux.go)
+selects a committed member from the destination plan. Require the local
+scan's root and mount, both allocation indexes and the name derived from
+the original transfer. Pin the directory and classify its marker before
+opening the regular inode through procfs. Match both inodes and the
+project against the current journal before reading the marker. Check the
+project inheritance, marker contents, limits and usage, then recheck the
+allocation and journal. A missing mount ID blocks inspection while the
+scan continues to reserve the name and project.
+
+The check closes both pins. It does not restore a live setup, reclaim a
+project or grant permission to adopt the data. The daemon never walks
+the payload. Recovery still needs an isolated reader to compare the tree
+and sparse layout with the recorded digest under fresh custody.
 
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes

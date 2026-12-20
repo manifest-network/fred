@@ -346,3 +346,38 @@ func TestReceiptRecordedOwnerChecksumCoversPhaseAndCohort(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidCheckpoint)
 	require.Zero(t, got)
 }
+
+func TestReceiptRecordedStageRequiresExactLocalFacts(t *testing.T) {
+	f := newReceivedFixture(t)
+	f.dirty(t)
+	f.submit(t)
+	s := f.b.store
+	v, err := s.RecordedRetainedImport(t.Context(), f.receipt, 1)
+	require.NoError(t, err)
+	m := f.inspected(t).inspectedDrain.drainedReceipt.receiptMember
+	facts := RecordedStageFacts{Durable: 2, ProjectID: m.ProjectID, RootInode: m.RootInode, MarkerInode: m.MarkerInode}
+	before, rows := f.b.snapshot(t), epochRows(t, s, importEpochs)
+	require.NoError(t, s.CheckRecordedStage(t.Context(), v, facts))
+	for _, change := range []func(*RecordedStageFacts){
+		func(g *RecordedStageFacts) { g.Durable++ },
+		func(g *RecordedStageFacts) { g.ProjectID++ },
+		func(g *RecordedStageFacts) { g.RootInode++ },
+		func(g *RecordedStageFacts) { g.MarkerInode++ },
+		func(g *RecordedStageFacts) { g.RootInode, g.MarkerInode = g.MarkerInode, g.RootInode },
+		func(g *RecordedStageFacts) { *g = RecordedStageFacts{} },
+	} {
+		got := facts
+		change(&got)
+		require.ErrorIs(t, s.CheckRecordedStage(t.Context(), v, got), ErrTransferConflict)
+	}
+	require.ErrorIs(t, newReceivedFixture(t).b.store.CheckRecordedStage(t.Context(), v, facts), ErrTransferConflict)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, s.CheckRecordedStage(ctx, v, facts), context.Canceled)
+	require.Equal(t, before, f.b.snapshot(t))
+	require.Equal(t, rows, epochRows(t, s, importEpochs))
+	f.scope.Epoch++
+	require.NoError(t, s.RetireRetainedImport(f.receipt, f.b.retire(t, f.scope)))
+	require.ErrorIs(t, s.CheckRecordedStage(t.Context(), v, facts), ErrTransferConflict)
+	f.denyRefund(t)
+}
