@@ -1,0 +1,348 @@
+package shared
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/manifest-network/fred/internal/migration"
+)
+
+func TestReceiptRecordedOriginalEpoch(t *testing.T) {
+	f := newReceivedFixture(t)
+	s := f.b.store
+	first := f.scope
+	charge := f.b.pool.destinations.total
+	refuse := func(ordinal int, cause error) {
+		t.Helper()
+		before, rows := f.b.snapshot(t), epochRows(t, s, importEpochs)
+		got, err := s.RecordedRetainedImport(t.Context(), f.receipt, ordinal)
+		require.ErrorIs(t, err, cause)
+		require.Zero(t, got)
+		require.Equal(t, before, f.b.snapshot(t))
+		require.Equal(t, rows, epochRows(t, s, importEpochs))
+	}
+	refuse(1, ErrTransferConflict)
+	f.dirty(t)
+	refuse(1, ErrTransferBusy)
+	require.NoError(t, s.recordPrivateImport(f.inspected(t)))
+	for _, ordinal := range []int{math.MinInt, -1, 0, 2, math.MaxInt} {
+		refuse(ordinal, ErrTransferConflict)
+	}
+	v, err := s.RecordedRetainedImport(t.Context(), f.receipt, 1)
+	require.NoError(t, err)
+	require.Equal(t, first, v.recordedScope)
+	require.Equal(t, 2, v.recordedDurable)
+	require.Equal(t, f.inspected(t).inspectedDrain.drainedReceipt.receiptMember, v.recordedMember)
+	got, err := s.CheckRecordedImport(t.Context(), v)
+	require.NoError(t, err)
+	require.Equal(t, first, got)
+
+	// An unused grant invalidates the old snapshot even though the
+	// earlier member and its original transfer have not changed.
+	f.scope.Epoch++
+	require.NoError(t, s.RetireRetainedImport(f.receipt, f.b.retire(t, f.scope)))
+	got, err = s.CheckRecordedImport(t.Context(), v)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, got)
+	again, err := s.RecordedRetainedImport(t.Context(), f.receipt, 1)
+	require.NoError(t, err)
+	require.NotEqual(t, v.recordedChecksum, again.recordedChecksum)
+	require.Equal(t, v.recordedMember, again.recordedMember)
+	require.Equal(t, first, again.recordedScope)
+	f.scope.Volume++
+	f.scope.Epoch++
+	require.NoError(t, f.admit(t, f.scope))
+	refuse(1, ErrTransferBusy)
+	got, err = s.CheckRecordedImport(t.Context(), again)
+	require.ErrorIs(t, err, ErrTransferBusy)
+	require.Zero(t, got)
+	require.NoError(t, s.DrainRetainedImport(f.receipt, f.b.drain(t, f.scope)))
+	drained, err := s.RecordedRetainedImport(t.Context(), f.receipt, 1)
+	require.NoError(t, err)
+	require.Equal(t, first, drained.recordedScope)
+	refuse(2, ErrTransferConflict)
+	f.scope.Epoch++
+	f.dirty(t)
+	refuse(1, ErrTransferBusy)
+	refuse(2, ErrTransferBusy)
+	require.NoError(t, s.recordPrivateImport(f.inspected(t)))
+	stale := f.receipt
+	f.reopen(t)
+	s = f.b.store
+	before, rows := f.b.snapshot(t), epochRows(t, s, importEpochs)
+	invalid, err := s.RecordedRetainedImport(t.Context(), stale, 1)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, invalid)
+	for i, scope := range []migration.Transfer{first, f.scope} {
+		saved, err := s.RecordedRetainedImport(t.Context(), f.receipt, i+1)
+		require.NoError(t, err)
+		require.Equal(t, scope, saved.recordedScope)
+		current, err := s.CheckRecordedImport(t.Context(), saved)
+		require.NoError(t, err)
+		require.Equal(t, scope, current)
+		require.Equal(t, 2, saved.recordedDurable)
+	}
+	require.Equal(t, before, f.b.snapshot(t))
+	require.Equal(t, rows, epochRows(t, s, importEpochs))
+	require.Equal(t, charge, f.b.pool.destinations.total)
+	f.denyRefund(t)
+}
+
+func TestReceiptRecordedChecksExactMemberAndOwner(t *testing.T) {
+	f := newReceivedFixture(t)
+	other := newReceivedFixture(t)
+	f.dirty(t)
+	f.submit(t)
+	s := f.b.store
+	v, err := s.RecordedRetainedImport(t.Context(), f.receipt, 1)
+	require.NoError(t, err)
+	before, rows := f.b.snapshot(t), epochRows(t, s, importEpochs)
+	refuse := func(store *RetentionStore, entry RecordedImport) {
+		t.Helper()
+		got, err := store.CheckRecordedImport(t.Context(), entry)
+		require.Error(t, err)
+		require.Zero(t, got)
+	}
+	refuse(nil, v)
+	refuse(s, RecordedImport{})
+	refuse(other.b.store, v)
+	for _, change := range []func(*RecordedImport){
+		func(m *RecordedImport) { m.recordedScope.Source.SourceFence++ },
+		func(m *RecordedImport) { m.recordedScope.DestinationFence++ },
+		func(m *RecordedImport) { m.recordedScope.Epoch++ },
+		func(m *RecordedImport) { m.recordedScope.Volume++ },
+		func(m *RecordedImport) { m.recordedScope.LayoutSHA256 = strings.Repeat("e", 64) },
+		func(m *RecordedImport) { m.recordedDurable++ },
+		func(m *RecordedImport) { m.recordedMember.Epoch++ },
+		func(m *RecordedImport) { m.recordedMember.ProjectID++ },
+		func(m *RecordedImport) { m.recordedMember.RootInode++ },
+		func(m *RecordedImport) { m.recordedMember.MarkerInode++ },
+		func(m *RecordedImport) { m.recordedMember.TreeSHA256 = strings.Repeat("9", 64) },
+		func(m *RecordedImport) { m.recordedChecksum = "" },
+	} {
+		bad := v
+		change(&bad)
+		require.NotEqual(t, v, bad)
+		refuse(s, bad)
+	}
+	hold := f.b.pool.HoldUnaccountedFootprint()
+	blocked, err := s.RecordedRetainedImport(t.Context(), f.receipt, 1)
+	require.ErrorIs(t, err, ErrResourceAccountingIncomplete)
+	require.Zero(t, blocked)
+	refuse(s, v)
+	hold.Release()
+	for _, ctx := range []context.Context{pastClaimDeadline{t.Context()}, (*receiptDeadline)(nil)} {
+		got, err := s.CheckRecordedImport(ctx, v)
+		require.Error(t, err)
+		require.Zero(t, got)
+	}
+	for _, at := range []int{1, 2} {
+		caller, cancel := context.WithCancel(t.Context())
+		expire := &receiptDeadline{Context: caller, remaining: at, cancel: cancel}
+		got, err := s.RecordedRetainedImport(expire, f.receipt, 1)
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, got)
+	}
+	for _, at := range []int{1, 2} {
+		caller, cancel := context.WithCancel(t.Context())
+		expire := &receiptDeadline{Context: caller, remaining: at, cancel: cancel}
+		got, err := s.CheckRecordedImport(expire, v)
+		cancel()
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, got)
+	}
+	require.Equal(t, before, f.b.snapshot(t))
+	require.Equal(t, rows, epochRows(t, s, importEpochs))
+	f.reopen(t)
+	refuse(s, v)
+	refuse(f.b.store, v)
+}
+
+func TestReceiptRecordedStoppedCohort(t *testing.T) {
+	f, r, bound := newDirtyBoundFixture(t)
+	b, scope, stop := f.b, f.scope, bound.boundCohort
+	require.NoError(t, b.store.recordPrivateImport(f.inspected(t)))
+	b.reopen(t, testDestinationConfig())
+	order, _ := b.liveCommands(t, r)
+	reserved, err := b.store.ReserveRunningDestination(order)
+	require.NoError(t, err)
+	fresh, err := b.store.BindRunningDestination(reserved, b.bind(t, stop))
+	require.NoError(t, err)
+	before, rows := b.snapshot(t), epochRows(t, b.store, importEpochs)
+	wrong := fresh
+	wrong.boundCohort.RetentionFence++
+	for _, bad := range []BoundDestination{{}, bound, wrong} {
+		got, err := b.store.RecordedBoundImport(t.Context(), bad, 1)
+		require.ErrorIs(t, err, ErrTransferConflict)
+		require.Zero(t, got)
+	}
+	forged := DestinationReservation{issuer: b.store, bookingKey: scope.Source.Intent.Key(), bookingFence: scope.DestinationFence}
+	got, err := b.store.RecordedRetainedImport(t.Context(), forged, 1)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, got)
+	v, err := b.store.RecordedBoundImport(t.Context(), fresh, 1)
+	require.NoError(t, err)
+	current, err := b.store.CheckRecordedImport(t.Context(), v)
+	require.NoError(t, err)
+	require.Equal(t, scope, current)
+	require.Equal(t, before, b.snapshot(t))
+	require.Equal(t, rows, epochRows(t, b.store, importEpochs))
+}
+
+func TestReceiptRecordedOwnerChecksumCoversPhaseAndCohort(t *testing.T) {
+	f, _, bound := newDirtyBoundFixture(t)
+	b, scope := f.b, f.scope
+	key := scope.Source.Intent.Key()
+	require.NoError(t, b.store.recordPrivateImport(f.inspected(t)))
+	v, err := b.store.RecordedBoundImport(t.Context(), bound, 1)
+	require.NoError(t, err)
+	got, err := b.store.CheckRecordedImport(t.Context(), v)
+	require.NoError(t, err)
+	require.Equal(t, scope, got)
+
+	// Rewrite the serialized owner in place with freshly computed SetSHA256
+	// and epochJournal.checksum (plus matching pool ledger entry) so the
+	// journal stays valid and Healthy() while the owner phase/cohort changes
+	// in the same open store.
+	rewriteOwner := func(change func(*destinationRecord)) {
+		t.Helper()
+		var updated heldBooking
+		require.NoError(t, b.store.update(func(tx *bolt.Tx) error {
+			rec, _, err := readDestination(tx, key)
+			if err != nil {
+				return err
+			}
+			change(rec)
+			e := rec.importCheckpoint
+			src, err := rec.importSource(rec.Booking.ImportSet.SourceFence, rec.Booking.ImportSet.RowSHA256)
+			if err != nil {
+				return err
+			}
+			setDigest, err := transferSet(migration.Transfer{
+				Source: src, DestinationFence: rec.Fence, LayoutSHA256: rec.Booking.ImportSet.LayoutSHA256,
+				Volume: e.Volume, Epoch: e.Epoch,
+			})
+			if err != nil {
+				return err
+			}
+			e.SetSHA256 = setDigest
+			rec.Phase = e.importMarker()
+			raw, err := json.Marshal(rec)
+			if err != nil {
+				return err
+			}
+			sum, err := importEpochs.checksum(raw, e)
+			if err != nil {
+				return err
+			}
+			e.Checksum = sum
+			epRaw, err := json.Marshal(e)
+			if err != nil {
+				return err
+			}
+			if err := tx.Bucket(migrationDestinationsBucket).Put([]byte(key), raw); err != nil {
+				return err
+			}
+			if err := tx.Bucket([]byte(importEpochs)).Put([]byte(key), epRaw); err != nil {
+				return err
+			}
+			_, held, err := readDestination(tx, key)
+			if err != nil {
+				return err
+			}
+			updated = held
+			return nil
+		}))
+		b.pool.mu.Lock()
+		b.pool.destinations.held[key] = updated
+		b.pool.mu.Unlock()
+	}
+
+	// Rewriting the stopped cohort with a valid recomputed epoch checksum
+	// changes both OriginSHA256 and recordedChecksum, so CheckRecordedImport
+	// refuses the old handle while the journal remains healthy.
+	otherCloseID := "11111111-1111-4111-8111-111111111111"
+	if bound.boundCohort.CloseIntentID == otherCloseID {
+		otherCloseID = "22222222-2222-4222-8222-222222222222"
+	}
+	rewriteOwner(func(rec *destinationRecord) {
+		rec.Booking.Stopped.CloseIntentID = otherCloseID
+	})
+	require.NoError(t, b.store.Healthy())
+	got, err = b.store.CheckRecordedImport(t.Context(), v)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, got)
+
+	updatedBound := bound
+	updatedBound.boundCohort.CloseIntentID = otherCloseID
+	again, err := b.store.RecordedBoundImport(t.Context(), updatedBound, 1)
+	require.NoError(t, err)
+	require.NotEqual(t, v.recordedScope.Source.OriginSHA256, again.recordedScope.Source.OriginSHA256)
+	require.Equal(t, v.recordedDurable, again.recordedDurable)
+	require.Equal(t, v.recordedMember, again.recordedMember)
+	require.NotEqual(t, v.recordedChecksum, again.recordedChecksum)
+	got, err = b.store.CheckRecordedImport(t.Context(), again)
+	require.NoError(t, err)
+	require.Equal(t, again.recordedScope, got)
+
+	// Rewriting the booking origin/phase (destinationBound -> destinationHeld)
+	// with a valid recomputed epoch checksum also changes recordedChecksum.
+	priorRow := strings.Repeat("a", 64)
+	if bound.boundCohort.RowSHA256 == priorRow {
+		priorRow = strings.Repeat("d", 64)
+	}
+	retainedSource := migration.RetainedSource{
+		Intent:     scope.Source.Intent,
+		Generation: bound.boundCohort.Generation - 1,
+		RowSHA256:  priorRow,
+	}
+	rewriteOwner(func(rec *destinationRecord) {
+		rec.Phase = destinationHeld
+		rec.Running = nil
+		rec.Source = &retainedSource
+		rec.Booking.Stopped = nil
+	})
+	require.NoError(t, b.store.Healthy())
+	got, err = b.store.CheckRecordedImport(t.Context(), again)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, got)
+
+	retainedReceipt := DestinationReservation{
+		issuer: b.store, bookingKey: key, bookingFence: scope.DestinationFence,
+	}
+	held, err := b.store.RecordedRetainedImport(t.Context(), retainedReceipt, 1)
+	require.NoError(t, err)
+	require.NotEqual(t, again.recordedScope.Source.OriginSHA256, held.recordedScope.Source.OriginSHA256)
+	require.Equal(t, again.recordedDurable, held.recordedDurable)
+	require.Equal(t, again.recordedMember, held.recordedMember)
+	require.NotEqual(t, again.recordedChecksum, held.recordedChecksum)
+	got, err = b.store.CheckRecordedImport(t.Context(), held)
+	require.NoError(t, err)
+	require.Equal(t, held.recordedScope, got)
+
+	// Mutating the serialized owner on disk without updating the epoch checksum
+	// is rejected as a corrupt checkpoint before confirmation succeeds.
+	require.NoError(t, b.store.update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(migrationDestinationsBucket)
+		var rec destinationRecord
+		if err := json.Unmarshal(bucket.Get([]byte(key)), &rec); err != nil {
+			return err
+		}
+		rec.Source.Generation++
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		return bucket.Put([]byte(key), raw)
+	}))
+	got, err = b.store.CheckRecordedImport(t.Context(), held)
+	require.ErrorIs(t, err, errInvalidCheckpoint)
+	require.Zero(t, got)
+}

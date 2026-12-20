@@ -198,6 +198,10 @@ func TestTransferReceivedPrefixRejectsInvalidChanges(t *testing.T) {
 		"reused epoch": func(r *destinationRecord) {
 			r.Received.Members = append(r.Received.Members, receivedMember{Epoch: 1, ProjectID: 81, RootInode: 22, MarkerInode: 23, TreeSHA256: strings.Repeat("2", 64)})
 		},
+		"reserved project": func(r *destinationRecord) {
+			f.appendReceived(r)
+			r.Received.Members[1].ProjectID = math.MaxUint32
+		},
 		"duplicate identity": func(r *destinationRecord) {
 			m := r.Received.Members[0]
 			m.Epoch++
@@ -245,7 +249,8 @@ func TestTransferReceivedPrefixPrepaidSizes(t *testing.T) {
 	}
 }
 
-func TestTransferReceivedRunningBookingBlocksPartialRefund(t *testing.T) {
+func newDirtyBoundFixture(t *testing.T) (*receivedFixture, migration.RunningDestinationRequest, BoundDestination) {
+	t.Helper()
 	a := newRunningFixture(t, oneRunningSlot())
 	b := newDestinationFixture(t, testDestinationConfig())
 	r := b.liveRequest(t)
@@ -266,9 +271,15 @@ func TestTransferReceivedRunningBookingBlocksPartialRefund(t *testing.T) {
 	f := receivedFixture{a: a, b: b, scope: scope}
 	require.NoError(t, f.edit(func(r *destinationRecord) {
 		r.importCheckpoint.Phase = workerClaimed
-		r.importCheckpoint.DomainSHA256 = strings.Repeat("5", 64)
+		r.importCheckpoint.DomainSHA256 = strings.Repeat("1", 64)
 	}))
 	require.NoError(t, f.edit(func(r *destinationRecord) { r.importCheckpoint.Phase = workerDirty }))
+	return &f, r, bound
+}
+
+func TestTransferReceivedRunningBookingBlocksPartialRefund(t *testing.T) {
+	f, r, bound := newDirtyBoundFixture(t)
+	b, scope, stop := f.b, f.scope, bound.boundCohort
 	f.submit(t)
 	held := b.pool.destinations.total
 	for range 2 {
