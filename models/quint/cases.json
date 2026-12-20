@@ -2488,7 +2488,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 2118
+    "distinct_states": 12598
   },
   {
     "model": "migration_receipt_recovery.qnt",
@@ -2528,6 +2528,24 @@
     "invariant": "current",
     "expect_violation": true,
     "step": "ignoreRevision",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "ignoreOwnerRevision",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "exactRefusal",
+    "expect_violation": true,
+    "step": "conflateBusy",
     "exhaustive": true,
     "sample": false
   },
@@ -2605,27 +2623,9 @@
   {
     "model": "migration_receipt_recovery.qnt",
     "variant": "migrationReceiptRecovery",
-    "invariant": "current",
-    "expect_violation": true,
-    "step": "ignoreWrongOriginAtCheck",
-    "exhaustive": true,
-    "sample": false
-  },
-  {
-    "model": "migration_receipt_recovery.qnt",
-    "variant": "migrationReceiptRecovery",
     "invariant": "exact",
     "expect_violation": true,
     "step": "ignoreOtherCohortAtRead",
-    "exhaustive": true,
-    "sample": false
-  },
-  {
-    "model": "migration_receipt_recovery.qnt",
-    "variant": "migrationReceiptRecovery",
-    "invariant": "current",
-    "expect_violation": true,
-    "step": "ignoreOtherCohortAtCheck",
     "exhaustive": true,
     "sample": false
   },
@@ -2731,6 +2731,42 @@
     "variant": "migrationReceiptRecovery",
     "invariant": "current",
     "expect_violation": true,
+    "step": "allowAlterScopeEpoch",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "allowAlterSourceFence",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "allowAlterLayout",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "allowAlterMemberEpoch",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "current",
+    "expect_violation": true,
     "step": "allowAlterProject",
     "exhaustive": true,
     "sample": false
@@ -2792,6 +2828,15 @@
   {
     "model": "migration_receipt_recovery.qnt",
     "variant": "migrationReceiptRecovery",
+    "invariant": "neverSingleDurable",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
     "invariant": "neverRetired",
     "expect_violation": true,
     "step": "step",
@@ -2819,13 +2864,67 @@
   {
     "model": "migration_receipt_recovery.qnt",
     "variant": "migrationReceiptRecovery",
+    "invariant": "neverBusy",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "neverOwnerDrift",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "neverMemberTwoStale",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "neverPostCheckAdvance",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "neverPostCheckCanceled",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "neverRechecked",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
     "invariant": "safe",
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 2118
+    "distinct_states": 12598
   },
   {
     "model": "migration_receipt_recovery.qnt",
@@ -2836,7 +2935,7 @@
     "exhaustive": true,
     "temporal": "retry",
     "sample": false,
-    "distinct_states": 2118
+    "distinct_states": 12598
   },
   {
     "model": "migration_receipt_recovery.qnt",
@@ -2865,7 +2964,17 @@
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
-    "temporal": "noReply",
+    "temporal": "noLookupReply",
+    "sample": false
+  },
+  {
+    "model": "migration_receipt_recovery.qnt",
+    "variant": "migrationReceiptRecovery",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noConfirmReply",
     "sample": false
   },
   {
