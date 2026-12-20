@@ -5209,6 +5209,15 @@
   {
     "model": "migration_attempt.qnt",
     "variant": "migrationAttempt",
+    "invariant": "noPriorReplay",
+    "expect_violation": true,
+    "step": "similarCommand",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_attempt.qnt",
+    "variant": "migrationAttempt",
     "invariant": "noSecondBorrow",
     "expect_violation": true,
     "step": "step",
