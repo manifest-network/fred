@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -129,4 +131,52 @@ func TestExportStorageNeedsReservationBeforeFit(t *testing.T) {
 			require.NotErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
 		})
 	}
+}
+
+func TestTransferMountPinChecks(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, projectIDFile)
+	require.NoError(t, os.WriteFile(marker, []byte("52"), 0o600))
+	parent, err := os.Open(dir)
+	require.NoError(t, err)
+	defer func() { _ = parent.Close() }()
+	file, err := os.Open(marker)
+	require.NoError(t, err)
+	defer func() { _ = file.Close() }()
+	closed, err := os.Open(dir)
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+
+	x := &xfsVolumeManager{dataPath: dir}
+	require.True(t, x.sameTransferMount(parent))
+	require.True(t, x.sameTransferMount(parent, file))
+	require.False(t, x.sameTransferMount(nil, parent))
+	require.False(t, x.sameTransferMount(parent, nil))
+	require.False(t, x.sameTransferMount(closed, parent))
+	require.False(t, x.sameTransferMount(parent, closed))
+	require.False(t, (*xfsVolumeManager)(nil).sameTransferMount(parent))
+	require.False(t, (&xfsVolumeManager{dataPath: filepath.Join(dir, "missing")}).sameTransferMount(parent))
+
+	// A descriptor on another mount (procfs) must fail the mount-ID check.
+	proc, err := os.Open("/proc/self")
+	require.NoError(t, err)
+	defer func() { _ = proc.Close() }()
+	require.False(t, x.sameTransferMount(parent, proc))
+	require.False(t, x.sameTransferMount(proc, parent))
+
+	// pinTransferParent must fail closed on nil, empty, or non-XFS roots.
+	for _, mgr := range []*xfsVolumeManager{nil, {}, x} {
+		got, err := mgr.pinTransferParent()
+		require.Nil(t, got)
+		require.ErrorIs(t, err, errExportStorage)
+	}
+
+	// openSourceFiles and initial inspectSourceFiles require a pinned parent.
+	r := &retainedReservation{retainedManager: x}
+	var emptyName managedVolumeName
+	opened, err := r.openSourceFiles(emptyName, nil)
+	require.Nil(t, opened)
+	require.ErrorIs(t, err, errExportStorage)
+	_, err = r.inspectSourceFiles(t.Context(), migrationVolume{}, &retainedFiles{stoppedDirectory: parent, stoppedMarker: file}, nil, nil)
+	require.ErrorIs(t, err, errExportStorage)
 }

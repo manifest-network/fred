@@ -1588,7 +1588,8 @@ func bypass() {
 		allowed: map[string][]string{
 			"observeImport":         {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
 			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
-			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.inspectPinnedImport", "retainedReservation.inspectSourceFiles"},
+			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.inspectPinnedImport", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
+			"pinTransferParent":     {"xfsVolumeManager.pinTransferParent", "retainedReservation.measureSource"},
 			"pinnedMountID":         {"pinnedMountID", "xfsVolumeManager.sameTransferMount"},
 			"RunSender":             {},
 			"RunReceiver":           {},
@@ -1777,7 +1778,7 @@ func bypass() {
 			"planTransfer":                     {"planTransfer"},
 			"InodesPerSKU":                     {"Config.MigrationSizingResolver", "planMigrationVolumes"},
 			"planMigrationVolumes":             {"planMigrationVolumes", "planTransfer"},
-			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.sourceProject", "newExportReader"},
+			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.sourceProject", "xfsVolumeManager.pinTransferParent", "newExportReader"},
 			"scanXFSImports":                   {"xfsVolumeManager.loadProjectIDs", "scanXFSImports"},
 			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports", "newXFSImportName"},
 			"newXFSImportName":                 {"newXFSImportName", "xfsImportWork.reserveImportProject"},
@@ -1802,6 +1803,7 @@ func repriceOnRestart() {
     _=x.observeImport
     _=x.checkHeldImport
     _=x.sameTransferMount
+    _=x.pinTransferParent
     _=x.pinnedMountID
     _=x.RunSender
     _=x.RunReceiver

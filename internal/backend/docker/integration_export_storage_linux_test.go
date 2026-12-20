@@ -18,6 +18,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
 )
@@ -234,6 +235,59 @@ func TestIntegration_XFS_ExportChanged(t *testing.T) {
 	err = f.inspect(ctx, context.Context.Err, func(heldExport) error { t.Fatal("used a missing marker"); return nil })
 	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
 	require.NotContains(t, err.Error(), root)
+}
+
+func TestIntegration_XFS_ExportParentMountSwap(t *testing.T) {
+	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
+	ctx := t.Context()
+	identities := make([]fsidentity.Identity, 0, len(f.names))
+	for _, name := range f.names {
+		d, err := fsidentity.OpenDirectory(f.manager.HostPath(name.value()))
+		require.NoError(t, err)
+		identities = append(identities, d.Identity())
+		require.NoError(t, d.Close())
+	}
+	for _, volume := range []int{1, 2} {
+		for _, swapAt := range []int{1, 2, 3} {
+			name := "volume-" + string(rune('0'+volume)) + "-at-" + string(rune('0'+swapAt))
+			t.Run(name, func(t *testing.T) {
+				f.scope.Volume = volume
+				checks := 0
+				mounted := false
+				defer func() {
+					if mounted {
+						require.NoError(t, unix.Unmount(f.manager.dataPath, 0))
+					}
+				}()
+				err := f.inspect(ctx, func(ctx context.Context) error {
+					checks++
+					if checks == swapAt {
+						require.NoError(t, unix.Mount(f.manager.dataPath, f.manager.dataPath, "", unix.MS_BIND, ""))
+						mounted = true
+					}
+					return ctx.Err()
+				}, func(heldExport) error {
+					t.Fatal("used a swapped parent mount")
+					return nil
+				})
+				require.True(t, mounted)
+				require.Equal(t, swapAt, checks)
+				if swapAt == 3 {
+					require.ErrorIs(t, err, errExportStorage)
+				} else {
+					require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
+				}
+				require.NotContains(t, err.Error(), f.manager.dataPath)
+				for _, id := range identities {
+					requireNoOpenNamespaceInode(t, id)
+				}
+			})
+		}
+	}
+	f.scope.Volume = 2
+	require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
+		return h.recheckSourceFiles(ctx)
+	}))
 }
 
 func TestIntegration_XFS_ExportReturn(t *testing.T) {

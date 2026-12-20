@@ -127,8 +127,8 @@ func (r *managedVolumeReservation) coversRetainedVolumes(volumes []migrationVolu
 	return r.stillReserved()
 }
 
-func (r *retainedReservation) openSourceFiles(name managedVolumeName) (*retainedFiles, error) {
-	if r == nil || !r.reservedRoots.stillReserved() || r.retainedManager == nil ||
+func (r *retainedReservation) openSourceFiles(name managedVolumeName, pinnedParent *os.File) (*retainedFiles, error) {
+	if r == nil || !r.reservedRoots.stillReserved() || r.retainedManager == nil || pinnedParent == nil ||
 		r.reservedRoots.reservation.entries[r.reservedRoots.identities[name]] == nil || r.retainedManager.VerifyIdentityRoot() != nil {
 		return nil, errExportStorage
 	}
@@ -142,6 +142,10 @@ func (r *retainedReservation) openSourceFiles(name managedVolumeName) (*retained
 		return nil, errExportStorage
 	}
 	files := &retainedFiles{stoppedDirectory: dir}
+	if !r.retainedManager.sameTransferMount(pinnedParent, dir) {
+		files.releaseSourceFiles()
+		return nil, errExportStorage
+	}
 	st, err := importEntryStat(dir, projectIDFile)
 	if err != nil || st.Mode != unix.S_IFREG|0o600 || st.Nlink != 1 || st.Uid != uint32(os.Geteuid()) {
 		files.releaseSourceFiles()
@@ -157,7 +161,8 @@ func (r *retainedReservation) openSourceFiles(name managedVolumeName) (*retained
 	}
 	files.stoppedMarker = os.NewFile(uintptr(fd), "retained project marker")
 	var opened unix.Stat_t
-	if unix.Fstat(fd, &opened) != nil || opened.Dev != st.Dev || opened.Ino != st.Ino || d.VerifyPath() != nil {
+	if unix.Fstat(fd, &opened) != nil || opened.Dev != st.Dev || opened.Ino != st.Ino || d.VerifyPath() != nil ||
+		!r.retainedManager.sameTransferMount(pinnedParent, files.stoppedDirectory, files.stoppedMarker) {
 		files.releaseSourceFiles()
 		return nil, errExportStorage
 	}
@@ -194,7 +199,7 @@ func (next retainedObservation) followsStoppedRead(prior retainedObservation) bo
 // Serialize raw descriptor operations against callback return. Check
 // the current namespace through a mount-confined lookup. A same-device
 // bind can preserve the inode numbers of both pinned files.
-func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migrationVolume, files *retainedFiles, original *retainedObservation) (retainedObservation, error) {
+func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migrationVolume, files *retainedFiles, original *retainedObservation, pinnedParent *os.File) (retainedObservation, error) {
 	var none retainedObservation
 	if files == nil {
 		return none, errExportStorage
@@ -208,7 +213,8 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migratio
 	// copies retired on an error or panic, with both handles still
 	// pinned until the owner returns.
 	files.stoppedReadErr = errExportStorage
-	if r == nil || r.retainedManager == nil || r.reservedRoots == nil || util.IsNilInterface(ctx) {
+	if r == nil || r.retainedManager == nil || r.reservedRoots == nil || util.IsNilInterface(ctx) ||
+		(original == nil && pinnedParent == nil) {
 		return none, errExportStorage
 	}
 	name := v.retainedInstanceName
@@ -273,8 +279,13 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migratio
 		return none, errExportStorage
 	}
 	current, err := x.sourceProject(name, parent.Identity())
-	if err != nil || current != id || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil ||
-		!x.sameTransferMount(device, dir, marker) {
+	var sameMount bool
+	if pinnedParent != nil {
+		sameMount = x.sameTransferMount(pinnedParent, device, dir, marker)
+	} else {
+		sameMount = x.sameTransferMount(device, dir, marker)
+	}
+	if err != nil || current != id || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil || !sameMount {
 		return none, errExportStorage
 	}
 	if err := status(); err != nil {
@@ -300,7 +311,7 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migratio
 
 func (h heldExport) recheckSourceFiles(ctx context.Context) error {
 	v := h.selectedSource.instanceVolume
-	_, err := h.sourceReservation.inspectSourceFiles(ctx, v, h.sourceFiles, &h.sourceFacts)
+	_, err := h.sourceReservation.inspectSourceFiles(ctx, v, h.sourceFiles, &h.sourceFacts, nil)
 	return err
 }
 
@@ -317,6 +328,20 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 	if !r.reservedRoots.coversRetainedVolumes(volumes) {
 		return errExportStorage
 	}
+	// Pin the parent directory before the first volume so a bind mount
+	// between volumes cannot shift the starting mount before the
+	// selected volume is opened. Close it once the selected pins take over.
+	pinnedParent, err := r.retainedManager.pinTransferParent()
+	if err != nil {
+		return err
+	}
+	closeParent := func() {
+		if pinnedParent != nil {
+			_ = pinnedParent.Close()
+			pinnedParent = nil
+		}
+	}
+	defer closeParent()
 	var chosen *retainedFiles
 	defer func() {
 		if chosen != nil {
@@ -339,7 +364,7 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 		if lost != nil {
 			return 0, lost
 		}
-		files, err := r.openSourceFiles(v.retainedInstanceName)
+		files, err := r.openSourceFiles(v.retainedInstanceName, pinnedParent)
 		if err != nil {
 			return 0, err
 		}
@@ -348,7 +373,7 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 		} else {
 			defer files.releaseSourceFiles()
 		}
-		current, err := r.inspectSourceFiles(ctx, v, files, nil)
+		current, err := r.inspectSourceFiles(ctx, v, files, nil, pinnedParent)
 		if err != nil {
 			return 0, err
 		}
@@ -382,5 +407,9 @@ func (r *retainedReservation) measureSource(ctx context.Context, plan transferPl
 	if err != nil {
 		return err
 	}
+	if !r.retainedManager.sameTransferMount(pinnedParent) {
+		return errExportStorage
+	}
+	closeParent()
 	return use(h)
 }
