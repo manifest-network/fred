@@ -4,12 +4,15 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
@@ -202,7 +205,7 @@ func requireEmptyAfterWait(t *testing.T, probe func() error) {
 	var last error
 	require.Eventually(t, func() bool {
 		last = probe()
-		return last != ErrOccupied
+		return !errors.Is(last, ErrOccupied)
 	}, time.Second, time.Millisecond)
 	require.NoError(t, last)
 }
@@ -274,7 +277,7 @@ func TestIntegration_WorkerPairedRefusals(t *testing.T) {
 		}{
 			{"foreign-claim", 1}, {"retired", 1}, {"closed-session", 1},
 			{"changed-marker", 1}, {"canceled", 1}, {"retired", 2},
-			{"closed-session", 2}, {"changed-marker", 2}, {"canceled", 2},
+			{"closed-session", 2}, {"changed-marker", 2}, {"canceled", 2}, {"exited", 2},
 		} {
 			name := action + "-" + tc.name + "-before-start"
 			if tc.edge == 2 {
@@ -303,6 +306,16 @@ func TestIntegration_WorkerPairedRefusals(t *testing.T) {
 							return p.source.Close()
 						}
 						return p.target.Close()
+					case "exited":
+						cmd := f.custody.claim.claimBinding.boundCommand
+						require.NoError(t, cmd.privateCommand.Process.Kill())
+						// Observe exit without taking Wait from the relay.
+						fds := []unix.PollFd{{Fd: int32(cmd.parentPIDFD), Events: unix.POLLIN}}
+						require.Eventually(t, func() bool {
+							n, err := unix.Poll(fds, 0)
+							return err == nil && n == 1 && fds[0].Revents&unix.POLLIN != 0
+						}, 5*time.Second, time.Millisecond)
+						return nil
 					case "changed-marker":
 						want = "replacement"
 						return os.WriteFile(path, []byte(want), 0600)
@@ -342,6 +355,110 @@ func TestIntegration_WorkerPairedRefusals(t *testing.T) {
 				require.Equal(t, want, string(data))
 			})
 		}
+	}
+}
+
+func TestIntegration_WorkerBindingLoss(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	for _, role := range []treeSide{stoppedTree, stagedTree} {
+		name := "export"
+		if role == stagedTree {
+			name = "import"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			pair := pairWorkers(t, scope)
+			dir := filepath.Join(fs, name)
+			require.NoError(t, os.Mkdir(dir, 0700))
+			f := newLaunchFixture(t, scope, pair, role, freshTestStage(t, dir), commandRelease(t, role))
+			require.NoError(t, f.withLaunchSlot(ctx, func(s birthSlot) error {
+				c, err := s.prepareCommand(ctx, f.install, role, scope, f.tree)
+				require.NoError(t, err)
+				defer c.discardCommand()
+				f.plan = c
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				if role == stoppedTree {
+					w, err := c.commandInbox.attachSender(pair.sender, pair.source, pair.a, f.custody)
+					require.NoError(t, err)
+					defer w.discardSender()
+					_, err = s.startLoader(ctx, c, w)
+					require.NoError(t, err)
+					require.NoError(t, pair.source.Close())
+					bound, err := w.bindOutput()
+					require.ErrorIs(t, err, errRootLoan)
+					require.Zero(t, bound)
+				} else {
+					w, err := c.commandLoan.attachReceiver(pair.receiver, pair.target, pair.b, c.privateCommand, f.custody)
+					require.NoError(t, err)
+					defer w.discardReceiver()
+					_, err = s.startLoader(ctx, c, w)
+					require.NoError(t, err)
+					require.NoError(t, pair.target.Close())
+					bound, err := w.bindInput()
+					require.ErrorIs(t, err, errRootLoan)
+					require.Zero(t, bound)
+				}
+				require.False(t, c.commandLoan.pendingLoan.loanSpent.Load())
+				return nil
+			}))
+			require.NoError(t, ctx.Err())
+			require.Equal(t, 1, f.custody.checks)
+			f.checkExit(t, false)
+		})
+	}
+}
+
+// A missing release after a successful transfer prevents preparing
+// the reader. Even restoring the exact original cannot renew the slot.
+func TestIntegration_WorkerReaderPreparationFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	scope := sampleTransfer(t)
+	p := pairWorkers(t, scope)
+	from := comparableFixtureIn(t, filepath.Join(testutil.SetupXFSLoopback(t), "source"), "931")
+	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
+	left := newLaunchFixture(t, scope, p, stoppedTree, from, commandRelease(t, stoppedTree))
+	right := newLaunchFixture(t, scope, p, stagedTree, to, commandRelease(t, stagedTree))
+	loader := filepath.Join(right.install.releaseDir.Name(), "loader")
+	right.custody.atCheck = func(turn int) error {
+		if turn == 2 {
+			// The receiving loader has started using its own sealed copy.
+			return os.Rename(loader, loader+".held")
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- left.run(ctx) }()
+	err := right.withLaunchSlot(ctx, func(s birthSlot) error {
+		got, err := s.runImport(ctx, p.receiver, p.target, p.b, right.custody, right.install, right.tree)
+		require.ErrorIs(t, err, errIsolation)
+		require.Nil(t, got)
+		right.plan = s.retainedBirth.issuedCommand
+		right.reader = s.retainedBirth.issuedReader
+		require.NotNil(t, right.reader)
+		require.Nil(t, right.reader.readerExec.Process)
+		require.NoError(t, os.Rename(loader+".held", loader))
+		_, err = s.vacantBirth()
+		require.NoError(t, err)
+		_, _, err = s.reserveReader(right.plan)
+		require.ErrorIs(t, err, ErrDomain)
+		return nil
+	})
+	require.NoError(t, <-done)
+	require.NoError(t, err)
+	require.NoError(t, ctx.Err())
+	require.Equal(t, 2, right.custody.checks)
+	left.checkExit(t, true)
+	right.checkExit(t, true)
+	r := right.reader
+	require.Zero(t, r.readerOutput)
+	require.Len(t, r.readerExec.ExtraFiles, 2)
+	for _, file := range append([]*os.File{r.readerLoan.pendingLoan.loanSocket}, r.readerExec.ExtraFiles...) {
+		_, err := file.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
 	}
 }
 
@@ -412,7 +529,7 @@ func TestIntegration_WorkerPairedReaderRefusals(t *testing.T) {
 	}{
 		{"retired-before-create", 3}, {"retired-before-loan", 4}, {"retired-before-result", 5},
 		{"marker-before-loan", 4}, {"marker-before-result", 5},
-		{"closed-session", 3}, {"closed-before-result", 5}, {"canceled", 4},
+		{"closed-session", 3}, {"closed-before-loan", 4}, {"closed-before-result", 5}, {"canceled", 4},
 		{"corrupt-contents", 4}, {"reader-placement", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -424,6 +541,8 @@ func TestIntegration_WorkerPairedReaderRefusals(t *testing.T) {
 			right := newLaunchFixture(t, scope, p, stagedTree, to, receiver)
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
+			rightCtx, stopReader := context.WithCancel(ctx)
+			defer stopReader()
 			marker := filepath.Join(to, volumetree.ProjectMarker)
 			want := "127"
 			right.custody.atCheck = func(n int) error {
@@ -431,15 +550,18 @@ func TestIntegration_WorkerPairedReaderRefusals(t *testing.T) {
 					return nil
 				}
 				switch tc.name {
-				case "closed-session", "closed-before-result":
+				case "closed-session", "closed-before-loan", "closed-before-result":
 					return p.target.Close()
 				case "canceled":
-					cancel()
+					stopReader()
 				case "marker-before-loan", "marker-before-result":
 					want = "999"
 					require.NoError(t, os.WriteFile(marker, []byte(want), 0600))
 				case "reader-placement":
 					cmd := right.custody.claim.claimBinding.boundCommand
+					slot := birthSlot{retainedBirth: cmd.commandBirth}
+					_, _, err := slot.reserveReader(cmd)
+					require.ErrorIs(t, err, ErrDomain)
 					cmd.commandBirth.issuedReader.readerExec.SysProcAttr.UseCgroupFD = false
 				case "corrupt-contents":
 					require.NoError(t, os.WriteFile(filepath.Join(to, "var/db/x"), []byte("384"), 0600))
@@ -450,16 +572,17 @@ func TestIntegration_WorkerPairedReaderRefusals(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- left.run(ctx) }()
-			err := right.run(ctx)
+			err := right.run(rightCtx)
 			require.NoError(t, <-done)
 			require.Error(t, err)
 			require.Zero(t, right.stage)
 			require.Zero(t, right.imported)
 			require.Equal(t, tc.turn, right.custody.checks)
+			require.NoError(t, ctx.Err())
 			if tc.name == "canceled" {
-				require.ErrorIs(t, ctx.Err(), context.Canceled)
+				require.ErrorIs(t, rightCtx.Err(), context.Canceled)
 			} else {
-				require.NoError(t, ctx.Err())
+				require.NoError(t, rightCtx.Err())
 			}
 			left.checkExit(t, true)
 			right.checkExit(t, true)

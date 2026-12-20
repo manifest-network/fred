@@ -179,9 +179,10 @@ func TestRelayWiringRequiresLocalLoan(t *testing.T) {
 }
 
 func TestCompleteWorkerRelay(t *testing.T) {
-	for _, mode := range []string{"joined", "unavailable", "missing", "failed", "foreign", "malformed"} {
+	scope := sampleTransfer(t)
+	run := func(t *testing.T, mode string, check func(*testing.T, deliveredStage, relayChild, relayChild, []byte)) {
+		t.Helper()
 		t.Run(mode, func(t *testing.T) {
-			scope := sampleTransfer(t)
 			pair := pairWorkers(t, scope)
 			a, b := prepareRelayChild(t, scope, stoppedTree, mode), prepareRelayChild(t, scope, stagedTree, mode)
 			observation, err := a.root.pendingLoan.loanAnchor.observeStopped(t.Context(), scope)
@@ -340,16 +341,27 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			require.True(t, bytes.Equal(expected, body))
 			if mode == "unavailable" {
 				l := b.root.pendingLoan
+				path := l.loanAnchor.volume.Name()
 				require.NoError(t, l.loanAnchor.volume.Close())
 				c := &loaderCommand{commandLoan: b.root, privateCommand: b.cmd}
-				for range 2 {
+				for attempt := range 2 {
+					if attempt == 1 {
+						// Restore every file precondition. The spent reservation
+						// must still prevent a retry after the first failure.
+						open, err := os.Open(path)
+						require.NoError(t, err)
+						defer open.Close()
+						l.loanAnchor.volume = open
+						_, err = l.populatedAnchor()
+						require.NoError(t, err)
+					}
 					none, err := delivered.sealVerification(c)
 					require.ErrorIs(t, err, errRootLoan)
 					require.Zero(t, none)
 					require.True(t, l.verificationReserved.Load())
 				}
 			} else {
-				checkVerificationInput(t, delivered, a, b, expected)
+				check(t, delivered, a, b, expected)
 			}
 			_, err = delivered.authenticatedReport.ReadDelivery(stream.ReceiverLink{}, b.cmd, scope)
 			require.Error(t, err)
@@ -402,6 +414,16 @@ func TestCompleteWorkerRelay(t *testing.T) {
 			by, err = cmd.publicationDeadline(alive, pair.sender, scope, published)
 			require.ErrorIs(t, err, errRootLoan)
 			require.Zero(t, by)
+		})
+	}
+	for _, mode := range []string{"joined", "unavailable", "missing", "failed", "foreign", "malformed"} {
+		run(t, mode, func(t *testing.T, d deliveredStage, a, b relayChild, expected []byte) {
+			// A second real delivery has the same scope but a different
+			// session, command and loan. Keep both sessions open.
+			run(t, "joined", func(t *testing.T, other deliveredStage, _, _ relayChild, _ []byte) {
+				checkVerificationInput(t, d, other, a, b, expected)
+				require.False(t, other.destinationRun.receivingLoan.verificationReserved.Load())
+			})
 		})
 	}
 }
