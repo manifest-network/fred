@@ -181,10 +181,24 @@ func TestTransferMountPinChecks(t *testing.T) {
 	require.False(t, drifted.sameTransferMount(parent))
 	require.False(t, drifted.sameTransferMount(parent, file))
 
-	// pinTransferParent must fail closed on nil, empty, unscanned, or non-XFS roots.
-	for _, mgr := range []*xfsVolumeManager{nil, {}, unscanned, x, drifted} {
+	// pinTransferParent must fail closed on nil, empty, unscanned, or drifted roots.
+	for _, mgr := range []*xfsVolumeManager{nil, {}, unscanned, drifted} {
 		got, err := mgr.pinTransferParent()
 		require.Nil(t, got)
+		require.ErrorIs(t, err, errExportStorage)
+	}
+	// On a real XFS TMPDIR, the valid scanned manager returns a live pin that
+	// matches the scanned mount; on non-XFS filesystems it must fail closed.
+	var fs unix.Statfs_t
+	require.NoError(t, unix.Fstatfs(int(parent.Fd()), &fs))
+	gotPin, err := x.pinTransferParent()
+	if uint64(fs.Type) == linuxXFSFilesystemMagic {
+		require.NoError(t, err)
+		require.NotNil(t, gotPin)
+		require.True(t, x.sameTransferMount(gotPin))
+		require.NoError(t, gotPin.Close())
+	} else {
+		require.Nil(t, gotPin)
 		require.ErrorIs(t, err, errExportStorage)
 	}
 
@@ -208,9 +222,35 @@ func TestTransferMountOlderKernelWithoutMountIDs(t *testing.T) {
 	require.Zero(t, mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 0}))
 	require.Zero(t, mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_MNT_ID_UNIQUE, Mnt_id: 0}))
 
+	// I/O errors on statx must never collapse into unavailable mount ID 0;
+	// only ENOSYS or a successful statx without mount-ID mask bits yields (0, nil).
+	got, err := classifyStatxMount(unix.Statx_t{}, unix.EIO)
+	require.ErrorIs(t, err, unix.EIO)
+	require.Zero(t, got)
+	got, err = classifyStatxMount(unix.Statx_t{}, unix.ENOSYS)
+	require.NoError(t, err)
+	require.Zero(t, got)
+	got, err = classifyStatxMount(unix.Statx_t{Mask: unix.STATX_BASIC_STATS, Mnt_id: 42}, nil)
+	require.NoError(t, err)
+	require.Zero(t, got)
+	got, err = classifyStatxMount(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 42}, nil)
+	require.NoError(t, err)
+	require.Equal(t, uint64(42), got)
+	_, err = statxMountID(nil)
+	require.ErrorIs(t, err, os.ErrInvalid)
+	closed, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+	_, err = statxMountID(closed)
+	require.Error(t, err)
+	_, err = statxPathMountID("")
+	require.ErrorIs(t, err, os.ErrInvalid)
+	_, err = statxPathMountID(filepath.Join(t.TempDir(), "missing"))
+	require.Error(t, err)
+
 	// Two zero mount observations (older kernel without STATX_MNT_ID) must
 	// not break startup scanning, whereas any disagreement must fail closed.
-	got, err := consistentMountID(0, 0)
+	got, err = consistentMountID(0, 0)
 	require.NoError(t, err)
 	require.Zero(t, got)
 	got, err = consistentMountID(77, 77)

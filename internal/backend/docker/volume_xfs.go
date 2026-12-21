@@ -2781,7 +2781,7 @@ func (x *xfsVolumeManager) listProjects() (xfsProjectListing, error) {
 	mount, err := capabilityMountID(root, parent)
 	if err != nil {
 		listing.close()
-		return none, fmt.Errorf("%w: xfs scan requires a consistent parent mount", errVolumeRootIdentityDrift)
+		return none, fmt.Errorf("read xfs volume root mount for active ID scan: %w", err)
 	}
 	listing.mount = mount
 	listing.entries, err = readXFSRootEntries(root)
@@ -2928,7 +2928,11 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	if parent.VerifyPath() != nil {
 		return fmt.Errorf("%w: xfs volume root changed during active ID scan", errVolumeRootIdentityDrift)
 	}
-	if listing.mount != 0 && pathMountID(x.dataPath) != listing.mount {
+	currentMount, err := statxPathMountID(x.dataPath)
+	if err != nil {
+		return fmt.Errorf("stat xfs volume root mount during active ID scan: %w", err)
+	}
+	if currentMount != listing.mount {
 		return fmt.Errorf("%w: xfs volume root mount changed during active ID scan", errVolumeRootIdentityDrift)
 	}
 	x.mu.Lock()

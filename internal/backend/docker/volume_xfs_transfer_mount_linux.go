@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -23,6 +24,19 @@ func mountIDFromStatx(st unix.Statx_t) uint64 {
 		return st.Mnt_id
 	}
 	return 0
+}
+
+// classifyStatxMount distinguishes an unavailable mount ID (Linux < 4.11
+// ENOSYS or Linux 4.11-5.7 without STATX_MNT_ID) from a real statx error
+// such as EIO so startup scans never mistake an I/O failure for an older kernel.
+func classifyStatxMount(st unix.Statx_t, err error) (uint64, error) {
+	if err != nil {
+		if errors.Is(err, unix.ENOSYS) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return mountIDFromStatx(st), nil
 }
 
 // consistentMountID requires two capabilities opened for the same parent
@@ -101,43 +115,63 @@ func capabilityMountID(root *os.Root, parent *fsidentity.Directory) (uint64, err
 	if err != nil {
 		return 0, err
 	}
-	rootMount := pinnedMountID(rootDir)
+	rootMount, err := statxMountID(rootDir)
 	_ = rootDir.Close()
+	if err != nil {
+		return 0, err
+	}
 	parentDir, err := parent.OpenSelf()
 	if err != nil {
 		return 0, err
 	}
-	parentMount := pinnedMountID(parentDir)
+	parentMount, err := statxMountID(parentDir)
 	_ = parentDir.Close()
+	if err != nil {
+		return 0, err
+	}
 	return consistentMountID(rootMount, parentMount)
 }
 
-func pathMountID(path string) uint64 {
+func statxPathMountID(path string) (uint64, error) {
 	if path == "" {
-		return 0
+		return 0, os.ErrInvalid
 	}
 	var now unix.Statx_t
-	if unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, transferMountMask, &now) != nil {
-		return 0
-	}
-	return mountIDFromStatx(now)
+	err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, transferMountMask, &now)
+	return classifyStatxMount(now, err)
 }
 
-func pinnedMountID(f *os.File) uint64 {
-	if f == nil {
-		return 0
-	}
-	raw, err := f.SyscallConn()
+func pathMountID(path string) uint64 {
+	id, err := statxPathMountID(path)
 	if err != nil {
 		return 0
 	}
-	var id uint64
+	return id
+}
+
+func statxMountID(f *os.File) (uint64, error) {
+	if f == nil {
+		return 0, os.ErrInvalid
+	}
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var (
+		st      unix.Statx_t
+		statErr error
+	)
 	err = raw.Control(func(fd uintptr) {
-		var st unix.Statx_t
-		if unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, transferMountMask, &st) == nil {
-			id = mountIDFromStatx(st)
-		}
+		statErr = unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, transferMountMask, &st)
 	})
+	if err != nil {
+		return 0, err
+	}
+	return classifyStatxMount(st, statErr)
+}
+
+func pinnedMountID(f *os.File) uint64 {
+	id, err := statxMountID(f)
 	if err != nil {
 		return 0
 	}

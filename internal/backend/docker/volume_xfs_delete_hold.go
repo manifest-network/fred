@@ -885,11 +885,12 @@ func (x *xfsVolumeManager) syncRecoveredNamespace() error {
 	if !parent.Identity().Equal(scanned) {
 		return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
 	}
-	if scannedMount != 0 {
-		mount, mountErr := capabilityMountID(root, parent)
-		if mountErr != nil || mount != scannedMount {
-			return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
-		}
+	mount, mountErr := capabilityMountID(root, parent)
+	if mountErr != nil {
+		return fmt.Errorf("read xfs volume root mount during recovery: %w", mountErr)
+	}
+	if scannedMount != 0 && mount != scannedMount {
+		return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
 	}
 	if err := parent.Sync(); err != nil {
 		return fmt.Errorf("make recovered xfs namespace durable: %w", err)

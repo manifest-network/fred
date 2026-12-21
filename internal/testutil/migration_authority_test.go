@@ -1590,12 +1590,15 @@ func bypass() {
 			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
 			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsVolumeManager.inspectPinnedImport", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
 			"pinTransferParent":     {"xfsVolumeManager.pinTransferParent", "retainedReservation.measureSource"},
-			"pinnedMountID":         {"pinnedMountID", "capabilityMountID", "xfsVolumeManager.sameTransferMount"},
-			"pathMountID":           {"pathMountID", "xfsVolumeManager.sameTransferMount", "xfsVolumeManager.loadProjectIDs"},
+			"pinnedMountID":         {"pinnedMountID", "xfsVolumeManager.sameTransferMount"},
+			"statxMountID":          {"statxMountID", "pinnedMountID", "capabilityMountID"},
+			"statxPathMountID":      {"statxPathMountID", "pathMountID", "xfsVolumeManager.loadProjectIDs"},
+			"pathMountID":           {"pathMountID", "xfsVolumeManager.sameTransferMount"},
 			"capabilityMountID":     {"capabilityMountID", "xfsVolumeManager.listProjects", "xfsVolumeManager.syncRecoveredNamespace"},
 			"consistentMountID":     {"consistentMountID", "capabilityMountID"},
-			"mountIDFromStatx":      {"mountIDFromStatx", "pinnedMountID", "pathMountID", "inspectWriterMount"},
-			"transferMountMask":     {"declaration transferMountMask", "pinnedMountID", "pathMountID", "inspectWriterMount"},
+			"classifyStatxMount":    {"classifyStatxMount", "statxMountID", "statxPathMountID"},
+			"mountIDFromStatx":      {"mountIDFromStatx", "classifyStatxMount", "inspectWriterMount"},
+			"transferMountMask":     {"declaration transferMountMask", "statxMountID", "statxPathMountID", "inspectWriterMount"},
 			"RunSender":             {},
 			"RunReceiver":           {},
 			"WithSender":            {},
@@ -1811,9 +1814,12 @@ func repriceOnRestart() {
     _=x.sameTransferMount
     _=x.pinTransferParent
     _=x.pinnedMountID
+    _=statxMountID
+    _=statxPathMountID
     _=pathMountID
     _=capabilityMountID
     _=consistentMountID
+    _=classifyStatxMount
     _=mountIDFromStatx
     _=transferMountMask
     _=x.RunSender
