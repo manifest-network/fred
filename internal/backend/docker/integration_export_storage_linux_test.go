@@ -47,6 +47,7 @@ func createRetainedDisk(t *testing.T, mount string, plan transferPlan, diskMB in
 	t.Helper()
 	parent, err := os.MkdirTemp(mount, "retained-")
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(parent)) })
 	x := importTestManager(t, mount, parent)
 	var names []managedVolumeName
 	for _, v := range plan.plannedLayout.volumes() {
