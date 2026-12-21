@@ -1591,13 +1591,14 @@ func bypass() {
 			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsVolumeManager.inspectPinnedImport", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
 			"pinTransferParent":     {"xfsVolumeManager.pinTransferParent", "retainedReservation.measureSource"},
 			"pinnedMountID":         {"pinnedMountID", "xfsVolumeManager.sameTransferMount"},
-			"readPinnedMountID":     {"readPinnedMountID", "capabilityMountID", "pinnedMountID"},
-			"observedMountID":       {"observedMountID", "readPinnedMountID"},
-			"pathMountID":           {"pathMountID", "xfsVolumeManager.sameTransferMount", "xfsVolumeManager.loadProjectIDs"},
+			"statxMountID":          {"statxMountID", "pinnedMountID", "capabilityMountID"},
+			"statxPathMountID":      {"statxPathMountID", "pathMountID", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace"},
+			"pathMountID":           {"pathMountID", "xfsVolumeManager.sameTransferMount"},
 			"capabilityMountID":     {"capabilityMountID", "xfsVolumeManager.listProjects", "xfsVolumeManager.syncRecoveredNamespace"},
 			"consistentMountID":     {"consistentMountID", "capabilityMountID"},
-			"mountIDFromStatx":      {"mountIDFromStatx", "observedMountID", "pathMountID", "inspectWriterMount"},
-			"transferMountMask":     {"declaration transferMountMask", "readPinnedMountID", "pathMountID", "inspectWriterMount"},
+			"classifyStatxMount":    {"classifyStatxMount", "statxMountID", "statxPathMountID"},
+			"mountIDFromStatx":      {"mountIDFromStatx", "classifyStatxMount", "inspectWriterMount"},
+			"transferMountMask":     {"declaration transferMountMask", "classifyStatxMount", "statxMountID", "statxPathMountID", "inspectWriterMount"},
 			"RunSender":             {},
 			"RunReceiver":           {},
 			"WithSender":            {},
@@ -1813,11 +1814,12 @@ func repriceOnRestart() {
     _=x.sameTransferMount
     _=x.pinTransferParent
     _=x.pinnedMountID
-    _=readPinnedMountID
-    _=observedMountID
+    _=statxMountID
+    _=statxPathMountID
     _=pathMountID
     _=capabilityMountID
     _=consistentMountID
+    _=classifyStatxMount
     _=mountIDFromStatx
     _=transferMountMask
     _=x.RunSender

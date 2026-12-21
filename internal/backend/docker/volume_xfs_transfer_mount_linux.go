@@ -26,6 +26,24 @@ func mountIDFromStatx(st unix.Statx_t) uint64 {
 	return 0
 }
 
+// classifyStatxMount distinguishes an unavailable mount ID (Linux < 4.11
+// ENOSYS or Linux 4.11-5.7 without STATX_MNT_ID) from a real statx error
+// such as EIO so startup scans never mistake an I/O failure for an older kernel.
+func classifyStatxMount(st unix.Statx_t, err error) (uint64, error) {
+	if err != nil {
+		if errors.Is(err, unix.ENOSYS) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	// A kernel advertising an ID must supply a usable value. A
+	// malformed response cannot establish the no-ID fallback.
+	if st.Mask&transferMountMask != 0 && st.Mnt_id == 0 {
+		return 0, errVolumeRootIdentityDrift
+	}
+	return mountIDFromStatx(st), nil
+}
+
 // consistentMountID requires two capabilities opened for the same parent
 // directory to agree on their mount identity. On older kernels without
 // STATX_MNT_ID both observations are 0, which lets the startup scan
@@ -102,7 +120,7 @@ func capabilityMountID(root *os.Root, parent *fsidentity.Directory) (uint64, err
 	if err != nil {
 		return 0, err
 	}
-	rootMount, err := readPinnedMountID(rootDir)
+	rootMount, err := statxMountID(rootDir)
 	_ = rootDir.Close()
 	if err != nil {
 		return 0, err
@@ -111,7 +129,7 @@ func capabilityMountID(root *os.Root, parent *fsidentity.Directory) (uint64, err
 	if err != nil {
 		return 0, err
 	}
-	parentMount, err := readPinnedMountID(parentDir)
+	parentMount, err := statxMountID(parentDir)
 	_ = parentDir.Close()
 	if err != nil {
 		return 0, err
@@ -119,26 +137,26 @@ func capabilityMountID(root *os.Root, parent *fsidentity.Directory) (uint64, err
 	return consistentMountID(rootMount, parentMount)
 }
 
-func pathMountID(path string) uint64 {
+func statxPathMountID(path string) (uint64, error) {
 	if path == "" {
-		return 0
+		return 0, os.ErrInvalid
 	}
 	var now unix.Statx_t
-	if unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, transferMountMask, &now) != nil {
-		return 0
-	}
-	return mountIDFromStatx(now)
+	err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, transferMountMask, &now)
+	return classifyStatxMount(now, err)
 }
 
-// Transfer checks reject zero regardless of why an ID is missing.
-// A startup scan needs the error as well, since it may accept two
-// successful observations on a kernel without mount IDs.
-func pinnedMountID(f *os.File) uint64 {
-	id, _ := readPinnedMountID(f)
+// Transfer checks require nonzero agreement. Only those checks may
+// collapse a failed lookup and a missing ID into the same refusal.
+func pathMountID(path string) uint64 {
+	id, err := statxPathMountID(path)
+	if err != nil {
+		return 0
+	}
 	return id
 }
 
-func readPinnedMountID(f *os.File) (uint64, error) {
+func statxMountID(f *os.File) (uint64, error) {
 	if f == nil {
 		return 0, os.ErrInvalid
 	}
@@ -146,22 +164,23 @@ func readPinnedMountID(f *os.File) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var st unix.Statx_t
-	var probeErr error
-	if err := raw.Control(func(fd uintptr) {
-		probeErr = unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, transferMountMask, &st)
-	}); err != nil {
+	var (
+		st      unix.Statx_t
+		statErr error
+	)
+	err = raw.Control(func(fd uintptr) {
+		statErr = unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, transferMountMask, &st)
+	})
+	if err != nil {
 		return 0, err
 	}
-	return observedMountID(st, probeErr)
+	return classifyStatxMount(st, statErr)
 }
 
-func observedMountID(st unix.Statx_t, err error) (uint64, error) {
-	if err == nil {
-		return mountIDFromStatx(st), nil
+func pinnedMountID(f *os.File) uint64 {
+	id, err := statxMountID(f)
+	if err != nil {
+		return 0
 	}
-	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) {
-		return 0, nil
-	}
-	return 0, err
+	return id
 }

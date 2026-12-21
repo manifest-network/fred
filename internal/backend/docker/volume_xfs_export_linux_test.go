@@ -222,21 +222,37 @@ func TestTransferMountPinChecks(t *testing.T) {
 func TestTransferMountProbeErrors(t *testing.T) {
 	// No ID on an otherwise healthy filesystem allows ordinary startup.
 	// A failed descriptor or I/O error cannot provide that observation.
-	for _, unsupported := range []error{nil, unix.ENOSYS, unix.EOPNOTSUPP} {
-		id, err := observedMountID(unix.Statx_t{}, unsupported)
+	for _, unsupported := range []error{nil, unix.ENOSYS} {
+		id, err := classifyStatxMount(unix.Statx_t{}, unsupported)
 		require.NoError(t, err)
 		require.Zero(t, id)
 	}
-	for _, bad := range []error{unix.EIO, unix.ESTALE, unix.EBADF} {
-		id, err := observedMountID(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 9}, bad)
+	for _, bad := range []error{unix.EIO, unix.ESTALE, unix.EBADF, unix.EOPNOTSUPP} {
+		id, err := classifyStatxMount(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 9}, bad)
 		require.ErrorIs(t, err, bad)
 		require.Zero(t, id)
 	}
+	for _, mask := range []uint32{unix.STATX_MNT_ID_UNIQUE, unix.STATX_MNT_ID} {
+		got, err := classifyStatxMount(unix.Statx_t{Mask: mask, Mnt_id: 42}, nil)
+		require.NoError(t, err)
+		require.Equal(t, uint64(42), got)
+		_, err = classifyStatxMount(unix.Statx_t{Mask: mask}, nil)
+		require.ErrorIs(t, err, errVolumeRootIdentityDrift)
+	}
+	got, err := classifyStatxMount(unix.Statx_t{Mask: unix.STATX_BASIC_STATS, Mnt_id: 42}, nil)
+	require.NoError(t, err)
+	require.Zero(t, got)
+	_, err = statxPathMountID("")
+	require.ErrorIs(t, err, os.ErrInvalid)
+	_, err = statxPathMountID(filepath.Join(t.TempDir(), "missing"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = statxMountID(nil)
+	require.ErrorIs(t, err, os.ErrInvalid)
 	dir, err := os.Open(t.TempDir())
 	require.NoError(t, err)
 	require.NoError(t, dir.Close())
 	for _, f := range []*os.File{nil, dir} {
-		id, err := readPinnedMountID(f)
+		id, err := statxMountID(f)
 		require.Error(t, err)
 		require.Zero(t, id)
 		require.Zero(t, pinnedMountID(f))
