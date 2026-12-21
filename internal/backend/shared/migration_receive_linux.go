@@ -2,7 +2,7 @@ package shared
 
 import (
 	"context"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
@@ -20,11 +20,39 @@ type ReceivePermit struct{ setupPermit StagePermit }
 type StageReceiver struct{ receivingOpening *receiveOpening }
 
 type receiveOpening struct {
-	receiveContext context.Context
-	stopReceive    context.CancelFunc
-	receiverBorrow worker.Exclusive
-	receiverOwner  attachedImport
-	receiverSpent  atomic.Bool
+	receiveContext  context.Context
+	stopReceive     context.CancelFunc
+	receiverBorrow  worker.Exclusive
+	receiverOwner   attachedImport
+	receiveState    sync.Mutex
+	receiveStarted  bool
+	receiveRetiring bool
+	receiveDone     chan struct{}
+}
+
+func (a *receiveOpening) beginReceive() (func(), bool) {
+	a.receiveState.Lock()
+	defer a.receiveState.Unlock()
+	if a.receiveStarted || a.receiveRetiring {
+		return nil, false
+	}
+	done := make(chan struct{})
+	a.receiveStarted = true
+	a.receiveDone = done
+	return func() { close(done) }, true
+}
+
+func (a *receiveOpening) retireReceive() {
+	a.receiveState.Lock()
+	a.receiveRetiring = true
+	done := a.receiveDone
+	a.receiveState.Unlock()
+	if a.stopReceive != nil {
+		a.stopReceive()
+	}
+	if done != nil {
+		<-done
+	}
 }
 
 // ReceivedStage identifies a completed worker inside storage. There is
@@ -84,10 +112,10 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 			return err
 		}
 		a := &receiveOpening{receiveContext: work, stopReceive: stop, receiverBorrow: x, receiverOwner: i}
-		// A callback can return without starting, or unwind in a panic.
-		// Retire every copy before releasing the worker borrow. An
-		// already-started birth is joined by the exclusive owner.
-		defer a.receiverSpent.Store(true)
+		// A callback can return without starting, return while a receive
+		// is still active, or unwind in a panic. Retire every copy and
+		// join any active receive before releasing the worker borrow.
+		defer a.retireReceive()
 		got, err := action(StageReceiver{receivingOpening: a})
 		if err != nil {
 			return err
@@ -141,9 +169,11 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 	if a == nil || util.IsNilInterface(bound) {
 		return none, ErrTransferConflict
 	}
-	if !a.receiverSpent.CompareAndSwap(false, true) {
+	finish, ok := a.beginReceive()
+	if !ok {
 		return none, ErrTransferBusy
 	}
+	defer finish()
 	detach := context.AfterFunc(bound, a.stopReceive)
 	defer detach()
 	if err := checkClaimContext(bound); err != nil {

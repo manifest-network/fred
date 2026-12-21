@@ -91,13 +91,10 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 		default:
 			return ErrTransferConflict
 		}
-		if err != nil {
-			return err
+		if stopped := checkClaimPair(ctx, work); stopped != nil {
+			return stopped
 		}
-		if err := checkClaimContext(ctx); err != nil {
-			return err
-		}
-		return checkClaimContext(work)
+		return err
 	}
 	if err := check(ctx, worker.StageEmpty); err != nil {
 		return none, err
@@ -108,10 +105,7 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 // The caller that lent the stage can end independently of the worker.
 // Observe both contexts directly across blocking operations.
 func (i attachedImport) checkAttachment(work context.Context) error {
-	if err := checkClaimContext(i.attachmentCaller); err != nil {
-		return err
-	}
-	return checkClaimContext(work)
+	return checkClaimPair(i.attachmentCaller, work)
 }
 
 // CheckImportClaim joins independent checks at both starts, both root

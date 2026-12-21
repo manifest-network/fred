@@ -2123,6 +2123,15 @@ func bypass(v Verifier,a AbortSource) {
 			"WithSender":                      {"SendPermit.WithSender"},
 			"SendSource":                      {"SourceSender.SendSource"},
 			"SendExport":                      {"SourceSender.SendSource"},
+			"sourceWork":                      {"type sourceOpening", "ExportPermit.borrowSource", "SendPermit.WithSender", "SourceSender.SendSource", "sourceOpening.checkSourceContext", "ExportPermit.attachSource", "attachedExport.checkExportReturn"},
+			"checkSourceContext":              {"sourceOpening.checkSourceContext", "ExportGuard.Check", "SendPermit.WithSender", "ExportPermit.attachSource", "attachedExport.CheckExportClaim", "attachedExport.checkExportReturn", "sourceBinding.attachedOpening", "sourceBinding.checkReturnedOwner", "sourceOpening.confirmSender"},
+			"stopSend":                        {"type sourceOpening", "SendPermit.WithSender", "sourceOpening.retireSend"},
+			"sendState":                       {"type sourceOpening", "sourceOpening.beginSend", "sourceOpening.retireSend"},
+			"sendStarted":                     {"type sourceOpening", "sourceOpening.beginSend"},
+			"sendRetiring":                    {"type sourceOpening", "sourceOpening.beginSend", "sourceOpening.retireSend"},
+			"sendDone":                        {"type sourceOpening", "sourceOpening.beginSend", "sourceOpening.retireSend"},
+			"beginSend":                       {"sourceOpening.beginSend", "SourceSender.SendSource"},
+			"retireSend":                      {"sourceOpening.retireSend", "SendPermit.WithSender"},
 			"confirmSender":                   {"sourceOpening.confirmSender", "sourceBinding.checkReturnedOwner", "SendPermit.WithSender"},
 			"receivePermit":                   {"importLaunch.receivePermit", "PairedImport.RunReceiver"},
 			"ReceivePermit{}":                 {"importLaunch.receivePermit"},
@@ -2132,10 +2141,15 @@ func bypass(v Verifier,a AbortSource) {
 			"receivingOpening":                {"type StageReceiver", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiveOpening{}":                {"ReceivePermit.WithReceiver"},
 			"receiveContext":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
-			"stopReceive":                     {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"stopReceive":                     {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "receiveOpening.retireReceive"},
 			"receiverBorrow":                  {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receiverOwner":                   {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
-			"receiverSpent":                   {"type receiveOpening", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
+			"receiveState":                    {"type receiveOpening", "receiveOpening.beginReceive", "receiveOpening.retireReceive"},
+			"receiveStarted":                  {"type receiveOpening", "receiveOpening.beginReceive"},
+			"receiveRetiring":                 {"type receiveOpening", "receiveOpening.beginReceive", "receiveOpening.retireReceive"},
+			"receiveDone":                     {"type receiveOpening", "receiveOpening.beginReceive", "receiveOpening.retireReceive"},
+			"beginReceive":                    {"receiveOpening.beginReceive", "StageReceiver.ReceiveStage"},
+			"retireReceive":                   {"receiveOpening.retireReceive", "ReceivePermit.WithReceiver"},
 			"ReceivedStage{}":                 {"StageReceiver.ReceiveStage"},
 			"receivedOpening":                 {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"receivedDomain":                  {"type ReceivedStage", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
@@ -2425,6 +2439,15 @@ func bypass(store *RetentionStore) {
     _=x.WithSender
     _=x.SendSource
     _=x.SendExport
+    _=x.sourceWork
+    _=x.checkSourceContext
+    _=x.stopSend
+    _=x.sendState
+    _=x.sendStarted
+    _=x.sendRetiring
+    _=x.sendDone
+    _=x.beginSend
+    _=x.retireSend
     _=x.confirmSender
     _=x.receivePermit
     _=ReceivePermit{}
@@ -2437,7 +2460,12 @@ func bypass(store *RetentionStore) {
     _=x.stopReceive
     _=x.receiverBorrow
     _=x.receiverOwner
-    _=x.receiverSpent
+    _=x.receiveState
+    _=x.receiveStarted
+    _=x.receiveRetiring
+    _=x.receiveDone
+    _=x.beginReceive
+    _=x.retireReceive
     _=ReceivedStage{}
     _=x.receivedOpening
     _=x.receivedDomain

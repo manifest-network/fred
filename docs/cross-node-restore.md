@@ -623,6 +623,18 @@ to drop data. Recovery needs surviving durable storage, one active provider
 authority, eventual communication, repeated reconciliation and a cooperative
 client for chain actions. A permanent partition can block progress indefinitely.
 
+The [temporal checks](../models/quint/README.md#conditional-progress)
+cover two distinct obligations. Before transfer, an abort can revoke B's
+booking even while the client owes evidence about a possible close. Keep A
+protected until that uncertainty and any pinned close resolve. After a
+transfer decision, keep retrying each unfinished effect across restarts.
+For example, a controller can return A on abort and then repeatedly restart
+after rereading the decision, leaving B's stage allocated indefinitely.
+Test a restart in that window, resume with stable hosts and controller,
+and check that the matching stage is eventually discarded. On commit,
+retry custody acknowledgment before deleting A, even if B failed to start.
+Neither path can infer completion from a timeout.
+
 ### Inventory, compatibility and rollout
 
 Keep A's original placement for diagnostics with an explicit migration fence.
@@ -2043,7 +2055,11 @@ transfer. A sender or receiver may return a private receipt only once.
 The storage owner can still fail its postcheck, skip the worker, or
 present a receipt from another opening. Require both the exact receipt
 and successful storage completion. For an import, distinguish cancellation
-during the worker from normal release of the storage step after its work.
+before or during the worker from normal release of the storage step
+after its work. A canceled attempt can spend its slot without launching.
+Check liveness before launch and before issuing the worker receipt.
+Detach the step cancellation callback at successful worker return.
+Step cleanup may then overlap the postcheck without revoking the proof.
 
 Keep the exclusive worker borrow through that storage wait. After the
 callback, check the original caller, session, borrow and journal without
@@ -2067,9 +2083,19 @@ custody, leaving the booking and claim intact. A running filesystem call
 or bbolt read can still block. Check the clock again before granting the
 next effect and keep the original borrow until the call returns.
 
+All copies of a sender or receiver share one start. On callback return
+or panic, seal the opening, cancel the work and join the active call
+before releasing the exclusive worker borrow. Never wait under the
+opening mutex. Storage must keep its own pins and reservations until
+the call ends. Cancellation cannot interrupt every filesystem operation.
+
+The sender checks the original caller directly around journal, file
+and storage observations. The cancelable opening wakes blocked work
+even if storage returns early. The session can end independently.
+
 The receiver checks the mutation context directly before and after
 each claim inspection. Its cancellation also stops an active worker.
-After a successful worker return, detach this cancellation path before
+After verifying the worker return, detach this cancellation path before
 normal cleanup of the storage step. Keep the earlier deadline, original
 caller and session through the last journal observation.
 

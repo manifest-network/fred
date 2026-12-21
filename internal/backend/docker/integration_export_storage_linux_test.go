@@ -18,6 +18,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
 )
@@ -74,12 +75,45 @@ func (f exportDiskFixture) inspect(ctx context.Context, check func(context.Conte
 	})
 }
 
+// Identify both roots and their regular markers independently before
+// invoking the reader, including the volume it won't pass to the caller.
+type exportInodes struct {
+	root, marker fsidentity.Identity
+}
+
+func (f exportDiskFixture) recordInodes(t *testing.T) []exportInodes {
+	t.Helper()
+	var result []exportInodes
+	for _, name := range f.names {
+		path := f.manager.HostPath(name.value())
+		root, err := fsidentity.InspectDirectory(path)
+		require.NoError(t, err)
+		var marker unix.Stat_t
+		require.NoError(t, unix.Lstat(filepath.Join(path, projectIDFile), &marker))
+		require.Equal(t, uint32(unix.S_IFREG), marker.Mode&unix.S_IFMT)
+		result = append(result, exportInodes{root, fsidentity.Identity{Device: marker.Dev, Inode: marker.Ino}})
+	}
+	return result
+}
+
+func requireExportClosed(t *testing.T, volumes ...exportInodes) {
+	t.Helper()
+	for _, v := range volumes {
+		requireNoOpenNamespaceInode(t, v.root)
+		requireNoOpenNamespaceInode(t, v.marker)
+	}
+}
+
 func TestIntegration_XFS_ExportSet(t *testing.T) {
 	mount := testutil.SetupXFSLoopback(t)
 	f := makeExportDisk(t, mount)
 	ctx := t.Context()
-	var old heldExport
+	require.Len(t, f.names, 2)
+	// A refusal on the second volume must also close the first
+	// volume's selected directory and marker.
+	inspected := f.recordInodes(t)
 	for ordinal, name := range f.names {
+		var old heldExport
 		f.scope.Volume = ordinal + 1
 		count := 0
 		require.NoError(t, f.inspect(ctx, context.Context.Err, func(h heldExport) error {
@@ -114,11 +148,15 @@ func TestIntegration_XFS_ExportSet(t *testing.T) {
 				require.NoError(t, err)
 				require.NotZero(t, flags&unix.FD_CLOEXEC)
 			}
-			requireNoOpenNamespaceInode(t, h.sourceReservation.reservedRoots.identities[f.names[1-ordinal]])
+			other := 1 - ordinal
+			require.Equal(t, inspected[other].root, h.sourceReservation.reservedRoots.identities[f.names[other]])
+			requireExportClosed(t, inspected[other])
 			return nil
 		}))
 		require.Equal(t, 1, count)
-		requireNoOpenNamespaceInode(t, old.sourceFacts.retainedIdentity)
+		require.Equal(t, inspected[ordinal].root, old.sourceFacts.retainedIdentity)
+		require.Equal(t, inspected[ordinal].marker.Inode, old.sourceFacts.sourceMarker)
+		requireExportClosed(t, inspected...)
 		require.ErrorIs(t, old.recheckSourceFiles(ctx), errExportStorage)
 	}
 	refused := func(heldExport) error { t.Fatal("used a rejected set"); return nil }
@@ -134,6 +172,7 @@ func TestIntegration_XFS_ExportSet(t *testing.T) {
 		}, refused)
 		require.ErrorIs(t, err, shared.ErrTransferConflict)
 		require.Equal(t, revoke, at)
+		requireExportClosed(t, inspected...)
 	}
 	// Refuse all reads of instance one if instance two would exceed
 	// the booked quota. A larger source hard limit is not a fit.
@@ -143,7 +182,7 @@ func TestIntegration_XFS_ExportSet(t *testing.T) {
 	require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
 	require.ErrorContains(t, err, "instance 1")
 	require.NotContains(t, err.Error(), last)
-	requireNoOpenNamespaceInode(t, old.sourceFacts.retainedIdentity)
+	requireExportClosed(t, inspected...)
 }
 
 func TestIntegration_XFS_ExportChanged(t *testing.T) {
@@ -236,6 +275,7 @@ func TestIntegration_XFS_ExportChanged(t *testing.T) {
 
 func TestIntegration_XFS_ExportReturn(t *testing.T) {
 	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
+	inspected := f.recordInodes(t)
 	var escaped heldExport
 	ctx := t.Context()
 	fail := errors.New("sender failed")
@@ -249,7 +289,7 @@ func TestIntegration_XFS_ExportReturn(t *testing.T) {
 	}), fail)
 	group.Wait()
 	require.ErrorIs(t, escaped.recheckSourceFiles(ctx), errExportStorage)
-	requireNoOpenNamespaceInode(t, escaped.sourceFacts.retainedIdentity)
+	requireExportClosed(t, inspected...)
 	require.PanicsWithValue(t, "sender", func() {
 		_ = f.inspect(ctx, context.Context.Err, func(h heldExport) error {
 			escaped = h
@@ -257,7 +297,7 @@ func TestIntegration_XFS_ExportReturn(t *testing.T) {
 		})
 	})
 	require.ErrorIs(t, escaped.recheckSourceFiles(ctx), errExportStorage)
-	requireNoOpenNamespaceInode(t, escaped.sourceFacts.retainedIdentity)
+	requireExportClosed(t, inspected...)
 }
 
 // Simulate delayed XFS reclaim after a reader takes a copy. Rebuilding
