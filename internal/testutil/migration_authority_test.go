@@ -1590,12 +1590,14 @@ func bypass() {
 			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
 			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsVolumeManager.inspectPinnedImport", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
 			"pinTransferParent":     {"xfsVolumeManager.pinTransferParent", "retainedReservation.measureSource"},
-			"pinnedMountID":         {"pinnedMountID", "capabilityMountID", "xfsVolumeManager.sameTransferMount"},
+			"pinnedMountID":         {"pinnedMountID", "xfsVolumeManager.sameTransferMount"},
+			"readPinnedMountID":     {"readPinnedMountID", "capabilityMountID", "pinnedMountID"},
+			"observedMountID":       {"observedMountID", "readPinnedMountID"},
 			"pathMountID":           {"pathMountID", "xfsVolumeManager.sameTransferMount", "xfsVolumeManager.loadProjectIDs"},
 			"capabilityMountID":     {"capabilityMountID", "xfsVolumeManager.listProjects", "xfsVolumeManager.syncRecoveredNamespace"},
 			"consistentMountID":     {"consistentMountID", "capabilityMountID"},
-			"mountIDFromStatx":      {"mountIDFromStatx", "pinnedMountID", "pathMountID", "inspectWriterMount"},
-			"transferMountMask":     {"declaration transferMountMask", "pinnedMountID", "pathMountID", "inspectWriterMount"},
+			"mountIDFromStatx":      {"mountIDFromStatx", "observedMountID", "pathMountID", "inspectWriterMount"},
+			"transferMountMask":     {"declaration transferMountMask", "readPinnedMountID", "pathMountID", "inspectWriterMount"},
 			"RunSender":             {},
 			"RunReceiver":           {},
 			"WithSender":            {},
@@ -1811,6 +1813,8 @@ func repriceOnRestart() {
     _=x.sameTransferMount
     _=x.pinTransferParent
     _=x.pinnedMountID
+    _=readPinnedMountID
+    _=observedMountID
     _=pathMountID
     _=capabilityMountID
     _=consistentMountID

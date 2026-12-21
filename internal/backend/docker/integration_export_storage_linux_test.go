@@ -240,7 +240,7 @@ func TestIntegration_XFS_ExportChanged(t *testing.T) {
 func TestIntegration_XFS_ExportParentMountSwap(t *testing.T) {
 	f := makeExportDisk(t, testutil.SetupXFSLoopback(t))
 	ctx := t.Context()
-	identities := make([]fsidentity.Identity, 0, len(f.names))
+	identities := []fsidentity.Identity{f.manager.scannedVolumeRoot}
 	for _, name := range f.names {
 		d, err := fsidentity.OpenDirectory(f.manager.HostPath(name.value()))
 		require.NoError(t, err)

@@ -2781,7 +2781,7 @@ func (x *xfsVolumeManager) listProjects() (xfsProjectListing, error) {
 	mount, err := capabilityMountID(root, parent)
 	if err != nil {
 		listing.close()
-		return none, fmt.Errorf("%w: xfs scan requires a consistent parent mount", errVolumeRootIdentityDrift)
+		return none, fmt.Errorf("%w: xfs scan requires a consistent parent mount: %w", errVolumeRootIdentityDrift, err)
 	}
 	listing.mount = mount
 	listing.entries, err = readXFSRootEntries(root)

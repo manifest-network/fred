@@ -1851,14 +1851,16 @@ The destination must still measure its own allocation after copying.
 Before inspecting a grant or opening a retained root for measurement,
 match every planned name to a distinct live directory reservation.
 An absent directory or incomplete set is a storage failure on every tier.
-Record the parent mount identity during the allocator's startup scan
-(using `STATX_MNT_ID_UNIQUE` when available and falling back to
-`STATX_MNT_ID`; a missing mount ID leaves the scan able to reserve the
-namespace for ordinary allocation while transfer checks fail closed)
-and verify the parent mount against that startup scan at writer
-inventory, import setup, and every transfer mount check so a bind
-mount already present before inventory is refused. Keep pinning the
-scanned XFS parent across the whole measurement so a bind over that
+The allocator's startup scan records the parent mount identity using
+`STATX_MNT_ID_UNIQUE` when available and `STATX_MNT_ID` otherwise.
+When the kernel lacks mount IDs, the scan still reserves the namespace
+for ordinary allocation and refuses transfers. A failed descriptor or
+I/O error aborts the scan before it publishes the new allocation maps.
+
+Compare the parent mount with the startup scan at writer inventory,
+import setup and every transfer mount check. This detects a bind
+already in place before inventory. Pin the scanned XFS parent across
+the whole measurement so a bind over that
 parent between volumes cannot shift or recycle the mount before the
 selected volume is opened, then close it once the selected pins take over.
 Keep only one additional directory and marker open while measuring

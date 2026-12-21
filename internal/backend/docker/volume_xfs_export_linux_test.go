@@ -156,8 +156,14 @@ func TestTransferMountPinChecks(t *testing.T) {
 	x := &xfsVolumeManager{dataPath: dir}
 	require.NoError(t, x.PinIdentityRoot())
 	require.NoError(t, x.loadProjectIDs())
-	require.NotZero(t, x.scannedVolumeMount)
 	require.Equal(t, pinnedMountID(parent), x.scannedVolumeMount)
+	if x.scannedVolumeMount == 0 {
+		require.False(t, x.sameTransferMount(parent))
+		pin, err := x.pinTransferParent()
+		require.Nil(t, pin)
+		require.ErrorIs(t, err, errExportStorage)
+		return
+	}
 	require.True(t, x.sameTransferMount(parent))
 	require.True(t, x.sameTransferMount(parent, file))
 	require.False(t, x.sameTransferMount(nil, parent))
@@ -177,12 +183,27 @@ func TestTransferMountPinChecks(t *testing.T) {
 	// A parent mount that differs from the allocator's startup scan must
 	// fail even when all open descriptors and dataPath share the new mount.
 	drifted := &xfsVolumeManager{dataPath: dir, scannedVolumeRoot: x.scannedVolumeRoot, scannedVolumeMount: pinnedMountID(proc)}
+	require.NoError(t, drifted.PinIdentityRoot())
+	require.NotZero(t, drifted.scannedVolumeMount)
 	require.NotEqual(t, x.scannedVolumeMount, drifted.scannedVolumeMount)
 	require.False(t, drifted.sameTransferMount(parent))
 	require.False(t, drifted.sameTransferMount(parent, file))
 
-	// pinTransferParent must fail closed on nil, empty, unscanned, or non-XFS roots.
-	for _, mgr := range []*xfsVolumeManager{nil, {}, unscanned, x, drifted} {
+	// The test runner can itself have an XFS temporary directory.
+	var fs unix.Statfs_t
+	require.NoError(t, unix.Fstatfs(int(parent.Fd()), &fs))
+	pin, err := x.pinTransferParent()
+	if uint64(fs.Type) == linuxXFSFilesystemMagic {
+		require.NoError(t, err)
+		require.NotNil(t, pin)
+		require.True(t, x.sameTransferMount(pin, parent))
+		require.NoError(t, pin.Close())
+		require.False(t, x.sameTransferMount(pin))
+	} else {
+		require.Nil(t, pin)
+		require.ErrorIs(t, err, errExportStorage)
+	}
+	for _, mgr := range []*xfsVolumeManager{nil, {}, unscanned, drifted} {
 		got, err := mgr.pinTransferParent()
 		require.Nil(t, got)
 		require.ErrorIs(t, err, errExportStorage)
@@ -196,6 +217,30 @@ func TestTransferMountPinChecks(t *testing.T) {
 	require.ErrorIs(t, err, errExportStorage)
 	_, err = r.inspectSourceFiles(t.Context(), migrationVolume{}, &retainedFiles{stoppedDirectory: parent, stoppedMarker: file}, nil, nil)
 	require.ErrorIs(t, err, errExportStorage)
+}
+
+func TestTransferMountProbeErrors(t *testing.T) {
+	// No ID on an otherwise healthy filesystem allows ordinary startup.
+	// A failed descriptor or I/O error cannot provide that observation.
+	for _, unsupported := range []error{nil, unix.ENOSYS, unix.EOPNOTSUPP} {
+		id, err := observedMountID(unix.Statx_t{}, unsupported)
+		require.NoError(t, err)
+		require.Zero(t, id)
+	}
+	for _, bad := range []error{unix.EIO, unix.ESTALE, unix.EBADF} {
+		id, err := observedMountID(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 9}, bad)
+		require.ErrorIs(t, err, bad)
+		require.Zero(t, id)
+	}
+	dir, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, dir.Close())
+	for _, f := range []*os.File{nil, dir} {
+		id, err := readPinnedMountID(f)
+		require.Error(t, err)
+		require.Zero(t, id)
+		require.Zero(t, pinnedMountID(f))
+	}
 }
 
 func TestTransferMountOlderKernelWithoutMountIDs(t *testing.T) {

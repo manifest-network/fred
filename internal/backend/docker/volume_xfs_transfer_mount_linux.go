@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -101,14 +102,20 @@ func capabilityMountID(root *os.Root, parent *fsidentity.Directory) (uint64, err
 	if err != nil {
 		return 0, err
 	}
-	rootMount := pinnedMountID(rootDir)
+	rootMount, err := readPinnedMountID(rootDir)
 	_ = rootDir.Close()
+	if err != nil {
+		return 0, err
+	}
 	parentDir, err := parent.OpenSelf()
 	if err != nil {
 		return 0, err
 	}
-	parentMount := pinnedMountID(parentDir)
+	parentMount, err := readPinnedMountID(parentDir)
 	_ = parentDir.Close()
+	if err != nil {
+		return 0, err
+	}
 	return consistentMountID(rootMount, parentMount)
 }
 
@@ -123,23 +130,38 @@ func pathMountID(path string) uint64 {
 	return mountIDFromStatx(now)
 }
 
+// Transfer checks reject zero regardless of why an ID is missing.
+// A startup scan needs the error as well, since it may accept two
+// successful observations on a kernel without mount IDs.
 func pinnedMountID(f *os.File) uint64 {
+	id, _ := readPinnedMountID(f)
+	return id
+}
+
+func readPinnedMountID(f *os.File) (uint64, error) {
 	if f == nil {
-		return 0
+		return 0, os.ErrInvalid
 	}
 	raw, err := f.SyscallConn()
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	var id uint64
-	err = raw.Control(func(fd uintptr) {
-		var st unix.Statx_t
-		if unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, transferMountMask, &st) == nil {
-			id = mountIDFromStatx(st)
-		}
-	})
-	if err != nil {
-		return 0
+	var st unix.Statx_t
+	var probeErr error
+	if err := raw.Control(func(fd uintptr) {
+		probeErr = unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, transferMountMask, &st)
+	}); err != nil {
+		return 0, err
 	}
-	return id
+	return observedMountID(st, probeErr)
+}
+
+func observedMountID(st unix.Statx_t, err error) (uint64, error) {
+	if err == nil {
+		return mountIDFromStatx(st), nil
+	}
+	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP) {
+		return 0, nil
+	}
+	return 0, err
 }

@@ -71,6 +71,9 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 		if setupErr != nil {
 			return setupErr
 		}
+		if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
+			return errImportSetup
+		}
 		stage.stageBinding, setupErr = guard.PinStage(store, t, device, files.heldDirectory, files.heldMarker, selected.instanceVolume.durableBindings)
 		return setupErr
 	})
@@ -324,7 +327,7 @@ func checkImportEntries(directory *os.File, expected ...string) error {
 	}
 	dir := os.NewFile(uintptr(fd), "private import directory")
 	defer func() { _ = dir.Close() }()
-	names, err := dir.Readdirnames(2)
+	names, err := dir.Readdirnames(len(expected) + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}

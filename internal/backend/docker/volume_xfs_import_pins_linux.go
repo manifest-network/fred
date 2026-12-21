@@ -60,7 +60,7 @@ func (h heldImport) inspectStorage(ctx context.Context, pin shared.StagePin, pha
 }
 
 func (v storageInspection) checkHeldImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, phase importContents) error {
-	if v.refreshBackend == nil || v.stillLocal == nil {
+	if util.IsNilInterface(ctx) || v.refreshBackend == nil || v.stillLocal == nil {
 		return errImportSetup
 	}
 	return files.whilePinned(func() error {
@@ -189,6 +189,9 @@ func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected pla
 		return err
 	}
 	defer func() { _ = dir.Close() }()
+	if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
+		return errImportSetup
+	}
 	st, err := importEntryStat(dir, n.importEntry)
 	var pinned unix.Stat_t
 	if err != nil || !ownedImportRoot(st, parent.Identity().Device) ||
