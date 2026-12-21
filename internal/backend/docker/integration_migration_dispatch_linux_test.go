@@ -122,18 +122,21 @@ func newTransferRig(t *testing.T) transferRig {
 }
 
 type transferTrial struct {
-	ctx               context.Context
-	scope             migration.Transfer
-	source            transferHost
-	destination       transferHost
-	retained, staging *xfsVolumeManager
-	names             []managedVolumeName
-	selected          plannedInstance
-	destPlan          transferPlan
-	preparer          importPreparer
-	runSender         func() error
-	runReceiver       func(shared.ReceivePrivate) (shared.ComparedStage, error)
-	checkRetained     func(t *testing.T, accountingHeld bool)
+	senderProbe, receiverProbe transfertest.WorkerProbe
+	checkReceiverSpent         func(*testing.T)
+	cancelTransfer             context.CancelFunc
+	ctx                        context.Context
+	scope                      migration.Transfer
+	source                     transferHost
+	destination                transferHost
+	retained, staging          *xfsVolumeManager
+	names                      []managedVolumeName
+	selected                   plannedInstance
+	destPlan                   transferPlan
+	preparer                   importPreparer
+	runSender                  func() error
+	runReceiver                func(shared.ReceivePrivate) (shared.ComparedStage, error)
+	checkRetained              func(t *testing.T, accountingHeld bool)
 }
 
 func (p transferTrial) unchanged(t *testing.T) {
@@ -189,8 +192,8 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	require.NoError(t, err)
 	intent := scope.Source.Intent
 	require.NotEqual(t, x.scannedVolumeRoot.Device, y.scannedVolumeRoot.Device)
-	sender, devA := rig.release.OpenWorker(t, intent.Source, x.scannedVolumeRoot.Device)
-	receiver, devB := rig.release.OpenWorker(t, intent.Destination, y.scannedVolumeRoot.Device)
+	sender, devA, sourceProbe := rig.release.MonitoredWorker(t, intent.Source, x.scannedVolumeRoot.Device)
+	receiver, devB, destProbe := rig.release.MonitoredWorker(t, intent.Destination, y.scannedVolumeRoot.Device)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
 	left, right := pairTransferHosts(t, ctx, a, b, scope, pin, request.Target, booking)
@@ -198,6 +201,16 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	retained, err := a.backend.retentionStore.PinnedSource(pin)
 	require.NoError(t, err)
 	return transferTrial{
+		senderProbe: sourceProbe, receiverProbe: destProbe, cancelTransfer: cancel,
+		checkReceiverSpent: func(t *testing.T) {
+			t.Helper()
+			got, err := right.RunReceiver(t.Context(), receiver, devB, func(context.Context, migration.Transfer, shared.ReceivePermit) (shared.ComparedStage, error) {
+				t.Fatal("second attempt reached receiver storage")
+				return shared.ComparedStage{}, nil
+			})
+			require.Error(t, err)
+			require.Zero(t, got)
+		},
 		ctx: ctx, scope: scope, source: a, retained: x, staging: y, names: names,
 		destination: b, selected: selected, destPlan: destPlan, preparer: write,
 		runSender: func() error { return left.RunSender(ctx, sender, devA, read.senderFor(sourcePlan)) },

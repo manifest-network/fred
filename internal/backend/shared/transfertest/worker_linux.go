@@ -3,6 +3,7 @@
 package transfertest
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,9 +39,36 @@ func Release(t *testing.T) Runtime {
 // The caller must still pair authenticated transfers and spend claims.
 func (r Runtime) OpenWorker(t *testing.T, local migration.Peer, dev uint64) (worker.Domain, worker.Device) {
 	t.Helper()
+	d, device, _ := r.MonitoredWorker(t, local, dev)
+	return d, device
+}
+
+// WorkerProbe observes one test cgroup and checks the original domain
+// lock. It cannot change membership or grant launch permission.
+type WorkerProbe struct {
+	group  string
+	domain worker.Domain
+	local  migration.Peer
+	device worker.Device
+}
+
+func (p WorkerProbe) Populated() (bool, error) {
+	const groupRoot = "/sys/fs/cgroup" // NewRsyncTestGroup returns a relative name.
+	entries, err := os.ReadFile(filepath.Join(groupRoot, p.group, "cgroup.procs"))
+	return len(bytes.TrimSpace(entries)) != 0, err
+}
+
+func (p WorkerProbe) RequireIdle(t *testing.T) {
+	t.Helper()
+	require.NoError(t, p.domain.WithIdle(t.Context(), p.local, p.device, func(worker.Idle) error { return nil }))
+}
+
+func (r Runtime) MonitoredWorker(t *testing.T, local migration.Peer, dev uint64) (worker.Domain, worker.Device, WorkerProbe) {
+	t.Helper()
+	group := testutil.NewRsyncTestGroup(t, dev)
 	device := worker.Device{Major: unix.Major(dev), Minor: unix.Minor(dev)}
 	d, err := worker.Open(local, worker.Policy{
-		Group: testutil.NewRsyncTestGroup(t, dev), Device: device,
+		Group: group, Device: device,
 		MilliCPU: 1000, MemoryBytes: 256 << 20, Tasks: 48,
 		ReadBytesPerSecond: 16 << 20, WriteBytesPerSecond: 16 << 20,
 		ReadIOPS: 1024, WriteIOPS: 1024,
@@ -48,5 +76,5 @@ func (r Runtime) OpenWorker(t *testing.T, local migration.Peer, dev uint64) (wor
 	require.NoError(t, err)
 	d, err = d.BindRelease(r.dir, r.pins)
 	require.NoError(t, err)
-	return d, device
+	return d, device, WorkerProbe{group: group, domain: d, local: local, device: device}
 }
