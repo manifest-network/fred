@@ -36,6 +36,11 @@ func classifyStatxMount(st unix.Statx_t, err error) (uint64, error) {
 		}
 		return 0, err
 	}
+	// A kernel advertising an ID must supply a usable value. A
+	// malformed response cannot establish the no-ID fallback.
+	if st.Mask&transferMountMask != 0 && st.Mnt_id == 0 {
+		return 0, errVolumeRootIdentityDrift
+	}
 	return mountIDFromStatx(st), nil
 }
 
@@ -141,6 +146,8 @@ func statxPathMountID(path string) (uint64, error) {
 	return classifyStatxMount(now, err)
 }
 
+// Transfer checks require nonzero agreement. Only those checks may
+// collapse a failed lookup and a missing ID into the same refusal.
 func pathMountID(path string) uint64 {
 	id, err := statxPathMountID(path)
 	if err != nil {

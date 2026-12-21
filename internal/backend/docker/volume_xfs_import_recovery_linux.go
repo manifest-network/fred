@@ -118,7 +118,7 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	defer func() { _ = dir.Close() }()
 	// NO_XDEV starts below dir. A bind over the parent after the
 	// allocator scan can have the very same device and inode.
-	if mount == 0 || pinnedMountID(dir) != mount {
+	if !x.sameTransferMount(dir) {
 		return none, errImportSetup
 	}
 	if err := ctx.Err(); err != nil {

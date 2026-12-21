@@ -162,10 +162,20 @@ func TestIntegration_XFS_RecordedStage(t *testing.T) {
 
 			ids, reverse, names := maps.Clone(x.activeIDs), maps.Clone(x.volumeToID), maps.Clone(x.importNames)
 			err := v.checkRecordedStage(ctx, plan, record)
+			// Distinguish refusals during lookup, opening, comparison
+			// and the storage recheck after the second authority wait.
+			expectedWaits := 1
+			switch name {
+			case "foreign":
+				expectedWaits = 0
+			case "upgrade", "downgrade", "same", "stale", "cancel", "late-bind", "marker-replacement",
+				"marker-bytes", "inheritance", "project", "quota":
+				expectedWaits = 2
+			}
+			require.Equal(t, expectedWaits, waits)
 			switch name {
 			case "upgrade", "downgrade", "same":
 				require.NoError(t, err)
-				require.Equal(t, 2, waits)
 				checkRetainedTree(t, root)
 				visible, err := x.ListForProof(ctx)
 				require.NoError(t, err)
@@ -173,7 +183,6 @@ func TestIntegration_XFS_RecordedStage(t *testing.T) {
 			case "cancel":
 				require.ErrorIs(t, err, context.Canceled)
 			case "stale":
-				require.Equal(t, 2, waits)
 				require.ErrorIs(t, err, shared.ErrTransferConflict)
 				fresh, err := store.RecordedRetainedImport(ctx, p.booking, 1)
 				require.NoError(t, err)

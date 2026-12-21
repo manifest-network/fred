@@ -895,5 +895,14 @@ func (x *xfsVolumeManager) syncRecoveredNamespace() error {
 	if err := parent.Sync(); err != nil {
 		return fmt.Errorf("make recovered xfs namespace durable: %w", err)
 	}
+	// Sync may block. Recheck the name while the synced capabilities
+	// still pin the mount, including on a kernel without mount IDs.
+	current, err := statxPathMountID(x.dataPath)
+	if err != nil {
+		return fmt.Errorf("stat xfs volume root mount after recovery sync: %w", err)
+	}
+	if current != mount || parent.VerifyPath() != nil {
+		return fmt.Errorf("%w: xfs root changed during recovery sync", errVolumeRootIdentityDrift)
+	}
 	return nil
 }

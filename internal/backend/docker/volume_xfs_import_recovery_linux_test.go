@@ -79,6 +79,13 @@ func TestRecordedStageRejectsBeforeOpeningFiles(t *testing.T) {
 	require.Equal(t, []string{"local", "journal", "refresh"}, calls)
 }
 
+func TestPinnedImportPrioritizesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	x := new(xfsVolumeManager)
+	require.ErrorIs(t, x.inspectPinnedImport(ctx, plannedInstance{}, freshImport{}, nil, importEmpty), context.Canceled)
+}
+
 func TestRecordedStageRejectsMissingScannedMount(t *testing.T) {
 	ctx := t.Context()
 	fixture := planCase(t)
@@ -101,7 +108,8 @@ func TestRecordedStageRejectsMissingScannedMount(t *testing.T) {
 	x := newXfsManagerForTest(dir)
 	require.NoError(t, x.PinIdentityRoot())
 	require.NoError(t, x.loadProjectIDs())
-	require.NotZero(t, x.scannedVolumeMount)
+	require.Equal(t, importAllocation(sum), x.activeIDs[51])
+	require.Equal(t, uint32(51), x.volumeToID[importAllocation(sum)])
 	require.Equal(t, n, x.importNames[sum])
 
 	// Simulate an older kernel without STATX_MNT_ID: the startup scan keeps

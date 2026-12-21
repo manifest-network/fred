@@ -156,8 +156,14 @@ func TestTransferMountPinChecks(t *testing.T) {
 	x := &xfsVolumeManager{dataPath: dir}
 	require.NoError(t, x.PinIdentityRoot())
 	require.NoError(t, x.loadProjectIDs())
-	require.NotZero(t, x.scannedVolumeMount)
 	require.Equal(t, pinnedMountID(parent), x.scannedVolumeMount)
+	if x.scannedVolumeMount == 0 {
+		require.False(t, x.sameTransferMount(parent))
+		pin, err := x.pinTransferParent()
+		require.Nil(t, pin)
+		require.ErrorIs(t, err, errExportStorage)
+		return
+	}
 	require.True(t, x.sameTransferMount(parent))
 	require.True(t, x.sameTransferMount(parent, file))
 	require.False(t, x.sameTransferMount(nil, parent))
@@ -177,28 +183,29 @@ func TestTransferMountPinChecks(t *testing.T) {
 	// A parent mount that differs from the allocator's startup scan must
 	// fail even when all open descriptors and dataPath share the new mount.
 	drifted := &xfsVolumeManager{dataPath: dir, scannedVolumeRoot: x.scannedVolumeRoot, scannedVolumeMount: pinnedMountID(proc)}
+	require.NoError(t, drifted.PinIdentityRoot())
+	require.NotZero(t, drifted.scannedVolumeMount)
 	require.NotEqual(t, x.scannedVolumeMount, drifted.scannedVolumeMount)
 	require.False(t, drifted.sameTransferMount(parent))
 	require.False(t, drifted.sameTransferMount(parent, file))
 
-	// pinTransferParent must fail closed on nil, empty, unscanned, or drifted roots.
+	// The test runner can itself have an XFS temporary directory.
+	var fs unix.Statfs_t
+	require.NoError(t, unix.Fstatfs(int(parent.Fd()), &fs))
+	pin, err := x.pinTransferParent()
+	if uint64(fs.Type) == linuxXFSFilesystemMagic {
+		require.NoError(t, err)
+		require.NotNil(t, pin)
+		require.True(t, x.sameTransferMount(pin, parent))
+		require.NoError(t, pin.Close())
+		require.False(t, x.sameTransferMount(pin))
+	} else {
+		require.Nil(t, pin)
+		require.ErrorIs(t, err, errExportStorage)
+	}
 	for _, mgr := range []*xfsVolumeManager{nil, {}, unscanned, drifted} {
 		got, err := mgr.pinTransferParent()
 		require.Nil(t, got)
-		require.ErrorIs(t, err, errExportStorage)
-	}
-	// On a real XFS TMPDIR, the valid scanned manager returns a live pin that
-	// matches the scanned mount; on non-XFS filesystems it must fail closed.
-	var fs unix.Statfs_t
-	require.NoError(t, unix.Fstatfs(int(parent.Fd()), &fs))
-	gotPin, err := x.pinTransferParent()
-	if uint64(fs.Type) == linuxXFSFilesystemMagic {
-		require.NoError(t, err)
-		require.NotNil(t, gotPin)
-		require.True(t, x.sameTransferMount(gotPin))
-		require.NoError(t, gotPin.Close())
-	} else {
-		require.Nil(t, gotPin)
 		require.ErrorIs(t, err, errExportStorage)
 	}
 
@@ -212,6 +219,46 @@ func TestTransferMountPinChecks(t *testing.T) {
 	require.ErrorIs(t, err, errExportStorage)
 }
 
+func TestTransferMountProbeErrors(t *testing.T) {
+	// No ID on an otherwise healthy filesystem allows ordinary startup.
+	// A failed descriptor or I/O error cannot provide that observation.
+	for _, unsupported := range []error{nil, unix.ENOSYS} {
+		id, err := classifyStatxMount(unix.Statx_t{}, unsupported)
+		require.NoError(t, err)
+		require.Zero(t, id)
+	}
+	for _, bad := range []error{unix.EIO, unix.ESTALE, unix.EBADF, unix.EOPNOTSUPP} {
+		id, err := classifyStatxMount(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 9}, bad)
+		require.ErrorIs(t, err, bad)
+		require.Zero(t, id)
+	}
+	for _, mask := range []uint32{unix.STATX_MNT_ID_UNIQUE, unix.STATX_MNT_ID} {
+		got, err := classifyStatxMount(unix.Statx_t{Mask: mask, Mnt_id: 42}, nil)
+		require.NoError(t, err)
+		require.Equal(t, uint64(42), got)
+		_, err = classifyStatxMount(unix.Statx_t{Mask: mask}, nil)
+		require.ErrorIs(t, err, errVolumeRootIdentityDrift)
+	}
+	got, err := classifyStatxMount(unix.Statx_t{Mask: unix.STATX_BASIC_STATS, Mnt_id: 42}, nil)
+	require.NoError(t, err)
+	require.Zero(t, got)
+	_, err = statxPathMountID("")
+	require.ErrorIs(t, err, os.ErrInvalid)
+	_, err = statxPathMountID(filepath.Join(t.TempDir(), "missing"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = statxMountID(nil)
+	require.ErrorIs(t, err, os.ErrInvalid)
+	dir, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, dir.Close())
+	for _, f := range []*os.File{nil, dir} {
+		id, err := statxMountID(f)
+		require.Error(t, err)
+		require.Zero(t, id)
+		require.Zero(t, pinnedMountID(f))
+	}
+}
+
 func TestTransferMountOlderKernelWithoutMountIDs(t *testing.T) {
 	// Linux 6.8+ reports STATX_MNT_ID_UNIQUE; Linux 5.8-6.7 reports STATX_MNT_ID;
 	// kernels without either leave both bits clear and must yield 0.
@@ -222,35 +269,9 @@ func TestTransferMountOlderKernelWithoutMountIDs(t *testing.T) {
 	require.Zero(t, mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 0}))
 	require.Zero(t, mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_MNT_ID_UNIQUE, Mnt_id: 0}))
 
-	// I/O errors on statx must never collapse into unavailable mount ID 0;
-	// only ENOSYS or a successful statx without mount-ID mask bits yields (0, nil).
-	got, err := classifyStatxMount(unix.Statx_t{}, unix.EIO)
-	require.ErrorIs(t, err, unix.EIO)
-	require.Zero(t, got)
-	got, err = classifyStatxMount(unix.Statx_t{}, unix.ENOSYS)
-	require.NoError(t, err)
-	require.Zero(t, got)
-	got, err = classifyStatxMount(unix.Statx_t{Mask: unix.STATX_BASIC_STATS, Mnt_id: 42}, nil)
-	require.NoError(t, err)
-	require.Zero(t, got)
-	got, err = classifyStatxMount(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 42}, nil)
-	require.NoError(t, err)
-	require.Equal(t, uint64(42), got)
-	_, err = statxMountID(nil)
-	require.ErrorIs(t, err, os.ErrInvalid)
-	closed, err := os.Open(t.TempDir())
-	require.NoError(t, err)
-	require.NoError(t, closed.Close())
-	_, err = statxMountID(closed)
-	require.Error(t, err)
-	_, err = statxPathMountID("")
-	require.ErrorIs(t, err, os.ErrInvalid)
-	_, err = statxPathMountID(filepath.Join(t.TempDir(), "missing"))
-	require.Error(t, err)
-
 	// Two zero mount observations (older kernel without STATX_MNT_ID) must
 	// not break startup scanning, whereas any disagreement must fail closed.
-	got, err = consistentMountID(0, 0)
+	got, err := consistentMountID(0, 0)
 	require.NoError(t, err)
 	require.Zero(t, got)
 	got, err = consistentMountID(77, 77)
