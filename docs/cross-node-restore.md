@@ -1853,8 +1853,10 @@ match every planned name to a distinct live directory reservation.
 An absent directory or incomplete set is a storage failure on every tier.
 Record the parent mount identity during the allocator's startup scan
 (using `STATX_MNT_ID_UNIQUE` when available and falling back to
-`STATX_MNT_ID`) and verify the parent mount against that startup scan at
-writer inventory, import setup, and every transfer mount check so a bind
+`STATX_MNT_ID`; a missing mount ID leaves the scan able to reserve the
+namespace for ordinary allocation while transfer checks fail closed)
+and verify the parent mount against that startup scan at writer
+inventory, import setup, and every transfer mount check so a bind
 mount already present before inventory is refused. Keep pinning the
 scanned XFS parent across the whole measurement so a bind over that
 parent between volumes cannot shift or recycle the mount before the

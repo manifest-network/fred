@@ -30,7 +30,7 @@ type writerInventory struct {
 	rootsByName map[string]retainedWriterRoot
 	physicalIDs map[string]fsidentity.Identity
 	lease       string
-	dataMount   transferMountID
+	dataMount   uint64
 	dataDevice  uint64
 }
 
@@ -38,7 +38,7 @@ type writerInventory struct {
 // three fields across the writable path's ancestor checks.
 type writerMountIdentity struct {
 	device  uint64
-	mountID transferMountID
+	mountID uint64
 	inode   uint64
 }
 
@@ -62,7 +62,7 @@ func inspectWriterMount(path string) (writerMountIdentity, error) {
 		return none, errExportStorage
 	}
 	mountID := mountIDFromStatx(st)
-	if !mountID.valid() {
+	if mountID == 0 {
 		return none, errExportStorage
 	}
 	return writerMountIdentity{device: unix.Mkdev(st.Dev_major, st.Dev_minor), mountID: mountID, inode: st.Ino}, nil
@@ -86,7 +86,7 @@ func (r *retainedReservation) writerInventory(lease string) (writerInventory, er
 	scannedRoot := x.scannedVolumeRoot
 	scannedMount := x.scannedVolumeMount
 	x.mu.Unlock()
-	if !scannedRoot.Valid() || !scannedMount.valid() ||
+	if !scannedRoot.Valid() || scannedMount == 0 ||
 		data.device != scannedRoot.Device || data.inode != scannedRoot.Inode || data.mountID != scannedMount {
 		return none, errExportStorage
 	}
@@ -114,7 +114,7 @@ func (r *retainedReservation) writerInventory(lease string) (writerInventory, er
 // aliases without trusting a managed tenant's path tail. A nested
 // bind can also hide its original path and parent inode.
 func (w writerInventory) checkWriters(ctx context.Context, writers []ContainerInfo) error {
-	if util.IsNilInterface(ctx) || len(w.rootsByName) == 0 || w.lease == "" || !w.dataMount.valid() || w.dataDevice == 0 {
+	if util.IsNilInterface(ctx) || len(w.rootsByName) == 0 || w.lease == "" || w.dataMount == 0 || w.dataDevice == 0 {
 		return errExportStorage
 	}
 	if err := ctx.Err(); err != nil {

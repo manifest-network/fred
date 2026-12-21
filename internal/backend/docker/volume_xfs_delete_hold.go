@@ -882,8 +882,14 @@ func (x *xfsVolumeManager) syncRecoveredNamespace() error {
 	}
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
-	if !parent.Identity().Equal(scanned) || !scannedMount.valid() || capabilityMountID(root, parent) != scannedMount {
+	if !parent.Identity().Equal(scanned) {
 		return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
+	}
+	if scannedMount != 0 {
+		mount, mountErr := capabilityMountID(root, parent)
+		if mountErr != nil || mount != scannedMount {
+			return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
+		}
 	}
 	if err := parent.Sync(); err != nil {
 		return fmt.Errorf("make recovered xfs namespace durable: %w", err)

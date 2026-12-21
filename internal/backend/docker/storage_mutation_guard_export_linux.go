@@ -46,7 +46,7 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 	scanned := x.scannedVolumeRoot
 	scannedMount := x.scannedVolumeMount
 	x.mu.Unlock()
-	if !scanned.Valid() || !scannedMount.valid() {
+	if !scanned.Valid() || scannedMount == 0 {
 		return exportReader{}, errExportStorage
 	}
 	local := migration.Peer{Backend: storage.BackendName(), StorageID: storage.ID().String()}

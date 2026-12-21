@@ -121,7 +121,7 @@ type xfsVolumeManager struct {
 	// startup scan must never replace these indexes during setup.
 	liveImports        map[[sha256.Size]byte]xfsImportName
 	scannedVolumeRoot  fsidentity.Identity
-	scannedVolumeMount transferMountID
+	scannedVolumeMount uint64
 	// durableTombstones holds the tombstones this process recorded before
 	// their rename (rememberPendingTombstone), until the rename positively did
 	// not happen or the tombstone is gone. Like the two maps below, it is
@@ -2751,7 +2751,7 @@ func (x *xfsVolumeManager) waitForZeroProjectQuotaUsage(
 type xfsProjectListing struct {
 	root    *os.Root
 	parent  *fsidentity.Directory
-	mount   transferMountID
+	mount   uint64
 	entries []os.DirEntry
 	ids     []string
 }
@@ -2778,8 +2778,8 @@ func (x *xfsVolumeManager) listProjects() (xfsProjectListing, error) {
 		listing.close()
 		return none, fmt.Errorf("%w: xfs scan requires the pinned root", errVolumeRootIdentityDrift)
 	}
-	mount := capabilityMountID(root, parent)
-	if !mount.valid() {
+	mount, err := capabilityMountID(root, parent)
+	if err != nil {
 		listing.close()
 		return none, fmt.Errorf("%w: xfs scan requires a consistent parent mount", errVolumeRootIdentityDrift)
 	}
@@ -2925,7 +2925,10 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 		return candidateHolds[i].tombstone.value() < candidateHolds[j].tombstone.value()
 	})
 
-	if parent.VerifyPath() != nil || pathMountID(x.dataPath) != listing.mount {
+	if parent.VerifyPath() != nil {
+		return fmt.Errorf("%w: xfs volume root changed during active ID scan", errVolumeRootIdentityDrift)
+	}
+	if listing.mount != 0 && pathMountID(x.dataPath) != listing.mount {
 		return fmt.Errorf("%w: xfs volume root mount changed during active ID scan", errVolumeRootIdentityDrift)
 	}
 	x.mu.Lock()
@@ -2933,7 +2936,7 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	if len(x.durableStages) != 0 || len(x.durableTombstones) != 0 || len(x.liveImports) != 0 {
 		return errors.New("refuse startup xfs scan while live durable stages are registered")
 	}
-	if x.scannedVolumeMount.valid() && x.scannedVolumeMount != listing.mount {
+	if x.scannedVolumeMount != 0 && x.scannedVolumeMount != listing.mount {
 		return fmt.Errorf("%w: xfs scan requires the original parent mount", errVolumeRootIdentityDrift)
 	}
 	x.activeIDs = candidateActive

@@ -32,11 +32,11 @@ func TestExportReaderRequiresScannedLocalAuthority(t *testing.T) {
 
 	require.NoError(t, x.PinIdentityRoot())
 	require.NoError(t, x.loadProjectIDs())
-	require.True(t, x.scannedVolumeMount.valid())
+	require.NotZero(t, x.scannedVolumeMount)
 
 	// Missing scanned mount must reject reader construction even with a valid root identity.
 	savedMount := x.scannedVolumeMount
-	x.scannedVolumeMount = transferMountID{}
+	x.scannedVolumeMount = 0
 	reader, err := newExportReader(storageMutationOperations{backend: b, volumes: x})
 	require.ErrorIs(t, err, errExportStorage)
 	require.Nil(t, reader.inspectRetained)
@@ -104,15 +104,11 @@ func TestWriterInventoryRequiresScannedParentMount(t *testing.T) {
 		require.Equal(t, x.scannedVolumeMount, inv.dataMount)
 
 		orig := x.scannedVolumeMount
-		x.scannedVolumeMount = transferMountID{}
+		x.scannedVolumeMount = 0
 		_, err = r.writerInventory(lease)
 		require.ErrorIs(t, err, errExportStorage)
 
-		x.scannedVolumeMount = transferMountID{id: orig.id + 1, unique: orig.unique}
-		_, err = r.writerInventory(lease)
-		require.ErrorIs(t, err, errExportStorage)
-
-		x.scannedVolumeMount = transferMountID{id: orig.id, unique: !orig.unique}
+		x.scannedVolumeMount = orig + 1
 		_, err = r.writerInventory(lease)
 		require.ErrorIs(t, err, errExportStorage)
 

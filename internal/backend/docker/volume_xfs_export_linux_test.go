@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/fsidentity"
@@ -155,7 +156,7 @@ func TestTransferMountPinChecks(t *testing.T) {
 	x := &xfsVolumeManager{dataPath: dir}
 	require.NoError(t, x.PinIdentityRoot())
 	require.NoError(t, x.loadProjectIDs())
-	require.True(t, x.scannedVolumeMount.valid())
+	require.NotZero(t, x.scannedVolumeMount)
 	require.Equal(t, pinnedMountID(parent), x.scannedVolumeMount)
 	require.True(t, x.sameTransferMount(parent))
 	require.True(t, x.sameTransferMount(parent, file))
@@ -180,10 +181,6 @@ func TestTransferMountPinChecks(t *testing.T) {
 	require.False(t, drifted.sameTransferMount(parent))
 	require.False(t, drifted.sameTransferMount(parent, file))
 
-	// Unique and 32-bit mount IDs must never compare equal even with the same value.
-	require.NotEqual(t, transferMountID{id: 7, unique: true}, transferMountID{id: 7, unique: false})
-	require.False(t, (transferMountID{}).valid())
-
 	// pinTransferParent must fail closed on nil, empty, unscanned, or non-XFS roots.
 	for _, mgr := range []*xfsVolumeManager{nil, {}, unscanned, x, drifted} {
 		got, err := mgr.pinTransferParent()
@@ -199,4 +196,85 @@ func TestTransferMountPinChecks(t *testing.T) {
 	require.ErrorIs(t, err, errExportStorage)
 	_, err = r.inspectSourceFiles(t.Context(), migrationVolume{}, &retainedFiles{stoppedDirectory: parent, stoppedMarker: file}, nil, nil)
 	require.ErrorIs(t, err, errExportStorage)
+}
+
+func TestTransferMountOlderKernelWithoutMountIDs(t *testing.T) {
+	// Linux 6.8+ reports STATX_MNT_ID_UNIQUE; Linux 5.8-6.7 reports STATX_MNT_ID;
+	// kernels without either leave both bits clear and must yield 0.
+	require.Equal(t, uint64(1<<33|9), mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_MNT_ID_UNIQUE, Mnt_id: 1<<33 | 9}))
+	require.Equal(t, uint64(42), mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 42}))
+	require.Zero(t, mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_BASIC_STATS, Mnt_id: 42}))
+	require.Zero(t, mountIDFromStatx(unix.Statx_t{Mask: 0, Mnt_id: 42}))
+	require.Zero(t, mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_MNT_ID, Mnt_id: 0}))
+	require.Zero(t, mountIDFromStatx(unix.Statx_t{Mask: unix.STATX_MNT_ID_UNIQUE, Mnt_id: 0}))
+
+	// Two zero mount observations (older kernel without STATX_MNT_ID) must
+	// not break startup scanning, whereas any disagreement must fail closed.
+	got, err := consistentMountID(0, 0)
+	require.NoError(t, err)
+	require.Zero(t, got)
+	got, err = consistentMountID(77, 77)
+	require.NoError(t, err)
+	require.Equal(t, uint64(77), got)
+	for _, pair := range [][2]uint64{{77, 78}, {77, 0}, {0, 77}} {
+		got, err = consistentMountID(pair[0], pair[1])
+		require.ErrorIs(t, err, errVolumeRootIdentityDrift)
+		require.Zero(t, got)
+	}
+
+	// With scannedVolumeMount == 0 (simulating a startup scan on a kernel
+	// without mount IDs), ordinary XFS allocation, rename, listing, and
+	// startup recovery sync must keep working while transfer operations fail closed.
+	dir := t.TempDir()
+	volA := "fred-550e8400-e29b-41d4-a716-446655440000-app-0"
+	volB := "fred-retained-550e8400-e29b-41d4-a716-446655440000-app-0"
+	require.NoError(t, os.Mkdir(filepath.Join(dir, volA), 0o700))
+	require.NoError(t, writeProjectIDFile(filepath.Join(dir, volA), 101))
+
+	x := newXfsManagerForTest(dir)
+	require.NoError(t, x.PinIdentityRoot())
+	require.NoError(t, x.loadProjectIDs())
+	x.scannedVolumeMount = 0
+
+	// Ordinary startup recovery sync, project allocation, Create, list, and rename succeed.
+	require.NoError(t, x.RecoverInterruptedVolumeMutations(t.Context()))
+	id, res, err := x.reserveProjectIDWith(t.Context(), "fred-550e8400-e29b-41d4-a716-446655440000-app-1", noQuotaRecord)
+	require.NoError(t, err)
+	require.NotZero(t, id)
+	require.NotNil(t, res)
+	x.releaseCreatedProjectID(res)
+	installLoggingXFSQuota(t)
+	var stamped uint32
+	x.projectAttributes = xfsProjectAttributeFuncs{
+		set: func(_ *os.Root, projectID uint32) error { stamped = projectID; return nil },
+		read: func(*os.Root) (linuxFSXAttr, error) {
+			return linuxFSXAttr{ProjectID: stamped, XFlags: linuxFSXFlagProjInherit}, nil
+		},
+	}
+	volC := "fred-550e8400-e29b-41d4-a716-446655440000-app-2"
+	createdPath, created, err := x.Create(t.Context(), volC, 32)
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, filepath.Join(dir, volC), createdPath)
+	require.NoError(t, x.RenameVolume(t.Context(), volA, volB))
+	listed, err := x.List()
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{volB, volC}, listed)
+
+	// Cross-node export and import checks fail closed when mount ID is 0.
+	parent, err := os.Open(dir)
+	require.NoError(t, err)
+	defer func() { _ = parent.Close() }()
+	require.False(t, x.sameTransferMount(parent))
+	pin, err := x.pinTransferParent()
+	require.Nil(t, pin)
+	require.ErrorIs(t, err, errExportStorage)
+	nameB, err := parseManagedVolumeName(volB)
+	require.NoError(t, err)
+	_, err = x.sourceProject(nameB, x.scannedVolumeRoot)
+	require.ErrorIs(t, err, errExportStorage)
+
+	// A drifted nonzero scannedVolumeMount must still block recovery sync.
+	x.scannedVolumeMount = pinnedMountID(parent) + 1
+	require.ErrorIs(t, x.RecoverInterruptedVolumeMutations(t.Context()), errVolumeRootIdentityDrift)
 }

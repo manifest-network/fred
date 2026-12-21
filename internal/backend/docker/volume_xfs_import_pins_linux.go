@@ -179,7 +179,7 @@ func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected pla
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
 	x.mu.Lock()
-	scanned := x.scannedVolumeRoot.Equal(parent.Identity()) && x.scannedVolumeMount.valid()
+	scanned := x.scannedVolumeRoot.Equal(parent.Identity()) && x.scannedVolumeMount != 0
 	x.mu.Unlock()
 	if !scanned || parent.VerifyPath() != nil {
 		return errImportSetup

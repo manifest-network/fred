@@ -91,7 +91,7 @@ func (w *xfsImportWork) currentImport(ctx context.Context, extra ...*os.File) er
 	}
 	x := w.importManager
 	x.mu.Lock()
-	ready := x.scannedVolumeRoot.Equal(w.importParent.Identity()) && x.scannedVolumeMount.valid() &&
+	ready := x.scannedVolumeRoot.Equal(w.importParent.Identity()) && x.scannedVolumeMount != 0 &&
 		x.importNames != nil && x.activeIDs != nil && x.volumeToID != nil
 	x.mu.Unlock()
 	// A setgid parent makes mkdir inherit a mode that the private
@@ -156,7 +156,7 @@ func (w *xfsImportWork) reserveImportProject(ctx context.Context) (xfsImportName
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if _, exists := x.importNames[sum]; exists || x.activeIDs[id] != key || x.volumeToID[key] != id ||
-		!x.scannedVolumeRoot.Equal(w.importParent.Identity()) || !x.scannedVolumeMount.valid() {
+		!x.scannedVolumeRoot.Equal(w.importParent.Identity()) || x.scannedVolumeMount == 0 {
 		return none, errImportSetup
 	}
 	if x.liveImports == nil {

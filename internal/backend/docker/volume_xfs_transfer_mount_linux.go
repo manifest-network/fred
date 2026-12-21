@@ -10,31 +10,30 @@ import (
 
 const transferMountMask = unix.STATX_MNT_ID_UNIQUE | unix.STATX_MNT_ID
 
-// transferMountID records the kernel mount identity for an XFS parent or
-// pinned file. Prefer STATX_MNT_ID_UNIQUE on Linux 6.8+ so unmounting and
-// remounting cannot reuse the number; fall back to STATX_MNT_ID on older
-// kernels where stacked binds still receive a distinct ID and open pins
-// keep the original mount alive.
-type transferMountID struct {
-	id     uint64
-	unique bool
-}
-
-func (m transferMountID) valid() bool {
-	return m.id != 0
-}
-
-func mountIDFromStatx(st unix.Statx_t) transferMountID {
+// mountIDFromStatx extracts the kernel mount ID from a statx result.
+// Prefer STATX_MNT_ID_UNIQUE on Linux 6.8+ so unmounting and remounting
+// cannot reuse the number; fall back to STATX_MNT_ID on Linux 5.8-6.7
+// where stacked binds still receive a distinct ID and open pins keep the
+// original mount alive. Return 0 when the kernel reports neither.
+func mountIDFromStatx(st unix.Statx_t) uint64 {
 	if st.Mnt_id == 0 {
-		return transferMountID{}
+		return 0
 	}
-	if st.Mask&unix.STATX_MNT_ID_UNIQUE != 0 {
-		return transferMountID{id: st.Mnt_id, unique: true}
+	if st.Mask&unix.STATX_MNT_ID_UNIQUE != 0 || st.Mask&unix.STATX_MNT_ID != 0 {
+		return st.Mnt_id
 	}
-	if st.Mask&unix.STATX_MNT_ID != 0 {
-		return transferMountID{id: st.Mnt_id}
+	return 0
+}
+
+// consistentMountID requires two capabilities opened for the same parent
+// directory to agree on their mount identity. On older kernels without
+// STATX_MNT_ID both observations are 0, which lets the startup scan
+// reserve the namespace while cross-node transfer checks still fail closed.
+func consistentMountID(rootMount, parentMount uint64) (uint64, error) {
+	if rootMount != parentMount {
+		return 0, errVolumeRootIdentityDrift
 	}
-	return transferMountID{}
+	return rootMount, nil
 }
 
 // The parent may itself be covered by a same-inode bind, either before
@@ -50,11 +49,11 @@ func (x *xfsVolumeManager) sameTransferMount(first *os.File, rest ...*os.File) b
 	x.mu.Lock()
 	scanned := x.scannedVolumeMount
 	x.mu.Unlock()
-	if !scanned.valid() {
+	if scanned == 0 {
 		return false
 	}
 	id := pinnedMountID(first)
-	if !id.valid() || id != scanned {
+	if id == 0 || id != scanned {
 		return false
 	}
 	for _, pin := range rest {
@@ -78,7 +77,7 @@ func (x *xfsVolumeManager) pinTransferParent() (*os.File, error) {
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
 	x.mu.Lock()
-	scanned := x.scannedVolumeRoot.Equal(parent.Identity()) && x.scannedVolumeMount.valid()
+	scanned := x.scannedVolumeRoot.Equal(parent.Identity()) && x.scannedVolumeMount != 0
 	x.mu.Unlock()
 	if !scanned || parent.VerifyPath() != nil {
 		return nil, errExportStorage
@@ -94,51 +93,45 @@ func (x *xfsVolumeManager) pinTransferParent() (*os.File, error) {
 	return device, nil
 }
 
-func capabilityMountID(root *os.Root, parent *fsidentity.Directory) transferMountID {
+func capabilityMountID(root *os.Root, parent *fsidentity.Directory) (uint64, error) {
 	if root == nil || parent == nil {
-		return transferMountID{}
+		return 0, errVolumeRootIdentityDrift
 	}
 	rootDir, err := root.Open(".")
 	if err != nil {
-		return transferMountID{}
+		return 0, err
 	}
 	rootMount := pinnedMountID(rootDir)
 	_ = rootDir.Close()
-	if !rootMount.valid() {
-		return transferMountID{}
-	}
 	parentDir, err := parent.OpenSelf()
 	if err != nil {
-		return transferMountID{}
+		return 0, err
 	}
 	parentMount := pinnedMountID(parentDir)
 	_ = parentDir.Close()
-	if parentMount != rootMount {
-		return transferMountID{}
-	}
-	return rootMount
+	return consistentMountID(rootMount, parentMount)
 }
 
-func pathMountID(path string) transferMountID {
+func pathMountID(path string) uint64 {
 	if path == "" {
-		return transferMountID{}
+		return 0
 	}
 	var now unix.Statx_t
 	if unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, transferMountMask, &now) != nil {
-		return transferMountID{}
+		return 0
 	}
 	return mountIDFromStatx(now)
 }
 
-func pinnedMountID(f *os.File) transferMountID {
+func pinnedMountID(f *os.File) uint64 {
 	if f == nil {
-		return transferMountID{}
+		return 0
 	}
 	raw, err := f.SyscallConn()
 	if err != nil {
-		return transferMountID{}
+		return 0
 	}
-	var id transferMountID
+	var id uint64
 	err = raw.Control(func(fd uintptr) {
 		var st unix.Statx_t
 		if unix.Statx(int(fd), "", unix.AT_EMPTY_PATH, transferMountMask, &st) == nil {
@@ -146,7 +139,7 @@ func pinnedMountID(f *os.File) transferMountID {
 		}
 	})
 	if err != nil {
-		return transferMountID{}
+		return 0
 	}
 	return id
 }

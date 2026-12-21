@@ -1593,10 +1593,9 @@ func bypass() {
 			"pinnedMountID":         {"pinnedMountID", "capabilityMountID", "xfsVolumeManager.sameTransferMount"},
 			"pathMountID":           {"pathMountID", "xfsVolumeManager.sameTransferMount", "xfsVolumeManager.loadProjectIDs"},
 			"capabilityMountID":     {"capabilityMountID", "xfsVolumeManager.listProjects", "xfsVolumeManager.syncRecoveredNamespace"},
+			"consistentMountID":     {"consistentMountID", "capabilityMountID"},
 			"mountIDFromStatx":      {"mountIDFromStatx", "pinnedMountID", "pathMountID", "inspectWriterMount"},
 			"transferMountMask":     {"declaration transferMountMask", "pinnedMountID", "pathMountID", "inspectWriterMount"},
-			"transferMountID":       {"type transferMountID", "type xfsVolumeManager", "type xfsProjectListing", "type writerInventory", "type writerMountIdentity", "transferMountID.valid", "mountIDFromStatx", "pinnedMountID", "pathMountID", "capabilityMountID"},
-			"transferMountID{}":     {"mountIDFromStatx", "pinnedMountID", "pathMountID", "capabilityMountID"},
 			"RunSender":             {},
 			"RunReceiver":           {},
 			"WithSender":            {},
@@ -1814,10 +1813,9 @@ func repriceOnRestart() {
     _=x.pinnedMountID
     _=pathMountID
     _=capabilityMountID
+    _=consistentMountID
     _=mountIDFromStatx
     _=transferMountMask
-    var _ transferMountID
-    _=transferMountID{}
     _=x.RunSender
     _=x.RunReceiver
     _=x.WithSender
