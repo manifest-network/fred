@@ -106,9 +106,9 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	defer func() { _ = parent.Close() }()
 	x.mu.Lock()
 	scanned := x.scannedVolumeRoot.Equal(parent.Identity())
-	mount := x.scannedImportMount
+	mount := x.scannedVolumeMount
 	x.mu.Unlock()
-	if !scanned || parent.VerifyPath() != nil {
+	if !scanned || mount == 0 || parent.VerifyPath() != nil {
 		return none, errImportSetup
 	}
 	dir, err := openXFSRootDirectory(root)

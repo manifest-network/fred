@@ -59,11 +59,11 @@ func importAllocation(sum [sha256.Size]byte) string {
 // under a possibly live receiver. A crash before the marker, a torn
 // marker and a partial payload all retain their allocation. A strictly
 // parsed name is never enough to re-enter, publish or remove the tree.
-func scanXFSImports(root *os.Root, entries []os.DirEntry, active map[uint32]string, reverse map[string]uint32) (map[[sha256.Size]byte]xfsImportName, uint64, error) {
+func scanXFSImports(root *os.Root, entries []os.DirEntry, active map[uint32]string, reverse map[string]uint32) (map[[sha256.Size]byte]xfsImportName, error) {
 	found := make(map[[sha256.Size]byte]xfsImportName)
 	parent, err := root.Open(".")
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer func() { _ = parent.Close() }()
 	for _, entry := range entries {
@@ -72,7 +72,7 @@ func scanXFSImports(root *os.Root, entries []os.DirEntry, active map[uint32]stri
 		}
 		n, err := parseXFSImportName(entry.Name())
 		if err != nil {
-			return nil, 0, fmt.Errorf("malformed entry in reserved xfs import namespace: %w", err)
+			return nil, fmt.Errorf("malformed entry in reserved xfs import namespace: %w", err)
 		}
 		// Reject overmounts, links and non-directories without following an
 		// entry or requiring read permission on a tenant-controlled inode.
@@ -81,20 +81,18 @@ func scanXFSImports(root *os.Root, entries []os.DirEntry, active map[uint32]stri
 			Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
 		})
 		if err != nil {
-			return nil, 0, fmt.Errorf("inspect xfs import directory %q: %w", n.value(), err)
+			return nil, fmt.Errorf("inspect xfs import directory %q: %w", n.value(), err)
 		}
 		_ = unix.Close(fd)
 		if _, exists := active[n.importID]; exists {
-			return nil, 0, fmt.Errorf("duplicate project ID %d in xfs import", n.importID)
+			return nil, fmt.Errorf("duplicate project ID %d in xfs import", n.importID)
 		}
 		key := importAllocation(n.attemptHash)
 		if _, exists := reverse[key]; exists {
-			return nil, 0, errors.New("multiple xfs import allocations for one transfer")
+			return nil, errors.New("multiple xfs import allocations for one transfer")
 		}
 		active[n.importID], reverse[key] = key, n.importID
 		found[n.attemptHash] = n
 	}
-	// A missing mount observation disables recovery only. Always
-	// reserve the namespace, even on a kernel without STATX_MNT_ID.
-	return found, pinnedMountID(parent), nil
+	return found, nil
 }

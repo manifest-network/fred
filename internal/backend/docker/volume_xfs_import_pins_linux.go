@@ -243,7 +243,7 @@ func (x *xfsVolumeManager) inspectImportObjects(ctx context.Context, selected pl
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
 	x.mu.Lock()
-	scanned := x.scannedVolumeRoot.Equal(parent.Identity())
+	scanned := x.scannedVolumeRoot.Equal(parent.Identity()) && x.scannedVolumeMount != 0
 	x.mu.Unlock()
 	if !scanned || parent.VerifyPath() != nil {
 		return errImportSetup

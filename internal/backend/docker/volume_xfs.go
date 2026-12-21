@@ -121,7 +121,7 @@ type xfsVolumeManager struct {
 	// startup scan must never replace these indexes during setup.
 	liveImports        map[[sha256.Size]byte]xfsImportName
 	scannedVolumeRoot  fsidentity.Identity
-	scannedImportMount uint64
+	scannedVolumeMount uint64
 	// durableTombstones holds the tombstones this process recorded before
 	// their rename (rememberPendingTombstone), until the rename positively did
 	// not happen or the tombstone is gone. Like the two maps below, it is
@@ -2751,6 +2751,7 @@ func (x *xfsVolumeManager) waitForZeroProjectQuotaUsage(
 type xfsProjectListing struct {
 	root    *os.Root
 	parent  *fsidentity.Directory
+	mount   uint64
 	entries []os.DirEntry
 	ids     []string
 }
@@ -2777,6 +2778,12 @@ func (x *xfsVolumeManager) listProjects() (xfsProjectListing, error) {
 		listing.close()
 		return none, fmt.Errorf("%w: xfs scan requires the pinned root", errVolumeRootIdentityDrift)
 	}
+	mount, err := capabilityMountID(root, parent)
+	if err != nil {
+		listing.close()
+		return none, fmt.Errorf("read xfs volume root mount for active ID scan: %w", err)
+	}
+	listing.mount = mount
 	listing.entries, err = readXFSRootEntries(root)
 	if err != nil {
 		listing.close()
@@ -2897,7 +2904,7 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 		candidateRecovered[stage.volumeID.value()] = recoveredXFSStage{stage: stage}
 	}
 
-	imports, mount, err := scanXFSImports(root, entries, candidateActive, candidateReverse)
+	imports, err := scanXFSImports(root, entries, candidateActive, candidateReverse)
 	if err != nil {
 		return fmt.Errorf("reserve xfs imports: %w", err)
 	}
@@ -2918,17 +2925,30 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 		return candidateHolds[i].tombstone.value() < candidateHolds[j].tombstone.value()
 	})
 
+	if parent.VerifyPath() != nil {
+		return fmt.Errorf("%w: xfs volume root changed during active ID scan", errVolumeRootIdentityDrift)
+	}
+	currentMount, err := statxPathMountID(x.dataPath)
+	if err != nil {
+		return fmt.Errorf("stat xfs volume root mount during active ID scan: %w", err)
+	}
+	if currentMount != listing.mount {
+		return fmt.Errorf("%w: xfs volume root mount changed during active ID scan", errVolumeRootIdentityDrift)
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if len(x.durableStages) != 0 || len(x.durableTombstones) != 0 || len(x.liveImports) != 0 {
 		return errors.New("refuse startup xfs scan while live durable stages are registered")
+	}
+	if x.scannedVolumeMount != 0 && x.scannedVolumeMount != listing.mount {
+		return fmt.Errorf("%w: xfs scan requires the original parent mount", errVolumeRootIdentityDrift)
 	}
 	x.activeIDs = candidateActive
 	x.volumeToID = candidateReverse
 	x.recoveredStages = candidateRecovered
 	x.importNames = imports
 	x.scannedVolumeRoot = parent.Identity()
-	x.scannedImportMount = mount
+	x.scannedVolumeMount = listing.mount
 	x.recoveredTombstones = candidateRecoveredDeletes
 	// Each recovered tombstone is counted in admission from here on.
 	x.deleteHolds = nil

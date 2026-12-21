@@ -118,7 +118,7 @@ func TestIntegration_XFS_RecordedStage(t *testing.T) {
 			case "reverse":
 				delete(x.volumeToID, x.activeIDs[project])
 			case "mount-unknown":
-				x.scannedImportMount = 0
+				x.scannedVolumeMount = 0
 			case "parent-bind":
 				bind(x.dataPath)
 			case "root-bind":

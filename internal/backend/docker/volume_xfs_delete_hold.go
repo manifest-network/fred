@@ -874,6 +874,7 @@ func unionSortedNames(listed, extra []string) []string {
 func (x *xfsVolumeManager) syncRecoveredNamespace() error {
 	x.mu.Lock()
 	scanned := x.scannedVolumeRoot
+	scannedMount := x.scannedVolumeMount
 	x.mu.Unlock()
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
 	if err != nil {
@@ -882,6 +883,13 @@ func (x *xfsVolumeManager) syncRecoveredNamespace() error {
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
 	if !parent.Identity().Equal(scanned) {
+		return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
+	}
+	mount, mountErr := capabilityMountID(root, parent)
+	if mountErr != nil {
+		return fmt.Errorf("read xfs volume root mount during recovery: %w", mountErr)
+	}
+	if scannedMount != 0 && mount != scannedMount {
 		return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
 	}
 	if err := parent.Sync(); err != nil {
