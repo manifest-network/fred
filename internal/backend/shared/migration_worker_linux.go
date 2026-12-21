@@ -14,8 +14,9 @@ import (
 // A guard borrows the kernel lock for the duration of one operation.
 // It carries no authority to open a volume or to launch a program.
 type workerGuard struct {
-	idleGroup    worker.Idle
-	volumeDevice worker.Device
+	idleGroup     worker.Idle
+	volumeDevice  worker.Device
+	domainContext context.Context
 }
 
 // The kernel lease is scoped to this call. An escaped guard cannot
@@ -25,8 +26,34 @@ func withinWorkerDomain(ctx context.Context, domain worker.Domain, local migrati
 		return ErrTransferConflict
 	}
 	return domain.WithIdle(ctx, local, device, func(idle worker.Idle) error {
-		return action(workerGuard{idleGroup: idle, volumeDevice: device})
+		return action(workerGuard{idleGroup: idle, volumeDevice: device, domainContext: ctx})
 	})
+}
+
+// Storage can shorten the lifetime with a shutdown or mutation
+// context. Even a separate context cannot extend the worker's domain.
+// Check the original storage caller separately around blocking reads.
+func (g workerGuard) storageWork(ctx context.Context) (context.Context, context.CancelFunc) {
+	if checkClaimContext(g.domainContext) != nil {
+		work, stop := context.WithCancel(ctx)
+		stop()
+		return work, stop
+	}
+	var work context.Context
+	var stop context.CancelFunc
+	if by, ok := g.domainContext.Deadline(); ok {
+		work, stop = context.WithDeadline(ctx, by)
+	} else {
+		work, stop = context.WithCancel(ctx)
+	}
+	detach := context.AfterFunc(g.domainContext, stop)
+	if g.domainContext.Err() != nil {
+		stop()
+	}
+	return work, func() {
+		detach()
+		stop()
+	}
 }
 
 func (g workerGuard) checkWorker(peer migration.Peer) (string, error) {

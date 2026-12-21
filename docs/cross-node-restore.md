@@ -2107,11 +2107,19 @@ returns a publication for its own permit. The destination adapter
 returns a comparison carrying the receipt from its own preparation.
 Even another permit for an equal launch fails the identity check.
 
-The exclusive storage operation ends before the adapter returns. Keep
-the original domain lock until the journal owner rechecks that the group
-is idle and the session and deadlines remain live. Check the caller
-directly before the claim, before entering storage and after releasing
-the group. Propagation to the adapter can lag behind cancellation.
+A successful adapter finishes the exclusive storage operation before
+returning. If it exits early or panics, cancel its session context before
+waiting for the current sender, preparation or receiver. Storage uses
+that context or a shorter child for its waits. A separate storage
+deadline cannot extend the worker lifetime. Keep the kernel lock until
+the borrower exits, even if a storage operation does not respond to
+cancellation. On pool contention, refuse a preparation check without
+waiting or releasing the claim.
+
+Recheck the journal owner, idle group, session and deadlines before
+accepting a result. Check the original caller before the claim, before
+entering storage and after releasing the group. Cancellation delivery
+and deadline timers can run late.
 An adapter error discards even a genuine result. Neither result authorizes activation,
 acknowledges the peer's storage outcome or clears the claim.
 The [dispatch tests](../internal/backend/shared/migration_dispatch_integration_linux_test.go)

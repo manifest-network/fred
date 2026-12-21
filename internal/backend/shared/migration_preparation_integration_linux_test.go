@@ -382,3 +382,42 @@ func TestIntegration_WorkerPreparationFinalCheck(t *testing.T) {
 		})
 	}
 }
+
+// Never wait behind a competing pool owner while holding a preparation
+// borrow. The attempt stays spent and the booking remains charged.
+func TestIntegration_WorkerPreparationPoolContention(t *testing.T) {
+	p := newAdmissionPair(t)
+	_, y := p.paired(t)
+	s := p.b.store
+	pool, err := s.destinationPool()
+	require.NoError(t, err)
+	run := liveWorker(t, p.scope.Source.Intent.Destination)
+	require.NoError(t, run(func(g workerGuard) error {
+		l, err := g.claimImport(y)
+		require.NoError(t, err)
+		device := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
+		check := p.unchanged(t)
+		entered := false
+		r, err := l.stagePermit().WithStage(t.Context(), s, p.scope, device, func(guard StageGuard) error {
+			entered = true
+			pool.mu.Lock()
+			done := make(chan error, 1)
+			go func() { done <- guard.Check(s, p.scope, device) }()
+			select {
+			case err := <-done:
+				pool.mu.Unlock()
+				return err
+			case <-time.After(3 * time.Second):
+				pool.mu.Unlock()
+				<-done
+				return errors.New("storage waited on a competing pool owner")
+			}
+		})
+		require.True(t, entered)
+		require.ErrorIs(t, err, ErrTransferBusy)
+		require.Zero(t, r)
+		require.True(t, l.preparationSpent.Load())
+		check()
+		return g.drainRetainedImport(s, p.reservation, p.b.drain(t, p.scope))
+	}))
+}

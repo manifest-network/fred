@@ -1,86 +1,119 @@
-// ENG-2310. Dispatch a paired worker to the local storage adapter.
-// The inner operation is migration_storage_return. The adapter can
-// stop before calling it, fail after it or return another receipt.
-// A local success never acknowledges the other machine.
+// ENG-2310. One paired worker and a local storage adapter. The inner
+// storage postcheck is migration_storage_return. An adapter may exit
+// while a copy of its permit still has the worker's exclusive slot.
+// Success here never acknowledges the other machine.
 module migrationDispatch {
   type Role = Sender | Receiver
-  type Phase = Paired | Claimed | Completed | Returned | Observed
+  type Phase = Paired | Claimed | Prepared | Completed | Exiting | Waiting | Returned | Observed
+  type Borrow = Free | Sending | Preparing | Receiving
   type Evidence = Absent | Previous | Here
+  type Exit = OK | Failed | Panicked
   type Loss = Live | Caller | Channel | Domain | Journal | Deadline
   type State = {
     role: Role, phase: Phase, proof: Evidence, loss: Loss,
-    finished: bool, callbackOK: bool, charged: bool, reused: bool,
+    slot: Borrow, outcome: Exit, signaled: bool,
+    finished: bool, charged: bool, reused: bool,
   }
   var s: State
 
+  action initial(role: Role): bool = s' = {
+    role: role, phase: Paired, proof: Absent, loss: Live, slot: Free,
+    outcome: Failed, signaled: false, finished: false, charged: true, reused: false,
+  }
   action init = {
     nondet role = Set(Sender, Receiver).oneOf()
-    s' = {
-      role: role, phase: Paired, proof: Absent, loss: Live,
-      finished: false, callbackOK: false, charged: true, reused: false,
-    }
+    initial(role)
   }
 
   val live = s.loss == Live
   val observed = s.phase == Observed
+  val released = s.phase == Returned or observed
+  val active = s.slot != Free
 
-  // A rejected claim gives the adapter nothing. Before entry,
-  // recheck the paired session inside the durable journal update.
+  // Confirm admission inside the journal. The pairing is spent even
+  // when storage returns no evidence or a callback panics.
   action enter(again: bool): bool = all {
-    live, s.phase == Paired or (again and s.phase == Claimed),
+    live, s.phase == Paired or (again and s.phase == Claimed and not(active)),
     s' = { ...s, phase: Claimed, reused: s.phase != Paired },
   }
 
-  // Successful return through the inner storage check and teardown,
-  // while the host's original worker domain is still held.
+  // The receiver must close its preparation borrow before attaching.
+  // The domain admits one borrow at a time, including copied permits.
+  action borrow = all {
+    live, not(active), s.phase == Claimed or s.phase == Prepared,
+    s' = { ...s, slot: if (s.role == Sender) Sending else if (s.phase == Claimed) Preparing else Receiving },
+  }
   action finish = all {
-    live, s.phase == Claimed,
-    s' = { ...s, phase: Completed, finished: true },
+    live, active, s.phase == Claimed or s.phase == Prepared,
+    s' = { ...s, phase: if (s.slot == Preparing) Prepared else Completed,
+      finished: s.slot != Preparing, slot: Free },
   }
 
+  action leave(proof: Evidence, outcome: Exit): bool = all {
+    Set(Claimed, Prepared, Completed).contains(s.phase),
+    proof != Here or s.phase == Completed,
+    outcome != Panicked or proof == Absent,
+    s' = { ...s, phase: Exiting, proof: proof, outcome: outcome },
+  }
   action giveBack = {
     nondet proof = Set(Absent, Previous, Here).oneOf()
-    nondet ok = Set(true, false).oneOf()
-    all {
-      s.phase == Claimed or s.phase == Completed,
-      proof != Here or s.phase == Completed,
-      s' = { ...s, phase: Returned, proof: proof, callbackOK: ok },
-    }
+    nondet outcome = Set(OK, Failed, Panicked).oneOf()
+    leave(proof, outcome)
   }
 
-  // A mutation deadline can also be shorter than both the caller
-  // and the original session. Cancellation callbacks can run late.
-  action lose = {
+  // Dispatch cancels before lease.release waits. The borrower may
+  // require cancellation to unwind. An independent storage wait
+  // need not be bounded, so progress below assumes it responds.
+  action retire(signal: bool): bool = all {
+    s.phase == Exiting, s' = { ...s, phase: Waiting, signaled: signal },
+  }
+  action drain = all {
+    s.phase == Waiting, s.signaled, active,
+    s' = { ...s, slot: Free },
+  }
+  action unlock(early: bool): bool = all {
+    s.phase == Waiting, early or not(active),
+    s' = { ...s, phase: Returned },
+  }
+
+  // A mutation deadline may be shorter than the caller or session.
+  // Cancellation delivery and deadline timers may run late.
+  action lose(which: Loss): bool = all {
+    live, not(observed), s' = { ...s, loss: which },
+  }
+  action disrupt = {
     nondet loss = Set(Caller, Channel, Domain, Journal, Deadline).oneOf()
-    all {
-      live, not(observed), s' = { ...s, loss: loss },
-    }
+    lose(loss)
   }
-
   action accept(extra: Evidence, ignore: Loss, mask: bool): bool = all {
     s.phase == Returned,
     s.proof == Here or s.proof == extra,
-    s.callbackOK or mask,
+    s.outcome == OK or mask,
     live or s.loss == ignore,
     s' = { ...s, phase: Observed },
   }
-  action step = any {
-    enter(false), finish, giveBack, lose, accept(Here, Live, false), s' = s,
+  // Separate a complete exchange from an interrupted one so that
+  // seeded schedules also exercise each post-return decision. Both
+  // alternatives occur in the exhaustive transition relation.
+  action advance = any {
+    enter(false), borrow, finish, leave(Here, OK), leave(Here, Failed),
+    retire(true), drain, unlock(false), accept(Here, Live, false),
   }
+  action interrupt = any { giveBack, disrupt }
+  action step = any { advance, interrupt, s' = s }
 
   val once = not(s.reused)
-  val local = observed implies (s.finished and s.proof == Here and s.callbackOK)
+  val local = observed implies (s.finished and s.proof == Here and s.outcome == OK)
   val current = observed implies live
   val funded = s.charged
-  val safe = and { once, local, current, funded }
+  val ordered = (s.phase == Waiting or released) implies s.signaled
+  val joined = released implies not(active)
+  val safe = and { once, local, current, funded, ordered, joined }
 
   action repeatClaim = any { step, enter(true) }
   action skipped = any { step, accept(Absent, Live, false) }
   action substitute = any { step, accept(Previous, Live, false) }
   action ignoreFailure = any { step, accept(Here, Live, true) }
-  // The original caller has ended, but its cancellation callback is
-  // still queued on the child used by storage. Check each role even
-  // when the inner request returned a genuine successful result.
   action canceled = any { step, all { s.role == Sender, accept(Here, Caller, false) } }
   action canceledReceiver = any { step, all { s.role == Receiver, accept(Here, Caller, false) } }
   action disconnected = any { step, accept(Here, Channel, false) }
@@ -88,9 +121,19 @@ module migrationDispatch {
   action differentOwner = any { step, accept(Here, Journal, false) }
   action delayedTimer = any { step, accept(Here, Deadline, false) }
   action refund = any { step, all { observed, s' = { ...s, charged: false } } }
+  action waitBeforeCancel = any { step, all { active, retire(false) } }
+  action releaseActive = any { step, unlock(true) }
 
   val noSend = not(observed and s.role == Sender)
   val noReceive = not(observed and s.role == Receiver)
-  val noLateFailure = not(s.phase == Returned and s.proof == Here and not(s.callbackOK))
-  val noSubstitution = not(s.phase == Returned and s.finished and s.proof == Previous and s.callbackOK)
+  val noLateFailure = not(s.phase == Returned and s.proof == Here and s.outcome == Failed)
+  val noSubstitution = not(s.phase == Returned and s.finished and s.proof == Previous and s.outcome == OK)
+  val noSenderWait = not(s.phase == Waiting and s.slot == Sending and s.outcome == Failed)
+  val noSetupWait = not(s.phase == Waiting and s.slot == Preparing and s.outcome == Panicked)
+  val noReceiverWait = not(s.phase == Waiting and s.slot == Receiving and s.outcome == Panicked)
+  temporal joinedAfterExit = (s.phase == Exiting leadsTo released)
+  temporal cleanup = (weakFair(retire(true), s) and weakFair(drain, s) and weakFair(unlock(false), s)) implies joinedAfterExit
+  temporal noRetirement = (weakFair(drain, s) and weakFair(unlock(false), s)) implies joinedAfterExit
+  temporal noDrain = (weakFair(retire(true), s) and weakFair(unlock(false), s)) implies joinedAfterExit
+  temporal noUnlock = (weakFair(retire(true), s) and weakFair(drain, s)) implies joinedAfterExit
 }

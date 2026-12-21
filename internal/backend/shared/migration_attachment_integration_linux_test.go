@@ -85,14 +85,14 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				require.Error(t, err)
 				require.Zero(t, bad)
 				f := &checkedStageFixture{want: pin}
-				none, err := l.attachStorage(ctx, r, StagePin{}, f)
+				none, err := l.attachStorage(ctx, ctx, r, StagePin{}, f)
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
-				none, err = l.attachStorage(ctx, StageReceipt{}, pin, f)
+				none, err = l.attachStorage(ctx, ctx, StageReceipt{}, pin, f)
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
 				if scenario == "failed capture" || scenario == "failed setup" {
-					none, err = l.attachStorage(ctx, r, pin, f)
+					none, err = l.attachStorage(ctx, ctx, r, pin, f)
 					require.ErrorIs(t, err, ErrTransferConflict)
 					require.Zero(t, none)
 					require.Zero(t, f.emptyChecks)
@@ -100,10 +100,10 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 					return nil
 				}
 				other := *r.completedSetup
-				none, err = l.attachStorage(ctx, StageReceipt{completedSetup: &other}, pin, f)
+				none, err = l.attachStorage(ctx, ctx, StageReceipt{completedSetup: &other}, pin, f)
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
-				none, err = l.attachStorage(ctx, r, pin, (*checkedStageFixture)(nil))
+				none, err = l.attachStorage(ctx, ctx, r, pin, (*checkedStageFixture)(nil))
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
 				require.Zero(t, f.emptyChecks)
@@ -115,7 +115,7 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				case "refused storage":
 					f.stop = ErrTransferConflict
 				}
-				stage, err := l.attachStorage(use, r, pin, f)
+				stage, err := l.attachStorage(use, use, r, pin, f)
 				switch scenario {
 				case "canceled":
 					require.ErrorIs(t, err, context.Canceled)
@@ -148,7 +148,7 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 					require.Equal(t, 1, f.deliveredChecks)
 				}
 				calls := *f
-				none, err = l.attachStorage(ctx, r, pin, f)
+				none, err = l.attachStorage(ctx, ctx, r, pin, f)
 				require.ErrorIs(t, err, ErrTransferBusy)
 				require.Zero(t, none)
 				require.Equal(t, calls, *f)

@@ -120,7 +120,11 @@ func (l *importLaunch) checkStageBorrow(ctx context.Context, x worker.Exclusive,
 	if err != nil {
 		return err
 	}
-	p.mu.Lock()
+	// Storage can already be holding a private stage. As for a
+	// running reader, leave the claim charged on pool contention.
+	if !p.mu.TryLock() {
+		return ErrTransferBusy
+	}
 	defer p.mu.Unlock()
 	return s.view(func(tx *bolt.Tx) error {
 		domain, err := s.importClaimAt(tx, t)

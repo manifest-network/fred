@@ -48,7 +48,7 @@ func TestZeroStageCannotReachStorage(t *testing.T) {
 		{pin: StagePin{pinnedSetup: &setupBinding{setupOrigin: &launch}}, receipt: StageReceipt{completedSetup: &launch}},
 	} {
 		for _, ctx := range []context.Context{nil, t.Context()} {
-			attached, err := launch.attachStorage(ctx, fixture.receipt, fixture.pin, watch)
+			attached, err := launch.attachStorage(ctx, ctx, fixture.receipt, fixture.pin, watch)
 			require.ErrorIs(t, err, ErrTransferConflict)
 			require.Zero(t, attached)
 		}

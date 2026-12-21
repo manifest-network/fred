@@ -9846,7 +9846,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 158
+    "distinct_states": 674
   },
   {
     "model": "migration_dispatch.qnt",
@@ -9970,6 +9970,102 @@
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "ordered",
+    "expect_violation": true,
+    "step": "waitBeforeCancel",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "joined",
+    "expect_violation": true,
+    "step": "releaseActive",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "noSenderWait",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "noSetupWait",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "noReceiverWait",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "cleanup",
+    "sample": false,
+    "distinct_states": 674
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noRetirement",
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noDrain",
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noUnlock",
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatch",
+    "invariant": "joined",
+    "expect_violation": true,
+    "step": "waitBeforeCancel",
+    "exhaustive": true,
+    "temporal": "cleanup",
     "sample": false
   },
   {

@@ -3,6 +3,7 @@ package shared
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -39,4 +40,38 @@ func TestWorkerDispatchNeedsLivePair(t *testing.T) {
 	require.ErrorIs(t, checkAdapterReturn(t.Context(), time.Time{}), context.DeadlineExceeded)
 	require.ErrorIs(t, checkAdapterReturn(t.Context(), time.Now().Add(-time.Second)), context.DeadlineExceeded)
 	require.NoError(t, checkAdapterReturn(t.Context(), time.Now().Add(time.Hour)))
+}
+
+func TestWorkerDispatchStorageLifetime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		domain, retire := context.WithTimeout(t.Context(), time.Hour)
+		defer retire()
+		g := workerGuard{domainContext: domain}
+		// A permit copy cannot escape the session by supplying an
+		// unrelated context. An earlier mutation deadline survives.
+		outer, end := g.storageWork(context.WithoutCancel(domain))
+		defer end()
+		inner, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		short, done := g.storageWork(inner)
+		defer done()
+		for _, pair := range [][2]context.Context{{outer, domain}, {short, inner}} {
+			by, ok := pair[0].Deadline()
+			require.True(t, ok)
+			want, _ := pair[1].Deadline()
+			require.Equal(t, want, by)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.ErrorIs(t, short.Err(), context.DeadlineExceeded)
+		require.NoError(t, outer.Err())
+		retire()
+		synctest.Wait()
+		require.ErrorIs(t, outer.Err(), context.Canceled)
+		for _, guard := range []workerGuard{g, {}} {
+			late, stop := guard.storageWork(t.Context())
+			require.ErrorIs(t, late.Err(), context.Canceled)
+			stop()
+		}
+	})
 }

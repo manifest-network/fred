@@ -62,7 +62,7 @@ type attachedImport struct {
 // Obtain this value only inside the storage postcheck's synchronous
 // borrow. Match the exact guard even when copies of a launch are equal.
 // The original setup context has ended. Use the receiving scope now.
-func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin StagePin, owner stageStorage) (attachedImport, error) {
+func (l importLaunch) attachStorage(ctx, initial context.Context, r StageReceipt, pin StagePin, owner stageStorage) (attachedImport, error) {
 	var none attachedImport
 	p := pin.pinnedSetup
 	if util.IsNilInterface(ctx) || util.IsNilInterface(owner) || p == nil || p.setupOrigin != r.completedSetup {
@@ -96,7 +96,7 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 		}
 		return err
 	}
-	if err := check(ctx, worker.StageEmpty); err != nil {
+	if err := check(initial, worker.StageEmpty); err != nil {
 		return none, err
 	}
 	return attachedImport{attachmentCaller: ctx, journalOwner: journal, attachedTree: p.setupTree, checkStorage: check}, nil

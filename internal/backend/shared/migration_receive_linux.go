@@ -105,9 +105,9 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err := l.checkStageBorrow(ctx, x, v.store); err != nil {
 			return err
 		}
-		work, stop := context.WithCancel(ctx)
+		work, stop := g.storageWork(ctx)
 		defer stop()
-		i, err := l.attachStorage(ctx, r, pin, owner)
+		i, err := l.attachStorage(ctx, work, r, pin, owner)
 		if err != nil {
 			return err
 		}

@@ -64,6 +64,18 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	charge := p.b.pool.destinations.total
 	var left, right int
 	var sent, received bool
+	sentReady, receivedReady := make(chan struct{}), make(chan struct{})
+	// Closing either session before the other local operation has
+	// finished would test a different, earlier failure.
+	waitPeer := func(ready, other chan struct{}) error {
+		close(ready)
+		select {
+		case <-other:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	send := func(work context.Context, scope migration.Transfer, out SendPermit) (PublishedSource, error) {
 		left++
 		if scope != p.scope {
@@ -93,6 +105,9 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		case "deadline":
 			pub.publishedUntil = time.Now().Add(-time.Second)
 		case "closed":
+			if err := waitPeer(sentReady, receivedReady); err != nil {
+				return PublishedSource{}, err
+			}
 			_ = x.exportAttemptReceipt.sending.channel.Close()
 		case "canceled", "delayed-caller":
 			stopSend()
@@ -134,6 +149,9 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		case "deadline":
 			got.comparedUntil = time.Now().Add(-time.Second)
 		case "closed":
+			if err := waitPeer(receivedReady, sentReady); err != nil {
+				return ComparedStage{}, err
+			}
 			_ = y.importAttemptReceipt.pulling.channel.Close()
 		case "canceled", "delayed-caller":
 			stopRecv()

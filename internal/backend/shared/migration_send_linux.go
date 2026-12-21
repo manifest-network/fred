@@ -71,7 +71,7 @@ func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migrati
 	}
 	err := p.sourcePermit.borrowSource(ctx, s, t, device, func(g ExportGuard) error {
 		a := g.activeSource
-		a.sourceWork, a.stopSend = context.WithCancel(ctx)
+		a.sourceWork, a.stopSend = a.launch.launchGuard.storageWork(ctx)
 		// A callback can return without starting, return while a send
 		// is still active, or unwind in a panic. Retire every copy and
 		// join any active send before releasing the worker borrow.
