@@ -97,6 +97,7 @@ func TestIntegration_WorkerConfiguredDomain(t *testing.T) {
 	var escaped Idle
 	var identity string
 	refuse := func(Idle) error { t.Fatal("entered occupied or replaced group"); return nil }
+	require.ErrorIs(t, d.WithIdle(elapsedReleaseContext{ctx}, local, p.Device, refuse), context.DeadlineExceeded)
 	require.NoError(t, d.WithIdle(ctx, local, p.Device, func(idle Idle) error {
 		before, err := idle.Check(local, p.Device)
 		require.NoError(t, err)
