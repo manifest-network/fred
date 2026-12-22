@@ -78,7 +78,7 @@ func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t mig
 	if util.IsNilInterface(ctx) || action == nil || !l.matchesSource(s, t, device) {
 		return ErrTransferConflict
 	}
-	if err := checkClaimContext(ctx); err != nil {
+	if err := l.launchGuard.checkStorageContext(ctx); err != nil {
 		return err
 	}
 	if l.sourceOpenSpent.Load() {
@@ -113,7 +113,10 @@ func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t mig
 // Sending adds a cancelable lifetime for early callback return. Its
 // cancellation can lag behind the caller, so neither replaces the other.
 func (a *sourceOpening) checkSourceContext() error {
-	return checkClaimPair(a.ctx, a.sourceWork)
+	if a == nil || a.launch == nil {
+		return ErrTransferConflict
+	}
+	return a.launch.launchGuard.checkStorageWork(a.ctx, a.sourceWork)
 }
 
 // Check revalidates the settled close, exact pin, launch checkpoint,

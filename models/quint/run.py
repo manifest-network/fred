@@ -29,6 +29,8 @@ def load_cases(path):
 
 
 SCHEDULES = (
+    ("migration_dispatch.qnt", "migrationDispatchTests", "migration_dispatch_test.qnt"),
+    ("migration_dispatch.qnt", "migrationDispatchDeadlineTests", "migration_dispatch_test.qnt"),
     ("migration_sync_window.qnt", "migrationSyncWindowTests", "migration_sync_window_test.qnt"),
     ("migration_export_inspection.qnt", "migrationExportInspectionTests", "migration_export_inspection_test.qnt"),
     ("migration_opening.qnt", "migrationOpeningTests", "migration_opening_test.qnt"),

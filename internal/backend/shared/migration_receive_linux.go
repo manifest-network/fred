@@ -3,6 +3,7 @@ package shared
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
@@ -59,12 +60,17 @@ func (a *receiveOpening) retireReceive() {
 type ReceivedStage struct {
 	receivedOpening *receiveOpening
 	receivedDomain  worker.CheckedImport
+	receivedUntil   time.Time
 	receivedWork    context.Context
 }
 
 // ComparedStage records only a local comparison. It grants no right
 // to activate, settle or release the instance.
-type ComparedStage struct{ localComparison worker.Comparison }
+type ComparedStage struct {
+	localComparison worker.Comparison
+	comparedSetup   StageReceipt
+	comparedUntil   time.Time
+}
 
 func (l importLaunch) receivePermit() ReceivePermit {
 	return ReceivePermit{setupPermit: l.stagePermit()}
@@ -83,7 +89,7 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		util.IsNilInterface(ctx) || util.IsNilInterface(owner) || action == nil {
 		return none, ErrTransferConflict
 	}
-	if err := checkClaimContext(ctx); err != nil {
+	if err := l.launchGuard.checkStorageContext(ctx); err != nil {
 		return none, err
 	}
 	if _, err := l.afterSetup(r); err != nil {
@@ -99,9 +105,12 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err := l.checkStageBorrow(ctx, x, v.store); err != nil {
 			return err
 		}
-		work, stop := context.WithCancel(ctx)
+		work, stop, err := g.storageWork(ctx)
+		if err != nil {
+			return err
+		}
 		defer stop()
-		i, err := l.attachStorage(ctx, r, pin, owner)
+		i, err := l.attachStorage(ctx, work, r, pin, owner)
 		if err != nil {
 			return err
 		}
@@ -127,7 +136,7 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err != nil {
 			return err
 		}
-		result = ComparedStage{localComparison: observed}
+		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: got.receivedUntil}
 		return nil
 	})
 	if err != nil {
@@ -210,5 +219,6 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 	if err := i.checkAttachment(work); err != nil {
 		return none, err
 	}
-	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedWork: work}, nil
+	by, _ := work.Deadline()
+	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedWork: work, receivedUntil: by}, nil
 }

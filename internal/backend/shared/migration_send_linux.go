@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"time"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
@@ -20,6 +21,14 @@ type SourceSender struct{ sendingOpening *sourceOpening }
 type SentSource struct {
 	sentOpening *sourceOpening
 	sentDomain  worker.CheckedExport
+}
+
+// PublishedSource identifies a publication that survived the source
+// storage postcheck. Only the dispatch that supplied its permit can
+// accept it. It says nothing about the destination.
+type PublishedSource struct {
+	publishedFor   *exportLaunch
+	publishedUntil time.Time
 }
 
 func (l exportLaunch) sendPermit() SendPermit {
@@ -55,13 +64,19 @@ func (a *sourceOpening) retireSend() {
 // must finish its storage postcheck before returning the receipt. The
 // original file handles can already be closed by the final check.
 func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migration.Transfer, device uint64,
-	action func(ExportGuard, SourceSender) (SentSource, error)) error {
+	action func(ExportGuard, SourceSender) (SentSource, error)) (PublishedSource, error) {
+	var none PublishedSource
 	if action == nil || util.IsNilInterface(ctx) {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
-	return p.sourcePermit.borrowSource(ctx, s, t, device, func(g ExportGuard) error {
+	var by time.Time
+	err := p.sourcePermit.borrowSource(ctx, s, t, device, func(g ExportGuard) error {
 		a := g.activeSource
-		a.sourceWork, a.stopSend = context.WithCancel(ctx)
+		work, stop, err := a.launch.launchGuard.storageWork(ctx)
+		if err != nil {
+			return err
+		}
+		a.sourceWork, a.stopSend = work, stop
 		// A callback can return without starting, return while a send
 		// is still active, or unwind in a panic. Retire every copy and
 		// join any active send before releasing the worker borrow.
@@ -76,8 +91,15 @@ func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migrati
 		if sent.sentOpening != a {
 			return ErrTransferConflict
 		}
+		// Carry the deadline that bounded the send through the adapter
+		// postcheck, even if the storage context had no deadline of its own.
+		by, _ = a.sourceWork.Deadline()
 		return a.confirmSender(sent.sentDomain)
 	})
+	if err != nil {
+		return none, err
+	}
+	return PublishedSource{publishedFor: p.sourcePermit.claimedExport, publishedUntil: by}, nil
 }
 
 // SendSource derives the command, session and issuer from the original

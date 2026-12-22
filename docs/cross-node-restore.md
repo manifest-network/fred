@@ -2099,6 +2099,36 @@ After verifying the worker return, detach this cancellation path before
 normal cleanup of the storage step. Keep the earlier deadline, original
 caller and session through the last journal observation.
 
+The [dispatch model](../models/quint/migration_dispatch.qnt) covers
+the outer adapter. [RunSender and RunReceiver](../internal/backend/shared/migration_dispatch_linux.go)
+take the peer from the paired transfer, acquire its local worker domain
+and commit a launch claim before entering storage. The source adapter
+returns a publication for its own permit. The destination adapter
+returns a comparison carrying the receipt from its own preparation.
+Even another permit for an equal launch fails the identity check.
+
+A successful adapter finishes the exclusive storage operation before
+returning. If it exits early or panics, cancel its session context before
+waiting for the current sender, preparation or receiver. Storage uses
+that context or a shorter child for its waits. A separate storage
+deadline cannot extend the worker lifetime. Check the actual domain
+deadline on entry to a borrow and at each preparation guard, including
+when timer delivery is delayed. Retain the earlier deadline on both
+adapter results even when the storage context has no deadline of its
+own. Keep the kernel lock until the borrower exits, even if a storage
+operation does not respond to cancellation. On pool contention, refuse
+a preparation check without waiting or releasing the claim.
+
+Recheck the journal owner, idle group, session and deadlines before
+accepting a result. Check the original caller before the claim, before
+entering storage and after releasing the group. Cancellation delivery
+and deadline timers can run late.
+An adapter error discards even a genuine result. Neither result authorizes activation,
+acknowledges the peer's storage outcome or clears the claim.
+The [dispatch tests](../internal/backend/shared/migration_dispatch_integration_linux_test.go)
+also try an empty response, a substituted receipt, a late storage error
+and cancellation after successful local work.
+
 The [journal integration tests](../internal/backend/shared/migration_transfer_integration_linux_test.go)
 use separate XFS devices, workers and stores. They count the storage
 callbacks in place of Docker project and quota checks. They close the

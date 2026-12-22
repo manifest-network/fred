@@ -56,3 +56,20 @@ func (s *session) loaderContext(ctx context.Context) (context.Context, context.C
 	}
 	return work, release, nil
 }
+
+// CheckExportRun and CheckImportRun recheck only a bound session
+// after return from local storage. A run can outlive the grant that
+// started it. Neither check authorizes a launch or proves completion.
+func (p SenderLink) CheckExportRun(c ExportSession, t migration.Transfer) error {
+	if !p.Matches(c) || p.readySender.scope != t || !p.readySender.runLive() {
+		return ErrPeer
+	}
+	return nil
+}
+
+func (p ReceiverLink) CheckImportRun(c ImportSession, t migration.Transfer) error {
+	if !p.Matches(c) || p.readyReceiver.scope != t || !p.readyReceiver.runLive() {
+		return ErrPeer
+	}
+	return nil
+}

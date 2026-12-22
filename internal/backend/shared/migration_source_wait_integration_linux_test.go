@@ -51,7 +51,7 @@ func checkExportJournalCancellation(t *testing.T, ctx context.Context, out SendP
 	resume := make(chan struct{})
 	defer close(resume)
 	caller := &delayedStepCancellation{Context: original, release: resume}
-	err := out.WithSender(caller, s, scope, a.dev, func(g ExportGuard, _ SourceSender) (SentSource, error) {
+	published, err := out.WithSender(caller, s, scope, a.dev, func(g ExportGuard, _ SourceSender) (SentSource, error) {
 		pin, err := g.PinSource(s, scope, a.dev, a.root, a.marker, a.paths)
 		require.NoError(t, err)
 		check.storage.want = pin
@@ -67,6 +67,7 @@ func checkExportJournalCancellation(t *testing.T, ctx context.Context, out SendP
 		return SentSource{}, err
 	})
 	require.Error(t, err)
+	require.Zero(t, published)
 	require.NoError(t, ctx.Err())
 	require.True(t, check.triggered)
 	require.ErrorIs(t, original.Err(), context.Canceled)

@@ -73,7 +73,9 @@ func TestWorkerTransferZeroPermissions(t *testing.T) {
 	for _, call := range []context.Context{nil, ctx} {
 		writes := new(checkedStageFixture)
 		reads := new(neverReadSource)
-		require.ErrorIs(t, out.WithSender(call, nil, scope, 0, sender), ErrTransferConflict)
+		pub, err := out.WithSender(call, nil, scope, 0, sender)
+		require.ErrorIs(t, err, ErrTransferConflict)
+		require.Zero(t, pub)
 		got, err := in.WithReceiver(call, StageReceipt{}, StagePin{}, writes, receiver)
 		require.ErrorIs(t, err, ErrTransferConflict)
 		require.Zero(t, got)
@@ -216,7 +218,7 @@ func TestSourceOpeningRetireJoinsActiveSend(t *testing.T) {
 			}
 			l := &exportLaunch{
 				sendingPair: pair, transfer: p.scope, sourceOpenSpent: new(atomic.Bool),
-				launchGuard: workerGuard{volumeDevice: worker.Device{Major: 8, Minor: 1}},
+				launchGuard: workerGuard{volumeDevice: worker.Device{Major: 8, Minor: 1}, domainContext: &workerLifetime{ctx: t.Context()}},
 			}
 			a := &sourceOpening{ctx: blockedCtx, sourceWork: work, stopSend: stop, launch: l}
 			pin := SourcePin{pinnedRead: &sourceBinding{readOrigin: a, readStore: p.a.stores.retentions, readDevice: unix.Mkdev(8, 1)}}
