@@ -58,6 +58,9 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 		return none, err
 	}
 	defer func() { _ = dir.Close() }()
+	if !x.sameTransferMount(dir) {
+		return none, errImportSetup
+	}
 	device := parent.Identity().Device
 	var stage freshImport
 	receipt, err := permit.WithStage(ctx, store, t, device, func(guard shared.StageGuard) error {
@@ -73,6 +76,9 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 			Durable:   selected.durableCount,
 			ProjectID: stage.freshName.importID,
 		}
+		if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
+			return errImportSetup
+		}
 		stage.stageBinding, setupErr = guard.PinStage(store, t, device, files.heldDirectory, files.heldMarker, layout)
 		return setupErr
 	})
@@ -83,7 +89,7 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 	return stage, nil
 }
 
-func (w *xfsImportWork) currentImport(ctx context.Context) error {
+func (w *xfsImportWork) currentImport(ctx context.Context, extra ...*os.File) error {
 	if w == nil || w.pendingFiles == nil || ctx == nil || w.recheckGrant == nil || w.importRoot == nil || w.importParent == nil ||
 		w.importDevice == nil || w.importManager == nil || w.selectedImport.instanceScope.Validate() != nil {
 		return errImportSetup
@@ -93,13 +99,14 @@ func (w *xfsImportWork) currentImport(ctx context.Context) error {
 	}
 	x := w.importManager
 	x.mu.Lock()
-	ready := x.scannedVolumeRoot.Equal(w.importParent.Identity()) && x.importNames != nil &&
-		x.activeIDs != nil && x.volumeToID != nil
+	ready := x.scannedVolumeRoot.Equal(w.importParent.Identity()) && x.scannedVolumeMount != 0 &&
+		x.importNames != nil && x.activeIDs != nil && x.volumeToID != nil
 	x.mu.Unlock()
 	// A setgid parent makes mkdir inherit a mode that the private
 	// stage check must reject. Refuse before reserving a project.
 	var st unix.Stat_t
 	if !ready || w.importParent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil ||
+		!x.sameTransferMount(w.importDevice, extra...) ||
 		unix.Fstat(int(w.importDevice.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&unix.S_ISGID != 0 ||
 		st.Dev != w.importParent.Identity().Device || st.Ino != w.importParent.Identity().Inode {
 		return errImportSetup
@@ -157,7 +164,7 @@ func (w *xfsImportWork) reserveImportProject(ctx context.Context) (xfsImportName
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if _, exists := x.importNames[sum]; exists || x.activeIDs[id] != key || x.volumeToID[key] != id ||
-		!x.scannedVolumeRoot.Equal(w.importParent.Identity()) {
+		!x.scannedVolumeRoot.Equal(w.importParent.Identity()) || x.scannedVolumeMount == 0 {
 		return none, errImportSetup
 	}
 	if x.liveImports == nil {
@@ -169,8 +176,8 @@ func (w *xfsImportWork) reserveImportProject(ctx context.Context) (xfsImportName
 
 // From registration onward even an inconclusive mkdir retains the ID.
 // Only separately authorized recovery can release it.
-func (w *xfsImportWork) checkAllocation(ctx context.Context, n xfsImportName) error {
-	if err := w.currentImport(ctx); err != nil {
+func (w *xfsImportWork) checkAllocation(ctx context.Context, n xfsImportName, extra ...*os.File) error {
+	if err := w.currentImport(ctx, extra...); err != nil {
 		return err
 	}
 	return w.importManager.checkLiveImport(w.selectedImport, n)
@@ -181,14 +188,22 @@ func (x *xfsVolumeManager) checkLiveImport(selected plannedInstance, n xfsImport
 	if err != nil || sum != n.attemptHash || n.importID == 0 {
 		return errImportSetup
 	}
-	key := importAllocation(sum)
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if x.liveImports[sum] != n || x.importNames[sum] != n || x.activeIDs[n.importID] != key ||
-		x.volumeToID[key] != n.importID {
+	if x.liveImports[sum] != n || !x.indexedImportLocked(n) {
 		return errImportSetup
 	}
 	return nil
+}
+
+// Restart reserves the namespace and project without reviving a setup
+// attempt. Only a still-live setup may additionally rely on liveImports.
+func (x *xfsVolumeManager) indexedImportLocked(n xfsImportName) bool {
+	sum := n.attemptHash
+	expected, err := newXFSImportName(n.importID, sum)
+	key := importAllocation(sum)
+	return err == nil && n == expected && x.importNames[sum] == n &&
+		x.activeIDs[n.importID] == key && x.volumeToID[key] == n.importID
 }
 
 // allocatedImport exists only after exclusive mkdir, parent sync and
@@ -247,6 +262,9 @@ func (w *xfsImportWork) makeStage(ctx context.Context) (freshImport, error) {
 		return none, err
 	}
 	defer func() { _ = dir.Close() }()
+	if err := w.currentImport(ctx, dir); err != nil {
+		return none, err
+	}
 	a := allocatedImport{stageWork: w, allocatedName: n, allocatedRoot: root, allocatedDirectory: dir,
 		allocatedIdentity: fsidentity.Identity{Device: st.Dev, Inode: st.Ino}}
 	return a.configureImport(ctx)
@@ -281,7 +299,7 @@ func (a *allocatedImport) checkStageRoot(ctx context.Context) error {
 	if a == nil || a.stageWork == nil || a.allocatedRoot == nil || a.allocatedDirectory == nil || !a.allocatedIdentity.Valid() {
 		return errImportSetup
 	}
-	if err := a.stageWork.checkAllocation(ctx, a.allocatedName); err != nil {
+	if err := a.stageWork.checkAllocation(ctx, a.allocatedName, a.allocatedDirectory); err != nil {
 		return err
 	}
 	st, err := importEntryStat(a.stageWork.importDevice, a.allocatedName.importEntry)
@@ -322,7 +340,7 @@ func checkImportEntries(directory *os.File, expected ...string) error {
 	}
 	dir := os.NewFile(uintptr(fd), "private import directory")
 	defer func() { _ = dir.Close() }()
-	names, err := dir.Readdirnames(2)
+	names, err := dir.Readdirnames(len(expected) + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}

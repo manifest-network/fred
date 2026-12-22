@@ -67,6 +67,32 @@ func (s *RetentionStore) CheckRecordedImport(ctx context.Context, v RecordedImpo
 	return current.recordedScope, nil
 }
 
+// RecordedStageFacts are measurements from a local XFS inspection. They
+// describe no path, grant, tenant contents or permission to use a stage.
+type RecordedStageFacts struct {
+	Durable     int
+	ProjectID   uint32
+	RootInode   uint64
+	MarkerInode uint64
+}
+
+// CheckRecordedStage compares the measured identities to a still-current
+// member. Even success says nothing about the contents of the tree.
+func (s *RetentionStore) CheckRecordedStage(ctx context.Context, v RecordedImport, got RecordedStageFacts) error {
+	if _, err := s.CheckRecordedImport(ctx, v); err != nil {
+		return err
+	}
+	m := v.recordedMember
+	want := RecordedStageFacts{
+		Durable: v.recordedDurable, ProjectID: m.ProjectID,
+		RootInode: m.RootInode, MarkerInode: m.MarkerInode,
+	}
+	if got != want {
+		return ErrTransferConflict
+	}
+	return nil
+}
+
 // Read a detached, validated record. The only work under the pool lock
 // is the same accounting and journal inspection used for admission.
 // No caller callbacks, filesystem walk or worker wait under that lock.
