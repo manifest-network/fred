@@ -18,7 +18,7 @@ import (
 
 func TestIntegration_WorkerStageAttachment(t *testing.T) {
 	mount := testutil.SetupXFSLoopback(t)
-	for _, scenario := range []string{"accepted", "failed capture", "failed setup", "refused storage", "canceled"} {
+	for _, scenario := range []string{"accepted", "failed capture", "failed setup", "refused storage", "canceled", "detached receiver", "domain lost in storage"} {
 		t.Run(scenario, func(t *testing.T) {
 			// Bind io.max and the storage guard to the very same whole
 			// loop device. The normal runner may use a partition for /tmp.
@@ -26,7 +26,9 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 			p := newAdmissionPair(t)
 			_, y := p.paired(t)
 			s, ctx := p.b.store, t.Context()
-			run := liveWorker(t, p.scope.Source.Intent.Destination)
+			domain, stop := context.WithCancel(ctx)
+			defer stop()
+			run := liveWorkerContext(t, domain, p.scope.Source.Intent.Destination)
 			dir := t.TempDir()
 			require.NoError(t, os.Chmod(dir, 0o700))
 			path := filepath.Join(dir, volumetree.ProjectMarker)
@@ -49,7 +51,8 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				require.Equal(t, dev, st.Dev)
 				var pin StagePin
 				var escaped StageGuard
-				r, err := l.stagePermit().WithStage(ctx, s, p.scope, dev, func(guard StageGuard) error {
+				in := l.receivePermit()
+				r, err := in.Preparation().WithStage(ctx, s, p.scope, dev, func(guard StageGuard) error {
 					escaped = guard
 					bad, err := guard.PinStage(s, p.scope, dev+1, d, m, paths)
 					require.ErrorIs(t, err, ErrTransferConflict)
@@ -85,14 +88,39 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				require.Error(t, err)
 				require.Zero(t, bad)
 				f := &checkedStageFixture{want: pin}
-				none, err := l.attachStorage(ctx, r, StagePin{}, f)
+				if scenario == "detached receiver" {
+					stop()
+					out, err := in.WithReceiver(context.WithoutCancel(domain), r, pin, f, func(StageReceiver) (ReceivedStage, error) {
+						t.Fatal("used a retired domain")
+						return ReceivedStage{}, nil
+					})
+					require.ErrorIs(t, err, context.Canceled)
+					require.Zero(t, out)
+					require.Zero(t, f.emptyChecks)
+					require.False(t, pin.pinnedSetup.setupAttached.Load())
+					check()
+					return nil
+				}
+				if scenario == "domain lost in storage" {
+					// Simulate the interval before the work's cancellation callback runs.
+					detached := context.WithoutCancel(domain)
+					owner := cancelingStage{checkedStageFixture: f, stop: stop}
+					out, err := l.attachStorage(detached, detached, r, pin, owner)
+					require.ErrorIs(t, err, context.Canceled)
+					require.Zero(t, out)
+					require.Equal(t, 1, f.emptyChecks)
+					require.True(t, pin.pinnedSetup.setupAttached.Load())
+					check()
+					return nil
+				}
+				none, err := l.attachStorage(ctx, ctx, r, StagePin{}, f)
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
-				none, err = l.attachStorage(ctx, StageReceipt{}, pin, f)
+				none, err = l.attachStorage(ctx, ctx, StageReceipt{}, pin, f)
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
 				if scenario == "failed capture" || scenario == "failed setup" {
-					none, err = l.attachStorage(ctx, r, pin, f)
+					none, err = l.attachStorage(ctx, ctx, r, pin, f)
 					require.ErrorIs(t, err, ErrTransferConflict)
 					require.Zero(t, none)
 					require.Zero(t, f.emptyChecks)
@@ -100,10 +128,10 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 					return nil
 				}
 				other := *r.completedSetup
-				none, err = l.attachStorage(ctx, StageReceipt{completedSetup: &other}, pin, f)
+				none, err = l.attachStorage(ctx, ctx, StageReceipt{completedSetup: &other}, pin, f)
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
-				none, err = l.attachStorage(ctx, r, pin, (*checkedStageFixture)(nil))
+				none, err = l.attachStorage(ctx, ctx, r, pin, (*checkedStageFixture)(nil))
 				require.ErrorIs(t, err, ErrTransferConflict)
 				require.Zero(t, none)
 				require.Zero(t, f.emptyChecks)
@@ -115,7 +143,7 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				case "refused storage":
 					f.stop = ErrTransferConflict
 				}
-				stage, err := l.attachStorage(use, r, pin, f)
+				stage, err := l.attachStorage(use, use, r, pin, f)
 				switch scenario {
 				case "canceled":
 					require.ErrorIs(t, err, context.Canceled)
@@ -148,7 +176,7 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 					require.Equal(t, 1, f.deliveredChecks)
 				}
 				calls := *f
-				none, err = l.attachStorage(ctx, r, pin, f)
+				none, err = l.attachStorage(ctx, ctx, r, pin, f)
 				require.ErrorIs(t, err, ErrTransferBusy)
 				require.Zero(t, none)
 				require.Equal(t, calls, *f)
@@ -157,4 +185,17 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 			}))
 		})
 	}
+}
+
+type cancelingStage struct {
+	*checkedStageFixture
+	stop context.CancelFunc
+}
+
+func (v cancelingStage) CheckEmptyImport(ctx context.Context, pin StagePin) error {
+	if err := v.checkedStageFixture.CheckEmptyImport(ctx, pin); err != nil {
+		return err
+	}
+	v.stop()
+	return nil
 }
