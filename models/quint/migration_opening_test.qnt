@@ -44,4 +44,16 @@ module migrationOpeningTests {
   run storageFaultTest = storage.then(lose(Caller)).then(advance(Caller, Storage)).expect(not(fresh))
   run lastFaultTest = last.then(lose(Caller)).then(advance(Caller, LastJournal)).expect(not(fresh))
   run deadlineFaultTest = received.then(lose(Deadline)).then(seal(Normal, Deadline)).expect(not(exact))
+
+  run senderSession = storage.then(lose(Session)).then(delayedObservation)
+    .expect(safe and not(noSessionRead))
+  run senderSessionTest = senderSession.then(abortJob(false)).then(seal(Normal, Live))
+    .then(cancel).then(join).expect(safe and not(s.accepted))
+  run receiverSessionTest = receiving.then(passed).then(passed).then(lose(Session))
+    .then(delayedObservation).expect(safe and not(noSessionRead))
+    .then(seal(Panic, Live)).then(cancel).then(unwind).then(join).expect(safe and not(noEarly))
+  run sessionJournalFaultTest = senderSession.then(advance(Session, LastJournal)).expect(not(fresh))
+  run sessionReturnFaultTest = sent.then(lose(Session)).then(seal(Normal, Session)).expect(not(exact))
+  run cancelFaultTest = opening(Receiver).then(seal(Panic, Live)).then(omitCancel).then(join)
+    .expect(not(joined))
 }
