@@ -62,10 +62,10 @@ type attachedImport struct {
 // Obtain this value only inside the storage postcheck's synchronous
 // borrow. Match the exact guard even when copies of a launch are equal.
 // The original setup context has ended. Use the receiving scope now.
-func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin StagePin, owner stageStorage) (attachedImport, error) {
+func (l importLaunch) attachStorage(ctx, initial context.Context, r StageReceipt, pin StagePin, owner stageStorage) (attachedImport, error) {
 	var none attachedImport
 	p := pin.pinnedSetup
-	if util.IsNilInterface(ctx) || util.IsNilInterface(owner) || p == nil || p.setupOrigin != r.completedSetup {
+	if util.IsNilInterface(ctx) || util.IsNilInterface(initial) || util.IsNilInterface(owner) || p == nil || p.setupOrigin != r.completedSetup {
 		return none, ErrTransferConflict
 	}
 	journal, err := l.afterSetup(r)
@@ -76,10 +76,7 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 		return none, ErrTransferBusy
 	}
 	check := func(work context.Context, phase worker.StagePhase) error {
-		if err := checkClaimContext(work); err != nil {
-			return err
-		}
-		if err := checkClaimContext(ctx); err != nil {
+		if err := l.launchGuard.checkStorageWork(ctx, work); err != nil {
 			return err
 		}
 		var err error
@@ -91,15 +88,12 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 		default:
 			return ErrTransferConflict
 		}
-		if err != nil {
-			return err
+		if stopped := l.launchGuard.checkStorageWork(ctx, work); stopped != nil {
+			return stopped
 		}
-		if err := checkClaimContext(ctx); err != nil {
-			return err
-		}
-		return checkClaimContext(work)
+		return err
 	}
-	if err := check(ctx, worker.StageEmpty); err != nil {
+	if err := check(initial, worker.StageEmpty); err != nil {
 		return none, err
 	}
 	return attachedImport{attachmentCaller: ctx, journalOwner: journal, attachedTree: p.setupTree, checkStorage: check}, nil
@@ -108,10 +102,7 @@ func (l importLaunch) attachStorage(ctx context.Context, r StageReceipt, pin Sta
 // The caller that lent the stage can end independently of the worker.
 // Observe both contexts directly across blocking operations.
 func (i attachedImport) checkAttachment(work context.Context) error {
-	if err := checkClaimContext(i.attachmentCaller); err != nil {
-		return err
-	}
-	return checkClaimContext(work)
+	return i.journalOwner.preparedLaunch.launchGuard.checkStorageWork(i.attachmentCaller, work)
 }
 
 // CheckImportClaim joins independent checks at both starts, both root

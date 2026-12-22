@@ -141,24 +141,26 @@ module migrationVerification {
 
   // A complete packet may already be queued when the child fails.
   // The reverse case, a clean exit without the exact packet, also fails.
+  action measured(equalTrees: bool, synced: bool): bool = all {
+    s.phase == Reading,
+    s' = { ...s, phase: Measured, exact: equalTrees, flushed: synced,
+           report: equalTrees and synced },
+  }
   action measure = {
     nondet equalTrees = Set(false, true).oneOf()
     nondet synced = Set(false, true).oneOf()
-    all {
-      s.phase == Reading,
-      s' = { ...s, phase: Measured, exact: equalTrees, flushed: synced,
-             report: equalTrees and synced },
-    }
+    measured(equalTrees, synced)
   }
   // Kernel exit and collection of the exit status are independent.
   // The group may empty before Wait or still report a departing task
   // afterward. Result acceptance requires both observations.
+  action waited(success: bool): bool = all {
+    s.phase == Measured,
+    s' = { ...s, phase: Waited, survived: success },
+  }
   action waitForReader = {
     nondet success = Set(false, true).oneOf()
-    all {
-      s.phase == Measured,
-      s' = { ...s, phase: Waited, survived: success },
-    }
+    waited(success)
   }
 
   action readerGone = all {
@@ -273,4 +275,17 @@ module migrationVerification {
   val noDepartingReader = not(s.phase == Waited and s.report and s.survived and s.reader)
   val noFailedAfterReport = not(s.phase == Waited and s.report and not(s.survived))
   val noRecovery = not(s.phase == Reconciled and s.creationAttempted and s.exact and s.flushed)
+
+  // Recovery starts at Lost. The kernel need only resolve creation,
+  // not create a child. A late child is still covered by orphan exit.
+  // Neither reconciliation nor reaping acknowledges a comparison.
+  action resolveBirth = any { appear, refused }
+  action recover = reconcile("normal")
+  temporal drains = (s.phase == Lost leadsTo (s.phase == Reconciled))
+  temporal tasksExit = weakFair(writerExit, s) and weakFair(exitOrphan, s)
+  temporal eventuallyReaped = (tasksExit and weakFair(resolveBirth, s) and weakFair(recover, s)) implies drains
+  temporal noWriterExit = (weakFair(exitOrphan, s) and weakFair(resolveBirth, s) and weakFair(recover, s)) implies drains
+  temporal noOrphanExit = (weakFair(writerExit, s) and weakFair(resolveBirth, s) and weakFair(recover, s)) implies drains
+  temporal noBirthReply = (tasksExit and weakFair(recover, s)) implies drains
+  temporal noReconcile = (tasksExit and weakFair(resolveBirth, s)) implies drains
 }

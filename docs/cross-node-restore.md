@@ -623,6 +623,18 @@ to drop data. Recovery needs surviving durable storage, one active provider
 authority, eventual communication, repeated reconciliation and a cooperative
 client for chain actions. A permanent partition can block progress indefinitely.
 
+The [temporal checks](../models/quint/README.md#conditional-progress)
+cover two distinct obligations. Before transfer, an abort can revoke B's
+booking even while the client owes evidence about a possible close. Keep A
+protected until that uncertainty and any pinned close resolve. After a
+transfer decision, keep retrying each unfinished effect across restarts.
+For example, a controller can return A on abort and then repeatedly restart
+after rereading the decision, leaving B's stage allocated indefinitely.
+Test a restart in that window, resume with stable hosts and controller,
+and check that the matching stage is eventually discarded. On commit,
+retry custody acknowledgment before deleting A, even if B failed to start.
+Neither path can infer completion from a timeout.
+
 ### Inventory, compatibility and rollout
 
 Keep A's original placement for diagnostics with an explicit migration fence.
@@ -1851,6 +1863,20 @@ The destination must still measure its own allocation after copying.
 Before inspecting a grant or opening a retained root for measurement,
 match every planned name to a distinct live directory reservation.
 An absent directory or incomplete set is a storage failure on every tier.
+The allocator's startup scan records the parent mount identity using
+`STATX_MNT_ID_UNIQUE` when available and `STATX_MNT_ID` otherwise.
+If `statx` is unavailable (`ENOSYS`) or reports neither ID bit, the
+scan still reserves the namespace for ordinary allocation and refuses
+transfers. An advertised zero ID or any other probe error aborts the
+scan before it publishes the new allocation maps. Recovery checks the
+parent again after the namespace sync, before releasing any hold.
+
+Compare the parent mount with the startup scan at writer inventory,
+import setup and every transfer mount check. This detects a bind
+already in place before inventory. Pin the scanned XFS parent across
+the whole measurement so a bind over that parent between volumes
+cannot shift or recycle the mount before the
+selected volume is opened, then close it once the selected pins take over.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
@@ -2043,7 +2069,11 @@ transfer. A sender or receiver may return a private receipt only once.
 The storage owner can still fail its postcheck, skip the worker, or
 present a receipt from another opening. Require both the exact receipt
 and successful storage completion. For an import, distinguish cancellation
-during the worker from normal release of the storage step after its work.
+before or during the worker from normal release of the storage step
+after its work. A canceled attempt can spend its slot without launching.
+Check liveness before launch and before issuing the worker receipt.
+Detach the step cancellation callback at successful worker return.
+Step cleanup may then overlap the postcheck without revoking the proof.
 
 Keep the exclusive worker borrow through that storage wait. After the
 callback, check the original caller, session, borrow and journal without
@@ -2067,9 +2097,19 @@ custody, leaving the booking and claim intact. A running filesystem call
 or bbolt read can still block. Check the clock again before granting the
 next effect and keep the original borrow until the call returns.
 
+All copies of a sender or receiver share one start. On callback return
+or panic, seal the opening, cancel the work and join the active call
+before releasing the exclusive worker borrow. Never wait under the
+opening mutex. Storage must keep its own pins and reservations until
+the call ends. Cancellation cannot interrupt every filesystem operation.
+
+The sender checks the original caller directly around journal, file
+and storage observations. The cancelable opening wakes blocked work
+even if storage returns early. The session can end independently.
+
 The receiver checks the mutation context directly before and after
 each claim inspection. Its cancellation also stops an active worker.
-After a successful worker return, detach this cancellation path before
+After verifying the worker return, detach this cancellation path before
 normal cleanup of the storage step. Keep the earlier deadline, original
 caller and session through the last journal observation.
 
@@ -2089,11 +2129,22 @@ to its original guard while the files and reservations are still held.
 After storage cleanup the same guard rechecks that receipt before
 publishing. An empty or foreign receipt cannot advance either check.
 
-The exclusive storage operation ends before the adapter returns. Keep
-the original domain lock until the journal owner rechecks that the group
-is idle and the session and deadlines remain live. Check the caller
-directly before the claim, before entering storage and after releasing
-the group. Propagation to the adapter can lag behind cancellation.
+A successful adapter finishes the exclusive storage operation before
+returning. If it exits early or panics, cancel its session context before
+waiting for the current sender, preparation or receiver. Storage uses
+that context or a shorter child for its waits. A separate storage
+deadline cannot extend the worker lifetime. Check the actual domain
+deadline on entry to a borrow and at each preparation guard, including
+when timer delivery is delayed. Retain the earlier deadline on both
+adapter results even when the storage context has no deadline of its
+own. Keep the kernel lock until the borrower exits, even if a storage
+operation does not respond to cancellation. On pool contention, refuse
+a preparation check without waiting or releasing the claim.
+
+Recheck the journal owner, idle group, session and deadlines before
+accepting a result. Check the original caller before the claim, before
+entering storage and after releasing the group. Cancellation delivery
+and deadline timers can run late.
 An adapter error discards even a genuine result. Neither result authorizes activation,
 acknowledges the peer's storage outcome or clears the claim.
 The [dispatch tests](../internal/backend/shared/migration_dispatch_integration_linux_test.go)

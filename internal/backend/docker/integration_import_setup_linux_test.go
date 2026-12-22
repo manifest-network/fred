@@ -257,7 +257,7 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 
 func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 	mount := testutil.SetupXFSLoopback(t)
-	for _, special := range []string{"canceled", "stale parent", "wrong device file", "inheriting parent", "setgid parent", "parent default ACL", "invalid sizing", "no grant", "existing directory", "symlink"} {
+	for _, special := range []string{"canceled", "stale parent", "parent bind", "preexisting parent bind", "wrong device file", "inheriting parent", "setgid parent", "parent default ACL", "invalid sizing", "no grant", "existing directory", "symlink"} {
 		t.Run(special, func(t *testing.T) {
 			w := importTestWork(t, mount)
 			x := w.importManager
@@ -273,6 +273,19 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 			case "stale parent":
 				require.NoError(t, os.Rename(x.dataPath, x.dataPath+"-old"))
 				require.NoError(t, os.Mkdir(x.dataPath, 0o700))
+			case "parent bind":
+				require.NoError(t, unix.Mount(x.dataPath, x.dataPath, "", unix.MS_BIND, ""))
+				t.Cleanup(func() { require.NoError(t, unix.Unmount(x.dataPath, 0)) })
+			case "preexisting parent bind":
+				require.NoError(t, unix.Mount(x.dataPath, x.dataPath, "", unix.MS_BIND, ""))
+				t.Cleanup(func() { require.NoError(t, unix.Unmount(x.dataPath, 0)) })
+				root, parent, err := openXFSRootCapabilities(x.dataPath)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = root.Close(); _ = parent.Close() })
+				file, err := openXFSRootDirectory(root)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = file.Close() })
+				w.importRoot, w.importParent, w.importDevice = root, parent, file
 			case "wrong device file":
 				alt, err := os.Open(other)
 				require.NoError(t, err)
