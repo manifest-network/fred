@@ -29,7 +29,7 @@ func TestIntegration_WorkerDispatchRetirement(t *testing.T) {
 		ReceiverSHA256: testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestReceiver, ""),
 		ServiceUID:     64731, ServiceGID: 64731,
 	}
-	for _, borrow := range []string{"sender", "prepare", "receiver", "detached-sender", "detached-receiver"} {
+	for _, borrow := range []string{"sender", "prepare", "receiver", "detached-sender", "detached-receiver", "detached-attachment"} {
 		for _, unwind := range []string{"error", "panic"} {
 			name := borrow + "-" + unwind
 			t.Run(name, func(t *testing.T) {
@@ -44,6 +44,20 @@ func TestIntegration_WorkerDispatchRetirement(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Attachment inspects the empty stage before the storage callback
+// receives its worker. A detached adapter can stall here too.
+type waitingStage struct {
+	*checkedStageFixture
+	wait func(context.Context) error
+}
+
+func (s waitingStage) CheckEmptyImport(ctx context.Context, pin StagePin) error {
+	if err := s.checkedStageFixture.CheckEmptyImport(ctx, pin); err != nil {
+		return err
+	}
+	return s.wait(ctx)
 }
 
 func (p admissionPair) checkDispatchRetirement(t *testing.T, w journalWorker, borrow, unwind string) {
@@ -121,11 +135,15 @@ func (p admissionPair) checkDispatchRetirement(t *testing.T, w journalWorker, bo
 		if err != nil {
 			return ComparedStage{}, err
 		}
-		if borrow == "detached-receiver" {
+		var owner stageStorage = stage
+		if borrow == "detached-attachment" {
+			owner = waitingStage{checkedStageFixture: stage, wait: block}
+		}
+		if borrow == "detached-receiver" || borrow == "detached-attachment" {
 			work = context.WithoutCancel(work)
 		}
 		return ComparedStage{}, leave(func() error {
-			_, err := in.WithReceiver(work, r, stage.want, stage, func(receiver StageReceiver) (ReceivedStage, error) {
+			_, err := in.WithReceiver(work, r, stage.want, owner, func(receiver StageReceiver) (ReceivedStage, error) {
 				if borrow == "detached-receiver" {
 					return ReceivedStage{}, block(receiver.receivingOpening.receiveContext)
 				}

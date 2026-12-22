@@ -30,14 +30,18 @@ func withinWorkerDomain(ctx context.Context, domain worker.Domain, local migrati
 	})
 }
 
+// The adapter may supply a context unrelated to the domain. Neither
+// lifetime substitutes for the other at a storage boundary.
+func (g workerGuard) checkStorageContext(ctx context.Context) error {
+	return checkClaimPair(ctx, g.domainContext)
+}
+
 // Storage can shorten the lifetime with a shutdown or mutation
 // context. Even a separate context cannot extend the worker's domain.
 // Check the original storage caller separately around blocking reads.
-func (g workerGuard) storageWork(ctx context.Context) (context.Context, context.CancelFunc) {
-	if checkClaimContext(g.domainContext) != nil {
-		work, stop := context.WithCancel(ctx)
-		stop()
-		return work, stop
+func (g workerGuard) storageWork(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	if err := g.checkStorageContext(ctx); err != nil {
+		return nil, nil, err
 	}
 	var work context.Context
 	var stop context.CancelFunc
@@ -47,13 +51,15 @@ func (g workerGuard) storageWork(ctx context.Context) (context.Context, context.
 		work, stop = context.WithCancel(ctx)
 	}
 	detach := context.AfterFunc(g.domainContext, stop)
-	if g.domainContext.Err() != nil {
-		stop()
-	}
-	return work, func() {
+	release := func() {
 		detach()
 		stop()
 	}
+	if err := g.checkStorageContext(ctx); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return work, release, nil
 }
 
 func (g workerGuard) checkWorker(peer migration.Peer) (string, error) {

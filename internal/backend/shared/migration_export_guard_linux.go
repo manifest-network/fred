@@ -78,7 +78,7 @@ func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t mig
 	if util.IsNilInterface(ctx) || action == nil || !l.matchesSource(s, t, device) {
 		return ErrTransferConflict
 	}
-	if err := checkClaimContext(ctx); err != nil {
+	if err := l.launchGuard.checkStorageContext(ctx); err != nil {
 		return err
 	}
 	if l.sourceOpenSpent.Load() {

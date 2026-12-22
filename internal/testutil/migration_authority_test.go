@@ -2093,7 +2093,8 @@ func bypass(v Verifier,a AbortSource) {
 		allowed: map[string][]string{
 			"RunSender":                       {"PairedExport.RunSender"},
 			"RunReceiver":                     {"PairedImport.RunReceiver"},
-			"domainContext":                   {"type workerGuard", "withinWorkerDomain", "workerGuard.storageWork"},
+			"domainContext":                   {"type workerGuard", "withinWorkerDomain", "workerGuard.storageWork", "workerGuard.checkStorageContext"},
+			"checkStorageContext":             {"workerGuard.checkStorageContext", "workerGuard.storageWork", "StagePermit.WithStage", "importLaunch.checkStageBorrow", "ExportPermit.borrowSource"},
 			"storageWork":                     {"workerGuard.storageWork", "SendPermit.WithSender", "ReceivePermit.WithReceiver"},
 			"withinWorkerDomain":              {"withinWorkerDomain", "PairedExport.RunSender", "PairedImport.RunReceiver"},
 			"claimExport":                     {"workerGuard.claimExport", "PairedExport.RunSender"},
@@ -2410,6 +2411,7 @@ func bypass(v Verifier,a AbortSource) {
 		violation: `package shared
 func bypass(store *RetentionStore) {
     _=x.domainContext
+    _=x.checkStorageContext
     _=x.storageWork
     _=x.RunSender
     _=x.RunReceiver

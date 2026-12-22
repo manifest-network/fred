@@ -2111,10 +2111,13 @@ A successful adapter finishes the exclusive storage operation before
 returning. If it exits early or panics, cancel its session context before
 waiting for the current sender, preparation or receiver. Storage uses
 that context or a shorter child for its waits. A separate storage
-deadline cannot extend the worker lifetime. Keep the kernel lock until
-the borrower exits, even if a storage operation does not respond to
-cancellation. On pool contention, refuse a preparation check without
-waiting or releasing the claim.
+deadline cannot extend the worker lifetime. Check the actual domain
+deadline on entry to a borrow and at each preparation guard, including
+when timer delivery is delayed. Retain the earlier deadline on both
+adapter results even when the storage context has no deadline of its
+own. Keep the kernel lock until the borrower exits, even if a storage
+operation does not respond to cancellation. On pool contention, refuse
+a preparation check without waiting or releasing the claim.
 
 Recheck the journal owner, idle group, session and deadlines before
 accepting a result. Check the original caller before the claim, before

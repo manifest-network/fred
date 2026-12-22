@@ -49,11 +49,13 @@ func TestWorkerDispatchStorageLifetime(t *testing.T) {
 		g := workerGuard{domainContext: domain}
 		// A permit copy cannot escape the session by supplying an
 		// unrelated context. An earlier mutation deadline survives.
-		outer, end := g.storageWork(context.WithoutCancel(domain))
+		outer, end, err := g.storageWork(context.WithoutCancel(domain))
+		require.NoError(t, err)
 		defer end()
 		inner, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		short, done := g.storageWork(inner)
+		short, done, err := g.storageWork(inner)
+		require.NoError(t, err)
 		defer done()
 		for _, pair := range [][2]context.Context{{outer, domain}, {short, inner}} {
 			by, ok := pair[0].Deadline()
@@ -68,10 +70,23 @@ func TestWorkerDispatchStorageLifetime(t *testing.T) {
 		retire()
 		synctest.Wait()
 		require.ErrorIs(t, outer.Err(), context.Canceled)
-		for _, guard := range []workerGuard{g, {}} {
-			late, stop := guard.storageWork(t.Context())
-			require.ErrorIs(t, late.Err(), context.Canceled)
-			stop()
+		for _, test := range []struct {
+			guard  workerGuard
+			caller context.Context
+			want   error
+		}{
+			{g, t.Context(), context.Canceled},
+			{workerGuard{}, t.Context(), ErrTransferConflict},
+			{workerGuard{domainContext: t.Context()}, nil, ErrTransferConflict},
+			{workerGuard{domainContext: t.Context()}, (*pastClaimDeadline)(nil), ErrTransferConflict},
+			{workerGuard{domainContext: t.Context()}, domain, context.Canceled},
+			{workerGuard{domainContext: pastClaimDeadline{t.Context()}}, t.Context(), context.DeadlineExceeded},
+			{workerGuard{domainContext: t.Context()}, pastClaimDeadline{t.Context()}, context.DeadlineExceeded},
+		} {
+			late, stop, err := test.guard.storageWork(test.caller)
+			require.ErrorIs(t, err, test.want)
+			require.Nil(t, late)
+			require.Nil(t, stop)
 		}
 	})
 }

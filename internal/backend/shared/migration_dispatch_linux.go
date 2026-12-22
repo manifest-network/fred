@@ -118,7 +118,7 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 		if err != nil {
 			return err
 		}
-		if got.comparedSetup.completedSetup != permit.setupPermit.claimedImport {
+		if got.comparedSetup.completedSetup == nil || got.comparedSetup.completedSetup != permit.setupPermit.claimedImport {
 			return ErrTransferConflict
 		}
 		i, err := l.afterSetup(got.comparedSetup)

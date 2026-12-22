@@ -69,9 +69,14 @@ func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migrati
 	if action == nil || util.IsNilInterface(ctx) {
 		return none, ErrTransferConflict
 	}
+	var by time.Time
 	err := p.sourcePermit.borrowSource(ctx, s, t, device, func(g ExportGuard) error {
 		a := g.activeSource
-		a.sourceWork, a.stopSend = a.launch.launchGuard.storageWork(ctx)
+		work, stop, err := a.launch.launchGuard.storageWork(ctx)
+		if err != nil {
+			return err
+		}
+		a.sourceWork, a.stopSend = work, stop
 		// A callback can return without starting, return while a send
 		// is still active, or unwind in a panic. Retire every copy and
 		// join any active send before releasing the worker borrow.
@@ -86,12 +91,14 @@ func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migrati
 		if sent.sentOpening != a {
 			return ErrTransferConflict
 		}
+		// Carry the deadline that bounded the send through the adapter
+		// postcheck, even if the storage context had no deadline of its own.
+		by, _ = a.sourceWork.Deadline()
 		return a.confirmSender(sent.sentDomain)
 	})
 	if err != nil {
 		return none, err
 	}
-	by, _ := ctx.Deadline()
 	return PublishedSource{publishedFor: p.sourcePermit.claimedExport, publishedUntil: by}, nil
 }
 

@@ -65,7 +65,7 @@ type attachedImport struct {
 func (l importLaunch) attachStorage(ctx, initial context.Context, r StageReceipt, pin StagePin, owner stageStorage) (attachedImport, error) {
 	var none attachedImport
 	p := pin.pinnedSetup
-	if util.IsNilInterface(ctx) || util.IsNilInterface(owner) || p == nil || p.setupOrigin != r.completedSetup {
+	if util.IsNilInterface(ctx) || util.IsNilInterface(initial) || util.IsNilInterface(owner) || p == nil || p.setupOrigin != r.completedSetup {
 		return none, ErrTransferConflict
 	}
 	journal, err := l.afterSetup(r)

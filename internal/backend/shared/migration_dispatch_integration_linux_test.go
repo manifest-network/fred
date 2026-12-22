@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
@@ -30,7 +31,7 @@ func TestIntegration_WorkerDispatch(t *testing.T) {
 		ReceiverSHA256: testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestReceiver, ""),
 		ServiceUID:     64731, ServiceGID: 64731,
 	}
-	for _, fault := range []string{"success", "skip", "copy", "late-error", "deadline", "closed", "canceled", "delayed-caller"} {
+	for _, fault := range []string{"success", "detached", "longer", "shorter", "skip", "copy", "late-error", "deadline", "closed", "canceled", "delayed-caller"} {
 		t.Run(fault, func(t *testing.T) {
 			p := newAdmissionPair(t)
 			local := p.scope.Source.Intent
@@ -41,6 +42,28 @@ func TestIntegration_WorkerDispatch(t *testing.T) {
 			p.checkDispatch(t, a, b, fault)
 		})
 	}
+}
+
+// Model a storage owner that supplies its own shutdown context.
+// The permit must keep the earlier of the two deadlines, even after
+// the adapter has finished its storage postcheck.
+func dispatchStorageContext(work context.Context, fault string) (context.Context, context.CancelFunc, time.Time) {
+	by, _ := work.Deadline()
+	independent := context.WithoutCancel(work)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	switch fault {
+	case "detached":
+		ctx, cancel = context.WithCancel(independent)
+	case "longer":
+		ctx, cancel = context.WithDeadline(independent, by.Add(time.Minute))
+	case "shorter":
+		by = by.Add(-time.Until(by) / 3)
+		ctx, cancel = context.WithDeadline(independent, by)
+	default:
+		return work, func() {}, by
+	}
+	return ctx, cancel, by
 }
 
 func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault string) {
@@ -85,7 +108,9 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 			return PublishedSource{}, nil
 		}
 		store := p.a.stores.retentions
-		pub, err := out.WithSender(work, store, scope, a.dev, func(g ExportGuard, sender SourceSender) (SentSource, error) {
+		adapter, finish, by := dispatchStorageContext(work, fault)
+		defer finish()
+		pub, err := out.WithSender(adapter, store, scope, a.dev, func(g ExportGuard, sender SourceSender) (SentSource, error) {
 			pin, err := g.PinSource(store, scope, a.dev, a.root, a.marker, a.paths)
 			if err != nil {
 				return SentSource{}, err
@@ -96,6 +121,7 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 			return PublishedSource{}, err
 		}
 		sent = true
+		assert.Equal(t, by, pub.publishedUntil)
 		switch fault {
 		case "copy":
 			other := *pub.publishedFor
@@ -125,7 +151,9 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		}
 		store := p.b.store
 		stage := new(checkedStageFixture)
-		r, err := in.Preparation().WithStage(work, store, scope, b.dev, func(g StageGuard) error {
+		adapter, finish, by := dispatchStorageContext(work, fault)
+		defer finish()
+		r, err := in.Preparation().WithStage(adapter, store, scope, b.dev, func(g StageGuard) error {
 			var err error
 			stage.want, err = g.PinStage(store, scope, b.dev, b.root, b.marker, b.paths)
 			return err
@@ -133,13 +161,14 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		if err != nil {
 			return ComparedStage{}, err
 		}
-		got, err := in.WithReceiver(work, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
-			return v.ReceiveStage(work)
+		got, err := in.WithReceiver(adapter, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
+			return v.ReceiveStage(adapter)
 		})
 		if err != nil {
 			return ComparedStage{}, err
 		}
 		received = true
+		assert.Equal(t, by, got.comparedUntil)
 		switch fault {
 		case "copy":
 			other := *r.completedSetup
@@ -188,7 +217,7 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	}
 	require.Equal(t, fault != "skip", sent, "send %v, receive %v", sendErr, recvErr)
 	require.Equal(t, fault != "skip", received, "send %v, receive %v", sendErr, recvErr)
-	if fault == "success" {
+	if fault == "success" || fault == "detached" || fault == "longer" || fault == "shorter" {
 		require.NoError(t, sendErr)
 		require.NoError(t, recvErr)
 		facts, err := got.localComparison.Facts(p.scope)
@@ -200,6 +229,16 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		require.Error(t, recvErr)
 		require.Zero(t, got)
 		switch fault {
+		case "canceled", "closed":
+			// Closing a session also cancels the domain asynchronously.
+			// The idle check can observe the lost domain before the link check.
+			for _, err := range []error{sendErr, recvErr} {
+				if fault == "canceled" {
+					require.True(t, errors.Is(err, context.Canceled) || errors.Is(err, ErrTransferBusy), "unexpected cancellation error %v", err)
+				} else {
+					require.True(t, errors.Is(err, stream.ErrPeer) || errors.Is(err, ErrTransferBusy), "unexpected close error %v", err)
+				}
+			}
 		case "copy", "skip":
 			require.ErrorIs(t, sendErr, ErrTransferConflict)
 			require.ErrorIs(t, recvErr, ErrTransferConflict)

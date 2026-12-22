@@ -3,7 +3,6 @@ package worker
 import (
 	"crypto/sha256"
 	"os"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -90,11 +89,8 @@ func (v LaunchClaim) releaseFor(role treeSide) (loaderInstall, error) {
 	l := b.claimLease
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closing || l.directory == nil || l.ctx == nil || l.ctx.Err() != nil ||
+	if l.closing || l.directory == nil || leaseContextError(l.ctx) != nil ||
 		l.owner == nil || l.owner.boundRelease == nil {
-		return none, errIsolation
-	}
-	if by, ok := l.ctx.Deadline(); ok && !time.Now().Before(by) {
 		return none, errIsolation
 	}
 	// Selection reads immutable configuration only. Opening the release

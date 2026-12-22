@@ -137,3 +137,62 @@ module migrationDispatch {
   temporal noDrain = (weakFair(retire(true), s) and weakFair(unlock(false), s)) implies joinedAfterExit
   temporal noUnlock = (weakFair(retire(true), s) and weakFair(drain, s)) implies joinedAfterExit
 }
+
+// Refine one local storage boundary. Deadline order is sufficient.
+// The caller/session expires at 2. Storage can supply no deadline (0),
+// an earlier one, the same one or a later one. Nothing forces timer
+// delivery before a check. The adapter can discard its context after
+// postcheck, so dispatch sees only the time retained on the result.
+module migrationDispatchDeadline {
+  type Phase = Outside | Borrowed | Issued | Accepted
+  type Record = Bound | StorageOnly | DomainOnly
+  type State = {
+    phase: Phase, now: int, storage: int, timer: bool, until: int, stale: bool,
+  }
+  var s: State
+  pure val domain = 2
+  val timely = s.now < domain and (s.storage == 0 or s.now < s.storage)
+  val effective = if (s.storage > 0 and s.storage < domain) s.storage else domain
+  action opening(by: int): bool = s' = {
+    phase: Outside, now: 0, storage: by, timer: false, until: 0, stale: false,
+  }
+  action init = { nondet by = Set(0, 1, 2, 3).oneOf() opening(by) }
+  action tick = all { s.now < 3, s' = { ...s, now: s.now + 1 } }
+  action signal = all { not(timely), s' = { ...s, timer: true } }
+  action enter(timerOnly: bool): bool = all {
+    s.phase == Outside, not(s.timer), timerOnly or s.now < effective,
+    s' = { ...s, phase: Borrowed, stale: not(timely) },
+  }
+  action postcheck(timerOnly: bool, keep: Record): bool = all {
+    s.phase == Borrowed, not(s.timer), timerOnly or s.now < effective,
+    s' = { ...s, phase: Issued, stale: s.stale or not(timely),
+      until: match keep {
+        | Bound => effective
+        | StorageOnly => s.storage
+        | DomainOnly => domain
+      } },
+  }
+  action dispatch(ignoreStorage: bool): bool = all {
+    s.phase == Issued, s.now < domain, s.until > 0,
+    ignoreStorage or s.now < s.until,
+    s' = { ...s, phase: Accepted, stale: s.stale or not(timely) },
+  }
+  action step = any { enter(false), postcheck(false, Bound), dispatch(false), tick, signal, s' = s }
+  val timelyUse = not(s.stale)
+  // A deadline must be one of the inputs, and no later than either.
+  // In particular a missing storage deadline must not suppress success.
+  val exact = Set(Issued, Accepted).contains(s.phase) implies and {
+    s.until > 0, s.until == domain or s.until == s.storage,
+    s.until <= domain, s.storage == 0 or s.until <= s.storage,
+  }
+  val safe = timelyUse and exact
+  action lateEntry = any { step, enter(true) }
+  action lateIssue = any { step, postcheck(true, Bound) }
+  action rawAdapter = any { step, postcheck(false, StorageOnly) }
+  action dropShorter = any { step, postcheck(false, DomainOnly) }
+  action lateDispatch = any { step, dispatch(true) }
+  val noIndependent = not(s.phase == Accepted and s.storage == 0)
+  val noShort = not(s.phase == Accepted and s.storage == 1)
+  val noLong = not(s.phase == Accepted and s.storage == 3)
+  val noDelayed = not(s.phase == Borrowed and not(s.timer) and s.now == domain and s.storage == 0)
+}

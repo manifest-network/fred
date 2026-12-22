@@ -9841,6 +9841,91 @@
   },
   {
     "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 100
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "timelyUse",
+    "expect_violation": true,
+    "step": "lateEntry",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "timelyUse",
+    "expect_violation": true,
+    "step": "lateIssue",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "rawAdapter",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "dropShorter",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "timelyUse",
+    "expect_violation": true,
+    "step": "lateDispatch",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "noIndependent",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "noShort",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "noLong",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "noDelayed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
     "variant": "migrationDispatch",
     "invariant": "safe",
     "expect_violation": false,

@@ -29,3 +29,24 @@ module migrationDispatchTests {
   run hungBorrowTest = preparing.then(leave(Absent, Failed)).then(retire(false)).expect(not(ordered) and active)
   run earlyReleaseTest = receiving.then(leave(Absent, Panicked)).then(retire(true)).then(unlock(true)).expect(not(joined))
 }
+
+module migrationDispatchDeadlineTests {
+  import migrationDispatchDeadline.* from "./migration_dispatch"
+  run detached = opening(0).then(enter(false))
+  run shorter = opening(1).then(enter(false))
+  run longer = opening(3).then(enter(false))
+  run detachedTest = detached.then(postcheck(false, Bound)).then(tick).then(dispatch(false))
+    .expect(safe and not(noIndependent))
+  run earlierTest = shorter.then(postcheck(false, Bound)).then(dispatch(false)).expect(safe and not(noShort))
+  run laterTest = longer.then(postcheck(false, Bound)).then(dispatch(false)).expect(safe and not(noLong))
+  run tiedTest = opening(2).then(enter(false)).then(tick).then(postcheck(false, Bound))
+    .then(dispatch(false)).expect(safe and s.until == domain)
+  run elapsedEntryTest = opening(0).then(tick).then(tick).then(enter(true)).expect(not(timelyUse))
+  run elapsedIssueTest = detached.then(tick).then(tick).expect(safe and not(noDelayed))
+    .then(postcheck(true, Bound)).expect(not(timelyUse))
+  run missingFaultTest = detached.then(postcheck(false, StorageOnly)).expect(not(exact))
+  run unclippedFaultTest = longer.then(postcheck(false, StorageOnly)).expect(not(exact))
+  run shorterFaultTest = shorter.then(postcheck(false, DomainOnly)).expect(not(exact))
+  run returnFaultTest = shorter.then(postcheck(false, Bound)).then(tick)
+    .then(dispatch(true)).expect(not(timelyUse))
+}

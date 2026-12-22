@@ -812,8 +812,8 @@ func checkActiveReturnSend(t *testing.T, sendCtx, recvCtx context.Context, store
 				return SentSource{}, sendCtx.Err()
 			}
 		})
-		if pub.publishedFor != nil {
-			err = errors.New("unexpected sender publication")
+		if pub != (PublishedSource{}) {
+			t.Error("unexpected sender publication")
 		}
 		withSendDone <- err
 	}()
