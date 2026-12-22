@@ -347,9 +347,6 @@ func (p *ResourcePool) writeDestination(tx *bolt.Tx, record destinationRecord) (
 		return none, err
 	}
 	key := intent.Key()
-	if err := record.preserveReceived(tx, key); err != nil {
-		return none, err
-	}
 	body, err := record.encodeImportEpoch(tx, key)
 	if err != nil {
 		return none, err

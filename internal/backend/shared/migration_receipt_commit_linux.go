@@ -84,6 +84,9 @@ func (s *RetentionStore) recordPrivateImport(i inspectedImport) error {
 // the previous dirty checksum and preserves every earlier member.
 func (r *destinationRecord) recordMember(v PrivateImportReceipt) (*destinationRecord, error) {
 	e := r.importCheckpoint
+	if e.Reading != (readerHold{}) {
+		return nil, ErrTransferBusy
+	}
 	t, err := r.describedImport(e.Volume, e.Epoch)
 	if err != nil || t != v.receiptScope || v.receiptMember.Epoch != e.Epoch ||
 		!validImportProject(v.receiptMember.ProjectID) {

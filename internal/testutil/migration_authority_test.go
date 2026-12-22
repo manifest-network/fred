@@ -1848,6 +1848,8 @@ func bypass() {
 			"RecordedImport":                   {"storageInspection.checkRecordedStage", "newImportPreparer", "type storageInspection"},
 			"RecordedRetainedImport":           {},
 			"RecordedBoundImport":              {},
+			"ReconcileRetainedReader":          {},
+			"ReconcileBoundReader":             {},
 			"CheckRecordedImport":              {"newImportPreparer"},
 			"PrivateImportReceipt":             {},
 			"DrainedImport":                    {},
@@ -2142,6 +2144,8 @@ func repriceOnRestart() {
     _=x.RecordedImport
     _=x.RecordedRetainedImport
     _=x.RecordedBoundImport
+    _=x.ReconcileRetainedReader
+    _=x.ReconcileBoundReader
     _=x.CheckRecordedImport
     _=x.PrivateImportReceipt
     _=x.DrainedImport
@@ -2277,7 +2281,7 @@ func bypass(v Verifier,a AbortSource) {
 			"receivedStep":                    {"type ReceivedStage", "StageReceiver.ReceiveStage", "ReceivedStage.WithStageSync", "ReceivedStage.checkSyncOwner"},
 			"RunSender":                       {"PairedExport.RunSender"},
 			"RunReceiver":                     {"PairedImport.RunReceiver", "ImportReceiver.ReceiveAndRecord"},
-			"withinWorkerDomain":              {"withinWorkerDomain", "PairedExport.RunSender", "PairedImport.RunReceiver", "RetentionStore.DrainPrivateImport"},
+			"withinWorkerDomain":              {"withinWorkerDomain", "PairedExport.RunSender", "PairedImport.RunReceiver", "RetentionStore.DrainPrivateImport", "RetentionStore.reconcileReader"},
 			"claimExport":                     {"workerGuard.claimExport", "PairedExport.RunSender"},
 			"claimImport":                     {"workerGuard.claimImport", "PairedImport.RunReceiver"},
 			"ExportContext":                   {"PairedExport.RunSender"},
@@ -2306,16 +2310,43 @@ func bypass(v Verifier,a AbortSource) {
 			"coversInstance":                  {"StageLayout.coversInstance", "StageGuard.PinStage", "PairedImport.RunReceiver"},
 			"CheckRecordedStage":              {"RetentionStore.CheckRecordedStage"},
 			"RecordedStageFacts{}":            {"RetentionStore.CheckRecordedStage"},
+			"readerHold":                      {"type readerHold", "type epochCheckpoint", "type pendingReader", "readerHold.valid", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.writeEpoch", "epochJournal.reconcileWorker", "destinationRecord.encodeImportEpoch", "destinationRecord.validReaderRevision", "destinationRecord.recordMember", "destinationRecord.readerAt", "workerGuard.readerGroup", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"ReaderRevision":                  {"type receivedPrefix", "destinationRecord.preserveReceived", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"Reading":                         {"type epochCheckpoint", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.writeEpoch", "epochJournal.reconcileWorker", "destinationRecord.encodeImportEpoch", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.recordMember", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"DeviceMajor":                     {"type readerHold", "readerHold.valid", "workerGuard.readerGroup", "RetentionStore.reconcileReader"},
+			"DeviceMinor":                     {"type readerHold", "workerGuard.readerGroup", "RetentionStore.reconcileReader"},
+			"GroupSHA256":                     {"type readerHold", "readerHold.valid", "workerGuard.readerGroup"},
+			"Ordinal":                         {"type readerHold", "readerHold.valid", "workerGuard.readerGroup", "destinationRecord.validReaderRevision", "destinationRecord.readerAt"},
+			"workerSettled":                   {"epochCheckpoint.workerSettled", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange"},
+			"epochBody":                       {"epochJournal.epochBody", "epochJournal.writeEpoch", "destinationRecord.encodeReaderChange"},
+			"encodeReaderChange":              {"destinationRecord.encodeReaderChange", "destinationRecord.encodeImportEpoch"},
+			"validReaderRevision":             {"destinationRecord.validReaderRevision", "destinationRecord.validateReceived", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt"},
+			"pendingReader":                   {"type pendingReader", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"pendingReader{}":                 {"destinationRecord.readerAt"},
+			"pendingStore":                    {"type pendingReader", "destinationRecord.readerAt", "workerGuard.retireRecordedReader"},
+			"pendingScope":                    {"type pendingReader", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.reconcileReader"},
+			"pendingHold":                     {"type pendingReader", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.reconcileReader"},
+			"pendingRevision":                 {"type pendingReader", "destinationRecord.readerAt", "workerGuard.claimRecordedReader"},
+			"pendingChecksum":                 {"type pendingReader", "destinationRecord.readerAt"},
+			"readerAt":                        {"destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.reconcileReader"},
+			"readerGroup":                     {"workerGuard.readerGroup", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"claimRecordedReader":             {"workerGuard.claimRecordedReader"},
+			"retireRecordedReader":            {"workerGuard.retireRecordedReader", "RetentionStore.reconcileReader"},
 			"RecordedImport{}":                {"destinationRecord.recordedAt"},
-			"recordedStore":                   {"type RecordedImport", "destinationRecord.recordedAt", "RetentionStore.CheckRecordedImport"},
-			"recordedScope":                   {"type RecordedImport", "destinationRecord.recordedAt", "RetentionStore.CheckRecordedImport"},
+			"recordedStore":                   {"type RecordedImport", "destinationRecord.recordedAt", "RetentionStore.CheckRecordedImport", "workerGuard.claimRecordedReader"},
+			"recordedScope":                   {"type RecordedImport", "destinationRecord.recordedAt", "RetentionStore.CheckRecordedImport", "workerGuard.claimRecordedReader"},
 			"recordedMember":                  {"type RecordedImport", "destinationRecord.recordedAt", "RetentionStore.CheckRecordedStage"},
 			"recordedDurable":                 {"type RecordedImport", "destinationRecord.recordedAt", "RetentionStore.CheckRecordedStage"},
 			"recordedChecksum":                {"type RecordedImport", "destinationRecord.recordedAt"},
-			"recordedOwner":                   {"RetentionStore.recordedOwner", "RetentionStore.RecordedRetainedImport", "RetentionStore.RecordedBoundImport", "RetentionStore.CheckRecordedImport"},
-			"recordedAt":                      {"destinationRecord.recordedAt", "RetentionStore.RecordedRetainedImport", "RetentionStore.RecordedBoundImport", "RetentionStore.CheckRecordedImport"},
+			"recordedOwner":                   {"RetentionStore.recordedOwner", "RetentionStore.retainedRecordedOwner", "RetentionStore.boundRecordedOwner", "RetentionStore.CheckRecordedImport", "workerGuard.claimRecordedReader"},
+			"recordedAt":                      {"destinationRecord.recordedAt", "RetentionStore.RecordedRetainedImport", "RetentionStore.RecordedBoundImport", "RetentionStore.CheckRecordedImport", "workerGuard.claimRecordedReader"},
 			"RecordedRetainedImport":          {"RetentionStore.RecordedRetainedImport"},
 			"RecordedBoundImport":             {"RetentionStore.RecordedBoundImport"},
+			"retainedRecordedOwner":           {"RetentionStore.retainedRecordedOwner", "RetentionStore.RecordedRetainedImport", "RetentionStore.ReconcileRetainedReader"},
+			"boundRecordedOwner":              {"RetentionStore.boundRecordedOwner", "RetentionStore.RecordedBoundImport", "RetentionStore.ReconcileBoundReader"},
+			"ReconcileRetainedReader":         {"RetentionStore.ReconcileRetainedReader"},
+			"ReconcileBoundReader":            {"RetentionStore.ReconcileBoundReader"},
+			"reconcileReader":                 {"RetentionStore.reconcileReader", "RetentionStore.ReconcileRetainedReader", "RetentionStore.ReconcileBoundReader"},
 			"CheckRecordedImport":             {"RetentionStore.CheckRecordedImport", "RetentionStore.CheckRecordedStage"},
 			"PrivateImportReceipt{}":          {"PairedImport.RunReceiver"},
 			"receiptDevice":                   {"type PrivateImportReceipt", "PairedImport.RunReceiver", "RetentionStore.DrainPrivateImport"},
@@ -2478,23 +2509,23 @@ func bypass(v Verifier,a AbortSource) {
 			"WithStage":                       {"StagePermit.WithStage"},
 			"receivedPrefix":                  {"type destinationRecord", "type receivedPrefix", "receivedPrefix.encodedSize", "destinationRecord.recordMember"},
 			"receivedMember":                  {"type receivedPrefix", "type receivedMember", "type PrivateImportReceipt", "PairedImport.RunReceiver", "type RecordedImport"},
-			"Received":                        {"type destinationRecord", "destinationRecord.growth", "destinationRecord.nextInstance", "destinationRecord.validateReceived", "destinationRecord.preserveReceived", "workerGuard.claimImport", "destinationRecord.recordMember", "destinationRecord.recordedAt"},
-			"workerReceived":                  {"declaration workerReceived", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.epochSettled", "destinationRecord.preserveReceived", "destinationRecord.validateReceived", "destinationRecord.recordMember"},
-			"workerCleared":                   {"declaration workerCleared", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.epochSettled"},
+			"Received":                        {"type destinationRecord", "destinationRecord.growth", "destinationRecord.nextInstance", "destinationRecord.validateReceived", "destinationRecord.preserveReceived", "workerGuard.claimImport", "destinationRecord.recordMember", "destinationRecord.recordedAt", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"workerReceived":                  {"declaration workerReceived", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "destinationRecord.preserveReceived", "destinationRecord.validateReceived", "destinationRecord.recordMember", "epochCheckpoint.workerSettled"},
+			"workerCleared":                   {"declaration workerCleared", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.workerSettled"},
 			"destinationCleared":              {"declaration destinationCleared", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
 			"destinationReceived":             {"declaration destinationReceived", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
-			"preserveReceived":                {"ResourcePool.writeDestination", "destinationRecord.preserveReceived"},
+			"preserveReceived":                {"destinationRecord.preserveReceived", "destinationRecord.encodeImportEpoch"},
 			"checkImportInstance":             {"destinationRecord.checkImportInstance", "RetentionStore.inspectImport", "RetentionStore.admitImport", "ImportAttempt.Current", "workerGuard.claimImport", "RetentionStore.importClaimAt", "RetentionStore.DrainPrivateImport"},
 			"validateReceived":                {"destinationRecord.validate", "destinationRecord.validateReceived", "destinationRecord.recordMember"},
 			"ImportSet":                       {"type destinationPayload", "destinationRecord.growth", "destinationRecord.bindImportSet", "destinationRecord.describedImport", "destinationRecord.validateImportSet", "destinationRecord.validateReceived"},
 			"importSetBinding{}":              {"destinationRecord.bindImportSet"},
 			"bindImportSet":                   {"destinationRecord.bindImportSet", "RetentionStore.retireImport", "RetentionStore.admitImport"},
-			"describedImport":                 {"destinationRecord.describedImport", "destinationRecord.validateImportSet", "destinationRecord.recordMember", "destinationRecord.recordedAt"},
+			"describedImport":                 {"destinationRecord.describedImport", "destinationRecord.validateImportSet", "destinationRecord.recordMember", "destinationRecord.recordedAt", "destinationRecord.readerAt"},
 			"WithIdle":                        {"withinWorkerDomain"},
-			"validWorker":                     {"epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochJournal.writeEpoch", "epochJournal.readEpoch"},
-			"importMarker":                    {"epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch", "destinationRecord.encodeImportEpoch"},
+			"validWorker":                     {"epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochJournal.readEpoch", "epochJournal.epochBody"},
+			"importMarker":                    {"epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch", "destinationRecord.encodeImportEpoch", "destinationRecord.encodeReaderChange"},
 			"afterWorker":                     {"epochJournal.afterWorker", "epochJournal.reconcileWorker"},
-			"checkWorker":                     {"workerGuard.checkWorker", "epochJournal.reconcileWorker", "PairedExport.RunSender", "PairedImport.RunReceiver", "RetentionStore.DrainPrivateImport"},
+			"checkWorker":                     {"workerGuard.checkWorker", "epochJournal.reconcileWorker", "PairedExport.RunSender", "PairedImport.RunReceiver", "RetentionStore.DrainPrivateImport", "workerGuard.readerGroup"},
 			"spendLaunch":                     {"epochCheckpoint.spendLaunch", "workerGuard.claimExport", "workerGuard.claimImport"},
 			"DomainSHA256":                    {"type epochCheckpoint", "epochJournal.requirePreviousWorker", "epochJournal.validWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker", "epochCheckpoint.requireWorkerClaim", "RetentionStore.DrainPrivateImport", "destinationRecord.recordMember"},
 			"workerClaimed":                   {"declaration workerClaimed", "epochJournal.requirePreviousWorker", "epochJournal.validWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.requireWorkerClaim", "RetentionStore.DrainPrivateImport"},
@@ -2508,8 +2539,8 @@ func bypass(v Verifier,a AbortSource) {
 			"pullingPair":                     {"type importLaunch", "workerGuard.claimImport", "importLaunch.matchesStage", "importLaunch.checkStageBorrow", "preparedImport.withImportOwner", "attachedImport.checkReturnedImportOwner", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "preparedImport.confirmReader"},
 			"launchGuard":                     {"type exportLaunch", "type importLaunch", "workerGuard.claimExport", "workerGuard.claimImport", "importLaunch.matchesStage", "StagePermit.WithStage", "importLaunch.checkStageBorrow", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "exportLaunch.matchesSource", "ExportPermit.borrowSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner", "attachedImport.checkReturnedImportOwner", "SourceSender.SendSource", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
 			"idleGroup":                       {"type workerGuard", "workerGuard.checkWorker", "withinWorkerDomain", "StagePermit.WithStage", "workerGuard.claimExport", "workerGuard.claimImport", "ExportPermit.borrowSource", "ReceivePermit.WithReceiver"},
-			"volumeDevice":                    {"type workerGuard", "workerGuard.checkWorker", "withinWorkerDomain", "importLaunch.matchesStage", "StagePermit.WithStage", "importLaunch.checkStageBorrow", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "workerGuard.claimExport", "workerGuard.claimImport", "exportLaunch.matchesSource", "ExportPermit.borrowSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner", "attachedImport.checkReturnedImportOwner", "SourceSender.SendSource", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage"},
-			"workerDrained":                   {"declaration workerDrained", "epochJournal.reconcileWorker", "epochJournal.requirePreviousWorker", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.afterWorker", "epochCheckpoint.importMarker"},
+			"volumeDevice":                    {"type workerGuard", "workerGuard.checkWorker", "withinWorkerDomain", "importLaunch.matchesStage", "StagePermit.WithStage", "importLaunch.checkStageBorrow", "exportLaunch.checkExportJournal", "preparedImport.checkImportJournal", "workerGuard.claimExport", "workerGuard.claimImport", "exportLaunch.matchesSource", "ExportPermit.borrowSource", "ExportGuard.Check", "sourceBinding.checkReturnedOwner", "attachedImport.checkReturnedImportOwner", "SourceSender.SendSource", "ReceivePermit.WithReceiver", "StageReceiver.ReceiveStage", "workerGuard.readerGroup"},
+			"workerDrained":                   {"declaration workerDrained", "epochJournal.reconcileWorker", "epochJournal.requirePreviousWorker", "epochJournal.validWorker", "epochJournal.afterWorker", "epochCheckpoint.importMarker", "epochCheckpoint.workerSettled"},
 			"destinationDrained":              {"declaration destinationDrained", "destinationRecord.decodeImportEpoch", "epochCheckpoint.importMarker"},
 			"reconcileWorker":                 {"epochJournal.reconcileWorker", "workerGuard.drainExport", "RetentionStore.drainImport"},
 			"drainImport":                     {"workerGuard.drainBoundImport", "workerGuard.drainRetainedImport", "RetentionStore.drainImport", "RetentionStore.DrainPrivateImport"},
@@ -2535,24 +2566,24 @@ func bypass(v Verifier,a AbortSource) {
 			"ConfirmImport":                   {"RetentionStore.admitImport", "ImportAttempt.Current", "workerGuard.claimImport", "importLaunch.checkStageBorrow"},
 			"ConfirmExport":                   {"CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.claimExport", "ExportGuard.Check"},
 			"workerAdmitted":                  {"declaration workerAdmitted", "epochCheckpoint.admitWorker", "epochCheckpoint.requireWorker", "epochJournal.reconcileWorker", "epochJournal.requirePreviousWorker", "epochJournal.writeEpoch", "epochJournal.validWorker"},
-			"workerUnused":                    {"declaration workerUnused", "epochCheckpoint.epochSettled", "epochJournal.writeEpoch", "epochJournal.validWorker", "destinationRecord.validateReceived"},
+			"workerUnused":                    {"declaration workerUnused", "epochJournal.writeEpoch", "epochJournal.validWorker", "destinationRecord.validateReceived", "epochCheckpoint.workerSettled"},
 			"workerPhase":                     {"type workerPhase", "declaration workerClaimed", "declaration workerDirty", "declaration workerDrained", "declaration workerUnused", "declaration workerAdmitted", "declaration workerReceived", "declaration workerCleared", "type epochCheckpoint"},
 			"ExportSHA256":                    {"type migrationSourceRecord", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
 			"exportCommitment":                {"epochCheckpoint.exportCommitment", "migrationSourceRecord.decodeExportEpoch", "migrationSourceRecord.encodeExportEpoch"},
 			"exportEpochs":                    {"declaration exportEpochs", "validateRetentionRootBuckets", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "validateMigrationSources", "epochCheckpoint.exportCommitment", "epochJournal.validWorker", "epochJournal.afterWorker", "workerGuard.drainExport"},
-			"importEpochs":                    {"declaration importEpochs", "validateRetentionRootBuckets", "destinationRecord.encodeImportEpoch", "destinationRecord.decodeImportEpoch", "inspectDestinations", "epochJournal.validWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "RetentionStore.drainImport"},
-			"epochJournal":                    {"type epochJournal", "declaration exportEpochs", "declaration importEpochs", "epochJournal.readEpoch", "epochJournal.writeEpoch", "epochJournal.dropUnused", "epochJournal.requireEpochOwners", "epochJournal.checksum", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker"},
+			"importEpochs":                    {"declaration importEpochs", "validateRetentionRootBuckets", "destinationRecord.encodeImportEpoch", "destinationRecord.decodeImportEpoch", "inspectDestinations", "epochJournal.validWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "RetentionStore.drainImport", "destinationRecord.encodeReaderChange"},
+			"epochJournal":                    {"type epochJournal", "declaration exportEpochs", "declaration importEpochs", "epochJournal.readEpoch", "epochJournal.writeEpoch", "epochJournal.dropUnused", "epochJournal.requireEpochOwners", "epochJournal.checksum", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.afterWorker", "epochJournal.reconcileWorker", "epochJournal.epochBody"},
 			"epochCheckpoint{}":               {"epochCheckpoint.admitWorker", "epochCheckpoint.retireUnused", "migrationSourceRecord.pinIdentity", "epochJournal.reconcileWorker", "epochCheckpoint.spendLaunch", "epochJournal.afterWorker"},
 			"writeEpoch":                      {"epochJournal.writeEpoch", "migrationSourceRecord.encodeExportEpoch", "destinationRecord.encodeImportEpoch"},
 			"dropUnused":                      {"epochJournal.dropUnused", "migrationSourceRecord.encodeExportEpoch", "destinationRecord.encodeImportEpoch"},
 			"encodeExportEpoch":               {"migrationSourceRecord.encodeExportEpoch", "writeMigrationSource"},
 			"encodeImportEpoch":               {"destinationRecord.encodeImportEpoch", "ResourcePool.writeDestination"},
 			"exportCheckpoint":                {"type migrationSourceRecord", "migrationSourceRecord.pinIdentity", "migrationSourceRecord.encodeExportEpoch", "migrationSourceRecord.decodeExportEpoch", "CloseSettlement.InspectExport", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.drainExport", "workerGuard.claimExport", "exportLaunch.withExportOwner"},
-			"importCheckpoint":                {"type destinationRecord", "destinationRecord.decodeImportEpoch", "destinationRecord.encodeImportEpoch", "RetentionStore.inspectImport", "RetentionStore.retireImport", "readDestination", "RetentionStore.admitImport", "ImportAttempt.Current", "RetentionStore.drainImport", "workerGuard.claimImport", "destinationRecord.validateImportSet", "destinationRecord.describedImport", "destinationRecord.validateReceived", "destinationRecord.preserveReceived", "RetentionStore.importClaimAt", "RetentionStore.DrainPrivateImport", "destinationRecord.recordMember", "destinationRecord.recordedAt"},
+			"importCheckpoint":                {"type destinationRecord", "destinationRecord.decodeImportEpoch", "destinationRecord.encodeImportEpoch", "RetentionStore.inspectImport", "RetentionStore.retireImport", "readDestination", "RetentionStore.admitImport", "ImportAttempt.Current", "RetentionStore.drainImport", "workerGuard.claimImport", "destinationRecord.validateImportSet", "destinationRecord.describedImport", "destinationRecord.validateReceived", "destinationRecord.preserveReceived", "RetentionStore.importClaimAt", "RetentionStore.DrainPrivateImport", "destinationRecord.recordMember", "destinationRecord.recordedAt", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
 			"retireUnused":                    {"epochCheckpoint.retireUnused", "CloseSettlement.RetireExport", "RetentionStore.retireImport"},
 			"retireImport":                    {"RetentionStore.RetireBoundImport", "RetentionStore.RetireRetainedImport", "RetentionStore.retireImport"},
 			"exportOwner":                     {"RetainedSourcePin.exportOwner", "CloseSettlement.RetireExport", "CloseSettlement.InspectExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.drainExport", "workerGuard.claimExport", "exportLaunch.withExportOwner"},
-			"importOwner":                     {"RetentionStore.importOwner", "RetentionStore.RetireBoundImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "ImportAttempt.Current", "workerGuard.drainBoundImport", "workerGuard.drainRetainedImport", "workerGuard.claimImport", "RetentionStore.importClaimAt", "RetentionStore.receiptOwner", "RetentionStore.recordedOwner"},
+			"importOwner":                     {"RetentionStore.importOwner", "RetentionStore.RetireBoundImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "ImportAttempt.Current", "workerGuard.drainBoundImport", "workerGuard.drainRetainedImport", "workerGuard.claimImport", "RetentionStore.importClaimAt", "RetentionStore.receiptOwner", "RetentionStore.recordedOwner", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
 			"checkExportScope":                {"RetainedSourcePin.checkExportScope", "CloseSettlement.InspectExport", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.drainExport", "workerGuard.claimExport", "exportLaunch.withExportOwner"},
 			"checkImportScope":                {"destinationRecord.checkImportScope", "RetentionStore.retireImport", "RetentionStore.drainImport", "destinationRecord.describedImport", "destinationRecord.checkImportInstance"},
 			"RetainedSourcePin{}":             {"RetentionStore.pinRetainedSource", "CloseSettlement.PinRetainedSource", "CloseSettlement.BindStoppedSource"},
@@ -2599,11 +2630,11 @@ func bypass(v Verifier,a AbortSource) {
 			"DestinationReservation{}":        {"RetentionStore.ReserveDestination"},
 			"RunningDestinationReservation{}": {"RetentionStore.ReserveRunningDestination"},
 			"BoundDestination{}":              {"RetentionStore.BindRunningDestination"},
-			"liveBookingFence":                {"type RunningDestinationReservation", "RetentionStore.ReserveRunningDestination", "RetentionStore.ReservedRunningDestination", "RetentionStore.BindRunningDestination", "RetentionStore.DestinationBinding", "RunningDestinationReservation.Fence", "RetentionStore.InspectBoundImport", "RetentionStore.RetireBoundImport", "RetentionStore.AdmitBoundImport", "workerGuard.drainBoundImport", "RetentionStore.RecordedBoundImport"},
-			"liveBookingKey":                  {"type RunningDestinationReservation", "RetentionStore.ReserveRunningDestination", "RetentionStore.ReservedRunningDestination", "RetentionStore.BindRunningDestination", "RetentionStore.DestinationBinding", "RetentionStore.InspectBoundImport", "RetentionStore.RetireBoundImport", "RetentionStore.AdmitBoundImport", "workerGuard.drainBoundImport", "RetentionStore.RecordedBoundImport"},
-			"boundReservation":                {"type BoundDestination", "RetentionStore.BindRunningDestination", "RetentionStore.DestinationBinding", "RetentionStore.InspectBoundImport", "RetentionStore.RetireBoundImport", "RetentionStore.AdmitBoundImport", "workerGuard.drainBoundImport", "RetentionStore.RecordedBoundImport"},
-			"boundCohort":                     {"type BoundDestination", "RetentionStore.BindRunningDestination", "RetentionStore.DestinationBinding", "RetentionStore.InspectBoundImport", "RetentionStore.RetireBoundImport", "RetentionStore.AdmitBoundImport", "workerGuard.drainBoundImport", "RetentionStore.RecordedBoundImport"},
-			"changeDestination":               {"RetentionStore.changeDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "RetentionStore.ReserveRunningDestination", "RetentionStore.AbortRunningDestination", "RetentionStore.BindRunningDestination", "RetentionStore.RetireBoundImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "workerGuard.drainBoundImport", "workerGuard.drainRetainedImport", "workerGuard.claimImport", "RetentionStore.DrainPrivateImport", "RetentionStore.recordPrivateImport"},
+			"liveBookingFence":                {"type RunningDestinationReservation", "RetentionStore.ReserveRunningDestination", "RetentionStore.ReservedRunningDestination", "RetentionStore.BindRunningDestination", "RetentionStore.DestinationBinding", "RunningDestinationReservation.Fence", "RetentionStore.InspectBoundImport", "RetentionStore.RetireBoundImport", "RetentionStore.AdmitBoundImport", "workerGuard.drainBoundImport", "RetentionStore.boundRecordedOwner"},
+			"liveBookingKey":                  {"type RunningDestinationReservation", "RetentionStore.ReserveRunningDestination", "RetentionStore.ReservedRunningDestination", "RetentionStore.BindRunningDestination", "RetentionStore.DestinationBinding", "RetentionStore.InspectBoundImport", "RetentionStore.RetireBoundImport", "RetentionStore.AdmitBoundImport", "workerGuard.drainBoundImport", "RetentionStore.boundRecordedOwner"},
+			"boundReservation":                {"type BoundDestination", "RetentionStore.BindRunningDestination", "RetentionStore.DestinationBinding", "RetentionStore.InspectBoundImport", "RetentionStore.RetireBoundImport", "RetentionStore.AdmitBoundImport", "workerGuard.drainBoundImport", "RetentionStore.boundRecordedOwner"},
+			"boundCohort":                     {"type BoundDestination", "RetentionStore.BindRunningDestination", "RetentionStore.DestinationBinding", "RetentionStore.InspectBoundImport", "RetentionStore.RetireBoundImport", "RetentionStore.AdmitBoundImport", "workerGuard.drainBoundImport", "RetentionStore.boundRecordedOwner"},
+			"changeDestination":               {"RetentionStore.changeDestination", "RetentionStore.ReserveDestination", "RetentionStore.AbortDestination", "RetentionStore.ReserveRunningDestination", "RetentionStore.AbortRunningDestination", "RetentionStore.BindRunningDestination", "RetentionStore.RetireBoundImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitBoundImport", "RetentionStore.AdmitRetainedImport", "workerGuard.drainBoundImport", "workerGuard.drainRetainedImport", "workerGuard.claimImport", "RetentionStore.DrainPrivateImport", "RetentionStore.recordPrivateImport", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
 			"reserveBooking":                  {"RetentionStore.reserveBooking", "RetentionStore.ReserveDestination", "RetentionStore.ReserveRunningDestination"},
 			"abortBooking":                    {"RetentionStore.abortBooking", "RetentionStore.AbortDestination", "RetentionStore.AbortRunningDestination"},
 			"newDestinationRecord":            {"newDestinationRecord", "RetentionStore.reserveBooking", "RetentionStore.abortBooking"},
@@ -2611,9 +2642,9 @@ func bypass(v Verifier,a AbortSource) {
 			"heldDestination":                 {"RetentionStore.heldDestination", "RetentionStore.ReservedDestination", "RetentionStore.ReservedRunningDestination", "RetentionStore.DestinationBinding", "RetentionStore.InspectRetainedImport", "RetentionStore.InspectBoundImport"},
 			"writeDestination":                {"ResourcePool.writeDestination", "RetentionStore.changeDestination"},
 			"migrationDestinationsBucket":     {"declaration migrationDestinationsBucket", "validateRetentionRootBuckets", "newDestinationRecord", "RetentionStore.currentDestination", "destinationRecord.validate", "readDestination", "inspectDestinations", "ResourcePool.writeDestination"},
-			"bookingKey":                      {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination", "RetentionStore.InspectRetainedImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitRetainedImport", "workerGuard.drainRetainedImport", "RetentionStore.RecordedRetainedImport"},
-			"bookingFence":                    {"type DestinationReservation", "DestinationReservation.Fence", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination", "RetentionStore.InspectRetainedImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitRetainedImport", "workerGuard.drainRetainedImport", "RetentionStore.RecordedRetainedImport"},
-			"destinationConfig":               {"type RetentionStore", "newRetentionStore", "RetentionStore.QuoteDestination", "RetentionStore.destinationPool", "RetentionStore.currentDestination", "RetentionStore.reserveBooking", "RetentionStore.recoverDestinations", "RetentionStore.receiptOwner"},
+			"bookingKey":                      {"type DestinationReservation", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination", "RetentionStore.InspectRetainedImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitRetainedImport", "workerGuard.drainRetainedImport", "RetentionStore.retainedRecordedOwner"},
+			"bookingFence":                    {"type DestinationReservation", "DestinationReservation.Fence", "RetentionStore.ReserveDestination", "RetentionStore.ReservedDestination", "RetentionStore.InspectRetainedImport", "RetentionStore.RetireRetainedImport", "RetentionStore.AdmitRetainedImport", "workerGuard.drainRetainedImport", "RetentionStore.retainedRecordedOwner"},
+			"destinationConfig":               {"type RetentionStore", "newRetentionStore", "RetentionStore.QuoteDestination", "RetentionStore.destinationPool", "RetentionStore.currentDestination", "RetentionStore.reserveBooking", "RetentionStore.recoverDestinations", "RetentionStore.receiptOwner", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
 			"destinations": {
 				"type ResourcePool", "RetentionStore.recoverDestinations", "RetentionStore.currentDestination", "RetentionStore.changeDestination",
 				"ResourcePool.writeDestination", "ResourcePool.tryAllocateProfileLocked", "ResourcePool.availableCPULocked", "ResourcePool.availableMemoryLocked", "ResourcePool.availableDiskLocked",
@@ -2673,6 +2704,27 @@ func bypass(store *RetentionStore) {
     _=x.coversInstance
     _=x.CheckRecordedStage
     _=RecordedStageFacts{}
+    _=readerHold{}
+    _=x.ReaderRevision
+    _=x.Reading
+    _=x.DeviceMajor
+    _=x.DeviceMinor
+    _=x.GroupSHA256
+    _=x.Ordinal
+    _=x.workerSettled
+    _=x.epochBody
+    _=x.encodeReaderChange
+    _=x.validReaderRevision
+    _=pendingReader{}
+    _=x.pendingStore
+    _=x.pendingScope
+    _=x.pendingHold
+    _=x.pendingRevision
+    _=x.pendingChecksum
+    _=x.readerAt
+    _=x.readerGroup
+    _=x.claimRecordedReader
+    _=x.retireRecordedReader
     _=RecordedImport{}
     _=x.recordedStore
     _=x.recordedScope
@@ -2683,6 +2735,11 @@ func bypass(store *RetentionStore) {
     _=x.recordedAt
     _=x.RecordedRetainedImport
     _=x.RecordedBoundImport
+    _=x.retainedRecordedOwner
+    _=x.boundRecordedOwner
+    _=x.ReconcileRetainedReader
+    _=x.ReconcileBoundReader
+    _=x.reconcileReader
     _=x.CheckRecordedImport
     _=PrivateImportReceipt{}
     _=x.receiptDevice
