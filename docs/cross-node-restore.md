@@ -1863,6 +1863,20 @@ The destination must still measure its own allocation after copying.
 Before inspecting a grant or opening a retained root for measurement,
 match every planned name to a distinct live directory reservation.
 An absent directory or incomplete set is a storage failure on every tier.
+The allocator's startup scan records the parent mount identity using
+`STATX_MNT_ID_UNIQUE` when available and `STATX_MNT_ID` otherwise.
+If `statx` is unavailable (`ENOSYS`) or reports neither ID bit, the
+scan still reserves the namespace for ordinary allocation and refuses
+transfers. An advertised zero ID or any other probe error aborts the
+scan before it publishes the new allocation maps. Recovery checks the
+parent again after the namespace sync, before releasing any hold.
+
+Compare the parent mount with the startup scan at writer inventory,
+import setup and every transfer mount check. This detects a bind
+already in place before inventory. Pin the scanned XFS parent across
+the whole measurement so a bind over that parent between volumes
+cannot shift or recycle the mount before the
+selected volume is opened, then close it once the selected pins take over.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
@@ -2205,7 +2219,13 @@ Otherwise a replacement could reuse an inode number between checks.
 After the postcheck, verify the parent, both names without crossing
 mounts, the live allocation, inheritance, the marker contents, the
 exact directory listing and both quotas again. A bind mount can preserve
-both device and inode. Close even a partial pair on return or panic.
+both device and inode. In particular, a bind over the parent itself
+moves the starting point for every child lookup. Compare the live mount
+ID of that path and the lookup directory with the still-open volume
+and marker [on both hosts](../internal/backend/docker/volume_xfs_transfer_mount_linux.go).
+An unavailable mount ID fails the check. Never persist a mount ID
+as a storage identity. The callback can run the check without receiving
+the pair of file handles. Close even a partial pair on return or panic.
 The [Quint model](../models/quint/migration_pins.qnt) checks this interval.
 
 This callback conveys evidence for an empty stage. The setup borrow

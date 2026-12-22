@@ -1586,6 +1586,19 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"observeImport":         {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
+			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
+			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsVolumeManager.inspectPinnedImport", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
+			"pinTransferParent":     {"xfsVolumeManager.pinTransferParent", "retainedReservation.measureSource"},
+			"pinnedMountID":         {"pinnedMountID", "xfsVolumeManager.sameTransferMount"},
+			"statxMountID":          {"statxMountID", "pinnedMountID", "capabilityMountID"},
+			"statxPathMountID":      {"statxPathMountID", "pathMountID", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace"},
+			"pathMountID":           {"pathMountID", "xfsVolumeManager.sameTransferMount"},
+			"capabilityMountID":     {"capabilityMountID", "xfsVolumeManager.listProjects", "xfsVolumeManager.syncRecoveredNamespace"},
+			"consistentMountID":     {"consistentMountID", "capabilityMountID"},
+			"classifyStatxMount":    {"classifyStatxMount", "statxMountID", "statxPathMountID"},
+			"mountIDFromStatx":      {"mountIDFromStatx", "classifyStatxMount", "inspectWriterMount"},
+			"transferMountMask":     {"declaration transferMountMask", "classifyStatxMount", "statxMountID", "statxPathMountID", "inspectWriterMount"},
 			"RunSender":             {},
 			"RunReceiver":           {},
 			"WithSender":            {},
@@ -1669,27 +1682,25 @@ func bypass() {
 			"checkProjectMarker":    {"checkProjectMarker", "xfsImportName.confirmImportMarker", "retainedReservation.inspectSourceFiles"},
 			"pinLock":               {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles"},
 			"pinsReturned":          {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles"},
-			"whilePinned":           {"importFiles.whilePinned", "heldImport.inspectStorage"},
-			"refreshBackend":        {"type storageInspection", "newImportPreparer", "heldImport.inspectStorage"},
+			"whilePinned":           {"importFiles.whilePinned", "storageInspection.checkHeldImport"},
+			"refreshBackend":        {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport"},
 			"StagePin":              {"type freshImport", "heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
 			"PinStage":              {"xfsVolumeManager.prepareImport"},
 			"stageBinding":          {"type freshImport", "xfsVolumeManager.prepareImport", "heldImport.inspectStorage"},
-			"holdingScope":          {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
-			"importInspection":      {"type heldImport", "type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "heldImport.inspectStorage"},
+			"importInspection":      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer"},
 			"storageInspection{}":   {"newImportPreparer"},
-			"stageManager":          {"type storageInspection", "newImportPreparer", "heldImport.inspectStorage"},
-			"stillLocal":            {"type storageInspection", "newImportPreparer", "heldImport.inspectStorage"},
+			"stageManager":          {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport"},
+			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport"},
 			"CheckEmptyImport":      {"heldImport.CheckEmptyImport"},
 			"CheckDeliveredImport":  {"heldImport.CheckDeliveredImport"},
 			"inspectStorage":        {"heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
-			"inspectPinnedImport":   {"xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.inspectPinnedImport", "heldImport.inspectStorage"},
+			"inspectPinnedImport":   {"xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.inspectPinnedImport", "storageInspection.checkHeldImport"},
 			"ownedImportRoot":       {"privateImportRoot", "ownedImportRoot", "xfsVolumeManager.inspectPinnedImport", "retainedReservation.inspectSourceFiles"},
 
 			"checkImportEntries":  {"checkImportEntries", "allocatedImport.checkInitialEntries", "xfsVolumeManager.inspectPinnedImport"},
 			"heldImport{}":        {"importPreparer.prepareStage"},
 			"setupFacts":          {"importPreparer.prepareStage", "type heldImport", "heldImport.inspectStorage"},
-			"importHandles":       {"importPreparer.prepareStage", "type heldImport", "heldImport.inspectStorage"},
-			"importFiles":         {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "type heldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.prepareImport", "newImportPreparer", "importPreparer.prepareStage", "type importPreparer", "type xfsImportWork", "xfsVolumeManager.inspectPinnedImport", "importFiles.whilePinned"},
+			"importFiles":         {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "storageInspection.checkHeldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.prepareImport", "newImportPreparer", "importPreparer.prepareStage", "type importPreparer", "type xfsImportWork", "xfsVolumeManager.inspectPinnedImport", "importFiles.whilePinned"},
 			"heldImport":          {"importPreparer.prepareStage", "type heldImport", "heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
 			"pendingFiles":        {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "allocatedImport.checkImportMarker", "allocatedImport.holdCreatedImport"},
 			"heldMarker":          {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "allocatedImport.holdCreatedImport", "xfsVolumeManager.inspectPinnedImport", "allocatedImport.checkImportMarker", "importPreparer.prepareStage", "xfsVolumeManager.prepareImport", "importFiles.whilePinned"},
@@ -1713,7 +1724,7 @@ func bypass() {
 			"StageGuard":                       {"xfsVolumeManager.prepareImport"},
 			"WithStage":                        {"xfsVolumeManager.prepareImport"},
 			"prepareImport":                    {"newImportPreparer", "xfsVolumeManager.prepareImport"},
-			"freshImport":                      {"type importPreparer", "newImportPreparer", "allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.prepareImport", "xfsImportWork.makeStage", "type heldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.inspectPinnedImport"},
+			"freshImport":                      {"type importPreparer", "newImportPreparer", "allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.prepareImport", "xfsImportWork.makeStage", "type heldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.inspectPinnedImport", "storageInspection.checkHeldImport"},
 			"freshImport{}":                    {"allocatedImport.configureImport"},
 			"freshRoot":                        {"newImportPreparer", "allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.inspectPinnedImport"},
 			"freshName":                        {"allocatedImport.configureImport", "type freshImport", "xfsVolumeManager.inspectPinnedImport"},
@@ -1775,7 +1786,8 @@ func bypass() {
 			"planTransfer":                     {"planTransfer"},
 			"InodesPerSKU":                     {"Config.MigrationSizingResolver", "planMigrationVolumes"},
 			"planMigrationVolumes":             {"planMigrationVolumes", "planTransfer"},
-			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.sourceProject", "newExportReader"},
+			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.sourceProject", "xfsVolumeManager.pinTransferParent", "retainedReservation.writerInventory", "newExportReader"},
+			"scannedVolumeMount":               {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.sourceProject", "retainedReservation.writerInventory", "newExportReader"},
 			"scanXFSImports":                   {"xfsVolumeManager.loadProjectIDs", "scanXFSImports"},
 			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports", "newXFSImportName"},
 			"newXFSImportName":                 {"newXFSImportName", "xfsImportWork.reserveImportProject"},
@@ -1797,6 +1809,19 @@ func bypass() {
 		},
 		violation: `package docker
 func repriceOnRestart() {
+    _=x.observeImport
+    _=x.checkHeldImport
+    _=x.sameTransferMount
+    _=x.pinTransferParent
+    _=x.pinnedMountID
+    _=statxMountID
+    _=statxPathMountID
+    _=pathMountID
+    _=capabilityMountID
+    _=consistentMountID
+    _=classifyStatxMount
+    _=mountIDFromStatx
+    _=transferMountMask
     _=x.RunSender
     _=x.RunReceiver
     _=x.WithSender
@@ -1886,7 +1911,6 @@ func repriceOnRestart() {
     _=sys.StagePin
     _=sys.PinStage
     _=x.stageBinding
-    _=x.holdingScope
     _=x.importInspection
     _=storageInspection{}
     _=x.stageManager
@@ -1900,7 +1924,6 @@ func repriceOnRestart() {
     _=x.checkImportEntries
     _=heldImport{}
     _=x.setupFacts
-    _=x.importHandles
     _=x.importFiles
     _=x.pendingFiles
     _=x.heldMarker
@@ -1987,6 +2010,7 @@ func repriceOnRestart() {
     _=planMigrationVolumes
     _=sizing.InodesPerSKU
     _=x.scannedVolumeRoot
+    _=x.scannedVolumeMount
     _=scanXFSImports
     _=parseXFSImportName
     _=newXFSImportName

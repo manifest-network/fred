@@ -1704,7 +1704,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 24
+    "distinct_states": 30
   },
   {
     "model": "migration_pins.qnt",
@@ -1723,6 +1723,14 @@
     "step": "reuseMarker",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_pins.qnt",
+    "variant": "migrationPins",
+    "invariant": "original",
+    "expect_violation": true,
+    "step": "bindParent",
+    "exhaustive": true
   },
   {
     "model": "migration_pins.qnt",
@@ -7627,7 +7635,79 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 123
+    "distinct_states": 293
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "inventoryOnBind",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "inventoryWithoutID",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "bindBeforeFirst",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "bindBetweenFirst",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "stopped",
+    "expect_violation": true,
+    "step": "bindBetweenSecond",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "noBeforePin",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "noAfterPin",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "noSecondLoan",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_export_root.qnt",
@@ -7716,6 +7796,15 @@
     "expect_violation": true,
     "step": "staleStart",
     "exhaustive": true
+  },
+  {
+    "model": "migration_export_root.qnt",
+    "variant": "migrationExportRoot",
+    "invariant": "admitted",
+    "expect_violation": true,
+    "step": "bindParent",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_export_root.qnt",

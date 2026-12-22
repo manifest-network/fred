@@ -44,8 +44,9 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 	storage, store := b.storageAuthority, b.retentionStore
 	x.mu.Lock()
 	scanned := x.scannedVolumeRoot
+	scannedMount := x.scannedVolumeMount
 	x.mu.Unlock()
-	if !scanned.Valid() {
+	if !scanned.Valid() || scannedMount == 0 {
 		return exportReader{}, errExportStorage
 	}
 	local := migration.Peer{Backend: storage.BackendName(), StorageID: storage.ID().String()}
@@ -58,7 +59,7 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 			return shared.ErrTransferConflict
 		}
 		x.mu.Lock()
-		same := x.scannedVolumeRoot.Equal(scanned)
+		same := x.scannedVolumeRoot.Equal(scanned) && x.scannedVolumeMount == scannedMount
 		x.mu.Unlock()
 		if !same {
 			return errExportStorage

@@ -21,13 +21,11 @@ type importFiles struct {
 	heldMarker    *os.File
 }
 
-// Only the outer storage bracket can present these files to a receiver.
+// Only the outer storage bracket can lend a check to the receiver.
 // The independent claim, session and command checks still apply.
 type heldImport struct {
-	setupFacts       freshImport
-	importHandles    *importFiles
-	holdingScope     plannedInstance
-	importInspection storageInspection
+	setupFacts    freshImport
+	observeImport func(context.Context, importContents) error
 }
 
 type importContents uint8
@@ -55,18 +53,24 @@ func (h heldImport) CheckDeliveredImport(ctx context.Context, pin shared.StagePi
 
 func (h heldImport) inspectStorage(ctx context.Context, pin shared.StagePin, phase importContents) error {
 	var zero shared.StagePin
-	v := h.importInspection
-	if util.IsNilInterface(ctx) || v.stillLocal == nil || v.refreshBackend == nil || pin == zero || pin != h.setupFacts.stageBinding {
+	if util.IsNilInterface(ctx) || h.observeImport == nil || pin == zero || pin != h.setupFacts.stageBinding {
 		return errImportSetup
 	}
-	return h.importHandles.whilePinned(func() error {
+	return h.observeImport(ctx, phase)
+}
+
+func (v storageInspection) checkHeldImport(ctx context.Context, selected plannedInstance, stage freshImport, files *importFiles, phase importContents) error {
+	if util.IsNilInterface(ctx) || v.refreshBackend == nil || v.stillLocal == nil {
+		return errImportSetup
+	}
+	return files.whilePinned(func() error {
 		if err := v.stillLocal(ctx); err != nil {
 			return err
 		}
 		if err := v.refreshBackend(ctx); err != nil {
 			return err
 		}
-		if err := v.stageManager.inspectPinnedImport(ctx, h.holdingScope, h.setupFacts, h.importHandles, phase); err != nil {
+		if err := v.stageManager.inspectPinnedImport(ctx, selected, stage, files, phase); err != nil {
 			return err
 		}
 		return v.stillLocal(ctx)
@@ -97,6 +101,9 @@ func (p *importFiles) unusedImportFiles() bool {
 }
 
 func (p *importFiles) releaseImportFiles() {
+	if p == nil {
+		return
+	}
 	p.pinLock.Lock()
 	defer p.pinLock.Unlock()
 	if p.pinsReturned {
@@ -172,7 +179,7 @@ func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected pla
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
 	x.mu.Lock()
-	scanned := x.scannedVolumeRoot.Equal(parent.Identity())
+	scanned := x.scannedVolumeRoot.Equal(parent.Identity()) && x.scannedVolumeMount != 0
 	x.mu.Unlock()
 	if !scanned || parent.VerifyPath() != nil {
 		return errImportSetup
@@ -182,6 +189,9 @@ func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected pla
 		return err
 	}
 	defer func() { _ = dir.Close() }()
+	if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
+		return errImportSetup
+	}
 	st, err := importEntryStat(dir, n.importEntry)
 	var pinned unix.Stat_t
 	if err != nil || !ownedImportRoot(st, parent.Identity().Device) ||
@@ -221,7 +231,8 @@ func (x *xfsVolumeManager) inspectPinnedImport(ctx context.Context, selected pla
 	default:
 		return errImportSetup
 	}
-	if parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil || x.checkLiveImport(selected, n) != nil {
+	if parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil || x.checkLiveImport(selected, n) != nil ||
+		!x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
 		return errImportSetup
 	}
 	return ctx.Err()
