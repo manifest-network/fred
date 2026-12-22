@@ -265,3 +265,62 @@ module replayStart {
 module rollbackOnFailure {
   import crossNodeRestore(FAULT = "rollbackOnFailure").*
 }
+
+// ENG-2308. Reuse the protocol's full step relation, including crashes,
+// stale observations and competing restores. No assumption forces a
+// decision, or forces a client to bind, activate or accept a target.
+module migrationProgress {
+  import crossNodeRestore(FAULT = "none").*
+
+  val committed = s.decision == Commit
+  val aborted = s.decision == Abort
+  val handedOff = bOwns and s.source == Deleted
+  val handedBack = aCanRestore and s.dest == Discarded
+
+  // A restart which erases no observations is a stutter. Permit arbitrarily
+  // many losses before a suffix on which reconciliation can retain evidence.
+  temporal stableController = eventually(always(not(controllerRestart).orKeep(s)))
+  temporal available = eventually(always(s.aUp and s.bUp))
+  // A fair action eventually makes a change if continuously enabled.
+  // In particular, scheduling a loop that only polls is insufficient.
+  temporal replay = weakFair(readDecision, s)
+  temporal adoptAndClean = weakFair(adopt, s) and weakFair(cleanup, s)
+  temporal finishCustody = adoptAndClean and weakFair(acknowledgeCustody, s)
+  temporal unwind = weakFair(returnSource, s) and weakFair(discard, s)
+  temporal recovering = stableController and available and replay
+
+  temporal finishCommit = (recovering and finishCustody) implies (committed leadsTo handedOff)
+  temporal finishAbort = (recovering and unwind) implies (aborted leadsTo handedBack)
+
+  // A durable decision can be delivered to either host independently.
+  // Losing A after its fence receipt cannot prevent adoption on B.
+  temporal recoverA = stableController and replay and eventually(always(s.aUp))
+  temporal recoverB = stableController and replay and eventually(always(s.bUp))
+  temporal retryA = recoverA and weakFair(returnSource, s)
+  temporal retryB = recoverB and weakFair(discard, s)
+  temporal retryAdopt = recoverB and weakFair(adopt, s)
+  temporal abortAtA = retryA implies (aborted leadsTo aCanRestore)
+  temporal abortAtB = retryB implies (aborted leadsTo (s.dest == Discarded))
+  temporal adoptAtB = retryAdopt implies (committed leadsTo bOwns)
+
+  // Remove one obligation at a time. TLC must produce an infinite
+  // counterexample even though all seven ownership invariants still hold.
+  temporal missingCustody = (recovering and adoptAndClean) implies (committed leadsTo handedOff)
+  temporal unavailableSource =
+    (stableController and eventually(always(s.bUp)) and replay and finishCustody)
+      implies (committed leadsTo handedOff)
+  temporal controllerChurn = (available and replay and unwind) implies (aborted leadsTo handedBack)
+  temporal missingDecisionRead = (stableController and available and unwind)
+    implies (aborted leadsTo handedBack)
+
+  // Negated witnesses guard against inconsistent fairness conditions or
+  // an unreachable trigger silently satisfying the implications above.
+  temporal neverFairCommit = (recovering and finishCustody) implies always(not(committed and handedOff))
+  temporal neverFairAbort = (recovering and unwind) implies always(not(aborted and handedBack))
+  temporal neverFairAOnly = (retryA and always(aborted implies not(s.bUp)))
+    implies always(not(aborted and aCanRestore))
+  temporal neverFairBOnly = (retryB and always(aborted implies not(s.aUp)))
+    implies always(not(aborted and s.dest == Discarded))
+  temporal neverFairAdoption = (retryAdopt and always(committed implies not(s.aUp)))
+    implies always(not(committed and bOwns))
+}
