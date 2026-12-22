@@ -188,7 +188,22 @@ jobs:
           path.write_text(json.dumps(config) + "\n")
           print(json.dumps(config, indent=2, sort_keys=True))
           PY
-          sudo systemctl restart docker
+          # The package upgrade can start Docker just before the store
+          # switch. Record systemd's result and allow one delayed restart
+          # on this disposable runner. Keep the daemon and suite gates below.
+          for attempt in 1 2; do
+            if sudo timeout -k 10s 90s systemctl restart docker.service; then
+              break
+            fi
+            sudo timeout -k 5s 10s systemctl show docker.service -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts || true
+            sudo timeout -k 5s 10s journalctl -b -u docker.service --no-pager -n 40 || true
+            if [[ "$attempt" == 2 ]]; then
+              echo "::error::Docker failed to restart with the requested image store"
+              exit 1
+            fi
+            echo "::warning::Docker restart failed, retrying once after 15 seconds"
+            sleep 15
+          done
           docker --host unix:///var/run/docker.sock version
           test "$(docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}')" = "$DOCKER_ENGINE_VERSION"
 
