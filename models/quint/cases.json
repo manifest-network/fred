@@ -2994,7 +2994,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 604
+    "distinct_states": 540
   },
   {
     "model": "migration_recovery_reader.qnt",
@@ -3121,7 +3121,16 @@
     "variant": "migrationRecoveryReader",
     "invariant": "timely",
     "expect_violation": true,
-    "step": "blockedStart",
+    "step": "startWithoutLedger",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recovery_reader.qnt",
+    "variant": "migrationRecoveryReader",
+    "invariant": "timely",
+    "expect_violation": true,
+    "step": "startWithoutGroup",
     "exhaustive": true,
     "sample": false
   },
@@ -3139,7 +3148,7 @@
     "variant": "migrationRecoveryReader",
     "invariant": "available",
     "expect_violation": true,
-    "step": "claimBlocked",
+    "step": "claimWithoutLedger",
     "exhaustive": true,
     "sample": false
   },
@@ -3148,7 +3157,25 @@
     "variant": "migrationRecoveryReader",
     "invariant": "available",
     "expect_violation": true,
-    "step": "releaseBlocked",
+    "step": "claimWithoutGroup",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recovery_reader.qnt",
+    "variant": "migrationRecoveryReader",
+    "invariant": "available",
+    "expect_violation": true,
+    "step": "releaseWithoutLedger",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recovery_reader.qnt",
+    "variant": "migrationRecoveryReader",
+    "invariant": "available",
+    "expect_violation": true,
+    "step": "releaseWithoutGroup",
     "exhaustive": true,
     "sample": false
   },
@@ -3183,6 +3210,15 @@
     "invariant": "trustworthy",
     "expect_violation": true,
     "step": "guess",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recovery_reader.qnt",
+    "variant": "migrationRecoveryReader",
+    "invariant": "trustworthy",
+    "expect_violation": true,
+    "step": "ignoreExit",
     "exhaustive": true,
     "sample": false
   },
@@ -3249,7 +3285,7 @@
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 604
+    "distinct_states": 540
   },
   {
     "model": "migration_recovery_reader.qnt",
@@ -3288,7 +3324,38 @@
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
-    "temporal": "noRestore",
+    "temporal": "noLedger",
+    "sample": false
+  },
+  {
+    "model": "migration_recovery_reader.qnt",
+    "variant": "migrationRecoveryReader",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noGroup",
+    "sample": false
+  },
+  {
+    "model": "migration_recovery_reader.qnt",
+    "variant": "migrationRecoveryReader",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "cancelProgress",
+    "sample": false,
+    "distinct_states": 540
+  },
+  {
+    "model": "migration_recovery_reader.qnt",
+    "variant": "migrationRecoveryReader",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noFinish",
     "sample": false
   },
   {

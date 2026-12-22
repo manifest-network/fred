@@ -8,13 +8,13 @@ module migrationRecoveryReader {
   type Outcome = NoneYet | Compared | Refused | Reconciled
   type Fault = Enforce | StaleEpoch | IgnoreEpoch | IgnoreRevision | Wrap | PublishEarly
              | WrongMember | WrongGroup | WrongDevice | IgnoreHold | OldRelease | SkipBirth | SkipWait
-             | LoseCharge | BurnEpoch | LosePrefix | AcceptOrphan | LoseStamp | AllowTransfer | GuessReport
+             | LoseCharge | BurnEpoch | LosePrefix | AcceptOrphan | LoseStamp | AllowTransfer | GuessReport | IgnoreExit
   type Stamp = { epoch: int, revision: int }
   type Claim = { stamp: Stamp, group: int, device: int, member: int }
   type State = {
     epoch: int, total: int, prefix: int, charged: bool, revision: int,
     observed: Stamp, claim: Claim, owner: Owner, task: Task,
-    canceled: bool, report: bool, last: Outcome, accepted: Claim,
+    canceled: bool, report: bool, cleanExit: bool, last: Outcome, accepted: Claim,
     confirmed: bool, orphanBirth: bool, obstacle: Obstacle, repaired: bool,
     blockedChange: bool, invalidStart: bool, releaseEpoch: int,
   }
@@ -25,7 +25,7 @@ module migrationRecoveryReader {
     epoch: 1, total: 1, prefix: 1, charged: true, revision: 0,
     observed: noStamp, claim: empty, owner: Nobody, task: Empty,
     obstacle: Clear, repaired: false, blockedChange: false, invalidStart: false, releaseEpoch: 0,
-    canceled: false, report: false, last: NoneYet, accepted: empty, confirmed: false, orphanBirth: false,
+    canceled: false, report: false, cleanExit: false, last: NoneYet, accepted: empty, confirmed: false, orphanBirth: false,
   }
 
   val stamp = { epoch: s.epoch, revision: s.revision }
@@ -57,8 +57,8 @@ module migrationRecoveryReader {
     s.observed.epoch == s.epoch or f == IgnoreEpoch,
     s.observed.revision == s.revision or f == IgnoreRevision,
     s.revision < limit or f == Wrap,
-    s' = { ...s, owner: Supervisor, task: Reserved, last: NoneYet, blockedChange: s.obstacle != Clear,
-      revision: s.revision + 1, accepted: empty, confirmed: false, orphanBirth: false,
+    s' = { ...s, owner: Supervisor, task: Reserved, last: NoneYet, blockedChange: s.blockedChange or s.obstacle != Clear,
+      revision: s.revision + 1, accepted: empty, releaseEpoch: 0, confirmed: false, orphanBirth: false,
       claim: if (f == LoseStamp) empty else {
         stamp: { epoch: s.observed.epoch, revision: s.observed.revision + 1 },
         group: 1, device: 1, member: 1,
@@ -68,10 +68,10 @@ module migrationRecoveryReader {
   action cancel = all {
     s.owner == Supervisor, not(s.canceled), s' = { ...s, canceled: true },
   }
-  action launch(skipCaller: bool, skipGroup: bool): bool = all {
+  action launch(skipCaller: bool, skipObstacle: bool): bool = all {
     s.owner == Supervisor, s.task == Reserved, not(s.canceled) or skipCaller,
-    s.obstacle == Clear or skipGroup,
-    s' = { ...s, task: Creating, invalidStart: s.canceled or s.obstacle != Clear },
+    s.obstacle == Clear or skipObstacle,
+    s' = { ...s, task: Creating, invalidStart: s.invalidStart or s.canceled or s.obstacle != Clear },
   }
   action start = launch(false, false)
   // Treat a kernel creation request as unresolved until creation either
@@ -84,11 +84,11 @@ module migrationRecoveryReader {
     s' = { ...s, report: true },
   }
   action exitTask(ok: bool): bool = all {
-    s.task == Running, s' = { ...s, task: Stopped, report: ok and s.report },
+    s.task == Running, s' = { ...s, task: Stopped, cleanExit: ok and s.owner == Supervisor },
   }
   action loseSupervisor(keep: bool): bool = all {
     s.owner == Supervisor,
-    s' = { ...s, owner: Lost, report: keep and s.report, canceled: false },
+    s' = { ...s, owner: Lost, report: keep and s.report, cleanExit: keep and s.cleanExit, canceled: false },
   }
   action crash = loseSupervisor(false)
 
@@ -109,14 +109,15 @@ module migrationRecoveryReader {
     f != OldRelease or s.revision == 3,
     f != StaleEpoch or s.epoch == 2,
     s' = { ...s, revision: s.revision + 1, claim: empty,
-      owner: Nobody, blockedChange: s.obstacle != Clear, task: if (absent) Empty else s.task, accepted: proof(f), releaseEpoch: s.epoch,
+      owner: Nobody, blockedChange: s.blockedChange or s.obstacle != Clear, task: if (absent) Empty else s.task, accepted: proof(f), releaseEpoch: s.epoch,
       charged: f != LoseCharge, prefix: if (f == LosePrefix) 0 else s.prefix,
       total: if (f == BurnEpoch) s.total + 1 else s.total,
-      confirmed: s.owner == Supervisor and s.task == Stopped and s.report and not(s.canceled),
+      confirmed: s.owner == Supervisor and s.task == Stopped and s.report and s.cleanExit and not(s.canceled),
       last: if (s.owner == Lost) {
         if (f == AcceptOrphan) Compared else Reconciled
-      } else if ((s.report and (not(s.canceled) or f == PublishEarly)) or f == GuessReport) Compared else Refused,
-      canceled: false, report: false,
+      } else if (f == GuessReport or (s.report and (s.cleanExit or f == IgnoreExit)
+        and (not(s.canceled) or f == PublishEarly))) Compared else Refused,
+      canceled: false, report: false, cleanExit: false, orphanBirth: false,
     },
   }
   action reap = all { s.owner == Lost, retire(Enforce) }
@@ -141,10 +142,11 @@ module migrationRecoveryReader {
   val trustworthy = s.last == Compared implies s.confirmed
   val available = not(s.blockedChange)
   val timely = not(s.invalidStart)
-  val volatile = s.owner == Lost implies not(s.report)
+  val volatile = s.owner == Lost implies not(s.report or s.cleanExit)
   val safe = timely and volatile and available and guarded and current and bounded and conserved and exact and trustworthy
   action expired = any { step, launch(true, false) }
-  action blockedStart = any { step, launch(false, true) }
+  action startWithoutLedger = any { step, all { s.obstacle == Accounting, launch(false, true) } }
+  action startWithoutGroup = any { step, all { s.obstacle == Unavailable, launch(false, true) } }
   action leak = any { step, loseSupervisor(true) }
   action staleWorker = any { step, retire(StaleEpoch) }
   action staleOwner = any { step, claim(IgnoreEpoch) }
@@ -158,13 +160,16 @@ module migrationRecoveryReader {
   action foreign = any { step, retire(WrongGroup) }
   action alias = any { step, retire(WrongMember) }
   action otherDevice = any { step, retire(WrongDevice) }
-  action claimBlocked = any { step, claim(IgnoreHold) }
-  action releaseBlocked = any { step, retire(IgnoreHold) }
+  action claimWithoutLedger = any { step, all { s.obstacle == Accounting, claim(IgnoreHold) } }
+  action claimWithoutGroup = any { step, all { s.obstacle == Unavailable, claim(IgnoreHold) } }
+  action releaseWithoutLedger = any { step, all { s.obstacle == Accounting, retire(IgnoreHold) } }
+  action releaseWithoutGroup = any { step, all { s.obstacle == Unavailable, retire(IgnoreHold) } }
   action refund = any { step, retire(LoseCharge) }
 
   action rewrite = any { step, retire(LosePrefix) }
   action consumeEpoch = any { step, retire(BurnEpoch) }
   action trustReaper = any { step, retire(AcceptOrphan) }
+  action ignoreExit = any { step, retire(IgnoreExit) }
   action guess = any { step, retire(GuessReport) }
   action ignoreCancel = any { step, retire(PublishEarly) }
 
@@ -174,11 +179,20 @@ module migrationRecoveryReader {
   val noRecheck = not(s.revision == limit and s.last == Compared)
   val noAdvance = not(s.epoch == 2 and s.revision == 2 and quiet and s.accepted.stamp.epoch == 1)
   temporal drains = (s.owner == Lost leadsTo quiet)
-  temporal noRestore = (weakFair(creationReply, s) and weakFair(taskExit, s)
-    and weakFair(reap, s)) implies drains
-  temporal progress = (weakFair(restore, s) and weakFair(creationReply, s) and weakFair(taskExit, s)
-    and weakFair(reap, s)) implies drains
-  temporal noCreationReply = (weakFair(restore, s) and weakFair(taskExit, s) and weakFair(reap, s)) implies drains
-  temporal noTaskExit = (weakFair(restore, s) and weakFair(creationReply, s) and weakFair(reap, s)) implies drains
-  temporal noReaper = (weakFair(restore, s) and weakFair(creationReply, s) and weakFair(taskExit, s)) implies drains
+  action restoreLedger = all { s.obstacle == Accounting, restore }
+  action restoreGroup = all { s.obstacle == Unavailable, restore }
+  temporal access = weakFair(restoreLedger, s) and weakFair(restoreGroup, s)
+  temporal settle = weakFair(creationReply, s) and weakFair(taskExit, s) and weakFair(reap, s)
+  temporal progress = (access and settle) implies drains
+  temporal noLedger = (weakFair(restoreGroup, s) and settle) implies drains
+  temporal noGroup = (weakFair(restoreLedger, s) and settle) implies drains
+  temporal noCreationReply = (access and weakFair(taskExit, s) and weakFair(reap, s)) implies drains
+  temporal noTaskExit = (access and weakFair(creationReply, s) and weakFair(reap, s)) implies drains
+  temporal noReaper = (access and weakFair(creationReply, s) and weakFair(taskExit, s)) implies drains
+
+  // If the caller cancels without a crash, its surviving supervisor
+  // still owes retirement. A crash transfers this obligation to reap.
+  temporal canceledDrains = ((s.owner == Supervisor and s.canceled) leadsTo quiet)
+  temporal cancelProgress = (access and settle and weakFair(finish, s)) implies canceledDrains
+  temporal noFinish = (access and settle) implies canceledDrains
 }
