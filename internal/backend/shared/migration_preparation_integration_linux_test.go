@@ -433,16 +433,16 @@ type delayedDomainTimer struct {
 func (c delayedDomainTimer) Deadline() (time.Time, bool) { return c.by, true }
 
 func TestIntegration_WorkerStorageDeadline(t *testing.T) {
-	for _, at := range []string{"sender", "setup", "mutation"} {
+	for _, at := range []string{"sender", "source", "setup", "mutation"} {
 		t.Run(at, func(t *testing.T) {
 			p := newAdmissionPair(t)
 			x, y := p.paired(t)
 			charge := p.b.pool.destinations.total
 			peer := p.scope.Source.Intent.Destination
-			if at == "sender" {
+			if at == "sender" || at == "source" {
 				peer = p.scope.Source.Intent.Source
 			}
-			domain := delayedDomainTimer{Context: t.Context(), by: time.Now().Add(2 * time.Second)}
+			domain := delayedDomainTimer{Context: t.Context(), by: time.Now().Add(4 * time.Second)}
 			expire := func() {
 				t.Helper()
 				time.Sleep(time.Until(domain.by))
@@ -454,10 +454,24 @@ func TestIntegration_WorkerStorageDeadline(t *testing.T) {
 				dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
 				adapter := context.WithoutCancel(domain)
 				entered := false
-				if at == "sender" {
+				if at == "sender" || at == "source" {
 					l, err := g.claimExport(x)
 					require.NoError(t, err)
 					unchanged := p.unchanged(t)
+					if at == "source" {
+						store := p.a.stores.retentions
+						err = l.exportPermit().WithSource(adapter, store, p.scope, dev, func(guard ExportGuard) error {
+							entered = true
+							require.NoError(t, guard.Check(store, p.scope, dev))
+							expire()
+							assert.ErrorIs(t, guard.Check(store, p.scope, dev), context.DeadlineExceeded)
+							return nil
+						})
+						require.True(t, entered)
+						require.ErrorIs(t, err, context.DeadlineExceeded)
+						unchanged()
+						return nil
+					}
 					expire()
 					result, err := l.sendPermit().WithSender(adapter, p.a.stores.retentions, p.scope, dev, func(ExportGuard, SourceSender) (SentSource, error) {
 						entered = true

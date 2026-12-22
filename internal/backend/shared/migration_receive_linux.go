@@ -89,7 +89,7 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		util.IsNilInterface(ctx) || util.IsNilInterface(owner) || action == nil {
 		return none, ErrTransferConflict
 	}
-	if err := checkClaimContext(ctx); err != nil {
+	if err := l.launchGuard.checkStorageContext(ctx); err != nil {
 		return none, err
 	}
 	if _, err := l.afterSetup(r); err != nil {

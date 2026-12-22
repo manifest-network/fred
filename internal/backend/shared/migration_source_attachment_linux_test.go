@@ -63,7 +63,7 @@ func TestExportPartiallyAttachedSource(t *testing.T) {
 	setup := func() *sourceBinding {
 		l := &exportLaunch{
 			sendingPair: pair, transfer: p.scope, sourceOpenSpent: new(atomic.Bool),
-			launchGuard: workerGuard{volumeDevice: worker.Device{Major: 8, Minor: 1}},
+			launchGuard: workerGuard{volumeDevice: worker.Device{Major: 8, Minor: 1}, domainContext: &workerLifetime{ctx: t.Context()}},
 		}
 		l.sourceOpenSpent.Store(true)
 		a := &sourceOpening{launch: l, ctx: t.Context(), sourceWork: t.Context()}

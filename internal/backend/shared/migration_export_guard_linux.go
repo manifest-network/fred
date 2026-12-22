@@ -113,7 +113,10 @@ func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t mig
 // Sending adds a cancelable lifetime for early callback return. Its
 // cancellation can lag behind the caller, so neither replaces the other.
 func (a *sourceOpening) checkSourceContext() error {
-	return checkClaimPair(a.ctx, a.sourceWork)
+	if a == nil || a.launch == nil {
+		return ErrTransferConflict
+	}
+	return a.launch.launchGuard.checkStorageWork(a.ctx, a.sourceWork)
 }
 
 // Check revalidates the settled close, exact pin, launch checkpoint,

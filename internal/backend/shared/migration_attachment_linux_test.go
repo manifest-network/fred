@@ -73,6 +73,10 @@ func TestImportReturnNeedsOriginalReaderBeforeStorage(t *testing.T) {
 	require.Zero(t, observed)
 	stage.attachmentCaller = t.Context()
 	observed, err = stage.checkImportReturn(t.Context(), x, proof)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, observed)
+	stage.journalOwner.preparedLaunch.launchGuard.domainContext = &workerLifetime{ctx: t.Context()}
+	observed, err = stage.checkImportReturn(t.Context(), x, proof)
 	require.ErrorIs(t, err, ErrTransferBusy)
 	require.Zero(t, observed)
 }

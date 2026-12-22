@@ -76,10 +76,7 @@ func (l importLaunch) attachStorage(ctx, initial context.Context, r StageReceipt
 		return none, ErrTransferBusy
 	}
 	check := func(work context.Context, phase worker.StagePhase) error {
-		if err := checkClaimContext(work); err != nil {
-			return err
-		}
-		if err := checkClaimContext(ctx); err != nil {
+		if err := l.launchGuard.checkStorageWork(ctx, work); err != nil {
 			return err
 		}
 		var err error
@@ -91,7 +88,7 @@ func (l importLaunch) attachStorage(ctx, initial context.Context, r StageReceipt
 		default:
 			return ErrTransferConflict
 		}
-		if stopped := checkClaimPair(ctx, work); stopped != nil {
+		if stopped := l.launchGuard.checkStorageWork(ctx, work); stopped != nil {
 			return stopped
 		}
 		return err
@@ -105,7 +102,7 @@ func (l importLaunch) attachStorage(ctx, initial context.Context, r StageReceipt
 // The caller that lent the stage can end independently of the worker.
 // Observe both contexts directly across blocking operations.
 func (i attachedImport) checkAttachment(work context.Context) error {
-	return checkClaimPair(i.attachmentCaller, work)
+	return i.journalOwner.preparedLaunch.launchGuard.checkStorageWork(i.attachmentCaller, work)
 }
 
 // CheckImportClaim joins independent checks at both starts, both root

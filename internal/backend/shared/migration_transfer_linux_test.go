@@ -218,7 +218,7 @@ func TestSourceOpeningRetireJoinsActiveSend(t *testing.T) {
 			}
 			l := &exportLaunch{
 				sendingPair: pair, transfer: p.scope, sourceOpenSpent: new(atomic.Bool),
-				launchGuard: workerGuard{volumeDevice: worker.Device{Major: 8, Minor: 1}},
+				launchGuard: workerGuard{volumeDevice: worker.Device{Major: 8, Minor: 1}, domainContext: &workerLifetime{ctx: t.Context()}},
 			}
 			a := &sourceOpening{ctx: blockedCtx, sourceWork: work, stopSend: stop, launch: l}
 			pin := SourcePin{pinnedRead: &sourceBinding{readOrigin: a, readStore: p.a.stores.retentions, readDevice: unix.Mkdev(8, 1)}}

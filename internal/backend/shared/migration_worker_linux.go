@@ -11,12 +11,17 @@ import (
 	"github.com/manifest-network/fred/internal/migration"
 )
 
+// Keep the launch comparable by identity even when a caller supplies
+// a context whose concrete value contains a slice or map. All permit
+// copies refer to the lifetime of the original kernel borrow.
+type workerLifetime struct{ ctx context.Context }
+
 // A guard borrows the kernel lock for the duration of one operation.
 // It carries no authority to open a volume or to launch a program.
 type workerGuard struct {
 	idleGroup     worker.Idle
 	volumeDevice  worker.Device
-	domainContext context.Context
+	domainContext *workerLifetime
 }
 
 // The kernel lease is scoped to this call. An escaped guard cannot
@@ -26,14 +31,26 @@ func withinWorkerDomain(ctx context.Context, domain worker.Domain, local migrati
 		return ErrTransferConflict
 	}
 	return domain.WithIdle(ctx, local, device, func(idle worker.Idle) error {
-		return action(workerGuard{idleGroup: idle, volumeDevice: device, domainContext: ctx})
+		return action(workerGuard{idleGroup: idle, volumeDevice: device, domainContext: &workerLifetime{ctx: ctx}})
 	})
 }
 
 // The adapter may supply a context unrelated to the domain. Neither
 // lifetime substitutes for the other at a storage boundary.
 func (g workerGuard) checkStorageContext(ctx context.Context) error {
-	return checkClaimPair(ctx, g.domainContext)
+	if g.domainContext == nil {
+		return ErrTransferConflict
+	}
+	return checkClaimPair(ctx, g.domainContext.ctx)
+}
+
+// Cancellation of the derived work can lag either parent. Read all
+// three directly before and after a storage or journal wait.
+func (g workerGuard) checkStorageWork(caller, work context.Context) error {
+	if err := g.checkStorageContext(caller); err != nil {
+		return err
+	}
+	return checkClaimContext(work)
 }
 
 // Storage can shorten the lifetime with a shutdown or mutation
@@ -45,12 +62,12 @@ func (g workerGuard) storageWork(ctx context.Context) (context.Context, context.
 	}
 	var work context.Context
 	var stop context.CancelFunc
-	if by, ok := g.domainContext.Deadline(); ok {
+	if by, ok := g.domainContext.ctx.Deadline(); ok {
 		work, stop = context.WithDeadline(ctx, by)
 	} else {
 		work, stop = context.WithCancel(ctx)
 	}
-	detach := context.AfterFunc(g.domainContext, stop)
+	detach := context.AfterFunc(g.domainContext.ctx, stop)
 	release := func() {
 		detach()
 		stop()
