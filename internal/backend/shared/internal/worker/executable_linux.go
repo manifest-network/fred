@@ -11,6 +11,8 @@ import (
 	"runtime"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/util"
 )
 
 // Only local release configuration can provide the expected loader
@@ -29,7 +31,7 @@ func (p pinnedLoader) closeLoader() {
 
 func (r loaderRelease) pinLoader(ctx context.Context, install *os.File) (pinnedLoader, error) {
 	var none pinnedLoader
-	if ctx == nil || ctx.Err() != nil || runtime.GOARCH != "amd64" || install == nil || r.loaderSHA256 == [sha256.Size]byte{} {
+	if util.IsNilInterface(ctx) || ctx.Err() != nil || runtime.GOARCH != "amd64" || install == nil || r.loaderSHA256 == [sha256.Size]byte{} {
 		return none, errIsolation
 	}
 	dir, err := duplicateMount(install)

@@ -63,6 +63,15 @@ func checkClaimContext(ctx context.Context) error {
 	return nil
 }
 
+// The worker may observe its cancellation later than the caller that
+// opened the storage reservation. Check each lifetime directly.
+func checkClaimPair(caller, work context.Context) error {
+	if err := checkClaimContext(caller); err != nil {
+		return err
+	}
+	return checkClaimContext(work)
+}
+
 // checkExportJournal checks local custody only. The stream owner still
 // checks the live grant and session after these potentially blocking
 // reads. No source lock or transaction crosses process creation.

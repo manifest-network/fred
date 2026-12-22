@@ -1,140 +1,221 @@
-// ENG-2313. One private destination volume on one admitted connection.
-// Refine the gap between the worker's comparison and a dispatch result.
-// The separate prefix model owns drain, durable progress and recovery.
+// ENG-2313. One receiver, a private volume and one dispatch. The receipt
+// is volatile. Only a later drained journal commit advances the prefix.
 module migrationDurableReceipt {
-  type Phase = Receiving | Written | Compared | Applying | Synced | Checked
-             | Offered | Returned | Abandoned
   type Barrier = ProjectMarker | RootUpdate | RootSync | ParentSync
-  type Damage = Sound | Revoked | ReplacedRoot | ReplacedMarker | Quota
-              | Occupant | OtherClaim | Timeout | Writeback | Restart
-  type Proof = Exact | OtherAttempt | OtherSetup | OtherProject | WrongLayout
+  type Phase = Receiving | Written | Compared | Applying | Running(Barrier)
+             | Synced | Checked | Offered | Returned | Abandoned
+  type Storage = Sound | Revoked | ReplacedRoot | ReplacedMarker | Quota | Occupant
+  type Loss = Live | Caller | Session | Borrow | Worker | OtherClaim | Timeout | Restart
+  type Refusal = NoneSeen | WriterFault | ReaderFault | SyncFault(Barrier) | PostDenied | DispatchDenied
+  type Pins = Original | ReopenedRoot | ReopenedMarker | Closed
+  type Binding = { attempt: int, setup: int, project: int, layout: int }
+  type Receipt = { serial: int, binding: Binding }
   type State = {
-    phase: Phase, damage: Damage, done: Set[Barrier], proof: Proof,
-    writerFlushed: bool, measured: bool, metadataStable: bool,
-    checked: bool, invalidWrite: bool, outside: bool,
-    privateCopy: bool, charged: bool, retired: bool,
+    phase: Phase, storage: Storage, loss: Loss, pins: Pins, proof: Binding,
+    pendingIO: bool, writerFlushed: bool, writerOK: bool, measured: bool,
+    attempted: Set[Barrier], done: Set[Barrier], metadataStable: bool,
+    checked: bool, rejected: Refusal, issued: Receipt, presented: Receipt,
+    redemptions: int, invalidWrite: bool, outside: bool, privateCopy: bool, charged: bool,
   }
   var s: State
   pure val required = Set(ProjectMarker, RootUpdate, RootSync, ParentSync)
-  action init = s' = {
-    phase: Receiving, damage: Sound, done: Set(), proof: Exact,
-    writerFlushed: false, measured: false, metadataStable: false,
-    checked: false, invalidWrite: false, outside: false,
-    privateCopy: true, charged: true, retired: false,
-  }
-
-  // The writer must report its own failures. Reopening and syncing a
-  // regular file in the independent reader cannot recover a lost error.
-  action finishWriter(flush: bool): bool = all {
-    s.phase == Receiving, s.damage == Sound,
-    s' = { ...s, phase: Written, writerFlushed: flush },
-  }
-  // A successful comparison includes an independent, confined flush of
-  // regular files and directories, link closure and the tree digest.
-  action compare(verified: bool): bool = all {
-    s.phase == Written, s.damage == Sound,
-    s' = { ...s, phase: Compared, measured: verified },
-  }
-
-  // The storage owner checks the same nonzero setup and keeps the
-  // original directory and marker open through its last postcheck.
-  action enter(proof: Proof): bool = all {
-    s.phase == Compared, s.damage == Sound,
-    s' = { ...s, phase: Applying, proof: proof },
-  }
-  // A private directory update orders prior XFS metadata, including
-  // symlinks. Its own full sync must follow the update. No shared-mount
-  // flush and no traversal of a tenant-controlled link is needed.
-  action barrier(fault: str): bool = {
-    nondet op = required.exclude(s.done).oneOf()
-    all {
-      s.phase == Applying, s.damage == Sound or fault == "revoked",
-      op != RootSync or s.done.contains(RootUpdate) or fault == "early",
-      s' = { ...s, done: s.done.union(Set(op)),
-        metadataStable: s.metadataStable or (op == RootSync and s.done.contains(RootUpdate)),
-        invalidWrite: s.invalidWrite or s.damage != Sound or s.proof != Exact,
-        outside: s.outside or fault == "mount" },
-    }
-  }
-  action finish(omit: Set[Barrier]): bool = all {
-    s.phase == Applying, s.damage == Sound,
-    required.exclude(omit).subseteq(s.done),
-    s' = { ...s, phase: Synced },
-  }
-  action postcheck(checked: bool): bool = all {
-    s.phase == Synced, s.damage == Sound,
-    s' = { ...s, phase: Checked, checked: checked },
-  }
-  // A receipt from an inner callback is never a completed dispatch.
-  // The outer check includes the original caller, worker and journal.
-  action offer = all {
-    s.phase == Checked, s.damage == Sound, s' = { ...s, phase: Offered },
-  }
-  action accept(ignore: Damage): bool = all {
-    s.phase == Offered, s.damage == Sound or s.damage == ignore,
-    s' = { ...s, phase: Returned },
-  }
-
-  action lose = {
-    nondet loss = Set(Revoked, ReplacedRoot, ReplacedMarker, Quota, Occupant,
-                      OtherClaim, Timeout, Writeback, Restart).oneOf()
-    all {
-      s.phase != Returned, s.phase != Abandoned, s.damage == Sound,
-      s' = { ...s, damage: loss },
-    }
-  }
-  action abandon = all {
-    s.phase != Returned, s.phase != Abandoned, s' = { ...s, phase: Abandoned, retired: true },
-  }
-  action progress = any {
-    finishWriter(true), compare(true), enter(Exact), barrier("ok"), finish(Set()),
-    postcheck(true), offer, accept(Sound),
-  }
-  action step = any { progress, lose, abandon, s' = s }
+  pure val bound = { attempt: 2, setup: 3, project: 4, layout: 5 }
+  pure val prior = { ...bound, attempt: 1 }
+  pure val copy = { ...bound, setup: 6 }
+  pure val wrongID = { ...bound, project: 7 }
+  pure val otherLayout = { ...bound, layout: 8 }
+  pure val missing = { serial: 0, binding: bound }
+  pure val stale = { serial: 1, binding: prior }
+  pure val forged = { serial: 9, binding: bound }
+  pure def issue(b: Binding): Receipt = { serial: 2, binding: b }
 
   val result = s.phase == Returned
-  val ordered = result implies (s.writerFlushed and s.measured and s.done == required and s.metadataStable)
-  val confined = not(s.outside or s.invalidWrite)
-  val exact = result implies (s.proof == Exact and s.checked and s.damage == Sound and not(s.retired))
+  val active = not(result) and s.phase != Abandoned
+  val running = required.exists(op => s.phase == Running(op))
+  val inStorage = s.phase == Applying or running or s.phase == Synced
+  val sound = s.loss == Live and s.storage == Sound
+  val authorized = sound and s.proof == bound and s.writerOK and s.measured and s.pins == Original
+  val abandoned = { ...s, phase: Abandoned, pins: Closed }
+
+  action init = s' = {
+    phase: Receiving, storage: Sound, loss: Live, pins: Original, proof: bound,
+    pendingIO: false, writerFlushed: false, writerOK: false, measured: false,
+    attempted: Set(), done: Set(), metadataStable: false, checked: false, rejected: NoneSeen,
+    issued: missing, presented: missing, redemptions: 0, invalidWrite: false,
+    outside: false, privateCopy: true, charged: true,
+  }
+
+  // The original open writer sees a delayed writeback error. A later
+  // reader can see matching page-cache bytes and still miss that error.
+  action delayedError = all {
+    s.phase == Receiving, sound, not(s.pendingIO), s' = { ...s, pendingIO: true },
+  }
+  action finishWriter(flush: bool): bool = all {
+    s.phase == Receiving, sound,
+    s' = if (flush and s.pendingIO) { ...abandoned, rejected: WriterFault }
+         else { ...s, phase: Written, writerOK: true, writerFlushed: flush },
+  }
+  // A failed independent digest or flush never produces a comparison.
+  action compare(ok: bool, ignore: bool): bool = all {
+    s.phase == Written, sound, s.writerOK,
+    s' = if (ok or ignore) { ...s, phase: Compared, measured: ok }
+         else { ...abandoned, rejected: ReaderFault },
+  }
+  action enter(b: Binding, ignore: bool): bool = all {
+    s.phase == Compared, sound,
+    s' = if ((b == bound and s.measured and s.writerOK and s.pins == Original) or ignore)
+         { ...s, phase: Applying, proof: b } else abandoned,
+  }
+  val nextOp = if (not(s.attempted.contains(ProjectMarker))) ProjectMarker
+    else if (not(s.attempted.contains(RootUpdate))) RootUpdate
+    else if (not(s.attempted.contains(RootSync))) RootSync else ParentSync
+  // Separate issue from completion. A revocation during a wait cannot
+  // undo that call. Each subsequent call needs fresh authority.
+  action begin(op: Barrier, ignore: bool): bool = all {
+    s.phase == Applying, not(s.attempted.contains(op)), op == nextOp or ignore,
+    authorized or ignore,
+    s' = { ...s, phase: Running(op),
+      invalidWrite: s.invalidWrite or (op == RootUpdate and
+        (not(authorized) or not(s.writerFlushed) or s.pendingIO)) },
+  }
+  action finish(op: Barrier, ok: bool, ignore: bool): bool = {
+    val attempted = s.attempted.union(Set(op))
+    all {
+      s.phase == Running(op),
+      s' = if (not(ok) and not(ignore)) { ...abandoned, rejected: SyncFault(op) } else {
+        ...s, phase: if (attempted == required) Synced else Applying,
+        attempted: attempted, done: if (ok) s.done.union(Set(op)) else s.done,
+        metadataStable: s.metadataStable or (ok and op == RootSync and s.done.contains(RootUpdate)),
+      },
+    }
+  }
+  action omit(op: Barrier): bool = {
+    val attempted = s.attempted.union(Set(op))
+    all {
+      s.phase == Applying, op == nextOp, authorized,
+      s' = { ...s, phase: if (attempted == required) Synced else Applying, attempted: attempted },
+    }
+  }
+  // This is the last storage observation. No dispatch code can reopen
+  // a path to substitute for the original directory or marker.
+  action postcheck(ignore: Storage, checked: bool): bool = all {
+    s.phase == Synced,
+    s' = if ((s.storage == Sound or s.storage == ignore) and s.loss == Live and s.pins == Original)
+         { ...s, phase: Checked, checked: checked, issued: issue(s.proof) }
+         else { ...abandoned, rejected: PostDenied },
+  }
+  action offer(r: Receipt): bool = all {
+    s.phase == Checked, s' = { ...s, phase: Offered, pins: Closed, presented: r },
+  }
+  // The original worker, caller and journal still have to agree. The
+  // presented receipt can be missing, stale or copied from another call.
+  action accept(ignore: Loss, trust: bool, replay: bool): bool = all {
+    s.phase == Offered or (replay and result and s.redemptions == 1),
+    s' = if ((s.loss == Live or s.loss == ignore) and
+          (trust or (s.issued != missing and s.presented == s.issued)))
+         { ...s, phase: Returned, redemptions: s.redemptions + 1 }
+         else { ...abandoned, rejected: DispatchDenied },
+  }
+  action damage(d: Storage): bool = all {
+    inStorage, sound, d != Sound, s' = { ...s, storage: d },
+  }
+  action lose(d: Loss): bool = all {
+    active, sound, d != Live, s' = { ...s, loss: d },
+  }
+  action abandon = all { active, not(running), s' = abandoned }
+  action completeIO = { nondet op = required.oneOf() finish(op, true, false) }
+  // Group ordinary progress separately from interruption so a sampled
+  // run can follow an apparently healthy reader after a hidden writer
+  // error. The exhaustive transition relation includes both alternatives.
+  action advance = any {
+    finishWriter(true), compare(true, false), enter(bound, false),
+    begin(nextOp, false), completeIO, postcheck(Sound, true),
+    offer(s.issued), accept(Live, false, false),
+  }
+  action interrupt = any {
+    compare(false, false),
+    { nondet b = Set(prior, copy, wrongID, otherLayout).oneOf() enter(b, false) },
+    { nondet op = required.oneOf() finish(op, false, false) },
+    { nondet r = Set(missing, stale, forged).oneOf() offer(r) },
+    { nondet d = Set(Revoked, ReplacedRoot, ReplacedMarker, Quota, Occupant).oneOf() damage(d) },
+    { nondet d = Set(Caller, Session, Borrow, Worker, OtherClaim, Timeout, Restart).oneOf() lose(d) },
+    abandon,
+  }
+  action step = any { advance, delayedError, interrupt, s' = s }
+
+  val ordered = result implies (s.writerFlushed and not(s.pendingIO) and s.measured and
+    s.done == required and s.metadataStable)
+  val confined = not(s.outside or s.invalidWrite) and (inStorage implies s.pins == Original)
+  val exact = result implies and {
+    s.proof == bound, s.checked, sound, s.pins == Closed, s.redemptions == 1,
+    s.issued == issue(bound), s.presented == s.issued,
+  }
   val retained = s.privateCopy and s.charged
   val safe = and { ordered, confined, exact, retained }
-
-  action noWriterFlush = any { step, finishWriter(false) }
-  action noComparison = any { step, compare(false) }
-  action priorAttempt = any { step, enter(OtherAttempt) }
-  action copiedSetup = any { step, enter(OtherSetup) }
-  action wrongProject = any { step, enter(OtherProject) }
-  action wrongLayout = any { step, enter(WrongLayout) }
-  action afterLoss = any { step, barrier("revoked") }
-  action syncMount = any { step, barrier("mount") }
-  action earlySync = any { step, barrier("early") }
-  action skipMarker = any { step, finish(Set(ProjectMarker)) }
-  action skipUpdate = any {
-    step,
-    all {
-      s.phase == Applying, s.done == Set(ProjectMarker, ParentSync),
-      s.damage == Sound, s' = { ...s, phase: Synced, done: s.done.union(Set(RootSync)) },
-    },
+  // A bad setup must never authorize even the first root metadata write.
+  action badBinding(b: Binding): bool = any {
+    step, enter(b, true), all { s.proof == b, begin(nextOp, true) },
   }
-  action skipRoot = any { step, finish(Set(RootSync)) }
-  action skipParent = any { step, finish(Set(ParentSync)) }
-  action skipPostcheck = any { step, postcheck(false) }
-  action revoked = any { step, accept(Revoked) }
-  action foreignRoot = any { step, accept(ReplacedRoot) }
-  action foreignMarker = any { step, accept(ReplacedMarker) }
-  action limitChanged = any { step, accept(Quota) }
-  action occupied = any { step, accept(Occupant) }
-  action staleClaim = any { step, accept(OtherClaim) }
-  action late = any { step, accept(Timeout) }
-  action ioError = any { step, accept(Writeback) }
-  action afterCrash = any { step, accept(Restart) }
+  action priorAttempt = badBinding(prior)
+  action copiedSetup = badBinding(copy)
+  action wrongProject = badBinding(wrongID)
+  action wrongLayout = badBinding(otherLayout)
+  action noComparison = any {
+    step, compare(false, true), enter(bound, true), all { not(s.measured), begin(nextOp, true) },
+  }
+  action noWriterFlush = any { step, finishWriter(false) }
+  action silentWriterError = any { step, all { s.pendingIO, finishWriter(false) } }
+  action afterLoss = any { step, all { not(sound), nextOp == RootUpdate, begin(RootUpdate, true) } }
+  action syncMount = any { step, all { s.phase == Applying, s' = { ...s, outside: true } } }
+  action reopen(p: Pins): bool = any { step, all { s.phase == Applying, s' = { ...s, pins: p } } }
+  action reopenRoot = reopen(ReopenedRoot)
+  action reopenMarker = reopen(ReopenedMarker)
+  action earlySync = any { step, all { nextOp == RootUpdate, authorized, begin(RootSync, true) } }
+  action skipMarker = any { step, omit(ProjectMarker) }
+  action skipUpdate = any { step, omit(RootUpdate) }
+  action skipRoot = any { step, omit(RootSync) }
+  action skipParent = any { step, omit(ParentSync) }
+  action ignoreMarkerIO = any { step, finish(ProjectMarker, false, true) }
+  action ignoreUpdateIO = any { step, finish(RootUpdate, false, true) }
+  action ignoreRootIO = any { step, finish(RootSync, false, true) }
+  action ignoreParentIO = any { step, finish(ParentSync, false, true) }
+  action skipPostcheck = any { step, postcheck(Sound, false) }
+  action revoked = any { step, postcheck(Revoked, true) }
+  action foreignRoot = any { step, postcheck(ReplacedRoot, true) }
+  action foreignMarker = any { step, postcheck(ReplacedMarker, true) }
+  action limitChanged = any { step, postcheck(Quota, true) }
+  action occupied = any { step, postcheck(Occupant, true) }
+  action forget(d: Loss): bool = any { step, accept(d, false, false) }
+  action staleClaim = forget(OtherClaim)
+  action lostSession = forget(Session)
+  action lostCaller = forget(Caller)
+  action lostBorrow = forget(Borrow)
+  action lostWorker = forget(Worker)
+  action late = forget(Timeout)
+  action afterCrash = forget(Restart)
+  action trust(r: Receipt): bool = any {
+    step, all { s.presented == r, accept(Live, true, false) },
+  }
+  action missingReceipt = trust(missing)
+  action oldReceipt = trust(stale)
+  action copiedReceipt = trust(forged)
+  action doubleUse = any { step, accept(Live, false, true) }
+  action innerReturn = any { step, all { s.phase == Checked, s' = { ...s, phase: Returned } } }
   action revive = any {
-    step, all { s.phase == Abandoned, s.checked, s.damage == Sound, s' = { ...s, phase: Returned } },
+    step, all { s.phase == Abandoned, s.checked, s' = { ...s, phase: Returned } },
   }
   action activate = any { step, all { result, s' = { ...s, privateCopy: false } } }
   action refund = any { step, all { s.phase == Abandoned, s' = { ...s, charged: false } } }
-
   val noReceipt = not(result)
-  val noLateQuotaLoss = not(s.phase == Offered and s.damage == Quota)
+  val noLateQuotaLoss = not(s.rejected == PostDenied and s.storage == Quota)
   val noPartialAbort = not(s.phase == Abandoned and s.done.size() > 0 and s.done != required)
+  val noCaughtError = s.rejected != WriterFault
+  val noRefusedReceipt = not(s.rejected == DispatchDenied and s.presented == forged and sound)
+  val noRestart = not(s.phase == Abandoned and s.loss == Restart and s.checked)
+  // Conditional progress. A pending filesystem call must return and
+  // the owner must get a turn to retire. Never assume bounded I/O.
+  temporal retired = (not(sound) leadsTo (s.phase == Abandoned))
+  temporal progress = (weakFair(completeIO, s) and weakFair(abandon, s)) implies retired
+  temporal noReply = weakFair(abandon, s) implies retired
+  temporal noRetirement = weakFair(completeIO, s) implies retired
 }
