@@ -308,6 +308,13 @@ func (s birthSlot) afterChild(ctx context.Context, c *loaderCommand) error {
 	if !liveDeadline(ctx) || c == nil || s.retainedBirth == nil || c.commandBirth != s.retainedBirth {
 		return ErrDomain
 	}
+	return s.waitVacant(ctx, c.commandStamp)
+}
+
+func (s birthSlot) waitVacant(ctx context.Context, expected string) error {
+	if !liveDeadline(ctx) || expected == "" {
+		return ErrDomain
+	}
 	by, _ := ctx.Deadline()
 	limit := time.Now().Add(time.Second)
 	if by.Before(limit) {
@@ -319,7 +326,7 @@ func (s birthSlot) afterChild(ctx context.Context, c *loaderCommand) error {
 		if remaining <= 0 || !liveDeadline(ctx) {
 			return ErrDomain
 		}
-		if err == nil && stamp == c.commandStamp {
+		if err == nil && stamp == expected {
 			return nil
 		}
 		if err != ErrOccupied {

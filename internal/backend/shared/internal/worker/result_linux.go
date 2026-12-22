@@ -21,6 +21,10 @@ func (m measuredTree) publishMeasurement(inv bootstrap.Verification) error {
 	return writeReaderPacket(resultVersion, inv.Loan(), inv.Description(), m.localDigest)
 }
 
+func (r recheckedTree) publishRecheck(inv bootstrap.Recheck) error {
+	return writeReaderPacket(recheckResultVersion, inv.Loan(), inv.Record(), r.observedRecheck)
+}
+
 // Both roles have one fixed-length, nonblocking write. Keep their wire
 // tags disjoint even if every digest happens to match.
 func writeReaderPacket(version string, loan, input, digest [sha256.Size]byte) error {
@@ -72,11 +76,25 @@ func (p resultPipe) closeResult() {
 type readerResult struct{ reportedDigest [sha256.Size]byte }
 
 func (p resultPipe) collectResult(stage rootExpectation, input [sha256.Size]byte) (readerResult, error) {
-	return p.readReaderPacket(resultVersion, stage, input)
+	sum, err := p.readReaderPacket(resultVersion, stage, input)
+	if err != nil {
+		return readerResult{}, err
+	}
+	return readerResult{reportedDigest: sum}, nil
 }
 
-func (p resultPipe) readReaderPacket(version string, stage rootExpectation, input [sha256.Size]byte) (readerResult, error) {
-	var none readerResult
+type recheckResult struct{ recordedDigest [sha256.Size]byte }
+
+func (p resultPipe) collectRecheck(stage rootExpectation, input [sha256.Size]byte) (recheckResult, error) {
+	sum, err := p.readReaderPacket(recheckResultVersion, stage, input)
+	if err != nil {
+		return recheckResult{}, err
+	}
+	return recheckResult{recordedDigest: sum}, nil
+}
+
+func (p resultPipe) readReaderPacket(version string, stage rootExpectation, input [sha256.Size]byte) ([sha256.Size]byte, error) {
+	var none [sha256.Size]byte
 	if len(version) != len(resultVersion) || (version != resultVersion && version != recheckResultVersion) {
 		return none, errRootLoan
 	}
@@ -121,5 +139,5 @@ func (p resultPipe) readReaderPacket(version string, stage rootExpectation, inpu
 	if sum == [sha256.Size]byte{} {
 		return none, errRootLoan
 	}
-	return readerResult{reportedDigest: sum}, nil
+	return sum, nil
 }

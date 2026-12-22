@@ -42,12 +42,15 @@ func (v recheckInput) encodeRecheck(scope migration.Transfer) ([]byte, error) {
 
 func readRecheck(file *os.File, digest [sha256.Size]byte, scope migration.Transfer) (recheckInput, error) {
 	var none recheckInput
-	raw, err := readFrozenDescription(file)
+	if digest == [sha256.Size]byte{} {
+		return none, errRootLoan
+	}
+	raw, err := readFrozenBytes(file, int64(recheckSize), int64(recheckSize))
 	if err != nil {
 		return none, errRootLoan
 	}
 	defer clear(raw)
-	if len(raw) != recheckSize || digest == [sha256.Size]byte{} || sha256.Sum256(raw) != digest {
+	if len(raw) != recheckSize || sha256.Sum256(raw) != digest {
 		return none, errRootLoan
 	}
 	body := raw[len(recheckVersion)+sha256.Size:]
