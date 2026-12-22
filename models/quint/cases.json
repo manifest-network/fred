@@ -9394,6 +9394,60 @@
     "variant": "migrationSyncGuard",
     "invariant": "fresh",
     "expect_violation": true,
+    "step": "ignoreDomainEntry",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_guard.qnt",
+    "variant": "migrationSyncGuard",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "ignoreStepEntry",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_guard.qnt",
+    "variant": "migrationSyncGuard",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "ignoreWorkEntry",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_guard.qnt",
+    "variant": "migrationSyncGuard",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "ignoreElapsedEntry",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_guard.qnt",
+    "variant": "migrationSyncGuard",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "ignoreStopEntry",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_guard.qnt",
+    "variant": "migrationSyncGuard",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "ignoreStopReturn",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_sync_guard.qnt",
+    "variant": "migrationSyncGuard",
+    "invariant": "fresh",
+    "expect_violation": true,
     "step": "ignoreCaller",
     "exhaustive": true,
     "sample": false

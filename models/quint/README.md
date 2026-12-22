@@ -273,7 +273,9 @@ before a timer fires. Passing a check does not authorize a receipt.
 
 The [guard schedules](migration_sync_guard_test.qnt) include work
 blocked until cancellation and an overlapping check that finishes
-before the signal. A contended closer cancels before waiting for the
+before the signal. Separate controls ignore that signal at entry and
+return. The deadline witness requires both delayed timer delivery
+and no closer cancellation. A contended closer cancels before waiting for the
 borrow. The outer window discards any racing result. This model
 allows one lifetime loss, one owner change and one borrower. It
 assumes that cancellation can unwind the borrower. Omitting the
@@ -638,7 +640,7 @@ TLC checks each assumption by omitting it separately. Reconciliation
 only establishes that the group is quiet. A lost reader result cannot
 be reused, even when the comparison and flush succeeded. Schedules
 also lose the supervisor after a successful exit, on either side of
-collecting the reader. Separate controls retain a report or an exit
+the reader leaving its group. Separate controls retain a report or an exit
 across the crash and violate the requirement to clear both.
 
 ```sh
