@@ -76,4 +76,18 @@ module migrationVerificationTests {
     .then(appear).expect(safe and not(noLateReader))
     .then(exitOrphan).then(reconcile("normal"))
     .expect(safe and s.phase == Reconciled and quiet)
+
+  run orphanWriterTest = joined(Populated, Original, true).then(crash).then(writerExit)
+    .then(recover).expect(safe and quiet and s.phase == Reconciled)
+  run lateRefusalTest = prepared.then(start("normal")).then(crash).then(refused)
+    .then(recover).expect(safe and quiet and s.phase == Reconciled and not(s.bornLate))
+  run queued = prepared.then(start("normal")).then(appear).then(lend("normal"))
+    .then(measured(true, true)).expect(safe and s.report and s.reader)
+  run earlyExitTest = queued.then(readerGone).expect(not(noEarlyVacancy))
+    .then(waited(true)).then(collect("normal")).expect(safe and s.phase == Compared)
+  run lateExitTest = queued.then(waited(true)).expect(not(noDepartingReader))
+    .then(readerGone).then(collect("normal")).expect(safe and s.phase == Compared)
+  run lostResultTest = queued.then(waited(false)).expect(not(noFailedAfterReport))
+    .then(crash).then(exitOrphan).then(recover)
+    .expect(safe and not(noRecovery) and not(s.report or s.survived))
 }

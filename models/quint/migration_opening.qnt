@@ -66,9 +66,13 @@ module migrationOpening {
   // claim. Its cancellation callback may lag while the inner journal,
   // storage and second journal observations finish. No completed
   // claim, worker creation or accepted receipt can follow that loss.
+  // A session may also end while either role awaits storage. The
+  // pinned read can finish before cancellation is delivered, but the
+  // final journal check must observe the lost session.
   action delayedObservation = all {
-    s.side == Receiver, s.loss == Step, not(s.workCanceled),
-    s.job == FirstJournal or s.job == Storage,
+    not(s.workCanceled),
+    (s.side == Receiver and s.loss == Step and (s.job == FirstJournal or s.job == Storage))
+      or (s.loss == Session and s.job == Storage),
     s' = { ...s, job: following(s.job), lateRead: true },
   }
   action passed = advance(Live, Unused)
@@ -99,13 +103,16 @@ module migrationOpening {
 
   val single = not(s.duplicate or s.escaped)
   val fresh = not(s.stale) and (s.lateRead implies
-    (s.side == Receiver and s.loss == Step and not(s.accepted) and
-      Set(Storage, LastJournal, Failed).contains(s.job)))
+    (not(s.accepted) and ((s.side == Receiver and s.loss == Step and
+      Set(Storage, LastJournal, Failed).contains(s.job)) or
+      (s.loss == Session and Set(LastJournal, Failed).contains(s.job)))))
   val joined = s.owner == Released implies (not(active) and s.workCanceled)
   val exact = s.accepted implies (s.job == Finished and s.exit == Normal and s.loss == Live and not(s.activeOnReturn))
   val safe = single and fresh and joined and exact
   action retryCopy = any { step, begin(true, false) }
   action escape = any { step, begin(false, true) }
+  action omitCancel = all { s.owner == Sealed, s' = { ...s, owner: Stopping } }
+  action skipCancel = any { step, omitCancel }
   action skipJoin = any { step, all { s.owner == Stopping, s' = { ...s, owner: Released } } }
   action trustFirst = any { step, advance(Caller, FirstJournal) }
   action trustStorage = any { step, advance(Caller, Storage) }
@@ -114,6 +121,7 @@ module migrationOpening {
   action trustStep = any { step, advance(Step, Postcheck) }
   action trustSession = any { step, advance(Session, LastJournal) }
   action forgetDeadline = any { step, seal(Normal, Deadline) }
+  action forgetSession = any { step, seal(Normal, Session) }
   action forgetCaller = any { step, seal(Normal, Caller) }
   action publishOnPanic = any { step, all {
     s.owner == Sealed, s.exit == Panic, s.job == Finished, s' = { ...s, accepted: true },
@@ -122,7 +130,8 @@ module migrationOpening {
   val noReceiver = not(s.accepted and s.side == Receiver and s.owner == Released)
   val noEarly = not(s.activeOnReturn and s.owner == Released and s.job == Failed)
   val noBothPanics = not(s.activeOnReturn and s.owner == Released and s.exit == Panic and s.exitedByPanic)
-  val noLateRead = not(s.lateRead and s.job == LastJournal and not(s.workCanceled))
+  val noSessionRead = not(s.lateRead and s.loss == Session and s.job == LastJournal and not(s.workCanceled))
+  val noLateRead = not(s.lateRead and s.loss == Step and s.job == LastJournal and not(s.workCanceled))
   val noLag = not(s.loss == Caller and s.job == LastJournal and not(s.workCanceled))
   // Weak fairness for unwind assumes blocked operations eventually
   // return when canceled. No bound on a kernel wait is implied.

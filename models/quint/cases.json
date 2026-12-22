@@ -7065,6 +7065,57 @@
     "sample": false
   },
   {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "eventuallyReaped",
+    "sample": false,
+    "distinct_states": 5344
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noWriterExit",
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noOrphanExit",
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noBirthReply",
+    "sample": false
+  },
+  {
+    "model": "migration_verification.qnt",
+    "variant": "migrationVerification",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noReconcile",
+    "sample": false
+  },
+  {
     "model": "migration_window.qnt",
     "variant": "migrationWindow",
     "invariant": "safe",
@@ -9564,7 +9615,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 750
+    "distinct_states": 838
   },
   {
     "model": "migration_opening.qnt",
@@ -9733,7 +9784,7 @@
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 750
+    "distinct_states": 838
   },
   {
     "model": "migration_opening.qnt",
@@ -9763,6 +9814,33 @@
     "step": "step",
     "exhaustive": true,
     "temporal": "noJoin",
+    "sample": false
+  },
+  {
+    "model": "migration_opening.qnt",
+    "variant": "migrationOpening",
+    "invariant": "joined",
+    "expect_violation": true,
+    "step": "skipCancel",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_opening.qnt",
+    "variant": "migrationOpening",
+    "invariant": "exact",
+    "expect_violation": true,
+    "step": "forgetSession",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_opening.qnt",
+    "variant": "migrationOpening",
+    "invariant": "noSessionRead",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
     "sample": false
   },
   {

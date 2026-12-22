@@ -144,7 +144,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_bridge](migration_bridge.qnt) | Early reverse half-close or retained descriptor, buffered data and independent process exits. Require both commands and both pipe endings. Exercise circular wait, lost writes and helper exit after client failure. | 181 |
 | [migration_pressure](migration_pressure.qnt) | One blocked relay. Distinguish a peer abort behind queued data, a silent partition and a TLS half-close. Check interrupt requests at each observation, stalls after output ends and cancellation before restoring normal close. | 201 |
 | [migration_result](migration_result.qnt) | One private result pipe. Check atomic submission, clean exit, complete reads, exact stage and input commitments and immediate EOF. Exercise a busy pipe, a leaked writer, a suffix and missing or failed output. | 267 |
-| [migration_verification](migration_verification.qnt) | One joined import with possible surviving writers, one bounded local reader and one result channel. Distinguish start grant and session expiry. Spend the slot before validating the input and directory access. Recheck full custody at creation, loan and result acceptance. Include changing ownership, both exit orders and a crash during creation. | 5,344 |
+| [migration_verification](migration_verification.qnt) | One joined import with possible surviving writers, one bounded local reader and one result channel. Distinguish start grant and session expiry. Spend the slot before validating the input and directory access. Recheck full custody at creation, loan and result acceptance. Include changing ownership, both exit orders and recovery after a crash during creation. | 5,344 |
 | [migration_window](migration_window.qnt) | One claimed role with grant expiry at tick 2 and session expiry at tick 1, 2 or 4. Allow bounded work after grant expiry on its original connection. Prevent substitution, late starts, timer resets, late success and early refunds. | 570 |
 | [migration_stream](migration_stream.qnt) | One volume and two attempts, with independent exporter and importer. Launch consumes the current grant once, even across restart. A missing handle cannot prove a surviving process has drained. | 288 |
 | [migration_epoch](migration_epoch.qnt) | Two hosts, two issued transfers and independently delayed grants. Retire even an unused epoch on both hosts before retry. A worker exit alone leaves the staging charge in place. | 381 |
@@ -160,7 +160,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_export_return](migration_export_return.qnt) | Join the child and both pumps in any order, validate the private report and send the terminal notice. An occupant can linger through publication and drain before completion. Record authority at each effect and occupancy at each empty-leaf check. Draining cannot restore lost authority. Require inspection after cleanup and recheck the same empty leaf, link and borrow at return. | 870 |
 | [migration_release](migration_release.qnt) | Rotate the local worker configuration before and after taking a claim. Check one loader, role, runtime and reader revision per attempt. | 30 |
 | [migration_import_return](migration_import_return.qnt) | Follow the receiver and reader through cleanup and storage inspection. Permit an earlier journal change to survive both worker and file inspection. Require the original stage, borrow, session and live claim at the final journal check. | 90 |
-| [migration_opening](migration_opening.qnt) | Both roles can race storage exit or panic with one active call. Seal copies, cancel and join before returning the exclusive borrow. Model delayed delivery independently of loss. | 750 |
+| [migration_opening](migration_opening.qnt) | Both roles can race storage exit or panic with one active call. Seal copies, cancel and join before returning the exclusive borrow. Distinguish a session lost during storage from delivery of cancellation. | 838 |
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Cover spent attempts, revoked launch or return, detachment and cleanup after work. | 1,542 |
 | [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Keep verified instances across unused grants and failed retries. Recheck volatile evidence after power loss and keep the whole booking until all remaining work is reclaimed or committed. Rebuild a lost comparison over the same synchronized stage after restart. Require an empty recorded prefix and no remaining trees at refund. | 1,200 normally, 2,484 with a missed removal, 1,380 with a pending record |
 | [migration_receipt_commit](migration_receipt_commit.qnt) | Second private instance after an unused epoch. Separate signed drain, exclusive storage recheck, atomic ordered append and acknowledgment. Lose either reply, drop a volatile comparison on restart and recheck a recorded member before reporting it. A failed inspection or canceled commit releases the pin under fair cleanup. A fresh caller must acquire a new pin and inspect again. Authenticate the worker stamp at drain and append, including both retries. Stable progress requires fair drain, inspection and publication. | 1,210 |
@@ -573,6 +573,10 @@ cover the interval before cancellation reaches derived work. A receiver
 checks the storage step around a whole claim. An in-flight claim may
 finish read-only storage and journal observations before detecting step
 cancellation. It must refuse the claim before starting a worker.
+For either role the session can also expire during a storage read.
+The read may finish before cancellation arrives. The final journal
+check still has to reject that session. Separate controls omit the
+cancellation signal or forget the session at publication.
 
 Each run follows one local role and at most one lifetime loss. The
 journal and file checks are gates around waits. The model abstracts
@@ -606,6 +610,13 @@ where a booking or device check is lost. They also cover creation after
 session expiry and a crash during creation. The two corresponding faults
 can be missed by seeded sampling. Run both evaluators from this directory
 and use TLC to check every reachable interleaving of those faults.
+
+Once a supervisor is lost, eventual reconciliation assumes that a
+surviving writer exits, an outstanding creation request completes
+or fails, an orphan reader exits and the reconciler gets a turn.
+TLC checks each assumption by omitting it separately. Reconciliation
+only establishes that the group is quiet. A lost reader result cannot
+be reused, even when the comparison and flush succeeded.
 
 ```sh
 quint test --backend=typescript --main=migrationVerificationTests migration_verification_test.qnt
