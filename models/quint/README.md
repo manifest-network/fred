@@ -626,6 +626,9 @@ current reader record and complete accounting. It discards the
 comparison even if a child reported a match and exited cleanly.
 The reader's report and process exit are separate observations.
 A live supervisor must have both a match and a successful exit.
+Two fault schedules continue past the first failure. A later retirement
+cannot restore a lost charge, and advancing the epoch cannot hide
+an earlier double debit.
 A comparison in this model is a local observation at retirement.
 It confers no handoff, refund or activation authority.
 

@@ -50,7 +50,7 @@ module migrationRecoveryReader {
   // even when the selected member still has its original epoch.
   action advance(f: Fault): bool = all {
     s.epoch == 1, quiet or f == AllowTransfer,
-    s' = { ...s, epoch: 2, total: 2 },
+    s' = { ...s, epoch: 2, total: s.total + 1 },
   }
   action claim(f: Fault): bool = all {
     quiet, s.observed != noStamp, s.obstacle == Clear or f == IgnoreHold,
@@ -110,7 +110,7 @@ module migrationRecoveryReader {
     f != StaleEpoch or s.epoch == 2,
     s' = { ...s, revision: s.revision + 1, claim: empty,
       owner: Nobody, blockedChange: s.blockedChange or s.obstacle != Clear, task: if (absent) Empty else s.task, accepted: proof(f), releaseEpoch: s.epoch,
-      charged: f != LoseCharge, prefix: if (f == LosePrefix) 0 else s.prefix,
+      charged: s.charged and f != LoseCharge, prefix: if (f == LosePrefix) 0 else s.prefix,
       total: if (f == BurnEpoch) s.total + 1 else s.total,
       confirmed: s.owner == Supervisor and s.task == Stopped and s.report and s.cleanExit and not(s.canceled),
       last: if (s.owner == Lost) {
