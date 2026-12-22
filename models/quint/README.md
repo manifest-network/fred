@@ -596,16 +596,6 @@ quint test --backend=typescript --main=migrationOpeningTests migration_opening_t
 quint test --backend=rust --main=migrationOpeningTests migration_opening_test.qnt
 ```
 
-The [storage return schedules](migration_storage_return_test.qnt)
-pin revocation before, during and after the postcheck. They also try
-copied callbacks from reservation through acceptance, exercise normal step cancellation
-after detachment and distinguish a canceled attempt from a stale effect.
-
-```sh
-quint test --backend=typescript --main=migrationStorageReturnTests migration_storage_return_test.qnt
-quint test --backend=rust --main=migrationStorageReturnTests migration_storage_return_test.qnt
-```
-
 The [adapter schedules](migration_adapters_test.qnt) exercise cancellation
 while waiting for delivery, shutdown during journal confirmation, loss
 of the store after confirmation and cancellation after cleanup. They
@@ -614,6 +604,16 @@ also check that the two storage owners can reach different outcomes.
 ```sh
 quint test --backend=typescript --main=migrationAdaptersTests migration_adapters_test.qnt
 quint test --backend=rust --main=migrationAdaptersTests migration_adapters_test.qnt
+```
+
+The [storage return schedules](migration_storage_return_test.qnt)
+pin revocation before, during and after the postcheck. They also try
+copied callbacks from reservation through acceptance, exercise normal step cancellation
+after detachment and distinguish a canceled attempt from a stale effect.
+
+```sh
+quint test --backend=typescript --main=migrationStorageReturnTests migration_storage_return_test.qnt
+quint test --backend=rust --main=migrationStorageReturnTests migration_storage_return_test.qnt
 ```
 
 ### Reader reservation and creation
