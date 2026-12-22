@@ -171,6 +171,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
 | [migration_sync_window](migration_sync_window.qnt) | One comparison and one callback. Join in-flight storage work and accept only the original result after successful sync. | 2649 |
+| [migration_sync_guard](migration_sync_guard.qnt) | One owner check around a locked read. A contended closer cancels work before joining the holder. | 528 |
 | [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. Distinguish failed start, failed publication after the loan and failed teardown after publication. | 460 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
 
@@ -262,6 +263,22 @@ and acceptance paths, including a rare second start. Sampling also
 exercises the shorter refusal controls. This model grants no journal
 progress, cleanup, activation or refund.
 
+The [owner check](migration_sync_guard.qnt) expands one wait inside
+the window. A check samples the owner while holding the journal lock.
+An owner change before that read invalidates the comparison. A change
+after it leaves the observation intact. The original attachment, worker
+domain, storage step and retained work must still be live on return,
+even when cancellation has yet to propagate or a deadline has elapsed
+before a timer fires. Passing a check does not authorize a receipt.
+
+The [guard schedules](migration_sync_guard_test.qnt) include work
+blocked until cancellation and an overlapping check that finishes
+before the signal. A contended closer cancels before waiting for the
+borrow. The outer window discards any racing result. This model
+allows one lifetime loss, one owner change and one borrower. It
+assumes that cancellation can unwind the borrower. Omitting the
+signal or permitting an early release violates the protocol.
+
 ### Competing launch claims
 
 The [command claim model](migration_command_claim.qnt) bounds one open
@@ -339,6 +356,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | --- | --- | --- | --- |
 | `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Admitting new copies after return and restoring the slot on their release can starve the owner. |
 | `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |
+| `migration_sync_guard` | Contended close | The holder returns before the window closes. | A scheduled closer signals cancellation, canceled work returns and the closer joins. Each assumption is checked separately. |
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
@@ -576,7 +594,9 @@ cancellation. It must refuse the claim before starting a worker.
 For either role the session can also expire during a storage read.
 The read may finish before cancellation arrives. The final journal
 check still has to reject that session. Separate controls omit the
-cancellation signal or forget the session at publication.
+cancellation signal or forget the session at either journal gate
+or at publication. Schedules exercise both receiver gates and a
+successful receiver return with an expired session under the fault.
 
 Each run follows one local role and at most one lifetime loss. The
 journal and file checks are gates around waits. The model abstracts
@@ -616,7 +636,10 @@ surviving writer exits, an outstanding creation request completes
 or fails, an orphan reader exits and the reconciler gets a turn.
 TLC checks each assumption by omitting it separately. Reconciliation
 only establishes that the group is quiet. A lost reader result cannot
-be reused, even when the comparison and flush succeeded.
+be reused, even when the comparison and flush succeeded. Schedules
+also lose the supervisor after a successful exit, on either side of
+collecting the reader. Separate controls retain a report or an exit
+across the crash and violate the requirement to clear both.
 
 ```sh
 quint test --backend=typescript --main=migrationVerificationTests migration_verification_test.qnt
