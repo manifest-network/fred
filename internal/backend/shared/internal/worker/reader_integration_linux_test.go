@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -73,6 +75,8 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 	defer pin.closeLoader()
 	domain, dev := commandDomain(t, local, observeAnchor(t, from))
 	for _, mode := range []string{
+		"recheck-valid", "recheck-claim", "recheck-root", "recheck-marker", "recheck-digest",
+		"recheck-transfer", "recheck-delivery", "recheck-in-verify", "recheck-modified", "recheck-unsealed",
 		"valid", "wrong-input", "wrong-stage", "corrupt-tree", "full", "unsealed", "missing-cap", "extra-cap", "wrong-pipe", "extra-fd",
 		"other-fs", "source-loan", "writable-stdin", "image-flags", "image-inode", "image-mode", "image-seals",
 	} {
@@ -98,6 +102,37 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 				normalizeTimes(t, dir)
 			}
 			a := observeAnchor(t, dir)
+			readerRole := "verify"
+			if strings.HasPrefix(mode, "recheck-") {
+				readerRole = "recheck"
+				// Make an independent observation before passing any descriptor.
+				// The fresh loan in recheck-modified describes the later tree.
+				obs, err := a.observeReceived(t.Context(), scope)
+				require.NoError(t, err)
+				v := recheckInput{recheckClaim: sha256.Sum256([]byte("claimed by this supervisor")),
+					recheckRoot: a.root.Ino, recheckMarker: a.marker.Ino, recheckTree: obs.stageSummary.stageDigest()}
+				transfer := scope
+				switch mode {
+				case "recheck-in-verify":
+					readerRole = "verify"
+				case "recheck-transfer":
+					transfer.Epoch++
+				case "recheck-digest":
+					v.recheckTree[0] ^= 1
+				case "recheck-root":
+					v.recheckRoot += 1000000
+				case "recheck-marker":
+					v.recheckMarker += 1000000
+				case "recheck-modified":
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "var/db/x"), []byte("384"), 0600))
+					normalizeTimes(t, dir)
+					a = observeAnchor(t, dir)
+				}
+				if mode != "recheck-delivery" {
+					body, err = v.encodeRecheck(transfer)
+					require.NoError(t, err)
+				}
+			}
 			role := stagedTree
 			if mode == "source-loan" {
 				role = stoppedTree
@@ -109,7 +144,7 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 			expected := delivery.pendingLoan.loanExpected
 			desc := sha256.Sum256(body)
 			var file *os.File
-			if mode == "unsealed" {
+			if mode == "unsealed" || mode == "recheck-unsealed" {
 				file, err = os.CreateTemp(t.TempDir(), "unsealed")
 				require.NoError(t, err)
 				_, err = file.Write(body)
@@ -128,6 +163,12 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 			switch mode {
 			case "wrong-stage":
 				root[0] ^= 1
+			case "recheck-claim":
+				// A new checkpoint for the same tree cannot substitute for
+				// the exact one committed to by this command.
+				other := slices.Clone(body)
+				other[len(recheckVersion)+sha256.Size] ^= 1
+				source = sha256.Sum256(other)
 			case "wrong-input":
 				source[0] ^= 1
 			case "full":
@@ -140,7 +181,7 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "/proc/self/fd/5", "verify", hex.EncodeToString(root[:]), hex.EncodeToString(source[:]))
+			cmd := exec.CommandContext(ctx, "/proc/self/fd/5", readerRole, hex.EncodeToString(root[:]), hex.EncodeToString(source[:]))
 			cmd.Dir = "/"
 			cmd.Env = []string{"GOMAXPROCS=2"}
 			cmd.ExtraFiles = []*os.File{endpoint, file, pin.executableFile, port}
@@ -202,7 +243,7 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 				}
 				wait := cmd.Wait()
 				require.NoError(t, ctx.Err(), "reader relied on expiry")
-				if mode == "valid" {
+				if mode == "valid" || mode == "recheck-valid" {
 					require.NoError(t, wait)
 				} else {
 					require.Error(t, wait)
@@ -215,8 +256,13 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 				return nil
 			})
 			require.NoError(t, err)
-			got, err := out.collectResult(expected, desc)
-			if mode != "valid" {
+			var got readerResult
+			if readerRole == "verify" {
+				got, err = out.collectResult(expected, desc)
+			} else {
+				got, err = out.readReaderPacket(recheckResultVersion, expected, desc)
+			}
+			if mode != "valid" && mode != "recheck-valid" {
 				require.ErrorIs(t, err, errRootLoan)
 				require.Zero(t, got)
 				return
