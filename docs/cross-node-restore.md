@@ -460,11 +460,15 @@ The [durable receipt model](../models/quint/migration_durable_receipt.qnt)
 separates a successful comparison from permission to report a locally
 durable volume. Require the [receiver's own file syncs](https://download.samba.org/pub/rsync/rsync.1)
 as well as the independent reader's flush. The [fixed receiver arguments](../internal/backend/shared/internal/worker/rsync_linux.go)
-select `--fsync`. Keep failures on the writer's file descriptor visible
-to the receiving process. A successful exit supplies no proof of
-directory durability or of the final storage check. Keep the same private
-directory and project marker open across the storage step. Match the
-exact attempt, setup, project and layout before changing any metadata.
+select `--fsync` so the receiving process can report errors on its
+original file descriptor. A reader that opens the file later can see
+matching cached bytes without observing an earlier writeback error.
+A failed writer, independent comparison or flush cannot authorize
+even a private metadata update. A successful exit leaves directory
+durability and the final storage inspection to the storage owner.
+Keep the original directory and project marker open through the last
+storage check. Match the exact attempt, setup, project and layout
+before changing metadata.
 
 The planned XFS barrier makes a fresh metadata update to the private
 staging root, outside all tenant directories, then syncs that root.
@@ -477,11 +481,13 @@ The model checks the order of successful operations. It assumes the
 filesystem and device honor their persistence contracts.
 
 Recheck custody, quota, file identities and storage authority after
-the barrier. A successful callback still owes the outer worker and
-journal checks with the original deadline. Abandon that result on
-failure or restart. Preserve the private trees and the full booking.
-Only the separate drain and progress transactions can advance the
-verified prefix. A local receipt grants no permission to activate.
+the barrier, while both pins are live. A call already in progress may
+finish after revocation. Reject further changes and discard its result.
+The outer dispatch checks the worker, caller, session, journal and
+original deadline. It cannot reopen those paths. It must accept the
+exact issued receipt at most once. The later receipt commit separately
+rechecks storage under its own borrow. A local receipt grants no
+permission to activate or refund.
 
 The [verification model](../models/quint/migration_verification.qnt)
 starts when the receiver has joined. Keep the same claimed epoch, group
@@ -490,9 +496,21 @@ before starting a single local reader. The reader is a separate,
 bounded inspection under the original claim. It has no peer connection,
 rsync role or right to restart a transfer. Closing the data connection
 does not renew local authority. The rsync start grant may already have
-expired when verification begins. Check the original session deadline,
-custody record, device and group limits again at reservation, creation,
-loan and result acceptance.
+expired when verification begins.
+
+Reservation consumes the reader slot. It checks the original session
+and caller window, the exact command and delivery, the locked worker
+group, its configured device and limits, and vacancy. Preparing the
+command then checks the description and the populated inode and marker.
+Reject changed mode, UID, GID or a directory link count below two during
+preparation. A refusal after reservation leaves the slot spent.
+
+Creation is a separate decision. A changed booking or a device mismatch
+with the storage owner can leave a prepared command. Check the current
+journal owner, storage custody, directory mode and ownership, group
+and deadline before starting the reader. Repeat the checks before
+lending the root and accepting the result. A spent reservation alone
+never authorizes a reader, root loan or comparison.
 
 Pin the stage throughout. Populating it can change the directory's
 timestamps and link count. Require the original device and inode plus
@@ -637,6 +655,18 @@ unresolved decisions. A timeout is a reason to reconcile, never permission
 to drop data. Recovery needs surviving durable storage, one active provider
 authority, eventual communication, repeated reconciliation and a cooperative
 client for chain actions. A permanent partition can block progress indefinitely.
+
+The [temporal checks](../models/quint/README.md#conditional-progress)
+cover two distinct obligations. Before transfer, an abort can revoke B's
+booking even while the client owes evidence about a possible close. Keep A
+protected until that uncertainty and any pinned close resolve. After a
+transfer decision, keep retrying each unfinished effect across restarts.
+For example, a controller can return A on abort and then repeatedly restart
+after rereading the decision, leaving B's stage allocated indefinitely.
+Test a restart in that window, resume with stable hosts and controller,
+and check that the matching stage is eventually discarded. On commit,
+retry custody acknowledgment before deleting A, even if B failed to start.
+Neither path can infer completion from a timeout.
 
 ### Inventory, compatibility and rollout
 
@@ -906,17 +936,20 @@ how B remembers progress when each grant covers one volume. Start with
 the first durable instance. Advance one position only after the worker
 has drained, the exact tree is durable and a comparison for that instance
 and epoch succeeded. Record the result and settle the worker in one
-transaction. A power loss invalidates an in-memory comparison. Recheck
-the recovered stage before accepting it. A failed second transfer or
-retirement of an unused grant preserves the verified first volume.
-Keep the whole booking through cleanup. Before sealing the set, inspect
-every stage again. An abort must reclaim all of them before refund.
-Check both the recorded prefix and the absence of physical staging
-trees at refund. The fault controls separately lose track of an existing
-tree and leave the recorded obligation after physical removal.
-A recovery witness rechecks the same synchronized second stage after
-losing the original comparison and commits both volumes without another
-transfer.
+transaction. A restart can recover only recorded members. A complete
+sync, matching cached bytes or a delayed comparison cannot substitute
+for that transaction. Keep the unrecorded attempt private and charged.
+Prove the worker group has drained and reclaim that exact attempt
+before advancing to a fresh epoch. A failed second transfer or an
+unused grant preserves the verified first volume.
+
+Before sealing the set, inspect every recorded member again. On abort,
+check both the empty recorded prefix and the absence of physical
+staging trees before refund. Separate controls lose track of an
+existing tree or leave a recorded obligation after physical removal.
+One schedule rechecks both recorded volumes after restart. Another
+loses the second attempt after sync but before recording, then drains,
+reclaims and retries it at epoch three.
 
 The [stream model](../models/quint/migration_stream.qnt) specifies the
 remaining admission and drain requirements. Check the actual layout,
@@ -1149,8 +1182,10 @@ A failed pipe setup cannot restore the reservation.
 The [worker](../internal/backend/shared/internal/worker/relay_linux.go)
 checks each private endpoint against the original loan before wiring
 the command. The source must also present the matching report socket.
-Each loan can reserve one relay. A different loan of the same tree
-cannot finish it. After the receiver joins, validate the authenticated
+Each loan can reserve one relay. Different loans have independent locks.
+First compare the fixed inheritance slots against the loan. This rejects
+a foreign loan before inspecting stream or process fields that its own
+lock cannot protect. After the receiver joins, validate the authenticated
 description against the transfer before retaining it together with the
 local loan. These checks issue comparison input only. Leave the flush
 and tree scan to a separately bounded process after excluding writers.
@@ -1342,11 +1377,12 @@ The [release model](../models/quint/migration_release.qnt) tracks
 configuration changes while an attempt holds the worker lock. Bind a
 trusted local directory, service identity, loader digest and both runtime
 digests to a new [domain assignment](../internal/backend/shared/internal/worker/release_linux.go).
-Keep the read-only, close-on-exec directory open for the lifetime of
-that assignment. Rotation creates another assignment even when the
-cgroup and its journal stamp stay the same. Stop admitting users of
-the old assignment and let all its `WithIdle` calls return before
-closing its directory. Existing claims keep their original handles.
+Keep the directory open read-only with `FD_CLOEXEC` set. Rotation creates
+another assignment even when the cgroup and its journal stamp stay the
+same. Stop admission and drain all `WithIdle` calls for every assignment
+sharing the file before closing it. Each claim keeps its original handle.
+Binding verifies the reference. Preparing the loader can still fail when
+duplicating the mount or verifying the runtime, spending the birth slot.
 An unconfigured domain remains usable for cleanup.
 
 The sender takes its installation from the original claim. The receiver
@@ -1863,6 +1899,20 @@ The destination must still measure its own allocation after copying.
 Before inspecting a grant or opening a retained root for measurement,
 match every planned name to a distinct live directory reservation.
 An absent directory or incomplete set is a storage failure on every tier.
+The allocator's startup scan records the parent mount identity using
+`STATX_MNT_ID_UNIQUE` when available and `STATX_MNT_ID` otherwise.
+If `statx` is unavailable (`ENOSYS`) or reports neither ID bit, the
+scan still reserves the namespace for ordinary allocation and refuses
+transfers. An advertised zero ID or any other probe error aborts the
+scan before it publishes the new allocation maps. Recovery checks the
+parent again after the namespace sync, before releasing any hold.
+
+Compare the parent mount with the startup scan at writer inventory,
+import setup and every transfer mount check. This detects a bind
+already in place before inventory. Pin the scanned XFS parent across
+the whole measurement so a bind over that parent between volumes
+cannot shift or recycle the mount before the
+selected volume is opened, then close it once the selected pins take over.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
@@ -2055,7 +2105,11 @@ transfer. A sender or receiver may return a private receipt only once.
 The storage owner can still fail its postcheck, skip the worker, or
 present a receipt from another opening. Require both the exact receipt
 and successful storage completion. For an import, distinguish cancellation
-during the worker from normal release of the storage step after its work.
+before or during the worker from normal release of the storage step
+after its work. A canceled attempt can spend its slot without launching.
+Check liveness before launch and before issuing the worker receipt.
+Detach the step cancellation callback at successful worker return.
+Step cleanup may then overlap the postcheck without revoking the proof.
 
 Keep the exclusive worker borrow through that storage wait. After the
 callback, check the original caller, session, borrow and journal without
@@ -2079,9 +2133,19 @@ custody, leaving the booking and claim intact. A running filesystem call
 or bbolt read can still block. Check the clock again before granting the
 next effect and keep the original borrow until the call returns.
 
+All copies of a sender or receiver share one start. On callback return
+or panic, seal the opening, cancel the work and join the active call
+before releasing the exclusive worker borrow. Never wait under the
+opening mutex. Storage must keep its own pins and reservations until
+the call ends. Cancellation cannot interrupt every filesystem operation.
+
+The sender checks the original caller directly around journal, file
+and storage observations. The cancelable opening wakes blocked work
+even if storage returns early. The session can end independently.
+
 The receiver checks the mutation context directly before and after
 each claim inspection. Its cancellation also stops an active worker.
-After a successful worker return, detach this cancellation path before
+After verifying the worker return, detach this cancellation path before
 normal cleanup of the storage step. Keep the earlier deadline, original
 caller and session through the last journal observation.
 
@@ -2101,11 +2165,22 @@ to its original guard while the files and reservations are still held.
 After storage cleanup the same guard rechecks that receipt before
 publishing. An empty or foreign receipt cannot advance either check.
 
-The exclusive storage operation ends before the adapter returns. Keep
-the original domain lock until the journal owner rechecks that the group
-is idle and the session and deadlines remain live. Check the caller
-directly before the claim, before entering storage and after releasing
-the group. Propagation to the adapter can lag behind cancellation.
+A successful adapter finishes the exclusive storage operation before
+returning. If it exits early or panics, cancel its session context before
+waiting for the current sender, preparation or receiver. Storage uses
+that context or a shorter child for its waits. A separate storage
+deadline cannot extend the worker lifetime. Check the actual domain
+deadline on entry to a borrow and at each preparation guard, including
+when timer delivery is delayed. Retain the earlier deadline on both
+adapter results even when the storage context has no deadline of its
+own. Keep the kernel lock until the borrower exits, even if a storage
+operation does not respond to cancellation. On pool contention, refuse
+a preparation check without waiting or releasing the claim.
+
+Recheck the journal owner, idle group, session and deadlines before
+accepting a result. Check the original caller before the claim, before
+entering storage and after releasing the group. Cancellation delivery
+and deadline timers can run late.
 An adapter error discards even a genuine result. Neither result authorizes activation,
 acknowledges the peer's storage outcome or clears the claim.
 The [dispatch tests](../internal/backend/shared/migration_dispatch_integration_linux_test.go)
