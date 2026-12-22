@@ -28,9 +28,10 @@ python3 models/quint/run.py --model ack_retry_budget --samples 20000
 
 The default suite typechecks each selected source and samples 2,000 traces per
 case, at most 30 steps each, using seed 1517 and Quint's TypeScript backend.
-`cases.json` records the invariant, entry module, step action, and expected
-outcome for every case. A negative control passes only when Quint explicitly
-reports an invariant violation; a syntax error, crash, or timeout fails the suite.
+`cases.json` records the invariant, entry module, step action, expected
+outcome and any [temporal property](#conditional-progress) for each case.
+A sampled negative control passes only when Quint explicitly reports an
+invariant violation. A syntax error, crash or timeout fails the suite.
 The settlement witness wrappers select a known failing schedule because ordinary
 random sampling can miss that race at this budget.
 
@@ -143,7 +144,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_bridge](migration_bridge.qnt) | Early reverse half-close or retained descriptor, buffered data and independent process exits. Require both commands and both pipe endings. Exercise circular wait, lost writes and helper exit after client failure. | 181 |
 | [migration_pressure](migration_pressure.qnt) | One blocked relay. Distinguish a peer abort behind queued data, a silent partition and a TLS half-close. Check interrupt requests at each observation, stalls after output ends and cancellation before restoring normal close. | 201 |
 | [migration_result](migration_result.qnt) | One private result pipe. Check atomic submission, clean exit, complete reads, exact stage and input commitments and immediate EOF. Exercise a busy pipe, a leaked writer, a suffix and missing or failed output. | 267 |
-| [migration_verification](migration_verification.qnt) | One joined import with possible surviving writers, one bounded local reader and one result channel. Distinguish start grant and session expiry. Spend the slot before validating the input and directory access. Recheck full custody at creation, loan and result acceptance. Include changing ownership, both exit orders and a crash during creation. | 5,344 |
+| [migration_verification](migration_verification.qnt) | One joined import with possible surviving writers, one bounded local reader and one result channel. Distinguish start grant and session expiry. Spend the slot before validating the input and directory access. Recheck full custody at creation, loan and result acceptance. Include changing ownership, both exit orders and recovery after a crash during creation. | 5,344 |
 | [migration_window](migration_window.qnt) | One claimed role with grant expiry at tick 2 and session expiry at tick 1, 2 or 4. Allow bounded work after grant expiry on its original connection. Prevent substitution, late starts, timer resets, late success and early refunds. | 570 |
 | [migration_stream](migration_stream.qnt) | One volume and two attempts, with independent exporter and importer. Launch consumes the current grant once, even across restart. A missing handle cannot prove a surviving process has drained. | 288 |
 | [migration_epoch](migration_epoch.qnt) | Two hosts, two issued transfers and independently delayed grants. Retire even an unused epoch on both hosts before retry. A worker exit alone leaves the staging charge in place. | 381 |
@@ -153,20 +154,26 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_import](migration_import.qnt) | Two instances, one worker and two transfer epochs. Revoke and drain before checking or discarding. Only synchronized, complete data survives a host crash and only a whole adoption can be published. | 230 |
 | [migration_pins](migration_pins.qnt) | Keep both XFS objects open across the storage postcheck and one receiving action. Check reused inode numbers, child and parent bind mounts, lost scope, duplicate delivery and descriptor cleanup. | 30 |
 | [migration_attachment](migration_attachment.qnt) | Match an empty stage and the original setup receipt. Require populated storage independently of authentication. Recheck the same files, quota, allocation, bindings and store at loader and reader creation, both submissions and result acceptance. | 117 |
-| [migration_export_root](migration_export_root.qnt) | Check existing writers under namespace and physical exclusion. Measure both retained instances, including the unselected one, before launch. Check the grant and store before inventory, before each measurement, at launch and at submission. Recheck the pinned files, mount and project before use. | 141 |
+| [migration_export_root](migration_export_root.qnt) | Select either volume. Require a known startup mount at writer inventory and both measurements, including the interval before the selected pair is open. Check existing writers, namespace and physical exclusion, quota fit, grant, store, files and project before lending the root. | 293 |
 | [migration_writers](migration_writers.qnt) | Inspect the unfiltered Docker inventory under both reservations. Exclude an outstanding launch by namespace or physical alias, a writer bound before rename, writable parent, writable submount under a read-only or renamed root, a chain of links hiding a pre-rename writer and an unresolved mount. Check both journal observations and the live claim before the first read. | 432 |
 | [migration_source_pin](migration_source_pin.qnt) | Bind the selected files to one exclusive borrow and command. Check replacement, repeated use and revocation during a storage inspection before process creation or root submission. Check failed capture, failed attachment and custody loss while attaching. | 51 |
 | [migration_export_return](migration_export_return.qnt) | Join the child and both pumps in any order, validate the private report and send the terminal notice. An occupant can linger through publication and drain before completion. Record authority at each effect and occupancy at each empty-leaf check. Draining cannot restore lost authority. Require inspection after cleanup and recheck the same empty leaf, link and borrow at return. | 870 |
 | [migration_release](migration_release.qnt) | Rotate the local worker configuration before and after taking a claim. Check one loader, role, runtime and reader revision per attempt. | 30 |
 | [migration_import_return](migration_import_return.qnt) | Follow the receiver and reader through cleanup and storage inspection. Permit an earlier journal change to survive both worker and file inspection. Require the original stage, borrow, session and live claim at the final journal check. | 90 |
-| [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. | 227 |
-| [migration_dispatch](migration_dispatch.qnt) | One paired worker and its local storage adapter. Bind the result to the exact callback. Check cancellation, domain, earlier deadline and journal after return. Keep both claims charged. | 158 |
+| [migration_opening](migration_opening.qnt) | Both roles can race storage exit or panic with one active call. Seal copies, cancel and join before returning the exclusive borrow. Distinguish a session lost during storage from delivery of cancellation. | 838 |
+| [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Cover spent attempts, revoked launch or return, detachment and cleanup after work. | 1,542 |
+| [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance and acceptance. | 674 / 100 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Exercise a source refusal after the notice and a failed destination mutation postcheck after copying. | 98 |
 | [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Keep verified instances across unused grants and failed retries. Recheck volatile evidence after power loss and keep the whole booking until all remaining work is reclaimed or committed. Rebuild a lost comparison over the same synchronized stage after restart. Require an empty recorded prefix and no remaining trees at refund. | 1,200 normally, 2,484 with a missed removal, 1,380 with a pending record |
+| [migration_receipt_commit](migration_receipt_commit.qnt) | Second private instance after an unused epoch. Separate signed drain, exclusive storage recheck, atomic ordered append and acknowledgment. Lose either reply, drop a volatile comparison on restart and recheck a recorded member before reporting it. A failed inspection or canceled commit releases the pin under fair cleanup. A fresh caller must acquire a new pin and inspect again. Authenticate the worker stamp at drain and append, including both retries. Stable progress requires fair drain, inspection and publication. | 1,210 |
+| [migration_receipt_recovery](migration_receipt_recovery.qnt) | Reconstruct only a committed member from a retained or bound booking. Check initial receipt origin and stopped cohort at lookup; bind phase and cohort changes thereafter to the owner revision inside `epochJournal.checksum`. Linearize lookup and confirmation at the locked journal read (capturing `checkedStamp` so journal advances and owner updates may interleave while `Checked` or `Reported`), then recheck the caller on return. Distinguish busy (`ErrTransferBusy`) from stale/conflict (`ErrTransferConflict`) refusals, cover re-indexed volume aliasing, all scope/member fields, member-2 retirement invalidation and repeated confirmation. Under fair scheduling each call finishes; a fresh retry after a transient failure or settled busy row succeeds under stable conditions. | 12,598 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
+| [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
+| [migration_sync_window](migration_sync_window.qnt) | One comparison and one callback. Join in-flight storage work and accept only the original result after successful sync. | 2649 |
+| [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. Distinguish failed start, failed publication after the loan and failed teardown after publication. | 460 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
 
 The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
@@ -197,6 +204,167 @@ above. To inspect one group, run
 `python3 models/quint/verify.py --model cross_node_restore` and read the
 per-case logs in `results/exhaustive/`.
 The cases that require a specific long interleaving run only under TLC.
+
+### Retained source inspections
+
+The [pin model](migration_export_inspection.qnt) starts after the worker
+has bound the retained files to the source. Copies share one inspection
+slot. An empty or foreign pin records a rejected probe without touching
+the slot. A matched failure or panic permanently retires it. On return,
+the owner stops admitting checks, waits for any active copy and uses a
+private final observation. The model abstracts the mutex and the contents
+of the XFS checks. It assumes that a running check can finish.
+
+Both `make test-models` and `make test-models-exhaustive` check the CLI
+version before running five [fixed schedules](migration_export_inspection_test.qnt).
+One follows a rejected pin through a successful matching check and
+return. This deep witness also runs under TLC because random sampling
+can miss it. To reproduce just these checks from the repository root, run
+
+```sh
+python3 models/quint/run.py --model migration_export_inspection
+python3 models/quint/verify.py --model migration_export_inspection
+```
+
+### Returning a synchronized stage
+
+The [sync window](migration_sync_window.qnt) starts after the worker
+has compared a single private stage. The storage owner can try sync
+once. Returning early must join any in-flight work and discard its
+result. A copy of the same handle names the original issuance. An
+identical set of observations under a different pointer cannot replace
+it. The [fixed schedules](migration_sync_window_test.qnt) include a
+race with callback return, stale authority and substitution. Even an
+original result must be discarded on a callback error or panic.
+
+A wrong pin does not spend the attempt. The first failed owner check
+does. Even a rejected copy can briefly hold the lock. If closure sees
+contention it signals closing, waits for the holder, then discards any
+receipt. A rejection completed before closure leaves the result intact.
+A successful final check and the assignment of the receipt are separate
+steps. Closure or revocation between them can leave an issued token
+that the receiver must reject.
+
+After a successful sync, cleanup may cancel the storage step. The
+earlier deadline still binds the receiver along with the caller,
+journal, domain and original session. Closing assumes that the closer is
+scheduled and an active operation eventually returns. Signaling closure
+does not forcibly stop arbitrary storage work. Three temporal controls
+drop progress of the operation, signaling or joining independently.
+
+The model groups the XFS operations, checks on the borrowed permit and
+its retirement into the storage result. A copy that misses the lock
+has no effect. Rejected attempts after the closing signal are omitted
+because they cannot change acceptance. For progress they must unlock
+promptly and allow the closer to acquire the mutex. A failed initial
+owner check also holds the mutex in Go. Its atomic step here assumes
+the check and loan retirement finish without issuing a receipt.
+Deterministic schedules and TLC cover the issuance, attempted reissue
+and acceptance paths, including a rare second start. Sampling also
+exercises the shorter refusal controls. This model grants no journal
+progress, cleanup, activation or refund.
+
+### Competing launch claims
+
+The [command claim model](migration_command_claim.qnt) bounds one open
+`Idle` lease to two claims and two births. A borrow can close without
+spending either birth. A pre-birth refusal leaves the same borrow usable
+by an unbound claim. Closing the borrow clears that reuse witness.
+
+Each `CheckAttempt` pairs the claim and command under the lease mutex.
+Both orders of two checks within one callback and a change of claim
+between start and root loan are possible. A callback that propagates
+the competing check's failure denies the effect. Ignoring the losing
+check leaves the winning binding intact. If neither binds, the wrapper
+sees the same state as an omitted check. The read-only wrapper requires
+that pair at start and inside `lendRoot` before `submitLoan`. Return
+checks use reciprocal ownership after teardown. An independent invariant
+compares the accepted claimant with the caller. Restoring the old
+one-way check admits a second claimant and a wrong return. The
+`originalClaimant` control demands that wrong return. Separately,
+`lostCommand` lets the original caller return after a second claim
+takes the reverse pointer. Only the caller can return in this control.
+In `lostFirstOwner`, the caller takes the reverse pointer from the
+first winner and retains it through return. The oracle records the
+first winner independently and checks start, loan, publication and
+return. Both controls must violate `noInvalidReturn`.
+
+The read-only wrapper must preserve the owner's bindings. A pure forward
+write can burn an unbound claim even when the reverse check denies start.
+`forwardOnly` isolates that error. `wrapperBinds` also bypasses the reverse
+check, and `wrapperCalls` binds a pair after an omitted owner check.
+Preparation, start, publication and teardown can fail independently.
+Failure withholds the publication while preserving every spent claim.
+Separate controls catch leaking a failed result and accepting that leak.
+
+The positive `bindingSticky` check covers every behavior, even a stuck
+birth. Four controls clear one claim and command pair on close. Each must
+show a violation on a fair infinite behavior (`stickyOnFairTrace`).
+This demands a loop in addition to the finite prefix that already
+demonstrates a lost binding.
+
+This model fixes the peer, device and lease, and only enters on a clean
+borrow. The [attempt model](migration_attempt.qnt) separately covers
+unspent and spent attempts, closing and reopening with an identical stamp, and
+checks after return. Lease, peer and device mismatches are Go guard checks
+outside this model.
+
+Both `make test-models` and `make test-models-exhaustive` run fourteen
+[fixed schedules](migration_command_claim_test.qnt) after checking the
+CLI version. To run just this model from the repository root:
+
+```sh
+python3 models/quint/run.py --model migration_command_claim
+python3 models/quint/verify.py --model migration_command_claim
+```
+
+### Conditional progress
+
+```sh
+python3 models/quint/verify.py --temporal-only
+```
+
+Each temporal case pairs `--temporal` with the ordinary safety invariant on
+the same finite graph. A temporal entry in `cases.json` names one property,
+sets `exhaustive` to true and `sample` to false. The runner requires TLC's
+complete temporal pass for a positive result. A negative control must
+produce a temporal counterexample with a loop or infinite stuttering.
+An invariant failure, deadlock or failed translation fails that control.
+
+[Quint's `leadsTo`](https://quint.sh/docs/builtin#leadsto) requires every
+occurrence of a condition to be followed by its outcome, possibly immediately.
+[`weakFair`](https://quint.sh/docs/builtin#weakfair) requires a continuously
+enabled action to make a state change eventually. Fairness applies to the
+named recovery commands. Polling forever cannot substitute for delivery.
+
+| Model | Trigger | Required progress | Assumptions |
+| --- | --- | --- | --- |
+| `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Admitting new copies after return and restoring the slot on their release can starve the owner. |
+| `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |
+| `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
+| `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
+| `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
+| `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
+| `migration_reservation` | Cancellation begins | Cancellation settles. A releases the pin or hands it directly to protected recovery. | Both hosts fairly process cancellation, including finishing a pinned close. The client eventually submits or proves no submission if still authorized. An in-flight close eventually takes effect in this model. |
+
+The decision can also reach either host independently. With the same
+controller and retry assumptions for the local command alone, A can
+return an aborted source while B is down. B can discard an aborted
+stage or adopt a committed generation while A is down. These three
+checks make no promise about completing work on the unavailable host.
+
+The seven `neverFair…` counterexamples witness each outcome under its
+assumptions. Eight other controls remove individual assumptions. For
+example, after abort the controller can read the decision, return A,
+then repeatedly restart and reread the decision before discarding B.
+Both hosts stay up. Discard keeps becoming disabled, so weak fairness
+alone allows this cycle. See `results/exhaustive/*-controllerChurn.log`.
+The `missingRetention` trace keeps a pinned generation in the middle
+of close forever. Revoking B cannot make that generation safe to release.
+
+These checks start at an existing decision or cancellation. They give no
+deadline and do not require a decision, service activation, loss of a
+recovery pin or success during a permanent partition.
 
 ### Lean proofs
 
@@ -396,6 +564,47 @@ wrappers, inline-callback model, budget and restore-recovery models, and runner 
 and remediation. No private session transcript or agent execution prompt is
 required to run the suite.
 
+### Storage callbacks and exclusive borrows
+
+The [opening schedules](migration_opening_test.qnt) race callback exit
+against a sender or receiver that already started. A copy can acquire
+the single start before retirement seals the opening. Cancellation and
+the join happen after unlocking. The exclusive borrow cannot end until
+the active call unwinds, even if either side panics. Direct caller checks
+cover the interval before cancellation reaches derived work. A receiver
+checks the storage step around a whole claim. An in-flight claim may
+finish read-only storage and journal observations before detecting step
+cancellation. It must refuse the claim before starting a worker.
+For either role the session can also expire during a storage read.
+The read may finish before cancellation arrives. The final journal
+check still has to reject that session. Separate controls omit the
+cancellation signal or forget the session at publication.
+
+Each run follows one local role and at most one lifetime loss. The
+journal and file checks are gates around waits. The model abstracts
+the contents of each observation, the peer and storage attestation.
+It treats a successfully checked step as detached while preserving
+its earlier deadline. A concurrent success after sealing is discarded.
+Progress begins at retirement. It assumes fair cancellation, eventual
+unwinding of canceled operations and a scheduled join. Omitting any
+one permits a stuttering counterexample. A stuck filesystem call can
+therefore still delay return. No wall clock bound follows.
+
+```sh
+quint test --backend=typescript --main=migrationOpeningTests migration_opening_test.qnt
+quint test --backend=rust --main=migrationOpeningTests migration_opening_test.qnt
+```
+
+The [storage return schedules](migration_storage_return_test.qnt)
+pin revocation before, during and after the postcheck. They also try
+copied callbacks from reservation through acceptance, exercise normal step cancellation
+after detachment and distinguish a canceled attempt from a stale effect.
+
+```sh
+quint test --backend=typescript --main=migrationStorageReturnTests migration_storage_return_test.qnt
+quint test --backend=rust --main=migrationStorageReturnTests migration_storage_return_test.qnt
+```
+
 ### Reader reservation and creation
 
 The [reader schedules](migration_verification_test.qnt) fix the point
@@ -403,6 +612,13 @@ where a booking or device check is lost. They also cover creation after
 session expiry and a crash during creation. The two corresponding faults
 can be missed by seeded sampling. Run both evaluators from this directory
 and use TLC to check every reachable interleaving of those faults.
+
+Once a supervisor is lost, eventual reconciliation assumes that a
+surviving writer exits, an outstanding creation request completes
+or fails, an orphan reader exits and the reconciler gets a turn.
+TLC checks each assumption by omitting it separately. Reconciliation
+only establishes that the group is quiet. A lost reader result cannot
+be reused, even when the comparison and flush succeeded.
 
 ```sh
 quint test --backend=typescript --main=migrationVerificationTests migration_verification_test.qnt

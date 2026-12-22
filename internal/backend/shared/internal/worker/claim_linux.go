@@ -67,7 +67,7 @@ func (v LaunchClaim) CheckAttempt(a LaunchAttempt, local migration.Peer, device 
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !c.liveAttemptLocked() || t.currentBirthLocked() != nil || l.ctx.Err() != nil {
+	if !c.liveAttemptLocked() || t.currentBirthLocked() != nil || leaseContextError(l.ctx) != nil {
 		return "", ErrDomain
 	}
 	if b.boundCommand == nil && c.boundClaim == nil {
@@ -94,7 +94,7 @@ func (c *loaderCommand) liveAttemptLocked() bool {
 	}
 	return t.issuedCommand == c && c.creationSpent && b.birth == t && l.borrower == b &&
 		!b.retiring && !l.closing && l.owner != nil && c.commandStamp != "" &&
-		c.commandStamp == l.owner.stamp && l.ctx != nil && l.ctx.Err() == nil
+		c.commandStamp == l.owner.stamp && l.ctx != nil && leaseContextError(l.ctx) == nil
 }
 
 // CheckSendingAttempt requires the command born inside the same

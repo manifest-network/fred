@@ -6,12 +6,51 @@ import concurrent.futures
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
 VERSION = "0.33.0"
+
+
+def load_cases(path):
+    """Temporal assertions can only be checked on behaviors, never sampled as invariants."""
+    cases = json.loads(path.read_text())
+    for case in cases:
+        if "temporal" not in case:
+            continue
+        prop = case["temporal"]
+        if (not isinstance(prop, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", prop)
+                or case.get("exhaustive") is not True or case.get("sample") is not False):
+            raise ValueError("temporal cases need one named property, exhaustive=true and sample=false")
+    return cases
+
+
+SCHEDULES = (
+    ("migration_dispatch.qnt", "migrationDispatchTests", "migration_dispatch_test.qnt"),
+    ("migration_dispatch.qnt", "migrationDispatchDeadlineTests", "migration_dispatch_test.qnt"),
+    ("migration_sync_window.qnt", "migrationSyncWindowTests", "migration_sync_window_test.qnt"),
+    ("migration_export_inspection.qnt", "migrationExportInspectionTests", "migration_export_inspection_test.qnt"),
+    ("migration_opening.qnt", "migrationOpeningTests", "migration_opening_test.qnt"),
+    ("migration_storage_return.qnt", "migrationStorageReturnTests", "migration_storage_return_test.qnt"),
+    ("migration_verification.qnt", "migrationVerificationTests", "migration_verification_test.qnt"),
+    ("migration_command_claim.qnt", "migrationCommandClaimTests", "migration_command_claim_test.qnt"),
+    ("migration_receipt_commit.qnt", "migrationReceiptCommitTests", "migration_receipt_commit_test.qnt"),
+    ("migration_receipt_recovery.qnt", "migrationReceiptRecoveryTests", "migration_receipt_recovery_test.qnt"),
+)
+
+
+def run_schedules(quint, cases):
+    """Run deterministic schedules for selected models with the same verified CLI."""
+    selected = {case["model"] for case in cases}
+    for model, main_module, test_file in SCHEDULES:
+        if model in selected:
+            subprocess.run(
+                [quint, "test", "--backend=typescript", f"--main={main_module}",
+                 str(ROOT / test_file)], check=True, timeout=600,
+            )
 
 
 def main():
@@ -30,13 +69,17 @@ def main():
     version = subprocess.run([quint, "--version"], capture_output=True, text=True, check=True).stdout.strip()
     if version != VERSION:
         parser.error(f"expected Quint {VERSION}, got {version}")
-    cases = json.loads((ROOT / "cases.json").read_text())
+    try:
+        cases = load_cases(ROOT / "cases.json")
+    except ValueError as err:
+        parser.error(str(err))
     # A case sampling cannot decide at this budget is left to verify.py.
     cases = [case for case in cases if case.get("sample", True)]
     if args.model:
         cases = [case for case in cases if Path(case["model"]).stem == args.model]
     if not cases:
         parser.error("no cases match --model")
+    run_schedules(quint, cases)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
 

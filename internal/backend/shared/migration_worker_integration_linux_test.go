@@ -3,6 +3,7 @@
 package shared
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,11 @@ import (
 // reopening the owner. No test hooks in claim or drain, no live tenant.
 func liveWorker(t *testing.T, local migration.Peer) func(func(workerGuard) error) error {
 	t.Helper()
+	return liveWorkerContext(t, t.Context(), local)
+}
+
+func liveWorkerContext(t *testing.T, ctx context.Context, local migration.Peer) func(func(workerGuard) error) error {
+	t.Helper()
 	group := testutil.ConfigureWorkerGroup(t)
 	policy := worker.Policy{Group: group.Name, Device: worker.Device{Major: group.Major, Minor: group.Minor},
 		MilliCPU: 250, MemoryBytes: 128 << 20, Tasks: 12,
@@ -24,7 +30,7 @@ func liveWorker(t *testing.T, local migration.Peer) func(func(workerGuard) error
 		t.Helper()
 		d, err := worker.Open(local, policy)
 		require.NoError(t, err)
-		return withinWorkerDomain(t.Context(), d, local, policy.Device, fn)
+		return withinWorkerDomain(ctx, d, local, policy.Device, fn)
 	}
 }
 

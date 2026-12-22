@@ -638,3 +638,39 @@ func TestNoticeRechecksCaller(t *testing.T) {
 		})
 	}
 }
+
+// The timer can lag behind the deadline even when cancellation
+// registration and the entire exchange complete successfully.
+type noticeClock struct {
+	context.Context
+	expired bool
+}
+
+func (c *noticeClock) Deadline() (time.Time, bool) {
+	if c.expired {
+		return time.Unix(1, 0), true
+	}
+	return c.Context.Deadline()
+}
+
+func TestNoticeRechecksElapsedDeadline(t *testing.T) {
+	for _, when := range []string{"before", "exchange"} {
+		t.Run(when, func(t *testing.T) {
+			s := realNotices(t).a.outbound
+			ctx := &noticeClock{Context: t.Context(), expired: when == "before"}
+			called := false
+			err := s.withNotice(ctx, func(context.Context) error {
+				called = true
+				ctx.expired = true
+				return nil
+			})
+			require.NoError(t, ctx.Err())
+			require.ErrorIs(t, err, errRelay)
+			require.Equal(t, when == "exchange", called)
+			require.Equal(t, called, s.terminalSpent.Load())
+			if called {
+				require.Error(t, s.lease.ctx.Err())
+			}
+		})
+	}
+}
