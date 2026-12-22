@@ -91,7 +91,13 @@ func (x *xfsVolumeManager) recordedImportName(selected plannedInstance) (xfsImpo
 // enclosing scope closes partial results as well as a complete pair.
 func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected plannedInstance, files *importFiles) (importIdentity, error) {
 	var none importIdentity
-	if !files.unusedImportFiles() || x.VerifyIdentityRoot() != nil {
+	if x == nil || util.IsNilInterface(ctx) || !files.unusedImportFiles() {
+		return none, errImportSetup
+	}
+	if err := ctx.Err(); err != nil {
+		return none, err
+	}
+	if x.VerifyIdentityRoot() != nil {
 		return none, errImportSetup
 	}
 	n, err := x.recordedImportName(selected)

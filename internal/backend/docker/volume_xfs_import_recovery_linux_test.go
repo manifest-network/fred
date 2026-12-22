@@ -86,6 +86,22 @@ func TestPinnedImportPrioritizesCancellation(t *testing.T) {
 	require.ErrorIs(t, x.inspectPinnedImport(ctx, plannedInstance{}, freshImport{}, nil, importEmpty), context.Canceled)
 }
 
+func TestRecordedStageCanceledBeforeLocalLookup(t *testing.T) {
+	x := new(xfsVolumeManager)
+	files := new(importFiles)
+	defer files.releaseImportFiles()
+	type nilContext struct{ context.Context }
+	for _, ctx := range []context.Context{nil, (*nilContext)(nil)} {
+		_, err := x.openRecordedPair(ctx, plannedInstance{}, files)
+		require.ErrorIs(t, err, errImportSetup)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := x.openRecordedPair(ctx, plannedInstance{}, files)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, files.unusedImportFiles())
+}
+
 func TestRecordedStageRejectsMissingScannedMount(t *testing.T) {
 	ctx := t.Context()
 	fixture := planCase(t)
@@ -112,15 +128,14 @@ func TestRecordedStageRejectsMissingScannedMount(t *testing.T) {
 	require.Equal(t, uint32(51), x.volumeToID[importAllocation(sum)])
 	require.Equal(t, n, x.importNames[sum])
 
-	// Simulate an older kernel without STATX_MNT_ID: the startup scan keeps
-	// the import namespace reserved and ordinary recovery sync still works,
-	// while recorded-stage inspection, object recheck, and live setup fail closed.
+	// Recover using the mount evidence the kernel actually supplies.
+	// Then withhold that evidence from all transfer operations.
+	require.NoError(t, x.RecoverInterruptedVolumeMutations(ctx))
 	x.scannedVolumeMount = 0
 	gotName, err := x.recordedImportName(selected)
 	require.NoError(t, err)
 	require.Equal(t, n, gotName)
 	require.ErrorContains(t, x.RequireNoInterruptedVolumeMutations(ctx), n.value())
-	require.NoError(t, x.RecoverInterruptedVolumeMutations(ctx))
 
 	files := new(importFiles)
 	defer files.releaseImportFiles()

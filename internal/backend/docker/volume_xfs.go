@@ -2940,7 +2940,10 @@ func (x *xfsVolumeManager) loadProjectIDs() error {
 	if len(x.durableStages) != 0 || len(x.durableTombstones) != 0 || len(x.liveImports) != 0 {
 		return errors.New("refuse startup xfs scan while live durable stages are registered")
 	}
-	if x.scannedVolumeMount != 0 && x.scannedVolumeMount != listing.mount {
+	// The directory identity distinguishes a first scan from a
+	// completed scan on a kernel that provides no mount IDs. A later
+	// scan cannot upgrade an unknown mount to a transfer credential.
+	if x.scannedVolumeRoot.Valid() && (!x.scannedVolumeRoot.Equal(parent.Identity()) || x.scannedVolumeMount != listing.mount) {
 		return fmt.Errorf("%w: xfs scan requires the original parent mount", errVolumeRootIdentityDrift)
 	}
 	x.activeIDs = candidateActive

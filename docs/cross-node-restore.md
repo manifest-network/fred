@@ -1899,8 +1899,10 @@ The allocator's startup scan records the parent mount identity using
 If `statx` is unavailable (`ENOSYS`) or reports neither ID bit, the
 scan still reserves the namespace for ordinary allocation and refuses
 transfers. An advertised zero ID or any other probe error aborts the
-scan before it publishes the new allocation maps. Recovery checks the
-parent again after the namespace sync, before releasing any hold.
+scan before it publishes the new allocation maps. Rescans and recovery
+require the original directory and mount, including agreement when
+both observations lack a mount ID. Recovery checks the parent again
+after the namespace sync, before releasing any hold.
 
 Compare the parent mount with the startup scan at writer inventory,
 import setup and every transfer mount check. This detects a bind

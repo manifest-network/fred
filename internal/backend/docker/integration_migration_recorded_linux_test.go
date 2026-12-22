@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -72,6 +73,18 @@ func TestIntegration_XFS_RecordedStage(t *testing.T) {
 			x := v.stageManager
 			root, project := p.stage(t)
 			marker := filepath.Join(root, projectIDFile)
+			// Capture identities before any rename and check the names
+			// again afterward. Partial opens can pin either generation.
+			identities := make(map[fsidentity.Identity]struct{})
+			capture := func() {
+				t.Helper()
+				for _, path := range []string{x.dataPath, root, marker} {
+					var st unix.Stat_t
+					require.NoError(t, unix.Lstat(path, &st))
+					identities[fsidentity.Identity{Device: st.Dev, Inode: st.Ino}] = struct{}{}
+				}
+			}
+			capture()
 			ctx, cancel := context.WithCancel(p.ctx)
 			defer cancel()
 			b := p.destination
@@ -201,6 +214,10 @@ func TestIntegration_XFS_RecordedStage(t *testing.T) {
 				current, err := store.RecordedRetainedImport(p.ctx, p.booking, 1)
 				require.NoError(t, err)
 				require.Equal(t, record, current)
+			}
+			capture()
+			for id := range identities {
+				requireNoOpenNamespaceInode(t, id)
 			}
 			p.unchanged(t)
 		})
