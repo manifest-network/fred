@@ -46,15 +46,21 @@ func (g ExportGuard) CheckReservations(s *RetentionStore, t migration.Transfer, 
 		})
 	})
 	if err != nil {
-		if errors.Is(err, ErrVolumeLaunchUnsettled) {
-			return ErrTransferBusy
-		}
-		if a.ctx.Err() != nil {
-			return a.ctx.Err()
-		}
-		return ErrTransferConflict
+		return reservationReadFailure(err, a.ctx.Err())
 	}
 	return g.Check(s, t, device)
+}
+
+// A cancellation racing the end of a scan cannot explain a mismatched
+// storage identity or an unreadable journal row. Preserve those refusals.
+func reservationReadFailure(readErr, ctxErr error) error {
+	if errors.Is(readErr, ErrVolumeLaunchUnsettled) {
+		return ErrTransferBusy
+	}
+	if ctxErr != nil && errors.Is(readErr, ctxErr) {
+		return ctxErr
+	}
+	return ErrTransferConflict
 }
 
 func reservedSourceIDs(names []string, roots map[string]fsidentity.Identity, device uint64) (map[fsidentity.Identity]struct{}, error) {

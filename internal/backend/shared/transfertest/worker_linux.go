@@ -69,9 +69,9 @@ func (r Runtime) MonitoredWorker(t *testing.T, local migration.Peer, dev uint64)
 	device := worker.Device{Major: unix.Major(dev), Minor: unix.Minor(dev)}
 	d, err := worker.Open(local, worker.Policy{
 		Group: group, Device: device,
-		MilliCPU: 1000, MemoryBytes: 256 << 20, Tasks: 48,
-		ReadBytesPerSecond: 16 << 20, WriteBytesPerSecond: 16 << 20,
-		ReadIOPS: 1024, WriteIOPS: 1024,
+		MilliCPU: testutil.RsyncTestMilliCPU, MemoryBytes: testutil.RsyncTestMemoryBytes, Tasks: testutil.RsyncTestTasks,
+		ReadBytesPerSecond: testutil.RsyncTestBytesPerSecond, WriteBytesPerSecond: testutil.RsyncTestBytesPerSecond,
+		ReadIOPS: testutil.RsyncTestIOPS, WriteIOPS: testutil.RsyncTestIOPS,
 	})
 	require.NoError(t, err)
 	d, err = d.BindRelease(r.dir, r.pins)

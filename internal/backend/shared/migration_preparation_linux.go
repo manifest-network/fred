@@ -62,18 +62,21 @@ func (p StagePermit) WithStage(ctx context.Context, s *RetentionStore, t migrati
 	if util.IsNilInterface(ctx) || action == nil || !l.matchesStage(s, t, device) {
 		return none, ErrTransferConflict
 	}
-	if err := ctx.Err(); err != nil {
+	g := l.launchGuard
+	if err := g.checkStorageContext(ctx); err != nil {
 		return none, err
 	}
 	if l.preparationSpent.Load() {
 		return none, ErrTransferBusy
 	}
-	g := l.launchGuard
 	// A different borrower can temporarily occupy this worker. Only
 	// spend the attempt once we have entered the exclusive section.
 	entered := false
 	err := g.idleGroup.WithExclusive(t.Source.Intent.Destination, g.volumeDevice, func(x worker.Exclusive) error {
 		entered = true
+		if err := g.checkStorageContext(ctx); err != nil {
+			return err
+		}
 		if !l.preparationSpent.CompareAndSwap(false, true) {
 			return ErrTransferBusy
 		}
@@ -110,14 +113,18 @@ func (g StageGuard) Check(s *RetentionStore, t migration.Transfer, device uint64
 // The caller has already matched the store, scope and local device.
 func (l *importLaunch) checkStageBorrow(ctx context.Context, x worker.Exclusive, s *RetentionStore) error {
 	t := l.transfer
-	if err := ctx.Err(); err != nil {
+	if err := l.launchGuard.checkStorageContext(ctx); err != nil {
 		return err
 	}
 	p, err := s.destinationPool()
 	if err != nil {
 		return err
 	}
-	p.mu.Lock()
+	// Storage can already be holding a private stage. As for a
+	// running reader, leave the claim charged on pool contention.
+	if !p.mu.TryLock() {
+		return ErrTransferBusy
+	}
 	defer p.mu.Unlock()
 	return s.view(func(tx *bolt.Tx) error {
 		domain, err := s.importClaimAt(tx, t)
@@ -132,6 +139,6 @@ func (l *importLaunch) checkStageBorrow(ctx context.Context, x worker.Exclusive,
 		if err != nil || grant != t {
 			return ErrTransferConflict
 		}
-		return ctx.Err()
+		return l.launchGuard.checkStorageContext(ctx)
 	})
 }
