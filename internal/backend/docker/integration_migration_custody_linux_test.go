@@ -5,7 +5,10 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,6 +70,8 @@ func TestIntegration_XFS_StagePinLifetime(t *testing.T) {
 	next.inspectPreparation(t, func(ctx context.Context, h heldImport) {
 		pin := h.setupFacts.stageBinding
 		require.True(t, pin != (shared.StagePin{}) && pin != foreign)
+		require.ErrorIs(t, h.CheckEmptyImport(ctx, shared.StagePin{}), errImportSetup)
+		require.ErrorIs(t, h.CheckDeliveredImport(ctx, shared.StagePin{}), errImportSetup)
 		require.ErrorIs(t, h.CheckEmptyImport(ctx, foreign), errImportSetup)
 		require.ErrorIs(t, h.CheckDeliveredImport(ctx, foreign), errImportSetup)
 		require.Empty(t, calls)
@@ -95,14 +100,26 @@ func TestIntegration_XFS_StagePinLifetime(t *testing.T) {
 	require.Empty(t, calls)
 }
 
+// Observe the real sync result, separately from the adapter's
+// storage postcheck. Earlier successful pin reads cannot imply sync.
+func observeImportSync(d *importDelivery, synced *atomic.Bool) {
+	receive := d.receiveAndSync
+	d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+		got, err := receive(bound, receiver)
+		synced.Store(err == nil)
+		return got, err
+	}
+}
+
 func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 	rig := newTransferRig(t)
 	p := rig.prepare(t, 4, 32)
 	receive := p.preparer.receivePrivate
-	var changed bool
+	var changed, synced atomic.Bool
 	var postcheck error
 	var saved heldImport
 	p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		observeImportSync(&delivery, &synced)
 		h := &delivery.deliveryView
 		saved = *h
 		observe := h.observeImport
@@ -110,95 +127,223 @@ func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 			// The independent reader runs under its own mutation deadline.
 			// Change a real limit only once the adapter returns to the outer
 			// session for its final inspection of the populated stage.
-			if phase != importDelivered || work != ctx {
+			if phase != importDelivered || !synced.Load() {
 				return observe(work, phase)
 			}
 			if err := observe(work, phase); err != nil {
 				return err
 			}
 			id := h.setupFacts.freshName.importID
-			cmd := xfsLimitCmd(id, "31m", inodeHardFloor)
-			if err := exec.CommandContext(work, "xfs_quota", xfsQuotaArgs(cmd, rig.to)...).Run(); err != nil {
+			if err := lowerTransferQuota(work, id, rig.to); err != nil {
 				return err
 			}
-			changed = true
+			changed.Store(true)
 			postcheck = observe(work, phase)
 			return postcheck
 		}
 		return receive(ctx, delivery, permit)
 	}
 	got, sendErr, recvErr := p.exchange()
-	require.NoError(t, sendErr)
-	require.True(t, changed, "receiver error %v", recvErr)
+	require.NoError(t, sendErr, "receiver error %v", recvErr)
+	require.True(t, changed.Load(), "receiver error %v", recvErr)
 	require.ErrorIs(t, postcheck, errImportQuota)
 	require.ErrorIs(t, recvErr, errImportQuota)
 	require.Zero(t, got)
 	require.NoError(t, p.ctx.Err())
-	require.ErrorIs(t, saved.CheckDeliveredImport(p.ctx, saved.setupFacts.stageBinding), errImportSetup)
+	p.checkReceiverReleased(t, saved)
 	dest, id := p.stage(t)
 	require.Equal(t, id, saved.setupFacts.freshName.importID)
 	checkRetainedTree(t, dest)
 	p.unchanged(t)
 }
 
-// Complete a real write and comparison, then fail the independent
-// storage attestation on return from the second mutation step. The
-// first postcheck covers allocation and must still succeed.
-func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
-	p := newTransferRig(t).prepare(t, 32, 4)
-	b := p.destination.backend
-	outer, ok := p.ctx.Deadline()
-	require.True(t, ok)
-	// RunStep's postcheck has its own read budget. Giving it a later
-	// deadline distinguishes it from calls bounded by the session,
-	// without sleeping or counting the worker's internal inspections.
-	b.recoveryDockerReadTimeout = time.Hour
-	verifier := b.storageVerifier
-	var postchecks int
-	lost := errors.New("private receiver postcheck unavailable")
-	installMutationTestVerifier(t, b, func(ctx context.Context) error {
-		if err := verifier.Verify(ctx); err != nil {
-			return err
+// Require the postcheck to be the only cause. RunStep joins any error
+// from the actual mutation with the postcheck. errors.Is alone would
+// accept a failed receive followed by the expected attestation loss.
+func onlyAttestationFailure(err, latched error) bool {
+	for err != nil {
+		if err == latched {
+			return true
 		}
-		if by, ok := ctx.Deadline(); ok && by.After(outer) {
-			postchecks++
-			if postchecks == 2 {
-				return lost
+		switch e := err.(type) {
+		case interface{ Unwrap() []error }:
+			children := e.Unwrap()
+			if len(children) != 1 {
+				return false
 			}
+			err = children[0]
+		default:
+			err = errors.Unwrap(err)
 		}
-		return nil
-	})
+	}
+	return false
+}
+
+func (p transferTrial) checkReceiverReleased(t *testing.T, saved heldImport) {
+	t.Helper()
+	p.senderProbe.RequireIdle(t)
+	p.receiverProbe.RequireIdle(t)
+	pin := saved.setupFacts.stageBinding
+	require.NotZero(t, pin)
+	require.ErrorIs(t, saved.CheckEmptyImport(t.Context(), pin), errImportSetup)
+	require.ErrorIs(t, saved.CheckDeliveredImport(t.Context(), pin), errImportSetup)
+	p.checkReceiverSpent(t)
+}
+
+// The first independent postcheck runs after allocating the private
+// stage. The second runs only after the receiving step has returned.
+func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
+	rig := newTransferRig(t)
+	for _, at := range []string{"setup", "comparison"} {
+		t.Run(at, func(t *testing.T) {
+			p := rig.prepare(t, 32, 4)
+			b := p.destination.backend
+			outer, ok := p.ctx.Deadline()
+			require.True(t, ok)
+			// The mandatory postcheck uses a fresh read budget. Make
+			// it distinguishable from every session-bounded read.
+			b.recoveryDockerReadTimeout = time.Hour
+			verifier := b.storageVerifier
+			var postchecks, delivered atomic.Int32
+			var synced, afterStep atomic.Bool
+			fault := int32(1)
+			if at == "comparison" {
+				fault = 2
+			}
+			lost := errors.New("private receiver postcheck unavailable")
+			installMutationTestVerifier(t, b, func(ctx context.Context) error {
+				if err := verifier.Verify(ctx); err != nil {
+					return err
+				}
+				if by, ok := ctx.Deadline(); ok && by.After(outer) && postchecks.Add(1) == fault {
+					return lost
+				}
+				return nil
+			})
+			var saved heldImport
+			var dir, marker *os.File
+			prepare := p.preparer.preparePrivate
+			p.preparer.preparePrivate = func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
+				stage, err := prepare(ctx, selected, permit, files)
+				dir, marker = files.heldDirectory, files.heldMarker
+				return stage, err
+			}
+			receive := p.preparer.receivePrivate
+			p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+				observeImportSync(&delivery, &synced)
+				h := &delivery.deliveryView
+				saved = *h
+				observe := h.observeImport
+				h.observeImport = func(work context.Context, phase importContents) error {
+					err := observe(work, phase)
+					if phase == importDelivered && synced.Load() {
+						afterStep.Store(true)
+					}
+					if phase == importDelivered && err == nil {
+						delivered.Add(1)
+					}
+					return err
+				}
+				return receive(ctx, delivery, permit)
+			}
+			var got shared.ComparedStage
+			var recvErr error
+			if at == "setup" {
+				// Allocation never needs its peer. No sender is launched.
+				got, recvErr = p.runReceiver(p.preparer.receiverFor(p.destPlan))
+			} else {
+				var sendErr error
+				got, sendErr, recvErr = p.exchange()
+				require.NoError(t, sendErr, "receiver error %v", recvErr)
+			}
+			require.NoError(t, p.ctx.Err())
+			require.Equal(t, fault, postchecks.Load())
+			require.Equal(t, at == "comparison", synced.Load())
+			require.False(t, afterStep.Load())
+			require.ErrorIs(t, recvErr, lost)
+			latched := b.terminalStorageAuthorityError()
+			require.ErrorIs(t, latched, backendidentity.ErrMutationOutcomeAmbiguous)
+			require.True(t, onlyAttestationFailure(recvErr, latched), "unexpected action failure %v", recvErr)
+			require.False(t, onlyAttestationFailure(errors.Join(context.Canceled, recvErr), latched))
+			require.Zero(t, got)
+			for _, file := range []*os.File{dir, marker} {
+				require.NotNil(t, file)
+				_, err := file.Stat()
+				require.ErrorIs(t, err, os.ErrClosed)
+			}
+			if at == "setup" {
+				require.Zero(t, saved)
+				require.Zero(t, delivered.Load())
+				p.receiverProbe.RequireIdle(t)
+				p.checkReceiverSpent(t)
+			} else {
+				// Reader launch, submission, comparison and checked
+				// return all ran. No post-attestation observation ran.
+				require.Equal(t, int32(4), delivered.Load())
+				p.checkReceiverReleased(t, saved)
+				dest, _ := p.stage(t)
+				checkRetainedTree(t, dest)
+			}
+			p.checkRetained(t, true)
+		})
+	}
+}
+
+// Revoke a real quota with the receiver already in its private cgroup,
+// before the writer can take the root. A late postcheck is insufficient.
+func TestIntegration_XFS_ActiveReceiverQuotaLoss(t *testing.T) {
+	rig := newTransferRig(t)
+	p := rig.prepare(t, 4, 32)
 	receive := p.preparer.receivePrivate
-	var synced, afterStep bool
+	var saved heldImport
+	var revoked atomic.Bool
+	var rejection error
 	p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
-		receiveAndSync := delivery.receiveAndSync
-		delivery.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
-			got, err := receiveAndSync(bound, receiver)
-			synced = err == nil
-			return got, err
-		}
 		h := &delivery.deliveryView
+		saved = *h
 		observe := h.observeImport
 		h.observeImport = func(work context.Context, phase importContents) error {
-			if phase == importDelivered && work == ctx {
-				afterStep = true
+			if err := observe(work, phase); err != nil || phase != importEmpty {
+				return err
 			}
-			return observe(work, phase)
+			active, err := p.receiverProbe.Populated()
+			if err != nil || !active {
+				return err
+			}
+			if !revoked.CompareAndSwap(false, true) {
+				return errImportQuota
+			}
+			id := h.setupFacts.freshName.importID
+			if err := lowerTransferQuota(work, id, rig.to); err != nil {
+				return err
+			}
+			rejection = observe(work, phase)
+			return rejection
 		}
 		return receive(ctx, delivery, permit)
 	}
-	got, sendErr, recvErr := p.exchange()
-	require.NoError(t, sendErr)
-	require.NoError(t, p.ctx.Err())
-	require.Equal(t, 2, postchecks)
-	require.True(t, synced)
-	require.False(t, afterStep)
-	require.ErrorIs(t, recvErr, lost)
-	require.ErrorIs(t, recvErr, backendidentity.ErrMutationOutcomeAmbiguous)
-	require.ErrorIs(t, b.terminalStorageAuthorityError(), backendidentity.ErrMutationOutcomeAmbiguous)
+	done := make(chan error, 1)
+	go func() { done <- p.runSender() }()
+	got, recvErr := p.runReceiver(p.preparer.receiverFor(p.destPlan))
+	// The sender may still be waiting for the peer. Wake it and
+	// join its dispatch before checking either kernel lock.
+	stalled := p.ctx.Err()
+	p.cancelTransfer()
+	sendErr := <-done
+	require.NoError(t, stalled, "receiver error %v", recvErr)
+	require.True(t, revoked.Load(), "receiver error %v", recvErr)
+	require.ErrorIs(t, rejection, errImportQuota)
+	require.Error(t, recvErr)
+	require.Error(t, sendErr)
 	require.Zero(t, got)
-	dest, _ := p.stage(t)
-	checkRetainedTree(t, dest)
-	// The ambiguous write freezes accounting while retaining every charge.
-	p.checkRetained(t, true)
+	p.checkReceiverReleased(t, saved)
+	p.unchanged(t)
+}
+
+func lowerTransferQuota(ctx context.Context, id uint32, mount string) error {
+	cmd := xfsLimitCmd(id, "31m", inodeHardFloor)
+	if out, err := exec.CommandContext(ctx, "xfs_quota", xfsQuotaArgs(cmd, mount)...).CombinedOutput(); err != nil {
+		return fmt.Errorf("lower test quota: %w (%s)", err, out)
+	}
+	return nil
 }

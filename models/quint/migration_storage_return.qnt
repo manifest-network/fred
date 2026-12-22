@@ -1,115 +1,163 @@
-// ENG-2310. The local storage owner calls one synchronous transfer
-// operation inside the claimed worker borrow. The two return models
-// cover the worker up to its last file check. This model covers the
-// later storage postcheck, cleanup and journal observation.
+// ENG-2310. One local storage opening. The two worker return
+// models cover the files up to the last check. Here the independent
+// storage postcheck, cleanup and journal observation can still fail.
 module migrationStorageReturn {
   type Role = Inspect | Prepare | Send | Receive
-  type Phase = Open | Running | Checked | Postcheck | Released | Accepted
+  type Phase = Open | Reserved | Running | Returning | Checked | Postcheck | Released | Accepted
   type Receipt = Missing | Same | Previous
   type Loss = Live | SessionEnded | CallerEnded | BorrowEnded | OwnerChanged
+  type Fault = Normal | CopyAttempt | Inspector | Preparer | Stale | IgnoreStop | Early | FailedStorage | KeepHook
   type State = {
     role: Role, phase: Phase, proof: Receipt, loss: Loss,
-    issued: bool, retried: bool, stopped: bool, attested: bool,
-    touchedAfterClose: bool, charged: bool,
+    spent: bool, checked: bool, attached: bool, canceledAtSpend: bool, lostAt: Phase,
+    retried: bool, stopped: bool, stepEnded: bool, attested: bool,
+    stale: bool, touchedAfterClose: bool, charged: bool, peerAck: bool,
   }
   var s: State
 
+  action opening(role: Role): bool = s' = {
+    role: role, phase: Open, proof: Missing, loss: Live,
+    spent: false, checked: false, attached: false, canceledAtSpend: false, lostAt: Open,
+    retried: false, stopped: false, stepEnded: false, attested: false,
+    stale: false, touchedAfterClose: false, charged: true, peerAck: false,
+  }
   action init = {
     nondet role = Set(Inspect, Prepare, Send, Receive).oneOf()
-    s' = {
-      role: role, phase: Open, proof: Missing, loss: Live,
-      issued: false, retried: false, stopped: false, attested: false,
-      touchedAfterClose: false, charged: true,
-    }
+    opening(role)
   }
 
   val transfer = s.role == Send or s.role == Receive
   val live = s.loss == Live
   val accepted = s.phase == Accepted
 
-  // The opening fixes its local role. A copy cannot borrow the
-  // inspection or setup capability to launch a transfer.
-  action enter(fault: str): bool = all {
-    s.phase == Open or (fault == "copy" and s.phase == Checked),
-    transfer or (fault == "inspect" and s.role == Inspect)
-      or (fault == "prepare" and s.role == Prepare),
-    live,
-    s' = { ...s, phase: Running, issued: true, retried: s.issued },
+  // Copies share the single attempt. Spending it is local, even
+  // if the next check finds an expired context before starting.
+  action reserve(fault: Fault): bool = all {
+    s.phase == Open or fault == CopyAttempt,
+    transfer or (fault == Inspector and s.role == Inspect)
+      or (fault == Preparer and s.role == Prepare),
+    s' = { ...s, phase: Reserved, spent: true, retried: s.spent or s.phase != Open,
+           canceledAtSpend: s.stopped, attached: s.role == Receive },
   }
-  // A destination storage step has its own shorter lifetime. Cancellation
-  // before the worker finishes differs from cleanup after the step.
+  action enter(fault: Fault): bool = all {
+    s.phase == Reserved,
+    live or fault == Stale, not(s.stopped) or fault == IgnoreStop,
+    s' = { ...s, phase: Running, stale: s.stale or not(live) or s.stopped },
+  }
+  // Step cancellation propagates until the receiver has detached.
+  // The outer caller and journal remain mandatory after detachment.
   action stop = all {
-    s.role == Receive, s.phase == Running, s' = { ...s, stopped: true },
+    s.role == Receive, s.phase.in(Set(Open, Reserved, Running, Returning)),
+    s' = { ...s, stopped: true },
   }
-  action finish(skipStop: bool): bool = all {
-    s.phase == Running, live, not(s.stopped) or skipStop,
-    s' = { ...s, phase: Checked, proof: Same },
+  // The worker can finish just before the step expires. Detach only
+  // after the final check and keep a record of completion even if the
+  // storage owner discards the proof.
+  action workerReturned = all {
+    s.phase == Running, s' = { ...s, phase: Returning },
   }
-  // Storage may skip the worker, lose its return or supply an old
-  // receipt for an otherwise identical transfer. Even an authentic
-  // local result can be followed by a failing storage postcheck.
-  action returnToStorage = {
-    nondet proof = Set(Missing, Same, Previous).oneOf()
-    all {
-      transfer, s.phase == Open or s.phase == Running or s.phase == Checked,
-      proof != Same or s.phase == Checked,
-      s' = { ...s, phase: Postcheck, proof: proof },
-    }
+  action finish(fault: Fault): bool = all {
+    s.phase == Returning, live or fault == Stale, not(s.stopped) or fault == IgnoreStop,
+    s' = { ...s, phase: Checked, proof: Same, checked: true,
+           attached: s.attached and fault == KeepHook, stale: s.stale or not(live) or s.stopped },
   }
-  action release = {
-    nondet ok = Set(true, false).oneOf()
-    all {
-      s.phase == Postcheck,
-      s' = { ...s, phase: Released, attested: ok },
-    }
+  action endStep = all {
+    s.role == Receive, s.phase.in(Set(Checked, Postcheck, Released)), not(s.stepEnded),
+    s' = { ...s, stepEnded: true, stopped: s.stopped or s.attached },
   }
-  action invalidate = {
-    nondet why = Set(SessionEnded, CallerEnded, BorrowEnded, OwnerChanged).oneOf()
-    all {
-      not(accepted), live, s' = { ...s, loss: why },
-    }
+  // The owner can skip the worker, lose its receipt, or present an
+  // older receipt for an otherwise identical transfer.
+  action returned(proof: Receipt): bool = all {
+    transfer, s.phase.in(Set(Open, Reserved, Running, Returning, Checked)),
+    proof != Same or s.phase == Checked,
+    s' = { ...s, phase: Postcheck, proof: proof },
+  }
+  action release(ok: bool): bool = all {
+    s.phase == Postcheck,
+    s' = { ...s, phase: Released, attested: ok },
+  }
+  action lose(why: Loss): bool = all {
+    not(accepted), live, why != Live, s' = { ...s, loss: why, lostAt: s.phase },
   }
 
   // Files may already be closed. Keep the original borrow, session
   // and caller, and recheck the domain under the same journal claim.
-  action confirm(allowed: Receipt, ignored: Loss, fault: str): bool = all {
-    s.phase == Released or (s.phase == Postcheck and fault == "early"),
-    s.attested or fault == "early" or fault == "storage",
+  action confirm(allowed: Receipt, ignored: Loss, fault: Fault): bool = all {
+    (s.phase == Released and (s.attested or fault == FailedStorage))
+      or (s.phase.in(Set(Checked, Postcheck)) and fault == Early),
     s.proof == Same or s.proof == allowed,
     live or s.loss == ignored,
-    s' = { ...s, phase: Accepted, touchedAfterClose: fault == "reopen" },
+    s' = { ...s, phase: Accepted },
   }
+  action accept = confirm(Same, Live, Normal)
   action step = any {
-    enter("normal"), stop, finish(false), returnToStorage, release, invalidate,
-    confirm(Same, Live, "normal"), s' = s,
+    reserve(Normal), enter(Normal), stop, workerReturned, finish(Normal), endStep,
+    { nondet proof = Set(Missing, Same, Previous).oneOf()
+      returned(proof) },
+    { nondet ok = Set(true, false).oneOf()
+      release(ok) },
+    { nondet why = Set(SessionEnded, CallerEnded, BorrowEnded, OwnerChanged).oneOf()
+      lose(why) },
+    accept, s' = s,
   }
-  val roleBound = s.issued implies transfer
+  val roleBound = s.spent implies transfer
   val unique = not(s.retried)
-  val stoppedInTime = not(s.stopped and s.proof == Same)
-  val original = accepted implies (s.issued and s.proof == Same)
+  val stoppedInTime = not(s.stopped and s.checked)
+  val detached = s.checked implies not(s.attached)
+  val original = accepted implies (s.spent and s.checked and s.proof == Same)
   val storage = accepted implies s.attested
   val current = accepted implies live
+  val freshEffects = not(s.stale)
   val closed = not(s.touchedAfterClose)
   val funded = s.charged
-  val safe = and { roleBound, unique, stoppedInTime, original, storage, current, closed, funded }
+  val localOnly = not(s.peerAck)
+  val safe = and {
+    roleBound, unique, stoppedInTime, detached, original, storage, current,
+    freshEffects, closed, funded, localOnly,
+  }
 
-  action launchInspector = any { step, enter("inspect") }
-  action launchPreparer = any { step, enter("prepare") }
-  action useCopy = any { step, enter("copy") }
-  action maskStop = any { step, finish(true) }
-  action trustNil = any { step, confirm(Missing, Live, "normal") }
-  action staleReceipt = any { step, confirm(Previous, Live, "normal") }
-  action beforeWait = any { step, confirm(Same, Live, "early") }
-  action maskFailure = any { step, confirm(Same, Live, "storage") }
-  action expired = any { step, confirm(Same, SessionEnded, "normal") }
-  action canceled = any { step, confirm(Same, CallerEnded, "normal") }
-  action newBorrow = any { step, confirm(Same, BorrowEnded, "normal") }
-  action newOwner = any { step, confirm(Same, OwnerChanged, "normal") }
-  action useClosedFiles = any { step, confirm(Same, Live, "reopen") }
-  action refund = any { step, all { accepted, s' = { ...s, charged: false } } }
+  action launchInspector = any { step, reserve(Inspector) }
+  action launchPreparer = any { step, reserve(Preparer) }
+  action useCopy = any { step, reserve(CopyAttempt) }
+  action startStopped = any { step, enter(IgnoreStop) }
+  action staleStart = any { step, enter(Stale) }
+  action staleFinish = any { step, finish(Stale) }
+  action maskStop = any { step, finish(IgnoreStop) }
+  action skipDetach = any { step, finish(KeepHook) }
+  action trustNil = any { step, confirm(Missing, Live, Normal) }
+  action staleReceipt = any { step, confirm(Previous, Live, Normal) }
+  action unissued = any { step, all {
+    s.phase == Postcheck, not(s.spent), s' = { ...s, proof: Same },
+  } }
+  // Relax just the completion guard. A reservation or a running
+  // command must not suffice even if the current opening is named.
+  action forge(phase: Phase): bool = all {
+    s.phase == phase, s.spent, not(s.checked),
+    s' = { ...s, phase: Postcheck, proof: Same },
+  }
+  action reservedProof = any { step, forge(Reserved) }
+  action runningProof = any { step, forge(Running) }
+  action returningProof = any { step, forge(Returning) }
+  action beforeWait = any { step, confirm(Same, Live, Early) }
+  action maskFailure = any { step, confirm(Same, Live, FailedStorage) }
+  action expired = any { step, confirm(Same, SessionEnded, Normal) }
+  action canceled = any { step, confirm(Same, CallerEnded, Normal) }
+  action newBorrow = any { step, confirm(Same, BorrowEnded, Normal) }
+  action newOwner = any { step, confirm(Same, OwnerChanged, Normal) }
+  val returnedToCaller = s.phase == Released or accepted
+  action useClosedFiles = any { step, all { returnedToCaller, s' = { ...s, touchedAfterClose: true } } }
+  action refund = any { step, all { returnedToCaller, s' = { ...s, charged: false } } }
+  action acknowledge = any { step, all { accepted, s' = { ...s, peerAck: true } } }
 
   val noSender = not(accepted and s.role == Send)
   val noReceiver = not(accepted and s.role == Receive)
+  val noReleasedStep = not(accepted and s.role == Receive and s.stepEnded)
+  val noSpentStop = not(s.phase == Reserved and s.canceledAtSpend)
   val noFailedPostcheck = not(s.phase == Released and not(s.attested) and s.proof == Same)
-  val noRevokedReturn = not(s.phase == Released and s.attested and s.proof == Same and not(live))
+  def revokedAt(phase: Phase): bool = and {
+    s.phase == Released, s.attested, s.proof == Same, not(live), s.lostAt == phase,
+  }
+  val noRevokedCheck = not(revokedAt(Checked))
+  val noRevokedReturn = not(revokedAt(Postcheck))
+  val noRevokedRelease = not(revokedAt(Released))
 }
