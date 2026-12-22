@@ -2,7 +2,7 @@ package shared
 
 import (
 	"context"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
@@ -20,12 +20,40 @@ type ReceivePermit struct{ setupPermit StagePermit }
 type StageReceiver struct{ receivingOpening *receiveOpening }
 
 type receiveOpening struct {
-	receiveContext context.Context
-	stopReceive    context.CancelFunc
-	receiverBorrow worker.Exclusive
-	receiverOwner  attachedImport
-	receiverSpent  atomic.Bool
-	syncWindow     stageSyncWindow
+	receiveContext  context.Context
+	stopReceive     context.CancelFunc
+	receiverBorrow  worker.Exclusive
+	receiverOwner   attachedImport
+	receiveState    sync.Mutex
+	receiveStarted  bool
+	receiveRetiring bool
+	receiveDone     chan struct{}
+	syncWindow      stageSyncWindow
+}
+
+func (a *receiveOpening) beginReceive() (func(), bool) {
+	a.receiveState.Lock()
+	defer a.receiveState.Unlock()
+	if a.receiveStarted || a.receiveRetiring {
+		return nil, false
+	}
+	done := make(chan struct{})
+	a.receiveStarted = true
+	a.receiveDone = done
+	return func() { close(done) }, true
+}
+
+func (a *receiveOpening) retireReceive() {
+	a.receiveState.Lock()
+	a.receiveRetiring = true
+	done := a.receiveDone
+	a.receiveState.Unlock()
+	if a.stopReceive != nil {
+		a.stopReceive()
+	}
+	if done != nil {
+		<-done
+	}
 }
 
 // ReceivedStage identifies a completed worker inside storage. There is
@@ -34,6 +62,7 @@ type ReceivedStage struct {
 	receivedOpening *receiveOpening
 	receivedDomain  worker.CheckedImport
 	receivedUntil   time.Time
+	receivedWork    context.Context
 	receivedStep    context.Context
 }
 
@@ -62,7 +91,7 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		util.IsNilInterface(ctx) || util.IsNilInterface(owner) || action == nil {
 		return none, ErrTransferConflict
 	}
-	if err := ctx.Err(); err != nil {
+	if err := l.launchGuard.checkStorageContext(ctx); err != nil {
 		return none, err
 	}
 	if _, err := l.afterSetup(r); err != nil {
@@ -78,16 +107,23 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err := l.checkStageBorrow(ctx, x, v.store); err != nil {
 			return err
 		}
-		work, stop := context.WithCancel(ctx)
+		work, stop, err := g.storageWork(ctx)
+		if err != nil {
+			return err
+		}
 		defer stop()
-		i, err := l.attachStorage(ctx, r, pin, owner)
+		i, err := l.attachStorage(ctx, work, r, pin, owner)
 		if err != nil {
 			return err
 		}
 		a := &receiveOpening{receiveContext: work, stopReceive: stop, receiverBorrow: x, receiverOwner: i, syncWindow: stageSyncWindow{windowPin: pin}}
+		// A callback can return without starting, return while a receive
+		// is still active, or unwind in a panic. Retire every copy and
+		// join any active receive before releasing the worker borrow.
+		defer a.retireReceive()
 		var issued *ReceivedStage
 		got, err := func() (SyncedStage, error) {
-			defer func() { issued = a.syncWindow.closeSyncWindow() }()
+			defer func() { issued = a.syncWindow.closeSyncWindow(a.stopReceive) }()
 			return action(StageReceiver{receivingOpening: a})
 		}()
 		if err != nil {
@@ -96,11 +132,14 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if issued == nil || got.syncResult != issued || issued.receivedOpening != a {
 			return ErrTransferConflict
 		}
-		observed, err := i.journalOwner.confirmReader(issued.receivedDomain)
-		if err != nil {
+		if err := i.checkAttachment(issued.receivedWork); err != nil {
 			return err
 		}
-		if err := ctx.Err(); err != nil {
+		observed, err := i.journalOwner.confirmReader(issued.receivedDomain)
+		if stopped := i.checkAttachment(issued.receivedWork); stopped != nil {
+			return stopped
+		}
+		if err != nil {
 			return err
 		}
 		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: issued.receivedUntil}
@@ -120,13 +159,13 @@ type receivingStep struct {
 }
 
 func (s receivingStep) CheckImportClaim(ctx context.Context, link stream.ReceiverLink, t migration.Transfer, attempt worker.LaunchAttempt) error {
-	if util.IsNilInterface(s.stepContext) || s.stepContext.Err() != nil {
-		return ErrTransferConflict
+	if err := checkClaimContext(s.stepContext); err != nil {
+		return err
 	}
 	if err := s.stepOwner.CheckImportClaim(ctx, link, t, attempt); err != nil {
 		return err
 	}
-	return s.stepContext.Err()
+	return checkClaimContext(s.stepContext)
 }
 
 // ReceiveStage joins cancellation of the storage mutation while the
@@ -139,16 +178,21 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 	if a == nil || util.IsNilInterface(bound) {
 		return none, ErrTransferConflict
 	}
-	if !a.receiverSpent.CompareAndSwap(false, true) {
+	finish, ok := a.beginReceive()
+	if !ok {
 		return none, ErrTransferBusy
 	}
+	defer finish()
 	detach := context.AfterFunc(bound, a.stopReceive)
 	defer detach()
-	if err := bound.Err(); err != nil {
+	if err := checkClaimContext(bound); err != nil {
 		return none, err
 	}
 	work := a.receiveContext
 	if by, ok := bound.Deadline(); ok {
+		// The domain receipt still depends on this deadline while the
+		// storage owner is doing its postcheck. The outer opening owns
+		// cleanup of the derived context, even on a failed receive.
 		limited, cancel := context.WithDeadline(work, by)
 		context.AfterFunc(work, cancel)
 		work = limited
@@ -163,13 +207,24 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 	if err != nil {
 		return none, err
 	}
+	// The cancellation callback can lag behind the step itself.
+	if err := checkClaimContext(bound); err != nil {
+		return none, err
+	}
 	checked, err := i.checkImportReturn(work, a.receiverBorrow, proof)
 	if err != nil {
 		return none, err
 	}
-	if !detach() || bound.Err() != nil || work.Err() != nil {
+	detached := detach()
+	if err := checkClaimContext(bound); err != nil {
+		return none, err
+	}
+	if !detached {
 		return none, ErrTransferBusy
 	}
+	if err := i.checkAttachment(work); err != nil {
+		return none, err
+	}
 	by, _ := work.Deadline()
-	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedUntil: by, receivedStep: bound}, nil
+	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedWork: work, receivedUntil: by, receivedStep: bound}, nil
 }

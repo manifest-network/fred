@@ -27,6 +27,13 @@ func TestIntegration_WorkerLaunchClaim(t *testing.T) {
 		got, err := v.CheckAttempt(a, local, p.Device)
 		require.ErrorIs(t, err, ErrDomain)
 		require.Empty(t, got)
+		called := false
+		err = v.checkCustodyAttempt(a, func() error {
+			called = true
+			return nil
+		})
+		require.ErrorIs(t, err, ErrDomain)
+		require.False(t, called, "a stale or foreign attempt reached the owner")
 	}
 	try := func(i Idle, check func(birthSlot, LaunchAttempt)) {
 		t.Helper()
@@ -141,7 +148,16 @@ func TestIntegration_WorkerLaunchClaim(t *testing.T) {
 			got, err = fresh.CheckAttempt(a, local, p.Device)
 			require.NoError(t, err)
 			require.Equal(t, stamp, got)
-			cancel()
+			// Even a bound command must lose custody when its owner
+			// cancels the lease while the callback is running.
+			called := false
+			err = fresh.checkCustodyAttempt(a, func() error {
+				called = true
+				cancel()
+				return nil
+			})
+			require.True(t, called)
+			require.ErrorIs(t, err, ErrDomain)
 			refuse(fresh, a)
 		})
 		return nil
