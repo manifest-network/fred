@@ -1591,14 +1591,17 @@ func bypass() {
 			"SendPermit":            {"newExportReader"},
 			"SourceSender":          {"newExportReader", "Backend.sendStoppedExport"},
 			"SentSource":            {"newExportReader", "Backend.sendStoppedExport"},
-			"PublishedSource":       {"newExportReader"},
+			"PublishedSource":       {"newExportReader", "withAdapterLifetime"},
 			"receiverFor":           {"importPreparer.receiverFor"},
+			"importShutdown":        {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
+			"withAdapterLifetime":   {"withAdapterLifetime", "newExportReader", "importPreparer.receiverFor"},
+			"checkAdapterLifetime":  {"checkAdapterLifetime", "withAdapterLifetime", "importPreparer.receiverFor"},
 			"receivePrivate":        {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
 			"ReceivePermit":         {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
 			"ReceivePrivate":        {"importPreparer.receiverFor"},
 			"StageReceiver":         {"newImportPreparer"},
 			"ReceivedStage":         {"newImportPreparer"},
-			"ComparedStage":         {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
+			"ComparedStage":         {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor", "withAdapterLifetime"},
 			"observeImport":         {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
 			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
 			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsVolumeManager.inspectPinnedImport", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource"},
@@ -1703,10 +1706,10 @@ func bypass() {
 			"StagePin":              {"type freshImport", "heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
 			"PinStage":              {"xfsVolumeManager.prepareImport"},
 			"stageBinding":          {"type freshImport", "xfsVolumeManager.prepareImport", "heldImport.inspectStorage", "newImportPreparer"},
-			"importInspection":      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer"},
+			"importInspection":      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "importPreparer.receiverFor"},
 			"storageInspection{}":   {"newImportPreparer"},
 			"stageManager":          {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport"},
-			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport"},
+			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "importPreparer.receiverFor"},
 			"CheckEmptyImport":      {"heldImport.CheckEmptyImport"},
 			"CheckDeliveredImport":  {"heldImport.CheckDeliveredImport", "newImportPreparer"},
 			"inspectStorage":        {"heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
@@ -1832,6 +1835,9 @@ func repriceOnRestart() {
     _=x.SentSource
     _=x.PublishedSource
     _=x.receiverFor
+    _=x.importShutdown
+    _=x.withAdapterLifetime
+    _=x.checkAdapterLifetime
     _=x.receivePrivate
     _=x.ReceivePermit
     _=x.ReceivePrivate

@@ -10786,7 +10786,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 98
+    "distinct_states": 485
   },
   {
     "model": "migration_adapters.qnt",
@@ -10890,5 +10890,99 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "checked",
+    "expect_violation": true,
+    "step": "skipEntry",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "checked",
+    "expect_violation": true,
+    "step": "skipReady",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "checked",
+    "expect_violation": true,
+    "step": "skipShutdown",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "checked",
+    "expect_violation": true,
+    "step": "skipCaller",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "checked",
+    "expect_violation": true,
+    "step": "skipStore",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "noLateStop",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "noBlockedWake",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false,
+    "temporal": "progress",
+    "distinct_states": 485
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false,
+    "temporal": "noWake"
+  },
+  {
+    "model": "migration_adapters.qnt",
+    "variant": "migrationAdapters",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false,
+    "temporal": "noCleanup"
   }
 ]

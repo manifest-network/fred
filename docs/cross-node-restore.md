@@ -2167,7 +2167,12 @@ uses the local plan to choose the signed instance. It prepares and
 receives under separate storage mutation checks. Require successful
 attestation of each change. After delivery, check the still-open files,
 project, quota and storage identity again before returning the receipt.
-These callbacks have no external request path.
+Both adapters attach backend shutdown cancellation before entering
+storage and keep it attached through journal confirmation and cleanup.
+After detachment, recheck the original caller, shutdown and local storage
+authority before returning a result. Check the caller and backend again
+if the local check took time. Each mutation still owes its own storage
+attestation even on cancellation. These callbacks have no external request path.
 
 The [adapter model](../models/quint/migration_adapters.qnt) exercises
 both directions of local failure after the terminal notice. The source
@@ -2175,6 +2180,10 @@ can reject its final check while the destination completes comparison.
 The destination can also fail its mutation postcheck after a successful
 send. Neither observation can settle the other host or refund storage.
 Keep both reservations until the child has drained.
+The receiver can lose authority after inspecting the open files, even
+after the journal has confirmed. It must then discard the comparison.
+Eventual refusal on shutdown or cancellation assumes delivery of the
+cancel signal, completion of outstanding calls and fair cleanup.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
