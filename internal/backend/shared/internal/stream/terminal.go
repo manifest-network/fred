@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 
 	"github.com/manifest-network/fred/internal/util"
 )
@@ -69,20 +70,35 @@ func (s *session) noticeMAC(header [noticeHeader]byte, body []byte) ([]byte, err
 	return m.Sum(nil), nil
 }
 
+// A deadline can elapse before the caller's timer runs.
+func noticeCallerLive(ctx context.Context) bool {
+	if util.IsNilInterface(ctx) || ctx.Err() != nil {
+		return false
+	}
+	by, ok := ctx.Deadline()
+	return !ok || time.Now().Before(by)
+}
+
 // A copied link shares its spend bit. Either deadline or cancellation
 // must interrupt both TLS I/O and a blocked traffic reservation. Once
 // spent, a failed exchange destroys the channel.
 func (s *session) withNotice(ctx context.Context, exchange func(context.Context) error) error {
-	if util.IsNilInterface(ctx) || ctx.Err() != nil || !s.runLive() || !s.terminalSpent.CompareAndSwap(false, true) {
+	if !noticeCallerLive(ctx) || !s.runLive() || !s.terminalSpent.CompareAndSwap(false, true) {
 		return errRelay
 	}
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
 	detach := context.AfterFunc(s.lease.ctx, cancel)
 	defer detach()
+	// Registration and the exchange can outlast the original caller.
+	// Its cancellation need not have reached work yet.
+	if !noticeCallerLive(ctx) || work.Err() != nil || !s.runLive() {
+		_ = s.close()
+		return errRelay
+	}
 	interrupt := context.AfterFunc(work, func() { _ = s.close() })
 	err := exchange(work)
-	if !interrupt() || err != nil || work.Err() != nil || !s.runLive() {
+	if !interrupt() || err != nil || !noticeCallerLive(ctx) || work.Err() != nil || !s.runLive() {
 		_ = s.close()
 		return errRelay
 	}

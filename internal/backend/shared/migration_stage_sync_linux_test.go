@@ -23,7 +23,7 @@ func TestStageSyncRejectsDetachedChecks(t *testing.T) {
 	require.ErrorIs(t, r.WithStageSync(StagePin{pinnedSetup: new(setupBinding)}, unexpected), ErrTransferConflict)
 	require.ErrorIs(t, r.WithStageSync(pin, unexpected), context.Canceled)
 	require.ErrorIs(t, r.WithStageSync(pin, unexpected), ErrTransferBusy)
-	require.ErrorIs(t, a.syncWindow.closeSyncWindow(), ErrTransferConflict)
+	require.ErrorIs(t, a.syncWindow.closeSyncWindow(a.stopReceive), ErrTransferConflict)
 	require.ErrorIs(t, r.WithStageSync(pin, unexpected), ErrTransferConflict)
 }
 
@@ -52,4 +52,33 @@ func TestStageSyncPanicEndsCheck(t *testing.T) {
 	require.Panics(t, func() { _ = permit.CheckStageSync(StagePin{}) })
 	require.ErrorIs(t, permit.CheckStageSync(StagePin{}), ErrTransferConflict)
 	require.ErrorIs(t, permit.syncLoan.retireSyncLoan(), ErrTransferConflict)
+}
+
+func TestStageSyncCloseCancelsBeforeJoin(t *testing.T) {
+	work, stop := context.WithCancel(t.Context())
+	defer stop()
+	var clean stageSyncWindow
+	require.NoError(t, clean.closeSyncWindow(stop))
+	require.NoError(t, work.Err())
+
+	pin := StagePin{pinnedSetup: new(setupBinding)}
+	active := stageSyncWindow{windowPin: pin}
+	active.windowLock.Lock()
+	done := make(chan error, 1)
+	go func() { done <- active.closeSyncWindow(stop) }()
+	select {
+	case <-work.Done():
+	case <-time.After(3 * time.Second):
+		active.windowLock.Unlock()
+		<-done
+		t.Fatal("sync window waited for an active borrow without canceling work")
+	}
+	closing := active.windowClosing.Load()
+	stillHeld := active.windowPin == pin
+	active.windowLock.Unlock()
+	require.ErrorIs(t, <-done, ErrTransferConflict)
+	require.True(t, closing)
+	require.True(t, stillHeld)
+	require.Zero(t, active.windowPin)
+	require.ErrorIs(t, work.Err(), context.Canceled)
 }

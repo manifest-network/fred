@@ -130,7 +130,7 @@ func (t *birthLease) vacantBirthLocked() (string, error) {
 	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
 		return "", err
 	}
-	if err := l.ctx.Err(); err != nil {
+	if err := leaseContextError(l.ctx); err != nil {
 		return "", err
 	}
 	return l.owner.stamp, nil
@@ -162,7 +162,7 @@ func (s birthSlot) occupiedBirth(child loaderProcess) (string, error) {
 		readControl(l.directory, "cgroup.procs") != strconv.Itoa(child.loaderPID) || !child.liveLoader() {
 		return "", ErrDomain
 	}
-	if err := l.ctx.Err(); err != nil {
+	if err := leaseContextError(l.ctx); err != nil {
 		return "", err
 	}
 	return l.owner.stamp, nil

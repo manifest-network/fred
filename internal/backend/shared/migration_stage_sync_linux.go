@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 
@@ -62,9 +63,15 @@ type stageSyncWindow struct {
 	syncFailure   error
 }
 
-func (w *stageSyncWindow) closeSyncWindow() error {
+func (w *stageSyncWindow) closeSyncWindow(stop context.CancelFunc) error {
+	// A racing action invalidates the result. Revoke its work before
+	// joining, while the receiver still owns the exclusive borrow.
+	uncontended := w.windowLock.TryLock()
 	w.windowClosing.Store(true)
-	if !w.windowLock.TryLock() {
+	if !uncontended {
+		if stop != nil {
+			stop()
+		}
 		w.windowLock.Lock()
 		w.syncFailure = ErrTransferConflict
 	}
@@ -130,19 +137,24 @@ func (r ReceivedStage) WithStageSync(pin StagePin, action func(StageSync) error)
 // The journal lock and the domain checks may block. Never call the
 // storage owner under either lock.
 func (r ReceivedStage) checkSyncOwner() error {
-	bound := r.receivedStep
-	if err := bound.Err(); err != nil {
-		return err
-	}
 	a := r.receivedOpening
-	if err := checkAdapterReturn(a.receiveContext, r.receivedUntil); err != nil {
+	// A detached adapter can outlive either original owner. Checking
+	// the derived work alone would also miss delayed cancellation.
+	live := func() error {
+		if err := checkClaimContext(r.receivedStep); err != nil {
+			return err
+		}
+		if err := a.receiverOwner.checkAttachment(r.receivedWork); err != nil {
+			return err
+		}
+		return checkAdapterReturn(a.receiveContext, r.receivedUntil)
+	}
+	if err := live(); err != nil {
 		return err
 	}
-	if _, err := a.receiverOwner.journalOwner.confirmReader(r.receivedDomain); err != nil {
-		return err
+	_, err := a.receiverOwner.journalOwner.confirmReader(r.receivedDomain)
+	if stopped := live(); stopped != nil {
+		return stopped
 	}
-	if err := bound.Err(); err != nil {
-		return err
-	}
-	return checkAdapterReturn(a.receiveContext, r.receivedUntil)
+	return err
 }

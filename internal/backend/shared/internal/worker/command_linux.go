@@ -68,7 +68,7 @@ func (c loaderInstall) inheritBundle(volume unix.Stat_t) (*os.File, error) {
 		return nil, errIsolation
 	}
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || !trustedReleaseRoot(st) ||
+	if unix.Fstat(fd, &st) != nil || st.Dev != root.Dev || !trustedReleaseRoot(st) ||
 		(st.Dev == volume.Dev && st.Ino == volume.Ino) {
 		_ = unix.Close(fd)
 		return nil, errIsolation
@@ -161,6 +161,9 @@ func (s birthSlot) prepareCommand(ctx context.Context, installed loaderInstall, 
 		cmd.ExtraFiles = append(cmd.ExtraFiles, port)
 	}
 
+	// Both roles build the same private image. The loader checks this
+	// exact bootstrap set and drops the sender's metadata rights before
+	// executing the read-only transfer.
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		UseCgroupFD: true, CgroupFD: group, PidFD: &c.parentPIDFD,
 		Cloneflags:  unix.CLONE_NEWPID | unix.CLONE_NEWNET,
