@@ -2228,6 +2228,31 @@ project or grant permission to adopt the data. The daemon never walks
 the payload. Recovery still needs an isolated reader to compare the tree
 and sparse layout with the recorded digest under fresh custody.
 
+The [reader hold](../internal/backend/shared/migration_reader_claim_linux.go)
+reserves that local check independently of the transfer. Claim only a
+current member of a settled, charged prefix under the vacant worker
+group. One transaction advances the reader revision to an odd value
+and records the ordinal, local device and group identity. The transfer
+epoch, member epochs, prefix and prior worker phase do not advance.
+While the hold exists, neither a transfer nor a second reader can use
+this booking. A lost reply can leave the hold in place even if no
+process started.
+
+After restart, recover the retained booking or the exact stopped cohort
+from the reopened store. Reconciliation takes the original group lock
+outside the accounting lock, verifies vacancy and compares the pending
+record again inside the transaction. A replacement group, a stale
+booking or incomplete accounting leaves the hold intact. Retirement
+advances the revision to the next even value. Each claim reserves that
+increment, so counter exhaustion can only block new claims.
+
+The [journal encoding](../internal/backend/shared/migration_reader_journal.go)
+uses the existing prepaid prefix space and checkpoint slot. A zero
+revision and an absent hold leave earlier encodings unchanged. An
+observation reconstructed after a restart cannot launch a worker or
+recover its result. Clearing the hold preserves the charge and still
+requires an independent physical check and comparison.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
