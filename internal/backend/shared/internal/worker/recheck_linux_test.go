@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker/internal/bootstrap"
 	"github.com/manifest-network/fred/internal/migration"
 )
@@ -91,19 +92,93 @@ func TestRecheckResultsAreLocal(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, resultLength, n)
 			require.NoError(t, out.Close())
-			var result readerResult
+			var result [sha256.Size]byte
 			if want == resultVersion {
-				result, err = p.collectResult(loan, input)
+				var peer readerResult
+				peer, err = p.collectResult(loan, input)
+				result = peer.reportedDigest
 			} else {
-				result, err = p.readReaderPacket(want, loan, input)
+				var local recheckResult
+				local, err = p.collectRecheck(loan, input)
+				result = local.recordedDigest
 			}
 			if wire == want {
 				require.NoError(t, err)
-				require.Equal(t, value, result.reportedDigest)
+				require.Equal(t, value, result)
 			} else {
 				require.ErrorIs(t, err, errRootLoan)
 				require.Zero(t, result)
 			}
 		}
 	}
+
+	for _, mode := range []string{"open", "trailing", "unknown", "truncated"} {
+		t.Run(mode, func(t *testing.T) {
+			p, out, err := newResultPipe()
+			require.NoError(t, err)
+			defer out.Close()
+			defer p.closeResult()
+			frame := append([]byte(recheckResultVersion), loan.loanDigest[:]...)
+			frame = append(frame, input[:]...)
+			frame = append(frame, value[:]...)
+			tag := recheckResultVersion
+			switch mode {
+			case "trailing":
+				frame = append(frame, 0)
+			case "unknown":
+				frame[0] ^= 1
+				tag = string(frame[:len(recheckResultVersion)])
+			case "truncated":
+				frame = frame[:len(frame)-1]
+			}
+			n, err := out.Write(frame)
+			require.NoError(t, err)
+			require.Equal(t, len(frame), n)
+			if mode != "open" {
+				require.NoError(t, out.Close())
+			}
+			result, err := p.readReaderPacket(tag, loan, input)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, result)
+		})
+	}
+}
+
+func TestReaderRecordDoesNotAuthorizeLaunch(t *testing.T) {
+	v := ReaderRecord{Scope: sampleTransfer(t), CheckpointSHA256: sha256.Sum256([]byte("row")),
+		TreeSHA256: sha256.Sum256([]byte("stage")), RootInode: 19, MarkerInode: 21}
+	dev := Device{Major: 8, Minor: 1}
+	raw, err := v.encodeReaderRecord()
+	require.NoError(t, err)
+	require.Len(t, raw, recheckSize)
+	for _, change := range []func(*ReaderRecord){
+		func(a *ReaderRecord) { a.CheckpointSHA256[1] ^= 1 },
+		func(a *ReaderRecord) { a.Scope.Epoch++ },
+		func(a *ReaderRecord) { a.TreeSHA256[0] ^= 1 },
+		func(a *ReaderRecord) { a.RootInode++ },
+		func(a *ReaderRecord) { a.MarkerInode++ },
+	} {
+		other := v
+		change(&other)
+		b, err := other.encodeReaderRecord()
+		require.NoError(t, err)
+		require.NotEqual(t, raw, b)
+	}
+	claim, stamp, err := Idle{}.ReserveRecheck(v, dev)
+	require.ErrorIs(t, err, ErrDomain)
+	require.Empty(t, stamp)
+	require.Zero(t, claim)
+	_, err = claim.CheckReaderAttempt(ReaderAttempt{}, v, dev)
+	require.ErrorIs(t, err, ErrDomain)
+	_, err = claim.CheckLocalMatch(Idle{}, LocalMatch{}, v, dev)
+	require.ErrorIs(t, err, ErrDomain)
+	match, err := claim.Recheck(t.Context(), Exclusive{}, nil, nil, nil, volumetree.Bindings{})
+	require.ErrorIs(t, err, ErrDomain)
+	require.Zero(t, match)
+	wrong := v
+	wrong.RootInode = v.MarkerInode
+	claim, stamp, err = Idle{}.ReserveRecheck(wrong, dev)
+	require.ErrorIs(t, err, errRootLoan)
+	require.Empty(t, stamp)
+	require.Zero(t, claim)
 }

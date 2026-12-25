@@ -120,8 +120,9 @@ func RunRecoveryReader(inv bootstrap.Recheck) error {
 	if file.Close() != nil || err != nil || !s.onLoaderThread() {
 		return errIsolation
 	}
-	if err := a.recheckReceived(context.Background(), t, input.recheckRoot, input.recheckMarker, input.recheckTree); err != nil || !s.onLoaderThread() {
+	checked, err := a.recheckReceived(context.Background(), t, input.recheckRoot, input.recheckMarker, input.recheckTree)
+	if err != nil || !s.onLoaderThread() {
 		return errIsolation
 	}
-	return writeReaderPacket(recheckResultVersion, inv.Loan(), inv.Record(), input.recheckTree)
+	return checked.publishRecheck(inv)
 }

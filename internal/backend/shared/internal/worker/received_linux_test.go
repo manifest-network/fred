@@ -48,11 +48,18 @@ func TestComparisonRequiresExactTransferAndFlushedStage(t *testing.T) {
 	fresh, err := match.Facts(scope)
 	require.NoError(t, err)
 	require.NotEqual(t, facts, fresh)
-	require.NoError(t, stage.recheckReceived(t.Context(), scope, fresh.RootInode, fresh.MarkerInode, fresh.TreeSHA256))
-	require.ErrorIs(t, stage.recheckReceived(t.Context(), scope, fresh.RootInode, fresh.MarkerInode, facts.TreeSHA256), errTree)
-	require.ErrorIs(t, stage.recheckReceived(t.Context(), scope, fresh.MarkerInode, fresh.RootInode, fresh.TreeSHA256), errTree)
+	witness, err := stage.recheckReceived(t.Context(), scope, fresh.RootInode, fresh.MarkerInode, fresh.TreeSHA256)
+	require.NoError(t, err)
+	require.Equal(t, fresh.TreeSHA256, witness.observedRecheck)
+	refused := func(w recheckedTree, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, errTree)
+		require.Zero(t, w)
+	}
+	refused(stage.recheckReceived(t.Context(), scope, fresh.RootInode, fresh.MarkerInode, facts.TreeSHA256))
+	refused(stage.recheckReceived(t.Context(), scope, fresh.MarkerInode, fresh.RootInode, fresh.TreeSHA256))
 	duplicate := observeAnchor(t, comparableFixture(t, "34"))
-	require.ErrorIs(t, duplicate.recheckReceived(t.Context(), scope, fresh.RootInode, fresh.MarkerInode, fresh.TreeSHA256), errTree)
+	refused(duplicate.recheckReceived(t.Context(), scope, fresh.RootInode, fresh.MarkerInode, fresh.TreeSHA256))
 
 	body, err := json.Marshal([]Comparison{match})
 	require.NoError(t, err)
@@ -78,7 +85,7 @@ func TestComparisonRequiresExactTransferAndFlushedStage(t *testing.T) {
 		none, err := stage.compareReceived(t.Context(), bad, source)
 		require.ErrorIs(t, err, errTree)
 		require.Zero(t, none)
-		require.ErrorIs(t, stage.recheckReceived(t.Context(), bad, fresh.RootInode, fresh.MarkerInode, fresh.TreeSHA256), errTree)
+		refused(stage.recheckReceived(t.Context(), bad, fresh.RootInode, fresh.MarkerInode, fresh.TreeSHA256))
 	}
 
 	// Allocation can change with no difference in logical bytes. The
@@ -89,7 +96,7 @@ func TestComparisonRequiresExactTransferAndFlushedStage(t *testing.T) {
 	observed, err := reopened.observeReceived(t.Context(), scope)
 	require.NoError(t, err)
 	require.Equal(t, source.sourceSummary.digest, observed.stageSummary.digest)
-	require.ErrorIs(t, reopened.recheckReceived(t.Context(), scope, fresh.RootInode, fresh.MarkerInode, fresh.TreeSHA256), errTree)
+	refused(reopened.recheckReceived(t.Context(), scope, fresh.RootInode, fresh.MarkerInode, fresh.TreeSHA256))
 	none, err := reopened.compareReceived(t.Context(), scope, source)
 	require.ErrorIs(t, err, errTree)
 	require.Zero(t, none)

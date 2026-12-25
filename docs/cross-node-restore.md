@@ -563,6 +563,24 @@ resource and time limits through process exit, and require a clean
 exit and a complete reply on the original pipe. A digest alone grants
 no right to accept, publish or delete a stage.
 
+The [local reader supervisor](../internal/backend/shared/internal/worker/recheck_supervisor_linux.go)
+requires a fresh [reservation](../internal/backend/shared/internal/worker/recheck_claim_linux.go)
+under the original idle lock. A persisted checkpoint alone cannot
+create a process. All copies spend the same attempt before opening the
+reader. The worker rechecks custody before starting the child, before
+lending the directory and after a clean exit. Check the exact group,
+device, release, pidfd and populated directory and marker independently.
+A refused loan still needs a joined child. Keep the original domain
+locked until that wait finishes, including during cancellation or panic.
+
+The local result has a separate Go type and carries no paired delivery
+authority. Its owner must check it after joining the exclusive operation,
+while the original caller and idle lease are live. Another borrow
+invalidates that result even under the same lock. The journal and XFS
+owners still owe the final storage and checkpoint checks. After losing
+the supervisor, reconcile the outstanding hold under the original
+vacant group and perform a fresh comparison if needed.
+
 The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
 compares logical bytes independently of sparse layout. Version 1 hashes
 a length and ascending nonzero 4 KiB blocks with their offsets. It reads

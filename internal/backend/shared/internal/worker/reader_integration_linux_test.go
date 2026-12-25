@@ -75,7 +75,7 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 	defer pin.closeLoader()
 	domain, dev := commandDomain(t, local, observeAnchor(t, from))
 	for _, mode := range []string{
-		"recheck-valid", "recheck-claim", "recheck-root", "recheck-marker", "recheck-digest",
+		"recheck-sparse", "recheck-parent-claim", "recheck-valid", "recheck-claim", "recheck-root", "recheck-marker", "recheck-digest",
 		"recheck-transfer", "recheck-delivery", "recheck-in-verify", "recheck-modified", "recheck-unsealed",
 		"valid", "wrong-input", "wrong-stage", "corrupt-tree", "full", "unsealed", "missing-cap", "extra-cap", "wrong-pipe", "extra-fd",
 		"other-fs", "source-loan", "writable-stdin", "image-flags", "image-inode", "image-mode", "image-seals",
@@ -123,6 +123,15 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 					v.recheckRoot += 1000000
 				case "recheck-marker":
 					v.recheckMarker += 1000000
+				case "recheck-sparse":
+					// Allocate the hole without changing logical bytes.
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "data/sparse"), make([]byte, 1<<20), 0600))
+					normalizeTimes(t, dir)
+					a = observeAnchor(t, dir)
+					changed, err := a.observeReceived(t.Context(), scope)
+					require.NoError(t, err)
+					require.Equal(t, obs.stageSummary.digest, changed.stageSummary.digest)
+					require.NotEqual(t, obs.stageSummary.stageDigest(), changed.stageSummary.stageDigest())
 				case "recheck-modified":
 					require.NoError(t, os.WriteFile(filepath.Join(dir, "var/db/x"), []byte("384"), 0600))
 					normalizeTimes(t, dir)
@@ -243,7 +252,7 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 				}
 				wait := cmd.Wait()
 				require.NoError(t, ctx.Err(), "reader relied on expiry")
-				if mode == "valid" || mode == "recheck-valid" {
+				if mode == "valid" || mode == "recheck-valid" || mode == "recheck-parent-claim" {
 					require.NoError(t, wait)
 				} else {
 					require.Error(t, wait)
@@ -256,11 +265,21 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 				return nil
 			})
 			require.NoError(t, err)
-			var got readerResult
+			var got [sha256.Size]byte
 			if readerRole == "verify" {
-				got, err = out.collectResult(expected, desc)
+				var paired readerResult
+				paired, err = out.collectResult(expected, desc)
+				got = paired.reportedDigest
 			} else {
-				got, err = out.readReaderPacket(recheckResultVersion, expected, desc)
+				if mode == "recheck-parent-claim" {
+					// The child successfully checked the original row. The
+					// supervisor is now expecting another valid checkpoint.
+					body[len(recheckVersion)+sha256.Size] ^= 1
+					desc = sha256.Sum256(body)
+				}
+				var localResult recheckResult
+				localResult, err = out.collectRecheck(expected, desc)
+				got = localResult.recordedDigest
 			}
 			if mode != "valid" && mode != "recheck-valid" {
 				require.ErrorIs(t, err, errRootLoan)
@@ -270,7 +289,7 @@ func TestIntegration_WorkerStageReader(t *testing.T) {
 			require.NoError(t, err)
 			want, err := a.observeReceived(t.Context(), scope)
 			require.NoError(t, err)
-			require.Equal(t, want.stageSummary.stageDigest(), got.reportedDigest)
+			require.Equal(t, want.stageSummary.stageDigest(), got)
 		})
 	}
 }
