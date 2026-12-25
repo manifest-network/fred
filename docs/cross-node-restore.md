@@ -2121,6 +2121,14 @@ returns a publication for its own permit. The destination adapter
 returns a comparison carrying the receipt from its own preparation.
 Even another permit for an equal launch fails the identity check.
 
+The source has two distinct return checks. An inspection leaves the
+command slot unused and rechecks the original borrow. A send consumes
+that slot. Once the private file check succeeds, the sender must present
+the [completed command receipt](../internal/backend/shared/migration_send_linux.go)
+to its original guard while the files and reservations are still held.
+After storage cleanup the same guard rechecks that receipt before
+publishing. An empty or foreign receipt cannot advance either check.
+
 A successful adapter finishes the exclusive storage operation before
 returning. If it exits early or panics, cancel its session context before
 waiting for the current sender, preparation or receiver. Storage uses
@@ -2148,8 +2156,34 @@ use separate XFS devices, workers and stores. They count the storage
 callbacks in place of Docker project and quota checks. They close the
 files before the final checks, withhold results on missing or swapped
 receipts, storage failure and cancellation, and verify the original
-charges on both sides. The Docker adapters do not invoke these workers
-yet. Keep both reservations until the child has drained.
+charges on both sides.
+
+The [Docker sender](../internal/backend/docker/storage_mutation_guard_export_linux.go)
+keeps all retained instances reserved until the selected worker and
+the final file check return. It also follows backend shutdown. An
+inspection permit can still only inspect. The
+[Docker receiver](../internal/backend/docker/storage_mutation_guard_import_linux.go)
+uses the local plan to choose the signed instance. It prepares and
+receives under separate storage mutation checks. Require successful
+attestation of each change. After delivery, check the still-open files,
+project, quota and storage identity again before returning the receipt.
+Both adapters attach backend shutdown cancellation before entering
+storage and keep it attached through journal confirmation and cleanup.
+After detachment, recheck the original caller, shutdown and local storage
+authority before returning a result. Check the caller and backend again
+if the local check took time. Each mutation still owes its own storage
+attestation even on cancellation. These callbacks have no external request path.
+
+The [adapter model](../models/quint/migration_adapters.qnt) exercises
+both directions of local failure after the terminal notice. The source
+can reject its final check while the destination completes comparison.
+The destination can also fail its mutation postcheck after a successful
+send. Neither observation can settle the other host or refund storage.
+Keep both reservations until the child has drained.
+The receiver can lose authority after inspecting the open files, even
+after the journal has confirmed. It must then discard the comparison.
+Eventual refusal on shutdown or cancellation assumes delivery of the
+cancel signal, completion of outstanding calls and fair cleanup.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
@@ -2246,7 +2280,9 @@ second owner, even if an earlier attachment failed.
 At each process start, each root submission and the final comparison,
 check the journal before and after storage I/O. The [worker](../internal/backend/shared/internal/worker/attachment_linux.go)
 checks the exact command, original directory handle, still-open marker,
-matching target list and setup snapshot. Before rsync, require only
+matching target list and setup snapshot. Check the presence of data
+independently of delivery authentication and quota changes. Before
+rsync, require only
 the private marker. A spent socket alone cannot select the populated
 check. The original receiver must have reserved verification after
 authenticating its report. Allow changed directory timestamps and

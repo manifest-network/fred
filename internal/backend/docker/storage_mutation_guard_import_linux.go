@@ -5,6 +5,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
+	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/util"
 )
 
@@ -12,8 +13,10 @@ import (
 // and XFS manager. A caller supplies the selected instance and single-use
 // permit. There is no caller-selected path, project, size or operation.
 type importPreparer struct {
+	importShutdown   context.Context
 	importInspection storageInspection
 	preparePrivate   func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
+	receivePrivate   func(context.Context, heldImport, shared.ReceivePermit) (shared.ComparedStage, error)
 }
 
 // Keep both original inodes open across the storage postcheck. Neither
@@ -62,7 +65,33 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}
 		return nil
 	}}
-	return importPreparer{importInspection: importInspection, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
+	// The delivery changes an existing private stage. Give it its
+	// own authority check and postcheck, separate from allocation.
+	receive := func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		pin := h.setupFacts.stageBinding
+		return permit.WithReceiver(ctx, h.setupFacts.setupReceipt, pin, h, func(v shared.StageReceiver) (shared.ReceivedStage, error) {
+			var none, got shared.ReceivedStage
+			const operation = "receive private XFS import"
+			result := substratemutation.RunStep(ctx, operation, b.authorizeStorageMutation, b.completeStorageMutation, func(bound context.Context) error {
+				var err error
+				got, err = v.ReceiveStage(bound)
+				return err
+			})
+			if err := b.resolveBackgroundStorageStep(operation, result); err != nil {
+				return none, err
+			}
+			if result.Kind() != substratemutation.Attested {
+				return none, errImportSetup
+			}
+			// The mutation context is now closed. Recheck the same
+			// pins and quota with the original session still held.
+			if err := h.CheckDeliveredImport(ctx, pin); err != nil {
+				return none, err
+			}
+			return got, nil
+		})
+	}
+	return importPreparer{importShutdown: b.stopCtx, importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 		var none, stage freshImport
 		destination := selected.instanceScope.Source.Intent.Destination
 		if selected.instanceScope.Validate() != nil || destination.Backend != storage.BackendName() ||
@@ -89,4 +118,38 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}
 		return stage, nil
 	}}, nil
+}
+
+// receiverFor selects exactly the signed instance in this local plan.
+// Hold the files continuously from allocation through verification.
+// The caller never receives a path, a mutation function or an open file.
+func (p importPreparer) receiverFor(plan transferPlan) shared.ReceivePrivate {
+	local := p.importInspection.stillLocal
+	if p.preparePrivate == nil || p.receivePrivate == nil || local == nil {
+		return nil
+	}
+	return func(ctx context.Context, scope migration.Transfer, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		if util.IsNilInterface(ctx) {
+			return shared.ComparedStage{}, errImportSetup
+		}
+		selected, err := plan.selectInstance(scope)
+		if err != nil {
+			return shared.ComparedStage{}, err
+		}
+		return withAdapterLifetime(ctx, p.importShutdown, local, func(work context.Context) (shared.ComparedStage, error) {
+			var result shared.ComparedStage
+			err := p.prepareStage(work, selected, permit.Preparation(), func(h heldImport) error {
+				if err := local(work); err != nil {
+					return err
+				}
+				if err := checkAdapterLifetime(ctx, p.importShutdown); err != nil {
+					return err
+				}
+				var err error
+				result, err = p.receivePrivate(work, h, permit)
+				return err
+			})
+			return result, err
+		})
+	}
 }

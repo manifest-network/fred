@@ -153,7 +153,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_export_usage](migration_export_usage.qnt) | Both copies of an export use the last observed block and inode counts. Retire both copies after a failed observation. Lost custody takes precedence over cancellation and growth after fit invalidates the read. | 44 |
 | [migration_import](migration_import.qnt) | Two instances, one worker and two transfer epochs. Revoke and drain before checking or discarding. Only synchronized, complete data survives a host crash and only a whole adoption can be published. | 230 |
 | [migration_pins](migration_pins.qnt) | Keep both XFS objects open across the storage postcheck and one receiving action. Check reused inode numbers, child and parent bind mounts, lost scope, duplicate delivery and descriptor cleanup. | 30 |
-| [migration_attachment](migration_attachment.qnt) | Match an empty stage and the original setup receipt. Check the same files, quota, allocation, bindings and store at loader and reader creation, both submissions and result acceptance. | 70 |
+| [migration_attachment](migration_attachment.qnt) | Match an empty stage and the original setup receipt. Require populated storage independently of authentication. Recheck the same files, quota, allocation, bindings and store at loader and reader creation, both submissions and result acceptance. | 117 |
 | [migration_export_root](migration_export_root.qnt) | Select either volume. Require a known startup mount at writer inventory and both measurements, including the interval before the selected pair is open. Check existing writers, namespace and physical exclusion, quota fit, grant, store, files and project before lending the root. | 293 |
 | [migration_writers](migration_writers.qnt) | Inspect the unfiltered Docker inventory under both reservations. Exclude an outstanding launch by namespace or physical alias, a writer bound before rename, writable parent, writable submount under a read-only or renamed root, a chain of links hiding a pre-rename writer and an unresolved mount. Check both journal observations and the live claim before the first read. | 432 |
 | [migration_source_pin](migration_source_pin.qnt) | Bind the selected files to one exclusive borrow and command. Check replacement, repeated use and revocation during a storage inspection before process creation or root submission. Check failed capture, failed attachment and custody loss while attaching. | 51 |
@@ -163,6 +163,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_opening](migration_opening.qnt) | Both roles can race storage exit or panic with one active call. Seal copies, cancel and join before returning the exclusive borrow. Distinguish a session lost during storage from delivery of cancellation. | 838 |
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Cover spent attempts, revoked launch or return, detachment and cleanup after work. | 1,542 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance and acceptance. | 674 / 100 |
+| [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
 | [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Keep verified instances across unused grants and failed retries. Recheck volatile evidence after power loss and keep the whole booking until all remaining work is reclaimed or committed. Rebuild a lost comparison over the same synchronized stage after restart. Require an empty recorded prefix and no remaining trees at refund. | 1,200 normally, 2,484 with a missed removal, 1,380 with a pending record |
 | [migration_receipt_commit](migration_receipt_commit.qnt) | Second private instance after an unused epoch. Separate signed drain, exclusive storage recheck, atomic ordered append and acknowledgment. Lose either reply, drop a volatile comparison on restart and recheck a recorded member before reporting it. A failed inspection or canceled commit releases the pin under fair cleanup. A fresh caller must acquire a new pin and inspect again. Authenticate the worker stamp at drain and append, including both retries. Stable progress requires fair drain, inspection and publication. | 1,210 |
 | [migration_receipt_recovery](migration_receipt_recovery.qnt) | Reconstruct only a committed member from a retained or bound booking. Check initial receipt origin and stopped cohort at lookup; bind phase and cohort changes thereafter to the owner revision inside `epochJournal.checksum`. Linearize lookup and confirmation at the locked journal read (capturing `checkedStamp` so journal advances and owner updates may interleave while `Checked` or `Reported`), then recheck the caller on return. Distinguish busy (`ErrTransferBusy`) from stale/conflict (`ErrTransferConflict`) refusals, cover re-indexed volume aliasing, all scope/member fields, member-2 retirement invalidation and repeated confirmation. Under fair scheduling each call finishes; a fresh retry after a transient failure or settled busy row succeeds under stable conditions. | 12,598 |
@@ -359,6 +360,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | Model | Trigger | Required progress | Assumptions |
 | --- | --- | --- | --- |
 | `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Admitting new copies after return and restoring the slot on their release can starve the owner. |
+| `migration_adapters` | Caller cancellation or backend shutdown during a live receive | The receiver refuses the result and closes its pins. | Weak fairness for delivery of cancellation and for cleanup. Pending storage and journal calls must eventually return. |
 | `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |
 | `migration_sync_guard` | Contended close | The holder returns before the window closes. | A scheduled closer signals cancellation, canceled work returns and the closer joins. Each assumption is checked separately. |
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
@@ -617,6 +619,16 @@ therefore still delay return. No wall clock bound follows.
 ```sh
 quint test --backend=typescript --main=migrationOpeningTests migration_opening_test.qnt
 quint test --backend=rust --main=migrationOpeningTests migration_opening_test.qnt
+```
+
+The [adapter schedules](migration_adapters_test.qnt) exercise cancellation
+while waiting for delivery, shutdown during journal confirmation, loss
+of the store after confirmation and cancellation after cleanup. They
+also check that the two storage owners can reach different outcomes.
+
+```sh
+quint test --backend=typescript --main=migrationAdaptersTests migration_adapters_test.qnt
+quint test --backend=rust --main=migrationAdaptersTests migration_adapters_test.qnt
 ```
 
 The [storage return schedules](migration_storage_return_test.qnt)

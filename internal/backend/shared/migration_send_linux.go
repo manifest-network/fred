@@ -88,18 +88,26 @@ func (p SendPermit) WithSender(ctx context.Context, s *RetentionStore, t migrati
 		if err != nil {
 			return err
 		}
-		if sent.sentOpening != a {
-			return ErrTransferConflict
-		}
 		// Carry the deadline that bounded the send through the adapter
 		// postcheck, even if the storage context had no deadline of its own.
 		by, _ = a.sourceWork.Deadline()
-		return a.confirmSender(sent.sentDomain)
+		return g.CheckSentSource(sent)
 	})
 	if err != nil {
 		return none, err
 	}
 	return PublishedSource{publishedFor: p.sourcePermit.claimedExport, publishedUntil: by}, nil
+}
+
+// CheckSentSource revalidates the completed command for this exact opening.
+// Unlike Check it requires a spent borrow and the original publication.
+// It grants no new command and does not require the start grant to be live.
+func (g ExportGuard) CheckSentSource(sent SentSource) error {
+	a := g.activeSource
+	if a == nil || sent.sentOpening != a {
+		return ErrTransferConflict
+	}
+	return a.confirmSender(sent.sentDomain)
 }
 
 // SendSource derives the command, session and issuer from the original
