@@ -549,10 +549,19 @@ broad kernel privileges. It uses no rsync bundle, shell or peer socket.
 Give the reader null standard streams, the one-shot stage socket,
 the sealed input, the executable and the write end of the private
 [result pipe](../internal/backend/shared/internal/worker/result_linux.go).
-It checks XFS and both commitments, syncs and inspects the tree, then
-reports the local digest. The supervisor must enforce the time and
-resource budget through process exit. A digest alone grants no right to
-accept, publish or delete a stage.
+Both invocations check XFS and the commitments to the loan and input.
+The `verify` role syncs and inspects a new delivery against the sender's
+authenticated description. The `recheck` role reads an existing member
+without repeating the delivery sync. Its [local input](../internal/backend/shared/internal/worker/recheck_linux.go)
+binds the original transfer, the active journal checksum, both inodes
+and the exact local tree digest, including sparse layout. Its result
+has a distinct wire tag. Neither reader accepts the other's input.
+
+The child cannot establish that the journal or its assignment is still
+current. The supervisor must check those independently, enforce the
+resource and time limits through process exit, and require a clean
+exit and a complete reply on the original pipe. A digest alone grants
+no right to accept, publish or delete a stage.
 
 The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
 compares logical bytes independently of sparse layout. Version 1 hashes

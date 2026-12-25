@@ -16,6 +16,12 @@ func main() {
 		}
 		return
 	}
+	if inv, ok := bootstrap.CurrentRecheck(); ok {
+		if worker.RunRecoveryReader(inv) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	worker.RunRsyncLoader(bootstrap.Current())
 	os.Exit(1)
 }

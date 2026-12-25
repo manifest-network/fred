@@ -12,21 +12,30 @@ import (
 // Smaller than PIPE_BUF. The child must finish without a simultaneous
 // reader. A blocked or short write is a failed inspection.
 const (
-	resultVersion = "fred/stage-result/v1\x00"
-	resultLength  = len(resultVersion) + 3*sha256.Size
+	resultVersion        = "fred/stage-result/v1\x00"
+	recheckResultVersion = "fred/local-result/v1\x00"
+	resultLength         = len(resultVersion) + 3*sha256.Size
 )
 
 func (m measuredTree) publishMeasurement(inv bootstrap.Verification) error {
-	loan, input := inv.Loan(), inv.Description()
-	if loan == [sha256.Size]byte{} || input == [sha256.Size]byte{} || m.localDigest == [sha256.Size]byte{} ||
+	return writeReaderPacket(resultVersion, inv.Loan(), inv.Description(), m.localDigest)
+}
+
+// Both roles have one fixed-length, nonblocking write. Keep their wire
+// tags disjoint even if every digest happens to match.
+func writeReaderPacket(version string, loan, input, digest [sha256.Size]byte) error {
+	if len(version) != len(resultVersion) || (version != resultVersion && version != recheckResultVersion) {
+		return errRootLoan
+	}
+	if loan == [sha256.Size]byte{} || input == [sha256.Size]byte{} || digest == [sha256.Size]byte{} ||
 		unix.SetNonblock(6, true) != nil {
 		return errRootLoan
 	}
 	var msg [resultLength]byte
-	pos := copy(msg[:], resultVersion)
+	pos := copy(msg[:], version)
 	pos += copy(msg[pos:], loan[:])
 	pos += copy(msg[pos:], input[:])
-	copy(msg[pos:], m.localDigest[:])
+	copy(msg[pos:], digest[:])
 	n, err := unix.Write(6, msg[:])
 	if unix.Close(6) != nil || err != nil || n != len(msg) {
 		return errRootLoan
@@ -63,7 +72,14 @@ func (p resultPipe) closeResult() {
 type readerResult struct{ reportedDigest [sha256.Size]byte }
 
 func (p resultPipe) collectResult(stage rootExpectation, input [sha256.Size]byte) (readerResult, error) {
+	return p.readReaderPacket(resultVersion, stage, input)
+}
+
+func (p resultPipe) readReaderPacket(version string, stage rootExpectation, input [sha256.Size]byte) (readerResult, error) {
 	var none readerResult
+	if len(version) != len(resultVersion) || (version != resultVersion && version != recheckResultVersion) {
+		return none, errRootLoan
+	}
 	if p.resultRead == nil || stage.loanRole != stagedTree || stage.loanDigest == [sha256.Size]byte{} ||
 		input == [sha256.Size]byte{} {
 		return none, errRootLoan
@@ -94,7 +110,7 @@ func (p resultPipe) collectResult(stage rootExpectation, input [sha256.Size]byte
 			pos += n
 		}
 	})
-	if err != nil || !complete || string(msg[:len(resultVersion)]) != resultVersion {
+	if err != nil || !complete || string(msg[:len(resultVersion)]) != version {
 		return none, errRootLoan
 	}
 	raw := msg[len(resultVersion):resultLength]
