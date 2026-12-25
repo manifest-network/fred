@@ -86,21 +86,30 @@ func (a treeAnchor) measureReceived(ctx context.Context, t migration.Transfer, s
 	return measuredTree{localDigest: sum}, nil
 }
 
+// Only the read-only walk can produce a local measurement. The
+// paired reader has a different witness after its mandatory flush.
+type recheckedTree struct{ observedRecheck [sha256.Size]byte }
+
 // The local device number may change across reboot. The storage
 // owner must re-establish the filesystem identity independently.
 // The comparison binds the two inodes to this exact transfer.
-func (a treeAnchor) recheckReceived(ctx context.Context, t migration.Transfer, root, marker uint64, digest [sha256.Size]byte) error {
+func (a treeAnchor) recheckReceived(ctx context.Context, t migration.Transfer, root, marker uint64, digest [sha256.Size]byte) (recheckedTree, error) {
+	var none recheckedTree
 	if root == 0 || marker == 0 || a.root.Ino != root || a.marker.Ino != marker || digest == [sha256.Size]byte{} {
-		return errTree
+		return none, errTree
 	}
 	stage, err := a.observeReceived(ctx, t)
 	if err != nil {
-		return err
+		return none, err
 	}
-	if stage.stageSummary.stageDigest() != digest {
-		return errTree
+	sum := stage.stageSummary.stageDigest()
+	if sum != digest {
+		return none, errTree
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return none, err
+	}
+	return recheckedTree{observedRecheck: sum}, nil
 }
 
 // Stay inside the verified stage. Avoid a filesystem-wide sync on
