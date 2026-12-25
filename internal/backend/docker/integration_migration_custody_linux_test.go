@@ -246,7 +246,7 @@ func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
 				}
 				return receive(ctx, delivery, permit)
 			}
-			var got shared.ComparedStage
+			var got shared.PrivateImportReceipt
 			var recvErr error
 			if at == "setup" {
 				// Allocation never needs its peer. No sender is launched.

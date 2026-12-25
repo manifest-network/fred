@@ -4,6 +4,7 @@ package shared
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ import (
 func TestIntegration_WorkerDispatch(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, fault := range []string{"success", "detached", "longer", "shorter", "skip", "copy", "late-error", "deadline", "closed", "canceled", "delayed-caller"} {
+	for _, fault := range []string{"success", "detached", "longer", "shorter", "skip", "copy", "missing layout", "missing comparison", "over booking", "late-error", "deadline", "closed", "canceled", "delayed-caller"} {
 		t.Run(fault, func(t *testing.T) {
 			p := newAdmissionPair(t)
 			local := p.scope.Source.Intent
@@ -81,6 +82,7 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	charge := p.b.pool.destinations.total
 	var left, right int
 	var sent, received bool
+	var observed worker.TreeFacts
 	sentReady, receivedReady := make(chan struct{}), make(chan struct{})
 	// Closing either session before the other local operation has
 	// finished would test a different, earlier failure.
@@ -149,7 +151,7 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		defer finish()
 		r, err := in.Preparation().WithStage(adapter, store, scope, b.dev, func(g StageGuard) error {
 			var err error
-			stage.want, err = g.PinStage(store, scope, b.dev, b.root, b.marker, b.paths)
+			stage.want, err = g.PinStage(store, scope, b.dev, b.root, b.marker, StageLayout{Bindings: b.paths, Durable: 1, ProjectID: 127})
 			return err
 		})
 		if err != nil {
@@ -165,9 +167,17 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		if err != nil {
 			return ComparedStage{}, err
 		}
+		observed, err = got.localComparison.Facts(scope)
+		require.NoError(t, err)
 		received = true
 		assert.Equal(t, by, got.comparedUntil)
 		switch fault {
+		case "missing layout":
+			got.comparedLayout = StageLayout{}
+		case "missing comparison":
+			got.localComparison = worker.Comparison{}
+		case "over booking":
+			got.comparedLayout.Durable++
 		case "copy":
 			other := *r.completedSetup
 			got.comparedSetup.completedSetup = &other
@@ -218,10 +228,22 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	if fault == "success" || fault == "detached" || fault == "longer" || fault == "shorter" {
 		require.NoError(t, sendErr)
 		require.NoError(t, recvErr)
-		facts, err := got.localComparison.Facts(p.scope)
-		require.NoError(t, err)
-		require.Equal(t, b.dev, facts.Device)
-		require.NotZero(t, facts.TreeSHA256)
+		require.Equal(t, b.dev, observed.Device)
+		require.NotZero(t, observed.TreeSHA256)
+		require.Same(t, p.b.store, got.receiptStore)
+		require.Equal(t, p.scope, got.receiptScope)
+		require.True(t, validCheckpointDigest(got.receiptDomain.expectedDomain))
+		require.Equal(t, 1, got.receiptDurable)
+		require.Equal(t, receivedMember{
+			Epoch: p.scope.Epoch, ProjectID: 127, RootInode: observed.RootInode,
+			MarkerInode: observed.MarkerInode, TreeSHA256: hex.EncodeToString(observed.TreeSHA256[:]),
+		}, got.receiptMember)
+	} else if fault == "missing layout" || fault == "missing comparison" || fault == "over booking" {
+		// The sender succeeded and the receiver completed the inner postcheck.
+		// Only the outer adapter failed to supply usable local evidence.
+		require.NoError(t, sendErr)
+		require.ErrorIs(t, recvErr, ErrTransferConflict)
+		require.Zero(t, got)
 	} else {
 		require.Error(t, sendErr)
 		require.Error(t, recvErr)

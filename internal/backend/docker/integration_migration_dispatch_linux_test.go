@@ -137,7 +137,7 @@ type transferTrial struct {
 	sourcePlan                 transferPlan
 	reader                     exportReader
 	runExport                  func(shared.SendRetained) error
-	runReceiver                func(shared.ReceivePrivate) (shared.ComparedStage, error)
+	runReceiver                func(shared.ReceivePrivate) (shared.PrivateImportReceipt, error)
 	checkRetained              func(t *testing.T, accountingHeld bool)
 }
 
@@ -218,7 +218,7 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 		destination: b, selected: selected, destPlan: destPlan, preparer: write,
 		reader: read, sourcePlan: sourcePlan,
 		runExport: func(send shared.SendRetained) error { return left.RunSender(ctx, sender, devA, send) },
-		runReceiver: func(receive shared.ReceivePrivate) (shared.ComparedStage, error) {
+		runReceiver: func(receive shared.ReceivePrivate) (shared.PrivateImportReceipt, error) {
 			return right.RunReceiver(ctx, receiver, devB, receive)
 		},
 		checkRetained: func(t *testing.T, accountingHeld bool) {
@@ -266,7 +266,7 @@ func (trial transferTrial) runSender() error {
 	return trial.runExport(trial.reader.senderFor(trial.sourcePlan))
 }
 
-func (trial transferTrial) exchange() (shared.ComparedStage, error, error) {
+func (trial transferTrial) exchange() (shared.PrivateImportReceipt, error, error) {
 	done := make(chan error, 1)
 	go func() { done <- trial.runSender() }()
 	got, err := trial.runReceiver(trial.preparer.receiverFor(trial.destPlan))
