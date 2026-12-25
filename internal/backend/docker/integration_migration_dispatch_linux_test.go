@@ -123,7 +123,7 @@ func newTransferRig(t *testing.T) transferRig {
 
 type transferTrial struct {
 	senderProbe, receiverProbe transfertest.WorkerProbe
-	checkReceiverSpent         func(*testing.T)
+	checkReceiverSpent         func(*testing.T) error
 	cancelTransfer             context.CancelFunc
 	ctx                        context.Context
 	scope                      migration.Transfer
@@ -203,7 +203,7 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	require.NoError(t, err)
 	return transferTrial{
 		senderProbe: sourceProbe, receiverProbe: destProbe, cancelTransfer: cancel,
-		checkReceiverSpent: func(t *testing.T) {
+		checkReceiverSpent: func(t *testing.T) error {
 			t.Helper()
 			got, err := right.RunReceiver(t.Context(), receiver, devB, func(context.Context, migration.Transfer, shared.ReceivePermit) (shared.ComparedStage, error) {
 				t.Fatal("second attempt reached receiver storage")
@@ -211,6 +211,7 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 			})
 			require.Error(t, err)
 			require.Zero(t, got)
+			return err
 		},
 		ctx: ctx, scope: scope, source: a, retained: x, staging: y, names: names,
 		destination: b, selected: selected, destPlan: destPlan, preparer: write,
