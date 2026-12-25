@@ -51,6 +51,13 @@ func (p transferTrial) inspectSource(t *testing.T, local func(context.Context) e
 	})
 }
 
+func (p transferTrial) checkSourceSpent(t *testing.T) {
+	t.Helper()
+	p.senderProbe.RequireIdle(t)
+	require.ErrorIs(t, p.checkSenderSpent(t), shared.ErrTransferConflict)
+	p.unchanged(t)
+}
+
 type nilPinContext struct{ context.Context }
 
 func TestIntegration_XFS_SourcePinLifetime(t *testing.T) {
@@ -67,7 +74,7 @@ func TestIntegration_XFS_SourcePinLifetime(t *testing.T) {
 	})
 	require.ErrorIs(t, err, stop)
 	require.ErrorIs(t, old.CheckRetainedExport(first.ctx, foreign), errExportStorage)
-	first.unchanged(t)
+	first.checkSourceSpent(t)
 
 	for _, tc := range []struct {
 		name  string
@@ -109,7 +116,7 @@ func TestIntegration_XFS_SourcePinLifetime(t *testing.T) {
 			before := calls
 			require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
 			require.Equal(t, before, calls)
-			p.unchanged(t)
+			p.checkSourceSpent(t)
 		})
 	}
 }
@@ -171,7 +178,7 @@ func TestIntegration_XFS_SourcePinRetirement(t *testing.T) {
 			require.ErrorIs(t, err, errExportStorage)
 			require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
 			require.Equal(t, after, calls)
-			p.unchanged(t)
+			p.checkSourceSpent(t)
 		})
 	}
 }
@@ -196,7 +203,7 @@ func TestIntegration_XFS_SourcePinCallerPanic(t *testing.T) {
 	before := calls
 	require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
 	require.Equal(t, before, calls)
-	p.unchanged(t)
+	p.checkSourceSpent(t)
 }
 
 func TestIntegration_XFS_SourcePinReturn(t *testing.T) {
@@ -230,7 +237,7 @@ func TestIntegration_XFS_SourcePinReturn(t *testing.T) {
 	require.ErrorIs(t, err, lost)
 	require.Equal(t, 2, checks)
 	require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
-	p.unchanged(t)
+	p.checkSourceSpent(t)
 }
 
 func TestIntegration_XFS_SourcePinFinalMarker(t *testing.T) {
@@ -255,7 +262,7 @@ func TestIntegration_XFS_SourcePinFinalMarker(t *testing.T) {
 	require.ErrorIs(t, err, errExportStorage)
 	require.NoError(t, p.ctx.Err())
 	restore()
-	p.unchanged(t)
+	p.checkSourceSpent(t)
 }
 
 func (p transferTrial) awaitSource(t *testing.T, signal <-chan error) error {
@@ -263,6 +270,9 @@ func (p transferTrial) awaitSource(t *testing.T, signal <-chan error) error {
 	select {
 	case err := <-signal:
 		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("source check did not drain")
+		return context.DeadlineExceeded
 	case <-p.ctx.Done():
 		t.Fatal("source did not return before the session deadline")
 		return p.ctx.Err()
@@ -284,6 +294,7 @@ func TestIntegration_XFS_SourceInspectionDrain(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var group sync.WaitGroup
 			defer group.Wait()
+			defer p.cancelSender()
 			resume := sync.OnceFunc(func() { close(release) })
 			defer resume()
 			pending, result := make(chan error, 1), make(chan error, 1)
@@ -341,7 +352,7 @@ func TestIntegration_XFS_SourceInspectionDrain(t *testing.T) {
 			require.ErrorIs(t, p.awaitSource(t, pending), errExportStorage)
 			require.ErrorIs(t, p.awaitSource(t, result), tc.want)
 			require.ErrorIs(t, saved.CheckRetainedExport(p.ctx, current), errExportStorage)
-			p.unchanged(t)
+			p.checkSourceSpent(t)
 		})
 	}
 }
@@ -374,6 +385,7 @@ func TestIntegration_XFS_SourceWaitLoss(t *testing.T) {
 			held, err := access.reserve(p.ctx, []fsidentity.Identity{id})
 			require.NoError(t, err)
 			defer held.release()
+			defer p.cancelSender()
 			result := make(chan error, 1)
 			group.Go(func() { result <- p.runSender() })
 			waiting := func() bool {
@@ -398,17 +410,25 @@ func TestIntegration_XFS_SourceWaitLoss(t *testing.T) {
 				case <-tick.C:
 				}
 			}
-			p.retained.mu.Lock()
-			p.retained.scannedVolumeRoot = p.staging.scannedVolumeRoot
-			p.retained.mu.Unlock()
+			// The waiter is behind the held reservation. Change only the
+			// backend binding in the directory case. The allocator index
+			// stays valid, so writerInventory cannot hide a missed survey.
+			original := b.storageAuthority
+			want := errExportStorage
 			if gate == "namespace" {
+				p.retained.mu.Lock()
+				p.retained.scannedVolumeRoot = p.staging.scannedVolumeRoot
+				p.retained.mu.Unlock()
 				releaseNamespace()
 			} else {
+				want = shared.ErrTransferConflict
+				b.storageAuthority = p.destination.backend.storageAuthority
 				held.release()
 			}
 			select {
 			case err := <-result:
-				require.ErrorIs(t, err, errExportStorage)
+				b.storageAuthority = original
+				require.ErrorIs(t, err, want)
 				require.NotErrorIs(t, err, fsidentity.ErrDirectoryIdentityChanged)
 			case <-time.After(5 * time.Second):
 				t.Fatalf("sender kept waiting after the %s survey lost authority", gate)
@@ -416,7 +436,7 @@ func TestIntegration_XFS_SourceWaitLoss(t *testing.T) {
 			held.release()
 			require.NoError(t, p.ctx.Err())
 			require.False(t, listed.Load())
-			p.unchanged(t)
+			p.checkSourceSpent(t)
 		})
 	}
 }
@@ -473,5 +493,5 @@ func TestIntegration_XFS_SourceLateLaunch(t *testing.T) {
 	require.Equal(t, 1, pending)
 	require.NoError(t, journal.CheckNamespace(p.scope.Source.Intent.SourceLease))
 	require.NoError(t, p.ctx.Err())
-	p.unchanged(t)
+	p.checkSourceSpent(t)
 }
