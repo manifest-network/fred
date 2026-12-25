@@ -391,6 +391,69 @@ func TestIntegration_WorkerClaimScope(t *testing.T) {
 	}
 }
 
+// Check the creation and submission gates before abandonLoan closes
+// the socket. An early send can be queued without any observable file
+// open by the child, so a watch on the retained tree alone is insufficient.
+func TestIntegration_WorkerRefusedSourceLoan(t *testing.T) {
+	fs := testutil.SetupXFSLoopback(t)
+	scope := sampleTransfer(t)
+	installed := commandRelease(t, stoppedTree)
+	for _, at := range []string{"creation", "submission"} {
+		t.Run(at, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			pair := pairWorkers(t, scope)
+			dir := filepath.Join(fs, at)
+			require.NoError(t, os.Mkdir(dir, 0700))
+			f := newLaunchFixture(t, scope, pair, stoppedTree, freshTestStage(t, dir), installed)
+			refuse := 1
+			if at == "submission" {
+				refuse = 2
+			}
+			f.custody.atCheck = func(turn int) error {
+				if turn == refuse {
+					return ErrDomain
+				}
+				return nil
+			}
+			require.NoError(t, f.withLaunchSlot(ctx, func(s birthSlot) error {
+				c, err := s.prepareCommand(ctx, installed, stoppedTree, scope, f.tree)
+				require.NoError(t, err)
+				f.plan = c
+				defer c.discardCommand()
+				w, err := c.commandInbox.attachSender(pair.sender, pair.source, pair.a, f.custody)
+				require.NoError(t, err)
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				defer w.discardSender()
+				child, err := s.startLoader(ctx, c, w)
+				if at == "creation" {
+					require.ErrorIs(t, err, errRootLoan)
+					require.Zero(t, child)
+					require.Nil(t, c.privateCommand.Process)
+				} else {
+					require.NoError(t, err)
+					require.NotNil(t, c.privateCommand.Process)
+					bound, err := w.bindOutput()
+					require.NoError(t, err)
+					got, err := child.lendRoot(ctx, s, bound)
+					require.ErrorIs(t, err, errRootLoan)
+					require.Zero(t, got)
+				}
+				require.Equal(t, refuse, f.custody.checks)
+				require.False(t, c.commandLoan.pendingLoan.loanSpent.Load())
+				return nil
+			}))
+			require.NoError(t, ctx.Err())
+			if at == "submission" {
+				f.checkExit(t, false)
+			} else {
+				requireDiscarded(t, f.plan)
+			}
+		})
+	}
+}
+
 func TestIntegration_WorkerBindingLoss(t *testing.T) {
 	fs := testutil.SetupXFSLoopback(t)
 	scope := sampleTransfer(t)

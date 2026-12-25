@@ -24,6 +24,7 @@ import (
 )
 
 type journalWorker struct {
+	probe        transfertest.WorkerProbe
 	local        migration.Peer
 	group        worker.Domain
 	device       worker.Device
@@ -45,10 +46,10 @@ func newJournalWorker(t *testing.T, local migration.Peer, dir, project string, r
 	t.Cleanup(func() { _ = marker.Close() })
 	var st unix.Stat_t
 	require.NoError(t, unix.Fstat(int(root.Fd()), &st))
-	d, device := release.OpenWorker(t, local, st.Dev)
+	d, device, probe := release.MonitoredWorker(t, local, st.Dev)
 	paths, err := volumetree.Parse([]string{"/data"})
 	require.NoError(t, err)
-	return journalWorker{local: local, group: d, device: device, root: root, marker: marker, dev: st.Dev, paths: paths}
+	return journalWorker{probe: probe, local: local, group: d, device: device, root: root, marker: marker, dev: st.Dev, paths: paths}
 }
 
 type orderedStageChecks struct {
