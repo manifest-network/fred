@@ -288,3 +288,58 @@ func TestReturningImportWaitsForReadback(t *testing.T) {
 	p.releaseImportFiles()
 	require.False(t, p.unusedImportFiles())
 }
+
+func TestImportJournalPinsExcludeClose(t *testing.T) {
+	root, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	marker, err := os.CreateTemp(root.Name(), "marker")
+	require.NoError(t, err)
+	files := &importFiles{heldDirectory: root, heldMarker: marker}
+	defer files.releaseImportFiles()
+	failure := errors.New("inspection lost")
+	release, err := files.holdForJournal(func() error { return failure })
+	require.ErrorIs(t, err, failure)
+	require.Nil(t, release)
+	require.PanicsWithValue(t, failure, func() {
+		_, _ = files.holdForJournal(func() error { panic(failure) })
+	})
+	ready := make(chan struct{})
+	closed := make(chan struct{})
+	func() {
+		unlock, err := files.holdForJournal(func() error { return nil })
+		require.NoError(t, err)
+		defer unlock()
+		competing, err := files.holdForJournal(func() error {
+			t.Fatal("competing caller reached inspection")
+			return nil
+		})
+		require.ErrorIs(t, err, errImportSetup)
+		require.Nil(t, competing)
+		go func() {
+			close(ready)
+			files.releaseImportFiles()
+			close(closed)
+		}()
+		<-ready
+		for _, file := range []*os.File{root, marker} {
+			_, err := file.Stat()
+			require.NoError(t, err)
+		}
+		select {
+		case <-closed:
+			t.Fatal("pins closed before journal returned")
+		default:
+		}
+	}()
+	<-closed
+	for _, file := range []*os.File{root, marker} {
+		_, err := file.Stat()
+		require.ErrorIs(t, err, os.ErrClosed)
+	}
+	release, err = files.holdForJournal(func() error {
+		t.Fatal("retired pins reached inspection")
+		return nil
+	})
+	require.ErrorIs(t, err, errImportSetup)
+	require.Nil(t, release)
+}

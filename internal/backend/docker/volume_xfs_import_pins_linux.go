@@ -26,6 +26,7 @@ type importFiles struct {
 type heldImport struct {
 	setupFacts    freshImport
 	observeImport func(context.Context, importContents) error
+	holdDelivery  func(context.Context) (func(), error)
 }
 
 type importContents uint8
@@ -49,6 +50,16 @@ func (h heldImport) CheckEmptyImport(ctx context.Context, pin shared.StagePin) e
 
 func (h heldImport) CheckDeliveredImport(ctx context.Context, pin shared.StagePin) error {
 	return h.inspectStorage(ctx, pin, importDelivered)
+}
+
+func (h heldImport) HoldDeliveredImport(ctx context.Context, pin shared.StagePin) (func(), error) {
+	if util.IsNilInterface(ctx) || h.holdDelivery == nil || pin == (shared.StagePin{}) || pin != h.setupFacts.stageBinding {
+		return nil, errImportSetup
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return h.holdDelivery(ctx)
 }
 
 func (h heldImport) inspectStorage(ctx context.Context, pin shared.StagePin, phase importContents) error {
@@ -95,6 +106,27 @@ func (p *importFiles) whilePinned(check func() error) error {
 		return errImportSetup
 	}
 	return check()
+}
+
+// A commit never queues behind another pin user. A competing caller
+// can retry with the original comparison. Close still joins an active
+// check, including a transaction that is waiting on the journal.
+func (p *importFiles) holdForJournal(check func() error) (release func(), err error) {
+	if p == nil || check == nil || !p.pinLock.TryLock() {
+		return nil, errImportSetup
+	}
+	defer func() {
+		if release == nil {
+			p.pinLock.Unlock()
+		}
+	}()
+	if p.pinsReturned || p.heldDirectory == nil || p.heldMarker == nil {
+		return nil, errImportSetup
+	}
+	if err := check(); err != nil {
+		return nil, err
+	}
+	return p.pinLock.Unlock, nil
 }
 
 func (p *importFiles) unusedImportFiles() bool {

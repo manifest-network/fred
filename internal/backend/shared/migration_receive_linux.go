@@ -73,6 +73,9 @@ type ComparedStage struct {
 	comparedSetup   StageReceipt
 	comparedLayout  StageLayout
 	comparedUntil   time.Time
+	// Seal the original owner and pin inside this comparison. The
+	// receipt alone cannot select a replacement on replay.
+	holdReceipt func(context.Context) (func(), error)
 }
 
 func (l importLaunch) receivePermit() ReceivePermit {
@@ -151,6 +154,9 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		result = ComparedStage{
 			localComparison: observed, comparedSetup: r,
 			comparedLayout: b.setupLayout, comparedUntil: issued.receivedUntil,
+			holdReceipt: func(caller context.Context) (func(), error) {
+				return owner.HoldDeliveredImport(caller, pin)
+			},
 		}
 		return nil
 	})

@@ -61,7 +61,7 @@ func dispatchStorageContext(work context.Context, fault string) (context.Context
 	return ctx, cancel, by
 }
 
-func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault string) PrivateImportReceipt {
+func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault string) (PrivateImportReceipt, ComparedStage) {
 	t.Helper()
 	x, y := p.paired(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -83,6 +83,7 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	var left, right int
 	var sent, received bool
 	var observed worker.TreeFacts
+	var stageResult ComparedStage
 	sentReady, receivedReady := make(chan struct{}), make(chan struct{})
 	// Closing either session before the other local operation has
 	// finished would test a different, earlier failure.
@@ -167,6 +168,7 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		if err != nil {
 			return ComparedStage{}, err
 		}
+		stageResult = got
 		observed, err = got.localComparison.Facts(scope)
 		require.NoError(t, err)
 		received = true
@@ -279,5 +281,5 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	require.Equal(t, 1, left)
 	require.Equal(t, 1, right)
 	unchanged()
-	return got
+	return got, stageResult
 }

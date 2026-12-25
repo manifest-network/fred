@@ -2224,9 +2224,17 @@ the transaction commits. Exact replay compares the entire member and
 durable count without appending again. A new process cannot reuse the
 old local evidence.
 
-This is a private transaction boundary. Its production caller still
-owes a fresh storage inspection with the original files pinned through
-the transaction. Recovery after restart requires an independent check
+Commit requires the same opaque comparison on both the signed drain
+and the storage result. Only the original storage owner can recheck
+the pinned files. It checks the canonical directory, project marker,
+quota and local authority before entering the transaction. Keep the
+pins locked through commit. Release them on a refused write and inspect
+again on replay. Another caller cannot take the same pins concurrently.
+
+The existing one-shot receive adapter closes the originals before the
+outer dispatch returns. Its result cannot be used for commit. A caller
+must keep a separate outer storage scope open through the signed drain
+and transaction. Recovery after restart requires an independent check
 of the recorded member. A journal entry by itself cannot expose data,
 acknowledge the peer or authorize a refund.
 
