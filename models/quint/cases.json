@@ -3800,7 +3800,7 @@
   {
     "model": "migration_prefix.qnt",
     "variant": "migrationPrefix",
-    "invariant": "recoverable",
+    "invariant": "drainedBeforeReclaim",
     "expect_violation": true,
     "step": "skipDrain",
     "exhaustive": true,
@@ -11466,7 +11466,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 408
+    "distinct_states": 443
   },
   {
     "model": "migration_durable_receipt.qnt",
@@ -11888,7 +11888,7 @@
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 408
+    "distinct_states": 443
   },
   {
     "model": "migration_durable_receipt.qnt",

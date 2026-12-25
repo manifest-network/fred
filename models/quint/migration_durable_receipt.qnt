@@ -117,7 +117,8 @@ module migrationDurableReceipt {
          else { ...abandoned, rejected: DispatchDenied },
   }
   action damage(d: Storage): bool = all {
-    inStorage, sound, d != Sound, s' = { ...s, storage: d },
+    inStorage or s.phase == Receiving or s.phase == Written or s.phase == Compared,
+    sound, d != Sound, s' = { ...s, storage: d },
   }
   action lose(d: Loss): bool = all {
     active, sound, d != Live, s' = { ...s, loss: d },
@@ -167,7 +168,11 @@ module migrationDurableReceipt {
   action silentWriterError = any { step, all { s.pendingIO, finishWriter(false) } }
   action afterLoss = any { step, all { not(sound), nextOp == RootUpdate, begin(RootUpdate, true) } }
   action syncMount = any { step, all { s.phase == Applying, s' = { ...s, outside: true } } }
-  action reopen(p: Pins): bool = any { step, all { s.phase == Applying, s' = { ...s, pins: p } } }
+  action replacePin(p: Pins): bool = all {
+    s.phase == Compared or s.phase == Applying or s.phase == Synced or s.phase == Offered,
+    s' = { ...s, pins: p },
+  }
+  action reopen(p: Pins): bool = any { step, replacePin(p) }
   action reopenRoot = reopen(ReopenedRoot)
   action reopenMarker = reopen(ReopenedMarker)
   action earlySync = any { step, all { nextOp == RootUpdate, authorized, begin(RootSync, true) } }
@@ -201,9 +206,8 @@ module migrationDurableReceipt {
   action copiedReceipt = trust(forged)
   action doubleUse = any { step, accept(Live, false, true) }
   action innerReturn = any { step, all { s.phase == Checked, s' = { ...s, phase: Returned } } }
-  action revive = any {
-    step, all { s.phase == Abandoned, s.checked, s' = { ...s, phase: Returned } },
-  }
+  action reuseAbandoned = all { s.phase == Abandoned, s.checked, s' = { ...s, phase: Returned } }
+  action revive = any { step, reuseAbandoned }
   action activate = any { step, all { result, s' = { ...s, privateCopy: false } } }
   action refund = any { step, all { s.phase == Abandoned, s' = { ...s, charged: false } } }
   val noReceipt = not(result)
