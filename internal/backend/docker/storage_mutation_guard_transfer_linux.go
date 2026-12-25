@@ -2,6 +2,8 @@ package docker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
@@ -37,19 +39,31 @@ func withAdapterLifetime[R shared.PublishedSource | shared.ComparedStage](
 type adapterWork struct {
 	context.Context
 	caller, shutdown context.Context
-	cancel           context.CancelFunc
+	cancel           context.CancelCauseFunc
+	timeout          error
 }
 
 func (w *adapterWork) Err() error {
-	if err := w.Context.Err(); err != nil {
-		return err
+	err := w.Context.Err()
+	if err == nil {
+		// Close Done before exposing an error. WithCancelCause records
+		// the winner exactly once, including for concurrent Err calls.
+		switch status := checkAdapterLifetime(w.caller, w.shutdown); {
+		case status == nil:
+			return nil
+		case errors.Is(status, context.DeadlineExceeded):
+			w.cancel(w.timeout)
+		default:
+			w.cancel(context.Canceled)
+		}
+		err = w.Context.Err()
 	}
-	if checkAdapterLifetime(w.caller, w.shutdown) != nil {
-		// Close Done before reporting cancellation. Children waiting
-		// on the linked context must wake up as well.
-		w.cancel()
+	// Only our own elapsed deadline is a timeout. An explicit caller
+	// cancellation can itself have DeadlineExceeded as its cause.
+	if err == context.Canceled && context.Cause(w.Context) == w.timeout {
+		return context.DeadlineExceeded
 	}
-	return w.Context.Err()
+	return err
 }
 
 // The storage owner closes its pins before the final authority check.
@@ -57,9 +71,11 @@ func withAdapterScope(caller, shutdown context.Context, local, use func(context.
 	if util.IsNilInterface(caller) || (shutdown != nil && util.IsNilInterface(shutdown)) || local == nil || use == nil {
 		return shared.ErrTransferConflict
 	}
-	linked, cancel := context.WithCancel(caller)
-	defer cancel()
-	work := &adapterWork{Context: linked, caller: caller, shutdown: shutdown, cancel: cancel}
+	linked, cancel := context.WithCancelCause(caller)
+	stop := func() { cancel(context.Canceled) }
+	defer stop()
+	work := &adapterWork{Context: linked, caller: caller, shutdown: shutdown, cancel: cancel,
+		timeout: fmt.Errorf("adapter caller: %w", context.DeadlineExceeded)}
 	check := func() error {
 		if err := checkAdapterLifetime(caller, shutdown); err != nil {
 			return err
@@ -76,7 +92,7 @@ func withAdapterScope(caller, shutdown context.Context, local, use func(context.
 	}
 	err := func() error {
 		if shutdown != nil {
-			detach := context.AfterFunc(shutdown, cancel)
+			detach := context.AfterFunc(shutdown, stop)
 			defer detach()
 		}
 		if err := check(); err != nil {

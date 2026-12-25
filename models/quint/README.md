@@ -164,7 +164,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Cover spent attempts, revoked launch or return, detachment and cleanup after work. | 1,542 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance and acceptance. | 674 / 100 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
-| [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. |
+| [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
 | [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Keep verified instances across unused grants and failed retries. Recheck volatile evidence after power loss and keep the whole booking until all remaining work is reclaimed or committed. Rebuild a lost comparison over the same synchronized stage after restart. Require an empty recorded prefix and no remaining trees at refund. | 1,200 normally, 2,484 with a missed removal, 1,380 with a pending record |
 | [migration_receipt_commit](migration_receipt_commit.qnt) | Second private instance after an unused epoch. Separate signed drain, exclusive storage recheck, atomic ordered append and acknowledgment. Lose either reply, drop a volatile comparison on restart and recheck a recorded member before reporting it. A failed inspection or canceled commit releases the pin under fair cleanup. A fresh caller must acquire a new pin and inspect again. Authenticate the worker stamp at drain and append, including both retries. Stable progress requires fair drain, inspection and publication. | 1,210 |
 | [migration_receipt_recovery](migration_receipt_recovery.qnt) | Reconstruct only a committed member from a retained or bound booking. Check initial receipt origin and stopped cohort at lookup; bind phase and cohort changes thereafter to the owner revision inside `epochJournal.checksum`. Linearize lookup and confirmation at the locked journal read (capturing `checkedStamp` so journal advances and owner updates may interleave while `Checked` or `Reported`), then recheck the caller on return. Distinguish busy (`ErrTransferBusy`) from stale/conflict (`ErrTransferConflict`) refusals, cover re-indexed volume aliasing, all scope/member fields, member-2 retirement invalidation and repeated confirmation. Under fair scheduling each call finishes; a fresh retry after a transient failure or settled busy row succeeds under stable conditions. | 12,598 |
@@ -644,10 +644,17 @@ reply while preserving the receipt and the booking charge. Storage ownership
 can also change independently before the reply. The model assumes the
 journal has already authenticated its row.
 
-TLC explores 202 distinct states for safety and conditional progress. Ten
-safety mutations cover stale admission, missed wake-up, premature release,
-an incorrect reply, rollback and refund. Five reachability checks include a
-late write and simultaneous owner loss. Removing each of the four fairness
+A caller timeout can be visible before its timer or parent notification
+runs. The first signal fixes the linked context’s error. A backend stop
+can win even if the caller’s deadline has also elapsed. Once observed,
+the error must remain stable. The model tracks the adapter’s own error.
+A child woken by the adapter may see cancellation with a timeout cause.
+
+TLC explores 396 distinct states for safety and conditional progress.
+Twelve safety mutations cover stale admission, missed wake-up, wrong or
+changing errors, premature release, incorrect replies, rollback and
+refund. Seven reachability checks include a late write, simultaneous
+owner loss and both error outcomes. Removing each of the four fairness
 assumptions separately must give a stuttering or looping counterexample.
 
 ```sh

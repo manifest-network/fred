@@ -11878,7 +11878,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 202
+    "distinct_states": 396
   },
   {
     "model": "migration_adapter_commit.qnt",
@@ -11911,6 +11911,42 @@
     "expect_violation": true,
     "step": "lateTimers",
     "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "classified",
+    "expect_violation": true,
+    "step": "misclassify",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "stable",
+    "expect_violation": true,
+    "step": "overwrite",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "neverDeadline",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "neverShutdownFirst",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_adapter_commit.qnt",
@@ -12016,7 +12052,7 @@
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 202
+    "distinct_states": 396
   },
   {
     "model": "migration_adapter_commit.qnt",
