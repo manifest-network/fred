@@ -188,24 +188,29 @@ jobs:
           path.write_text(json.dumps(config) + "\n")
           print(json.dumps(config, indent=2, sort_keys=True))
           PY
-          # The package upgrade can trip docker.service's start-rate burst
-          # just before the store switch. Record systemd's result and retry
-          # once only when systemd reports start-limit-hit, resetting the
-          # failed state first. Keep the daemon and suite gates below.
-          if ! sudo timeout -k 10s 90s systemctl restart docker.service; then
-            unit_state="$(sudo timeout -k 5s 10s systemctl show docker.service -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts || true)"
-            printf '%s\n' "$unit_state"
+          # Package startup can exhaust the service's start limit just
+          # before the store switch. Capture diagnostics on each failure.
+          docker_start_limited() {
+            local state status=0
+            state="$(sudo timeout -k 5s 10s systemctl show docker.service -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts)" || status=$?
+            printf '%s\n' "$state"
             sudo timeout -k 5s 10s journalctl -b -u docker.service --no-pager -n 40 || true
-            if printf '%s\n' "$unit_state" | grep -qx 'Result=start-limit-hit'; then
-              echo "::warning::Docker restart hit systemd start-limit-hit; resetting failed state and retrying once"
-              sudo timeout -k 5s 10s systemctl reset-failed docker.service
-              if ! sudo timeout -k 10s 90s systemctl restart docker.service; then
-                sudo timeout -k 5s 10s systemctl show docker.service -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts || true
-                sudo timeout -k 5s 10s journalctl -b -u docker.service --no-pager -n 40 || true
-                echo "::error::Docker failed to restart with the requested image store"
-                exit 1
-              fi
-            else
+            # A timed-out query can still have produced partial output.
+            [[ "$status" == 0 ]] && grep -qx 'Result=start-limit-hit' <<< "$state"
+          }
+          restart_status=0
+          sudo timeout -k 10s 90s systemctl restart docker.service || restart_status=$?
+          if [[ "$restart_status" != 0 ]]; then
+            # Never queue another restart after a timeout. The original
+            # systemd job might still be running.
+            if ! docker_start_limited || [[ "$restart_status" != 1 ]]; then
+              echo "::error::Docker failed to restart with the requested image store"
+              exit 1
+            fi
+            echo "::warning::Docker hit systemd's start limit. Clearing the counter and retrying once."
+            sudo timeout -k 5s 10s systemctl reset-failed docker.service
+            if ! sudo timeout -k 10s 90s systemctl restart docker.service; then
+              docker_start_limited || true
               echo "::error::Docker failed to restart with the requested image store"
               exit 1
             fi
