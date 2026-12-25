@@ -188,22 +188,28 @@ jobs:
           path.write_text(json.dumps(config) + "\n")
           print(json.dumps(config, indent=2, sort_keys=True))
           PY
-          # The package upgrade can start Docker just before the store
-          # switch. Record systemd's result and allow one delayed restart
-          # on this disposable runner. Keep the daemon and suite gates below.
-          for attempt in 1 2; do
-            if sudo timeout -k 10s 90s systemctl restart docker.service; then
-              break
-            fi
-            sudo timeout -k 5s 10s systemctl show docker.service -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts || true
+          # The package upgrade can trip docker.service's start-rate burst
+          # just before the store switch. Record systemd's result and retry
+          # once only when systemd reports start-limit-hit, resetting the
+          # failed state first. Keep the daemon and suite gates below.
+          if ! sudo timeout -k 10s 90s systemctl restart docker.service; then
+            unit_state="$(sudo timeout -k 5s 10s systemctl show docker.service -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts || true)"
+            printf '%s\n' "$unit_state"
             sudo timeout -k 5s 10s journalctl -b -u docker.service --no-pager -n 40 || true
-            if [[ "$attempt" == 2 ]]; then
+            if printf '%s\n' "$unit_state" | grep -qx 'Result=start-limit-hit'; then
+              echo "::warning::Docker restart hit systemd start-limit-hit; resetting failed state and retrying once"
+              sudo timeout -k 5s 10s systemctl reset-failed docker.service
+              if ! sudo timeout -k 10s 90s systemctl restart docker.service; then
+                sudo timeout -k 5s 10s systemctl show docker.service -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts || true
+                sudo timeout -k 5s 10s journalctl -b -u docker.service --no-pager -n 40 || true
+                echo "::error::Docker failed to restart with the requested image store"
+                exit 1
+              fi
+            else
               echo "::error::Docker failed to restart with the requested image store"
               exit 1
             fi
-            echo "::warning::Docker restart failed, retrying once after 15 seconds"
-            sleep 15
-          done
+          fi
           docker --host unix:///var/run/docker.sock version
           test "$(docker --host unix:///var/run/docker.sock version --format '{{.Server.Version}}')" = "$DOCKER_ENGINE_VERSION"
 
