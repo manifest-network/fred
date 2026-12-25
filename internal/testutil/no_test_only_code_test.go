@@ -115,6 +115,7 @@ var testOnlyDocPhrases = []string{
 // file), so a test-only declaration there is by design, not a leak.
 var testSupportPackages = []string{
 	"internal/testutil",
+	"internal/backend/shared/transfertest",
 	"internal/chain/chaintest",
 	"internal/mockbackend",
 	"internal/testsupport/backendclient",

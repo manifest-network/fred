@@ -15,6 +15,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
 )
@@ -23,20 +24,13 @@ import (
 // can fail after successful local work or present a different receipt.
 func TestIntegration_WorkerDispatch(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
-	release, loader := testutil.NewRsyncTestRelease(t)
-	image := filepath.Join(release.Name(), "runtime")
-	pins := worker.ReleasePins{
-		LoaderSHA256:   loader,
-		SenderSHA256:   testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestSender, ""),
-		ReceiverSHA256: testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestReceiver, ""),
-		ServiceUID:     64731, ServiceGID: 64731,
-	}
+	release := transfertest.Release(t)
 	for _, fault := range []string{"success", "detached", "longer", "shorter", "skip", "copy", "late-error", "deadline", "closed", "canceled", "delayed-caller"} {
 		t.Run(fault, func(t *testing.T) {
 			p := newAdmissionPair(t)
 			local := p.scope.Source.Intent
-			a := newJournalWorker(t, local.Source, filepath.Join(from, fault), "931", release, pins)
-			b := newJournalWorker(t, local.Destination, filepath.Join(to, fault), "127", release, pins)
+			a := newJournalWorker(t, local.Source, filepath.Join(from, fault), "931", release)
+			b := newJournalWorker(t, local.Destination, filepath.Join(to, fault), "127", release)
 			require.NoError(t, os.Mkdir(filepath.Join(a.root.Name(), "data"), 0750))
 			require.NoError(t, os.WriteFile(filepath.Join(a.root.Name(), "data", "file"), []byte("old lease"), 0640))
 			p.checkDispatch(t, a, b, fault)

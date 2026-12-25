@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/testutil"
 )
@@ -21,14 +22,7 @@ import (
 // domain is still locked. The adapter's error or panic must survive.
 func TestIntegration_WorkerDispatchRetirement(t *testing.T) {
 	root := testutil.SetupXFSLoopback(t)
-	release, loader := testutil.NewRsyncTestRelease(t)
-	image := filepath.Join(release.Name(), "runtime")
-	pins := worker.ReleasePins{
-		LoaderSHA256:   loader,
-		SenderSHA256:   testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestSender, ""),
-		ReceiverSHA256: testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestReceiver, ""),
-		ServiceUID:     64731, ServiceGID: 64731,
-	}
+	release := transfertest.Release(t)
 	for _, borrow := range []string{"sender", "prepare", "receiver", "detached-sender", "detached-receiver", "detached-attachment"} {
 		for _, unwind := range []string{"error", "panic"} {
 			name := borrow + "-" + unwind
@@ -39,7 +33,7 @@ func TestIntegration_WorkerDispatchRetirement(t *testing.T) {
 				if borrow == "sender" || borrow == "detached-sender" {
 					local, id = intent.Source, "931"
 				}
-				w := newJournalWorker(t, local, filepath.Join(root, name), id, release, pins)
+				w := newJournalWorker(t, local, filepath.Join(root, name), id, release)
 				p.checkDispatchRetirement(t, w, borrow, unwind)
 			})
 		}
