@@ -338,7 +338,7 @@ func TestIntegration_XFS_PairedTransfer(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, p.selected.checkImportQuota(id, row))
 			checkRetainedTree(t, dest)
-			require.ErrorIs(t, p.runSender(), shared.ErrTransferConflict)
+			require.ErrorIs(t, p.checkSenderSpent(t), shared.ErrTransferConflict)
 			p.checkNoReceiveReplay(t)
 			p.unchanged(t)
 		})
@@ -361,7 +361,7 @@ func TestIntegration_XFS_PairedTransfer(t *testing.T) {
 		err := p.runSender()
 		require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
 		require.NotContains(t, err.Error(), second)
-		require.ErrorIs(t, p.runSender(), shared.ErrTransferConflict)
+		require.ErrorIs(t, p.checkSenderSpent(t), shared.ErrTransferConflict)
 		p.unchanged(t)
 	})
 	t.Run("active-writer", func(t *testing.T) {
@@ -370,7 +370,7 @@ func TestIntegration_XFS_PairedTransfer(t *testing.T) {
 			return []ContainerInfo{{ContainerID: "active", LeaseUUID: p.scope.Source.Intent.SourceLease}}, nil
 		}}
 		require.ErrorIs(t, p.runSender(), errExportStorage)
-		require.ErrorIs(t, p.runSender(), shared.ErrTransferConflict)
+		require.ErrorIs(t, p.checkSenderSpent(t), shared.ErrTransferConflict)
 		p.unchanged(t)
 	})
 }

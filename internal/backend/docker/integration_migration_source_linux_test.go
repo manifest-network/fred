@@ -371,6 +371,8 @@ func TestIntegration_XFS_SourceWaitLoss(t *testing.T) {
 			access := &b.volumeAccess
 			id, err := fsidentity.InspectDirectory(p.retained.HostPath(p.names[1].value()))
 			require.NoError(t, err)
+			original := b.storageAuthority
+			defer func() { b.storageAuthority = original }()
 			var group sync.WaitGroup
 			defer group.Wait()
 			// Keep the physical reservation blocked as well. A missing
@@ -413,7 +415,6 @@ func TestIntegration_XFS_SourceWaitLoss(t *testing.T) {
 			// The waiter is behind the held reservation. Change only the
 			// backend binding in the directory case. The allocator index
 			// stays valid, so writerInventory cannot hide a missed survey.
-			original := b.storageAuthority
 			want := errExportStorage
 			if gate == "namespace" {
 				p.retained.mu.Lock()
