@@ -112,7 +112,7 @@ func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 		"step-prebirth-active", "step-return-blocked", "step-return-active", "sender-return-active",
 		"postcheck-expired", "confirmation-expired",
 		"sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation",
-		"sync-closing", "sync-panic", "retained-deadline",
+		"sync-closing", "sync-panic", "sync-session", "sync-join", "retained-deadline",
 		"first-source-wait", "last-source-wait",
 	} {
 		t.Run(after, func(t *testing.T) {
@@ -334,6 +334,9 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 						return SentSource{}, err
 					}
 					sentOK = true
+					if after == "sync-session" {
+						close(sentReady)
+					}
 					if after == "storage-error" || after == "retained-deadline" || strings.HasPrefix(after, "sync-") {
 						return sent, postcheck
 					}
@@ -361,6 +364,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			}()
 			var returnWoke bool
 			var escaped ReceivedStage
+			var checkJoin func()
 			unexpectedSync := func(StageSync) error { t.Fatal("unexpected repeated sync"); return nil }
 			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
 				if after == "attachment-ended" {
@@ -403,6 +407,23 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				escaped = got
 				var synced SyncedStage
 				switch after {
+				case "sync-session":
+					// The worker borrow uses an independent live context. The
+					// original reader window must still observe session closure.
+					select {
+					case <-sentReady:
+					case <-ctx.Done():
+						return SyncedStage{}, ctx.Err()
+					}
+					refusedSync(t, got, stage.want, func(s StageSync) error {
+						require.NoError(t, s.CheckStageSync(stage.want))
+						_ = y.importAttemptReceipt.pulling.channel.Close()
+						require.NoError(t, got.receivedWork.Err())
+						require.ErrorIs(t, s.CheckStageSync(stage.want), ErrTransferBusy)
+						return nil // Suppress the error. The loan must stay poisoned.
+					}, ErrTransferConflict)
+				case "sync-join":
+					checkJoin = startOverlappingSync(t, got, stage.want)
 				case "sync-omitted":
 				case "sync-closing", "sync-panic":
 					checkInterruptedSync(t, got, stage.want, after)
@@ -522,6 +543,10 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				return synced, nil
 			})
+			if after == "sync-join" {
+				require.NotNil(t, checkJoin)
+				checkJoin()
+			}
 			refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferConflict)
 			sendErr := <-done
 			if after == "attachment-ended" {
@@ -698,6 +723,54 @@ func checkCanceledStep(t *testing.T, ctx context.Context, in ReceivePermit, r St
 	require.NoError(t, ctx.Err())
 	require.Equal(t, 2, stage.emptyChecks)
 	require.Zero(t, stage.deliveredChecks)
+}
+
+// Return from the actual receiver callback with an outstanding action.
+// WithReceiver must cancel and join the action itself. The test never
+// calls closeSyncWindow and never lends storage to this goroutine.
+func startOverlappingSync(t *testing.T, r ReceivedStage, pin StagePin) func() {
+	t.Helper()
+	entered, left := make(chan struct{}), make(chan struct{})
+	type result struct {
+		stage SyncedStage
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		got, err := r.WithStageSync(pin, func(s StageSync) error {
+			defer close(left)
+			close(entered)
+			select {
+			case <-r.receivedOpening.receiveContext.Done():
+				return s.CheckStageSync(pin)
+			case <-time.After(5 * time.Second):
+				return errors.New("receiver did not stop outstanding sync")
+			}
+		})
+		done <- result{got, err}
+	}()
+	select {
+	case <-entered:
+	case got := <-done:
+		t.Fatalf("sync refused before action: %v", got.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync did not start")
+	}
+	return func() {
+		t.Helper()
+		select {
+		case <-left:
+		default:
+			t.Fatal("WithReceiver returned before the sync action finished")
+		}
+		select {
+		case got := <-done:
+			require.ErrorIs(t, got.err, ErrTransferConflict)
+			require.Zero(t, got.stage)
+		case <-time.After(5 * time.Second):
+			t.Fatal("sync did not return")
+		}
+	}
 }
 
 // Exercise a real compared reader so the action begins with a live

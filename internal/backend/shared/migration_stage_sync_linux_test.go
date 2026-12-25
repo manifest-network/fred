@@ -48,7 +48,11 @@ func TestStageSyncRejectsDetachedChecks(t *testing.T) {
 	cancel()
 	a := new(receiveOpening)
 	a.syncWindow.windowPin = pin
-	r := ReceivedStage{receivedOpening: a, receivedStep: bound}
+	type nilStep struct{ context.Context }
+	var missing *nilStep
+	r := ReceivedStage{receivedOpening: a, receivedStep: missing}
+	refusedSync(t, r, pin, unexpected, ErrTransferConflict)
+	r.receivedStep = bound
 	refusedSync(t, r, pin, nil, ErrTransferConflict)
 	refusedSync(t, r, StagePin{}, unexpected, ErrTransferConflict)
 	refusedSync(t, r, StagePin{pinnedSetup: new(setupBinding)}, unexpected, ErrTransferConflict)
