@@ -1,6 +1,9 @@
 package shared
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -33,4 +36,17 @@ func TestReservedSourceIDsRequireAnExactPhysicalSet(t *testing.T) {
 	reject(names, map[string]fsidentity.Identity{"a": a, "b": a}, dev)
 	reject(names, map[string]fsidentity.Identity{"a": a, "b": {Device: dev}}, dev)
 	reject(names, map[string]fsidentity.Identity{"a": a, "b": {Device: dev + 1, Inode: b.Inode}}, dev)
+}
+
+func TestReservationReadFailurePreservesJournalRefusal(t *testing.T) {
+	corrupt := errors.New("private row detail")
+	for _, ctxErr := range []error{nil, context.Canceled, context.DeadlineExceeded} {
+		require.Equal(t, ErrTransferConflict, reservationReadFailure(corrupt, ctxErr))
+		require.Equal(t, ErrTransferConflict, reservationReadFailure(ErrTransferConflict, ctxErr))
+		require.Equal(t, ErrTransferBusy, reservationReadFailure(ErrVolumeLaunchUnsettled, ctxErr))
+		if ctxErr != nil {
+			require.Equal(t, ctxErr, reservationReadFailure(fmt.Errorf("journal scan: %w", ctxErr), ctxErr))
+		}
+	}
+	require.Equal(t, ErrTransferConflict, reservationReadFailure(context.Canceled, context.DeadlineExceeded))
 }

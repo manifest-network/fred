@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
@@ -62,6 +63,22 @@ func Open(local migration.Peer, policy Policy) (Domain, error) {
 	return Domain{assigned: &assignment{local: local, policy: policy, stamp: stamp}}, nil
 }
 
+// A domain also covers admission and recovery without a session
+// deadline. Where a deadline is present, the clock can expire before
+// the timer goroutine publishes cancellation.
+func leaseContextError(ctx context.Context) error {
+	if util.IsNilInterface(ctx) {
+		return ErrDomain
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if by, ok := ctx.Deadline(); ok && !time.Now().Before(by) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 // WithIdle serializes admission and reconciliation across goroutines,
 // independently opened stores and supervisor restart. It never waits on a
 // busy domain. Do not release with LOCK_UN. A child in the fork/exec gap
@@ -71,7 +88,7 @@ func (d Domain) WithIdle(ctx context.Context, local migration.Peer, device Devic
 	if a == nil || util.IsNilInterface(ctx) || inspect == nil || a.local != local || a.policy.Device != device {
 		return ErrDomain
 	}
-	if err := ctx.Err(); err != nil {
+	if err := leaseContextError(ctx); err != nil {
 		return err
 	}
 	f, err := openGroup(a.policy.Group)
@@ -154,7 +171,7 @@ func (l *lease) checkLocked(local migration.Peer, device Device, holder *borrow)
 	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
 		return err
 	}
-	return l.ctx.Err()
+	return leaseContextError(l.ctx)
 }
 
 // Revalidate the very same assignment both before and after process
@@ -167,7 +184,7 @@ func (l *lease) boundLocked(local migration.Peer, device Device, holder *borrow)
 	if holder != nil && (holder != l.borrower || holder.retiring) {
 		return ErrDomain
 	}
-	if err := l.ctx.Err(); err != nil {
+	if err := leaseContextError(l.ctx); err != nil {
 		return err
 	}
 	if holder == nil && l.borrower != nil {
@@ -189,7 +206,7 @@ func (l *lease) boundLocked(local migration.Peer, device Device, holder *borrow)
 	if err != nil || pathStamp != stamp {
 		return ErrDomain
 	}
-	return l.ctx.Err()
+	return leaseContextError(l.ctx)
 }
 
 const (
