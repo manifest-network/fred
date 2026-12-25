@@ -112,7 +112,7 @@ func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 		"step-prebirth-active", "step-return-blocked", "step-return-active", "sender-return-active",
 		"postcheck-expired", "confirmation-expired",
 		"sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation",
-		"sync-closing", "sync-panic", "sync-session", "sync-join", "retained-deadline",
+		"sync-closing", "sync-panic", "sync-session", "sync-join", "sync-inflight", "retained-deadline",
 		"first-source-wait", "last-source-wait",
 	} {
 		t.Run(after, func(t *testing.T) {
@@ -422,6 +422,9 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 						require.ErrorIs(t, s.CheckStageSync(stage.want), ErrTransferBusy)
 						return nil // Suppress the error. The loan must stay poisoned.
 					}, ErrTransferConflict)
+					refusedSync(t, got, stage.want, unexpectedSync, ErrTransferBusy)
+				case "sync-inflight":
+					checkClosingSync(t, got, stage.want)
 				case "sync-join":
 					checkJoin = startOverlappingSync(t, got, stage.want)
 				case "sync-omitted":
@@ -725,28 +728,102 @@ func checkCanceledStep(t *testing.T, ctx context.Context, in ReceivePermit, r St
 	require.Zero(t, stage.deliveredChecks)
 }
 
+// The step is local to a single synchronous comparison. Pause the
+// window closer between publishing revocation and notifying the work
+// context. Both the journal and the original contexts still match.
+type closingSyncStep struct {
+	context.Context
+	observe func()
+}
+
+func (c *closingSyncStep) Deadline() (time.Time, bool) {
+	if c.observe != nil {
+		c.observe()
+	}
+	return c.Context.Deadline()
+}
+
+func checkClosingSync(t *testing.T, r ReceivedStage, pin StagePin) {
+	t.Helper()
+	step := &closingSyncStep{Context: r.receivedStep}
+	r.receivedStep = step
+	w := &r.receivedOpening.syncWindow
+	stopping, release := make(chan struct{}), make(chan struct{})
+	closed := make(chan *ReceivedStage, 1)
+	var saved StageSync
+	refusedSync(t, r, pin, func(s StageSync) error {
+		saved = s
+		defer close(release)
+		calls := 0
+		step.observe = func() {
+			calls++
+			if calls != 2 {
+				return
+			}
+			// checkSyncOwner has returned from confirmReader. Hold the
+			// stop notification back until the nested check returns.
+			go func() {
+				closed <- w.closeSyncWindow(func() {
+					close(stopping)
+					<-release
+					r.receivedOpening.stopReceive()
+				})
+			}()
+			select {
+			case <-stopping:
+			case <-time.After(5 * time.Second):
+				t.Fatal("window did not start closing")
+			}
+		}
+		err := s.CheckStageSync(pin)
+		require.Equal(t, 2, calls)
+		require.True(t, w.windowClosing.Load())
+		require.NoError(t, r.receivedWork.Err())
+		require.ErrorIs(t, err, ErrTransferConflict)
+		return nil
+	}, ErrTransferConflict)
+	select {
+	case issued := <-closed:
+		require.Nil(t, issued)
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync window did not join the check")
+	}
+	require.ErrorIs(t, saved.CheckStageSync(pin), ErrTransferConflict)
+}
+
 // Return from the actual receiver callback with an outstanding action.
 // WithReceiver must cancel and join the action itself. The test never
 // calls closeSyncWindow and never lends storage to this goroutine.
 func startOverlappingSync(t *testing.T, r ReceivedStage, pin StagePin) func() {
 	t.Helper()
 	entered, left := make(chan struct{}), make(chan struct{})
+	returned := make(chan struct{})
 	type result struct {
 		stage SyncedStage
 		err   error
 	}
 	done := make(chan result, 1)
 	go func() {
+		var checkErr error
 		got, err := r.WithStageSync(pin, func(s StageSync) error {
 			defer close(left)
 			close(entered)
 			select {
 			case <-r.receivedOpening.receiveContext.Done():
-				return s.CheckStageSync(pin)
+				checkErr = s.CheckStageSync(pin)
+				select {
+				case <-returned:
+					return errors.New("WithReceiver returned during sync")
+				case <-time.After(25 * time.Millisecond):
+					return checkErr
+				}
 			case <-time.After(5 * time.Second):
 				return errors.New("receiver did not stop outstanding sync")
 			}
 		})
+		if !errors.Is(checkErr, ErrTransferConflict) {
+			err = errors.New("closing window admitted a sync check")
+		}
 		done <- result{got, err}
 	}()
 	select {
@@ -758,6 +835,7 @@ func startOverlappingSync(t *testing.T, r ReceivedStage, pin StagePin) func() {
 	}
 	return func() {
 		t.Helper()
+		close(returned)
 		select {
 		case <-left:
 		default:

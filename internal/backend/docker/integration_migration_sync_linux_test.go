@@ -103,6 +103,9 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				live := p.preparer.importInspection.stillLocal
 				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
 					if withinSync() {
+						if len(times) >= len(localAt) {
+							return errors.New("unexpected extra refresh during sync")
+						}
 						localAt[len(times)]++
 					}
 					return live(ctx)
