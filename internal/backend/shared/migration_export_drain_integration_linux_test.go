@@ -4,7 +4,12 @@ package shared
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -63,6 +68,14 @@ func TestIntegration_WorkerReconcileExport(t *testing.T) {
 	require.ErrorIs(t, s.ReconcileExportWorker(ctx, old, p.booking.Target, cmd, open(assigned), assigned.Device), ErrTransferConflict)
 	require.ErrorIs(t, s.ReconcileExportWorker(ctx, p.pin, p.booking.Target, cmd, open(assigned), worker.Device{}), worker.ErrDomain)
 	require.ErrorIs(t, drain(replacement, p.scope), ErrTransferBusy)
+	badTarget := p.booking.Target
+	badTarget.PolicyRevision++
+	require.ErrorIs(t, s.ReconcileExportWorker(ctx, p.pin, badTarget, cmd, open(assigned), assigned.Device), ErrTransferConflict)
+	// Occupancy can outlive the original supervisor and its flock.
+	withExportOccupant(t, ctx, assigned, func() {
+		require.ErrorIs(t, drain(assigned, p.scope), worker.ErrOccupied)
+		check()
+	})
 	wrong := p.scope
 	wrong.DestinationFence++
 	require.ErrorIs(t, drain(assigned, wrong), ErrTransferConflict)
@@ -84,6 +97,41 @@ func TestIntegration_WorkerReconcileExport(t *testing.T) {
 	require.Equal(t, next, got)
 	_, err = p.a.stores.retentions.PinnedSource(p.pin)
 	require.NoError(t, err)
+	check()
+	require.NoError(t, p.a.settlement.RetireExport(p.pin, p.booking.Target, p.signer().retire(t, next)))
+	check = p.unchanged(t)
+	require.ErrorIs(t, drain(assigned, p.scope), ErrTransferConflict)
+	check()
+
+	// Revoking an unspent admission is distinct from draining a
+	// claimed sender, even when the worker is demonstrably idle.
+	p = newAdmissionPair(t)
+	p.paired(t)
+	local = p.scope.Source.Intent.Source
+	require.NoError(t, p.a.settlement.DrainExport(p.pin, p.booking.Target, p.signer().drain(t, p.scope)))
+	check = p.unchanged(t)
+	require.ErrorIs(t, drain(assigned, p.scope), ErrTransferConflict)
+	check()
+}
+
+func withExportOccupant(t *testing.T, ctx context.Context, policy worker.Policy, check func()) {
+	t.Helper()
+	dir, err := os.Open(filepath.Join("/sys/fs/cgroup", policy.Group))
+	require.NoError(t, err)
+	defer func() { _ = dir.Close() }()
+	cmd := exec.CommandContext(ctx, "/bin/cat")
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(dir.Fd())}
+	in, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	defer func() {
+		_ = in.Close()
+		require.NoError(t, cmd.Wait())
+		require.Eventually(t, func() bool {
+			data, err := os.ReadFile(filepath.Join(dir.Name(), "cgroup.events"))
+			return err == nil && strings.Contains("\n"+string(data), "\npopulated 0\n")
+		}, 3*time.Second, time.Millisecond)
+	}()
 	check()
 }
 
@@ -122,52 +170,66 @@ func TestIntegration_WorkerExportDrainExpiry(t *testing.T) {
 		{"writer-grant", false, false}, {"reply-grant", true, false},
 		{"writer-caller", false, true}, {"reply-caller", true, true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				p := newAdmissionPair(t)
-				x, _ := p.paired(t)
-				local := p.scope.Source.Intent.Source
-				group, err := worker.Open(local, assigned)
-				require.NoError(t, err)
-				ctx, stop := context.WithTimeout(t.Context(), time.Minute)
-				defer stop()
-				require.NoError(t, withinWorkerDomain(ctx, group, local, assigned.Device, func(g workerGuard) error {
-					_, err := g.claimExport(x)
-					return err
-				}))
-				s := p.a.settlement
-				r, body := p.signer().signed(t, p.scope, migration.DrainExportPath)
-				stamp := time.Now().Add(-4*time.Minute - 50*time.Second)
-				r.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(migrationSecret, r.Method, r.URL.RequestURI(), body, stamp))
-				cmd, err := p.a.verifier.VerifyDrainExport(r, body)
-				require.NoError(t, err)
-				caller, cancel := context.WithCancel(ctx)
-				defer cancel()
-				clock := &exportDrainWindow{Context: caller, store: p.a.stores.retentions, after: tc.after, expire: func() { time.Sleep(11 * time.Second) }}
-				if tc.caller {
-					clock.expire = cancel
-				}
-				before := p.unchanged(t)
-				err = s.ReconcileExportWorker(clock, p.pin, p.booking.Target, cmd, group, assigned.Device)
-				require.True(t, clock.entered.Load())
-				require.True(t, clock.fired.Load())
-				require.NoError(t, ctx.Err())
-				require.Error(t, err)
-				if !tc.caller {
-					require.NoError(t, caller.Err())
-					_, err = s.retentions.migrationAuthority.DrainExport(cmd)
+		for _, replay := range []bool{false, true} {
+			name := tc.name
+			if replay {
+				name += "-replay"
+			}
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := newAdmissionPair(t)
+					x, _ := p.paired(t)
+					local := p.scope.Source.Intent.Source
+					group, err := worker.Open(local, assigned)
+					require.NoError(t, err)
+					ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+					defer stop()
+					require.NoError(t, withinWorkerDomain(ctx, group, local, assigned.Device, func(g workerGuard) error {
+						_, err := g.claimExport(x)
+						return err
+					}))
+					s := p.a.settlement
+					r, body := p.signer().signed(t, p.scope, migration.DrainExportPath)
+					stamp := time.Now().Add(-4*time.Minute - 50*time.Second)
+					r.Header.Set(hmacauth.SignatureHeader, hmacauth.SignWithTime(migrationSecret, r.Method, r.URL.RequestURI(), body, stamp))
+					cmd, err := p.a.verifier.VerifyDrainExport(r, body)
+					require.NoError(t, err)
+					if replay {
+						require.NoError(t, s.ReconcileExportWorker(ctx, p.pin, p.booking.Target, cmd, group, assigned.Device))
+					}
+					caller, cancel := context.WithCancel(ctx)
+					defer cancel()
+					clock := &exportDrainWindow{Context: caller, store: p.a.stores.retentions, after: tc.after, expire: func() { time.Sleep(11 * time.Second) }}
+					if tc.caller {
+						clock.expire = cancel
+					}
+					before := p.unchanged(t)
+					err = s.ReconcileExportWorker(clock, p.pin, p.booking.Target, cmd, group, assigned.Device)
+					require.True(t, clock.entered.Load())
+					require.True(t, clock.fired.Load())
+					require.NoError(t, ctx.Err())
 					require.Error(t, err)
-				}
-				fresh := p.signer().drain(t, p.scope)
-				err = s.DrainExport(p.pin, p.booking.Target, fresh)
-				if tc.after {
-					require.NoError(t, err, "the exact drain already committed")
-				} else {
-					require.ErrorIs(t, err, ErrTransferBusy)
-					before()
-				}
-				require.NoError(t, s.ReconcileExportWorker(ctx, p.pin, p.booking.Target, fresh, group, assigned.Device))
+					if tc.caller {
+						require.ErrorIs(t, err, context.Canceled)
+					} else {
+						require.NoError(t, caller.Err())
+						_, err = s.retentions.migrationAuthority.DrainExport(cmd)
+						require.Error(t, err)
+					}
+					fresh := p.signer().drain(t, p.scope)
+					err = s.DrainExport(p.pin, p.booking.Target, fresh)
+					if replay {
+						before()
+					}
+					if tc.after || replay {
+						require.NoError(t, err, "the exact drain already committed")
+					} else {
+						require.ErrorIs(t, err, ErrTransferBusy)
+						before()
+					}
+					require.NoError(t, s.ReconcileExportWorker(ctx, p.pin, p.booking.Target, fresh, group, assigned.Device))
+				})
 			})
-		})
+		}
 	}
 }

@@ -31,12 +31,12 @@ func (s *CloseSettlement) ReconcileExportWorker(ctx context.Context, pin Retaine
 	err = withinWorkerDomain(ctx, group, scope.Source.Intent.Source, device, func(g workerGuard) error {
 		return g.drainExport(s, pin, target, cmd)
 	})
-	if err != nil {
-		return err
-	}
 	// A late cancellation can hide an already durable drain. Retry the
 	// same epoch with a fresh command and the original vacant group.
-	if err := checkClaimContext(ctx); err != nil {
+	if stopped := checkClaimContext(ctx); stopped != nil {
+		return stopped
+	}
+	if err != nil {
 		return err
 	}
 	_, err = s.retentions.migrationAuthority.DrainExport(cmd)

@@ -36,6 +36,12 @@ func TestExportWorkerDrainRequiresCurrentOwner(t *testing.T) {
 	other := newAdmissionPair(t)
 	require.ErrorIs(t, attempt(ctx, s, other.pin, cmd), ErrTransferConflict)
 	require.Error(t, attempt(ctx, s, p.pin, other.signer().drain(t, other.scope)))
+	// The same verifier signs a different intent. Refuse it before
+	// an invalid worker assignment can mask the intent check.
+	wrong := p.scope
+	wrong.Source.Intent.Destination = other.scope.Source.Intent.Destination
+	require.NotEqual(t, p.scope.Source.Intent, wrong.Source.Intent)
+	require.ErrorIs(t, attempt(ctx, s, p.pin, p.signer().drain(t, wrong)), ErrTransferConflict)
 	require.ErrorIs(t, attempt(ctx, s, p.pin, cmd), worker.ErrDomain)
 	check()
 }
