@@ -1739,7 +1739,9 @@ func bypass() {
 			"receiverFor":           {"importPreparer.receiverFor"},
 			"importShutdown":        {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
 			"withAdapterLifetime":   {"withAdapterLifetime", "newExportReader", "importPreparer.receiverFor"},
-			"checkAdapterLifetime":  {"checkAdapterLifetime", "withAdapterLifetime", "importPreparer.receiverFor"},
+			"withAdapterScope":      {"withAdapterScope", "withAdapterLifetime"},
+			"adapterWork":           {"type adapterWork", "withAdapterScope", "adapterWork.Err"},
+			"checkAdapterLifetime":  {"checkAdapterLifetime", "withAdapterScope", "adapterWork.Err", "importPreparer.receiverFor"},
 			"receivePrivate":        {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
 			"ReceivePermit":         {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor"},
 			"ReceivePrivate":        {"importPreparer.receiverFor"},
@@ -1981,6 +1983,8 @@ func repriceOnRestart() {
     _=x.receiverFor
     _=x.importShutdown
     _=x.withAdapterLifetime
+    _=x.withAdapterScope
+    _=x.adapterWork
     _=x.checkAdapterLifetime
     _=x.receivePrivate
     _=x.ReceivePermit
