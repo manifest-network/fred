@@ -169,6 +169,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_receipt_recovery](migration_receipt_recovery.qnt) | Reconstruct only a committed member from a retained or bound booking. Check initial receipt origin and stopped cohort at lookup; bind phase and cohort changes thereafter to the owner revision inside `epochJournal.checksum`. Linearize lookup and confirmation at the locked journal read (capturing `checkedStamp` so journal advances and owner updates may interleave while `Checked` or `Reported`), then recheck the caller on return. Distinguish busy (`ErrTransferBusy`) from stale/conflict (`ErrTransferConflict`) refusals, cover re-indexed volume aliasing, all scope/member fields, member-2 retirement invalidation and repeated confirmation. Under fair scheduling each call finishes; a fresh retry after a transient failure or settled busy row succeeds under stable conditions. | 12,598 |
 | [migration_recovery_reader](migration_recovery_reader.qnt) | One charged prefix, two local reader claims, one transfer retirement and one accounting or group interruption. Protect against stale releases, a crash during process creation and a late orphan. | 540 |
 | [migration_reader_return](migration_reader_return.qnt) | Require the original live caller and lease, the latest exclusive borrow, a clean exit, vacancy and the exact local reply. A paired result or a reopened group cannot replace them. | 921 |
+| [migration_reader_checks](migration_reader_checks.qnt) | Demand a fresh answer to each of the three custody calls. Reject omitted and replayed answers and join a started child on refusal. | 301 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
@@ -368,6 +369,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_recovery_reader` | Reader supervisor lost | The reader hold is eventually retired without restoring a result. | The original group and ledger become available, any pending creation resolves, an orphan exits and reconciliation runs. |
 | `migration_recovery_reader` | Cancellation while the supervisor is live | The hold is eventually retired by the supervisor or by reconciliation after a crash. | The same assumptions as for a lost supervisor, plus a live supervisor eventually attempting retirement when enabled. |
 | `migration_reader_return` | A local reader has received the stage | The supervisor returns a local observation or refuses it. | The child eventually exits and the original supervisor completes its wait, result check, join and return decision under weak fairness. |
+| `migration_reader_checks` | One spent reader reservation | Each call completes or refuses and the supervisor joins a started child. | Weak fairness for owner response, callback return, the local check and wait. Dropping any one allows indefinite delay. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
@@ -684,6 +686,21 @@ each obstacle at claim, process creation and retirement.
 quint test --backend=typescript --main=migrationRecoveryReaderTests migration_recovery_reader_test.qnt
 quint test --backend=rust --main=migrationRecoveryReaderTests migration_recovery_reader_test.qnt
 ```
+
+The [reader custody model](migration_reader_checks.qnt) gives creation,
+submission and result collection distinct callback identities. A valid
+answer matches the reservation, record, device and assigned group. A
+previous answer from this invocation cannot substitute. The worker
+retires the challenge on return or panic and rechecks the caller, lease
+and pins before proceeding. A refusal after start must still join the
+child. The model assumes an honest journal and storage owner. Its proof
+of callback identity alone cannot establish the contents of either.
+
+TLC explores 301 states for both safety and conditional progress.
+Seventeen safety mutations, five reachability witnesses and four
+missing fairness controls accompany the two positive checks. The
+[45 schedules](migration_reader_checks_test.qnt) include recovered
+failure, stale and omitted responses, and loss during each call.
 
 The [reader return model](migration_reader_return.qnt) follows the
 original owner from a submitted root through the final decision. A

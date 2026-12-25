@@ -17,7 +17,7 @@ import (
 // The durable owner must recheck its exact active checkpoint, charge
 // and storage pins. No command, result or descriptor crosses this call.
 type readerCustody interface {
-	CheckReaderClaim(context.Context, ReaderAttempt) error
+	CheckReaderClaim(context.Context, ReaderAttempt) (CheckedReaderClaim, error)
 }
 
 type localReader struct {
@@ -51,17 +51,18 @@ func (g localReader) readerLive(ctx context.Context) bool {
 	return liveDeadline(ctx) && liveDeadline(g.activeAttempt.readerInvocation) && leaseContextError(g.activeAttempt.originalReader.readerLease.ctx) == nil
 }
 
+// An omitted check, a reply from a prior callback or an answer for a
+// different claim must fail before the next worker effect. No lease
+// mutex crosses the call into the journal owner.
+func (g localReader) confirmReader(ctx context.Context) bool {
+	c := &readerCheck{checkingReader: g.activeAttempt}
+	defer c.checkEnded.Store(true)
+	checked, err := g.readerOwner.CheckReaderClaim(ctx, ReaderAttempt{pendingReaderCheck: c})
+	return err == nil && checked.answeredReaderCheck == c
+}
+
 func (g localReader) readerCurrent(ctx context.Context) bool {
-	a := g.activeAttempt
-	b := a.originalReader
-	attempt := ReaderAttempt{checkingReader: a}
-	if !g.readerLive(ctx) {
-		return false
-	}
-	if _, err := g.readerProof.CheckReaderAttempt(attempt, b.activeRecord, b.readerDevice); err != nil {
-		return false
-	}
-	if err := g.readerOwner.CheckReaderClaim(ctx, attempt); err != nil {
+	if !g.readerLive(ctx) || !g.readerProof.readerActive(g.activeAttempt) || !g.confirmReader(ctx) {
 		return false
 	}
 	anchor := g.readerAnchor
@@ -73,8 +74,7 @@ func (g localReader) readerCurrent(ctx context.Context) bool {
 	if err != nil || !sameObservation(anchor.marker, marker) {
 		return false
 	}
-	_, err = g.readerProof.CheckReaderAttempt(attempt, b.activeRecord, b.readerDevice)
-	return err == nil && g.readerLive(ctx)
+	return g.readerProof.readerActive(g.activeAttempt) && g.readerLive(ctx)
 }
 
 func (g localReader) readerCreationLocked(t *birthLease, r *readerCommand) error {

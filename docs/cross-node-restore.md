@@ -568,7 +568,12 @@ requires a fresh [reservation](../internal/backend/shared/internal/worker/rechec
 under the original idle lock. A persisted checkpoint alone cannot
 create a process. All copies spend the same attempt before opening the
 reader. The worker rechecks custody before starting the child, before
-lending the directory and after a clean exit. Check the exact group,
+lending the directory and after a clean exit. Each call needs its own
+`CheckedReaderClaim`. The owner checks the exact reservation, record,
+device and group using that callback’s `ReaderAttempt`. A zero answer
+or a previous answer from the same reader must fail. Retire the attempt
+on return or panic. The answer alone says nothing about the journal or
+storage, which the owner must also inspect. Check the exact group,
 device, release, pidfd and populated directory and marker independently.
 A refused loan still needs a joined child. Keep the original domain
 locked until that wait finishes, including during cancellation or panic.

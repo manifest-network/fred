@@ -168,7 +168,7 @@ func TestReaderRecordDoesNotAuthorizeLaunch(t *testing.T) {
 	require.ErrorIs(t, err, ErrDomain)
 	require.Empty(t, stamp)
 	require.Zero(t, claim)
-	_, err = claim.CheckReaderAttempt(ReaderAttempt{}, v, dev)
+	_, err = claim.CheckReaderAttempt(ReaderAttempt{}, v, dev, "")
 	require.ErrorIs(t, err, ErrDomain)
 	_, err = claim.CheckLocalMatch(Idle{}, LocalMatch{}, v, dev)
 	require.ErrorIs(t, err, ErrDomain)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"math"
+	"sync/atomic"
 
 	"github.com/manifest-network/fred/internal/migration"
 )
@@ -36,8 +37,19 @@ type readerReservation struct {
 	spentReader  *readerAttempt // guarded by readerLease.mu
 }
 
-// ReaderAttempt can only identify the currently running callback.
-type ReaderAttempt struct{ checkingReader *readerAttempt }
+// ReaderAttempt identifies one custody callback. The underlying reader
+// can span several checks, but its creation, submission and completion
+// each need a fresh answer from the journal owner.
+type ReaderAttempt struct{ pendingReaderCheck *readerCheck }
+type readerCheck struct {
+	checkingReader *readerAttempt
+	checkEnded     atomic.Bool
+}
+
+// CheckedReaderClaim can only answer the callback that issued the
+// attempt. It cannot establish vacancy or authorize a later callback.
+type CheckedReaderClaim struct{ answeredReaderCheck *readerCheck }
+
 type readerAttempt struct {
 	originalReader   *readerReservation
 	readerInvocation context.Context
@@ -98,23 +110,28 @@ func (a *readerAttempt) ownsReaderLocked(b *readerReservation) bool {
 		a.issuedRecheck != nil && a.readerBirth.issuedReader == a.issuedRecheck
 }
 
-// CheckReaderAttempt is for the journal owner. It cannot establish
-// vacancy. The supervisor independently checks the exact pidfd before
-// submitting a directory to a live reader.
-func (v ReaderClaim) CheckReaderAttempt(a ReaderAttempt, record ReaderRecord, device Device) (string, error) {
+// CheckReaderAttempt compares the owner's exact journal reservation,
+// record, device and group with this invocation. The owner still owes its
+// own live journal and storage checks. A zero answer always refuses.
+func (v ReaderClaim) CheckReaderAttempt(a ReaderAttempt, record ReaderRecord, device Device, stamp string) (CheckedReaderClaim, error) {
+	b, c := v.reservation, a.pendingReaderCheck
+	if b == nil || c == nil || record != b.activeRecord || device != b.readerDevice || stamp != b.readerStamp ||
+		c.checkEnded.Load() || !v.readerActive(c.checkingReader) || c.checkEnded.Load() {
+		return CheckedReaderClaim{}, ErrDomain
+	}
+	return CheckedReaderClaim{answeredReaderCheck: c}, nil
+}
+
+func (v ReaderClaim) readerActive(p *readerAttempt) bool {
 	b := v.reservation
-	if b == nil || b.readerLease == nil || record != b.activeRecord || device != b.readerDevice {
-		return "", ErrDomain
+	if b == nil || b.readerLease == nil {
+		return false
 	}
 	l := b.readerLease
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	p := a.checkingReader
-	if !p.ownsReaderLocked(b) || p.readerBirth.currentBirthLocked() != nil || l.owner.stamp != b.readerStamp ||
-		leaseContextError(l.ctx) != nil || !liveDeadline(p.readerInvocation) {
-		return "", ErrDomain
-	}
-	return b.readerStamp, nil
+	return p.ownsReaderLocked(b) && p.readerBirth.currentBirthLocked() == nil && l.owner.stamp == b.readerStamp &&
+		leaseContextError(l.ctx) == nil && liveDeadline(p.readerInvocation)
 }
 
 // CheckLocalMatch is only valid after joining the borrow, before
