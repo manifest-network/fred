@@ -11870,5 +11870,192 @@
     "exhaustive": true,
     "sample": false,
     "temporal": "noCleanup"
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 202
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lateSignal",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lateCaller",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lateStop",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lateTimers",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "wakes",
+    "expect_violation": true,
+    "step": "missWake",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "custody",
+    "expect_violation": true,
+    "step": "earlyRelease",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "ack",
+    "expect_violation": true,
+    "step": "staleAck",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "custody",
+    "expect_violation": true,
+    "step": "refund",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "available",
+    "expect_violation": true,
+    "step": "drop",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "neverSuccess",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "neverLate",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "neverBoth",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "neverDetachedStop",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "neverStoreCancel",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "durable",
+    "expect_violation": true,
+    "step": "undo",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "progress",
+    "sample": false,
+    "distinct_states": 202
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noWriter",
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noWrite",
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noDetach",
+    "sample": false
+  },
+  {
+    "model": "migration_adapter_commit.qnt",
+    "variant": "migrationAdapterCommit",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noAnswer",
+    "sample": false
   }
 ]

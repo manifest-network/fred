@@ -2178,6 +2178,11 @@ attestation of each change. After delivery, check the still-open files,
 project, quota and storage identity again before returning the receipt.
 Both adapters attach backend shutdown cancellation before entering
 storage and keep it attached through journal confirmation and cleanup.
+A wake-up can arrive after a storage wait ends. At each check of the
+linked context, observe both original owners directly. If either has
+expired, close the linked context before reporting cancellation. This
+also wakes children already waiting on it. A check after an effect can
+reject the reply but cannot undo a transaction that already committed.
 After detachment, recheck the original caller, shutdown and local storage
 authority before returning a result. Check the caller and backend again
 if the local check took time. Each mutation still owes its own storage

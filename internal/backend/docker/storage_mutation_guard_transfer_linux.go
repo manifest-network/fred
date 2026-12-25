@@ -16,11 +16,50 @@ func withAdapterLifetime[R shared.PublishedSource | shared.ComparedStage](
 	caller, shutdown context.Context, local func(context.Context) error, use func(context.Context) (R, error),
 ) (R, error) {
 	var none R
-	if util.IsNilInterface(caller) || (shutdown != nil && util.IsNilInterface(shutdown)) || local == nil || use == nil {
+	if use == nil {
 		return none, shared.ErrTransferConflict
 	}
-	work, cancel := context.WithCancel(caller)
+	var result R
+	err := withAdapterScope(caller, shutdown, local, func(work context.Context) error {
+		var err error
+		result, err = use(work)
+		return err
+	})
+	if err != nil {
+		return none, err
+	}
+	return result, nil
+}
+
+// adapterWork keeps the worker wake-up and its original owners together.
+// AfterFunc delivery may lag behind either owner. A journal check after
+// a storage wait must see a cancellation even during that interval.
+type adapterWork struct {
+	context.Context
+	caller, shutdown context.Context
+	cancel           context.CancelFunc
+}
+
+func (w *adapterWork) Err() error {
+	if err := w.Context.Err(); err != nil {
+		return err
+	}
+	if checkAdapterLifetime(w.caller, w.shutdown) != nil {
+		// Close Done before reporting cancellation. Children waiting
+		// on the linked context must wake up as well.
+		w.cancel()
+	}
+	return w.Context.Err()
+}
+
+// The storage owner closes its pins before the final authority check.
+func withAdapterScope(caller, shutdown context.Context, local, use func(context.Context) error) error {
+	if util.IsNilInterface(caller) || (shutdown != nil && util.IsNilInterface(shutdown)) || local == nil || use == nil {
+		return shared.ErrTransferConflict
+	}
+	linked, cancel := context.WithCancel(caller)
 	defer cancel()
+	work := &adapterWork{Context: linked, caller: caller, shutdown: shutdown, cancel: cancel}
 	check := func() error {
 		if err := checkAdapterLifetime(caller, shutdown); err != nil {
 			return err
@@ -35,23 +74,20 @@ func withAdapterLifetime[R shared.PublishedSource | shared.ComparedStage](
 		}
 		return work.Err()
 	}
-	result, err := func() (R, error) {
+	err := func() error {
 		if shutdown != nil {
 			detach := context.AfterFunc(shutdown, cancel)
 			defer detach()
 		}
 		if err := check(); err != nil {
-			return none, err
+			return err
 		}
 		return use(work)
 	}()
 	if err != nil {
-		return none, err
+		return err
 	}
-	if err := check(); err != nil {
-		return none, err
-	}
-	return result, nil
+	return check()
 }
 
 // The caller and backend are independent cancellation sources. A passed

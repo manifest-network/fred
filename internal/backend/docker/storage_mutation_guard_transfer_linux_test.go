@@ -186,3 +186,38 @@ func TestTransferAdapterDetachment(t *testing.T) {
 		})
 	}
 }
+
+// Neither callback wakes the linked context in this schedule. A journal
+// check inside the scope must close Done and wake existing children.
+func TestAdapterWorkSeesDelayedCancellation(t *testing.T) {
+	for _, source := range []string{"caller", "backend"} {
+		t.Run(source, func(t *testing.T) {
+			caller, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			backend, stop := context.WithCancel(t.Context())
+			defer stop()
+			got, err := withAdapterLifetime(delayedAdapterStop{caller}, delayedAdapterStop{backend}, func(work context.Context) error {
+				return work.Err()
+			}, func(work context.Context) (shared.PublishedSource, error) {
+				child, finish := context.WithCancel(work)
+				defer finish()
+				require.NoError(t, work.Err())
+				if source == "caller" {
+					cancel()
+				} else {
+					stop()
+				}
+				require.ErrorIs(t, work.Err(), context.Canceled)
+				select {
+				case <-work.Done():
+				default:
+					t.Fatal("Err reported cancellation with Done still open")
+				}
+				require.ErrorIs(t, child.Err(), context.Canceled)
+				return shared.PublishedSource{}, work.Err()
+			})
+			require.Zero(t, got)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
