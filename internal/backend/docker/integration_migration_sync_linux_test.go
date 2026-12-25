@@ -67,7 +67,11 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 
 			// Leave all worker and outer postchecks intact. Observe only
 			// the storage owner's checks inside the live sync window.
+			var delivering atomic.Bool
 			var observing atomic.Int32
+			withinSync := func() bool {
+				return delivering.Load() && observing.Load() == 0
+			}
 			var revoke context.CancelFunc
 			receive := p.preparer.receivePrivate
 			p.preparer.receivePrivate = func(ctx context.Context, d importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
@@ -77,14 +81,17 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 					defer observing.Add(-1)
 					return check(ctx, phase)
 				}
-				if tc.fault == revokeSync {
-					deliver := d.receiveAndSync
-					d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
-						work, cancel := context.WithCancel(bound)
-						defer cancel()
-						revoke = cancel
-						return deliver(work, receiver)
+				deliver := d.receiveAndSync
+				d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
+					delivering.Store(true)
+					defer delivering.Store(false)
+					if tc.fault != revokeSync {
+						return deliver(bound, receiver)
 					}
+					work, cancel := context.WithCancel(bound)
+					defer cancel()
+					revoke = cancel
+					return deliver(work, receiver)
 				}
 				return receive(ctx, d, permit)
 			}
@@ -95,7 +102,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 			if tc.fault == noFault {
 				live := p.preparer.importInspection.stillLocal
 				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
-					if observing.Load() == 0 {
+					if withinSync() {
 						localAt[len(times)]++
 					}
 					return live(ctx)
@@ -109,7 +116,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				if err := refresh(ctx); err != nil {
 					return err
 				}
-				if observing.Load() != 0 {
+				if !withinSync() {
 					return nil
 				}
 				info, err := dir.Stat()
@@ -148,7 +155,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 					if err := live(ctx); err != nil {
 						return err
 					}
-					if observing.Load() == 0 && len(times) == stop && broken == nil {
+					if withinSync() && len(times) == stop && broken == nil {
 						broken = marker
 						if stop == 3 {
 							broken = dir
@@ -182,7 +189,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 			if swapParent || tc.fault == revokeSync || tc.fault == loseParentSync {
 				live := p.preparer.importInspection.stillLocal
 				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
-					if observing.Load() != 0 || len(times) != stop {
+					if !withinSync() || len(times) != stop {
 						return live(ctx)
 					}
 					localChecks++
