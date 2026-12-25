@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"runtime"
 	"time"
@@ -162,7 +163,13 @@ func (v startedLoader) lendRoot(ctx context.Context, s birthSlot, bound boundLoa
 		return none, errRootLoan
 	}
 	stamp, err := s.occupiedBirth(v.exactChild)
-	if err != nil || stamp != c.commandStamp || !liveDeadline(ctx) {
+	// CommandContext can kill the child during the occupancy check,
+	// before the separate lease observes cancellation. Refuse a lost
+	// loan first. A live attempt still requires the exact child and domain.
+	if !liveDeadline(ctx) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return none, errRootLoan
+	}
+	if err != nil || stamp != c.commandStamp {
 		return none, ErrDomain
 	}
 	if bound.beforeSubmission(c) != nil || !liveDeadline(ctx) {
