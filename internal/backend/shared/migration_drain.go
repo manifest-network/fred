@@ -50,8 +50,28 @@ func (g workerGuard) drainExport(s *CloseSettlement, pin RetainedSourcePin, targ
 			return err
 		}
 		next, err := exportEpochs.reconcileWorker(current.exportCheckpoint, scope, g)
-		if err != nil || next == current.exportCheckpoint {
+		if err != nil {
 			return err
+		}
+		// A guarded request must refer to an actual launch claim.
+		// reconcileWorker checks the group for a live claim. On replay
+		// it returns the settled checkpoint without consulting the guard.
+		if g != (workerGuard{}) && current.exportCheckpoint.Phase != workerClaimed {
+			if next.DomainSHA256 == "" {
+				return ErrTransferConflict
+			}
+			stamp, err := g.checkWorker(scope.Source.Intent.Source)
+			if err != nil || stamp != next.DomainSHA256 {
+				return ErrTransferBusy
+			}
+		}
+		// Reading cgroup identity, limits and occupancy can block
+		// past the signed command's deadline.
+		if _, err := store.migrationAuthority.DrainExport(command); err != nil {
+			return err
+		}
+		if next == current.exportCheckpoint {
+			return nil
 		}
 		current.exportCheckpoint = next
 		return writeMigrationSource(tx.Bucket(migrationSourcesBucket), *current)

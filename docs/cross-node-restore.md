@@ -1258,6 +1258,16 @@ epoch and invalidates even a copied paired receipt. Recovery uses the
 same checks. Draining leaves the destination charged and the source
 protected. A separate cancellation or handoff controls their release.
 
+A [claimed sender](../internal/backend/shared/migration_export_drain_linux.go)
+requires the exact signed export drain under a bounded caller. Reopen
+the pinned source and the assigned group after a process restart.
+Acquire the group before the source command lock and hold it through
+the journal update. Recheck the group even on a guarded replay. A
+replacement group or an unspent admission cannot establish this result.
+A late cancellation can hide a committed drain. Retry the same attempt
+with a fresh signature. This only settles the sender. It preserves the
+source pin and cannot attest a destination receipt.
+
 For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
 identity in the launch claim. Place the child into that group at creation
 with [CLONE_INTO_CGROUP](https://man7.org/linux/man-pages/man2/clone.2.html).

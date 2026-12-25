@@ -177,6 +177,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_sync_window](migration_sync_window.qnt) | One comparison and one callback. Join in-flight storage work and accept only the original result after successful sync. | 2649 |
 | [migration_sync_guard](migration_sync_guard.qnt) | One owner check around a locked read. A contended closer cancels work before joining the holder. | 528 |
 | [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. Distinguish failed start, failed publication after the loan and failed teardown after publication. | 460 |
+| [migration_export_drain](migration_export_drain.qnt) | Settle a claimed sender under the original vacant group. Retain the source pin across a lost reply, replay and a later epoch. | 588 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
 
 The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
@@ -339,6 +340,26 @@ python3 models/quint/run.py --model migration_command_claim
 python3 models/quint/verify.py --model migration_command_claim
 ```
 
+### Claimed sender recovery
+
+The [export drain model](migration_export_drain.qnt) follows one sender
+through a launch claim, a fork that may still be invisible, and an empty
+group. The journal check needs the original group and lock, even when the
+same claim has already drained. An empty replacement and a revoked unused
+admission cannot substitute. The caller deadline and signed grant can
+expire independently. A committed drain preserves the source pin and
+settles only the epoch observed in the transaction. A newer epoch can
+start before that result is reported. After a lost reply, a fresh request
+for the old epoch must refuse if the journal has moved on.
+
+TLC reaches 588 distinct states for both safety and conditional progress.
+Fifteen safety mutations, seven reachability witnesses and four missing
+fairness controls complement the positive checks. The [35 schedules](migration_export_drain_test.qnt)
+exercise replay after process restart on the same boot, an overtaking
+epoch, and refusals before and after commit. The group and signature
+checks stand for their Go implementations. The model does not assume the
+worker exits or the original group remains available.
+
 ### Conditional progress
 
 ```sh
@@ -365,6 +386,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |
 | `migration_sync_guard` | Contended close | The holder returns before the window closes. | A scheduled closer signals cancellation, canceled work returns and the closer joins. Each assumption is checked separately. |
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
+| `migration_export_drain` | Drain requested, with at most one lost response | Return success or refusal under weak fairness for request, transaction, reply and reopen. | Removing any one obligation permits indefinite stuttering. No fairness on worker exit is assumed. |
 | `migration_recovery_reader` | Reader supervisor lost | The reader hold is eventually retired without restoring a result. | The original group and ledger become available, any pending creation resolves, an orphan exits and reconciliation runs. |
 | `migration_recovery_reader` | Cancellation while the supervisor is live | The hold is eventually retired by the supervisor or by reconciliation after a crash. | The same assumptions as for a lost supervisor, plus a live supervisor eventually attempting retirement when enabled. |
 | `migration_reader_return` | A local reader has received the stage | The supervisor returns a local observation or refuses it. | The child eventually exits and the original supervisor completes its wait, result check, join and return decision under weak fairness. |
