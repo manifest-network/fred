@@ -14,7 +14,9 @@ import (
 
 // SendRetained and ReceivePrivate are the storage adapters for one
 // locally admitted instance. Neither adapter selects the peer, worker
-// or command. Storage receives the session-bounded caller context.
+// or command. Use the supplied session context or a shorter child for
+// all storage waits. On return or panic dispatch cancels the context
+// before the domain waits for any outstanding permit borrow.
 type SendRetained func(context.Context, migration.Transfer, SendPermit) (PublishedSource, error)
 type ReceivePrivate func(context.Context, migration.Transfer, ReceivePermit) (ComparedStage, error)
 
@@ -40,17 +42,17 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 	defer stop()
 	local := t.Source.Intent.Source
 	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
-		if err := checkClaimContext(ctx); err != nil {
+		// This defer runs before the domain joins its exclusive borrower.
+		// The outer defer also covers failure to acquire the domain.
+		defer stop()
+		if err := checkClaimPair(ctx, work); err != nil {
 			return err
 		}
 		l, err := g.claimExport(p)
 		if err != nil {
 			return err
 		}
-		if err := checkClaimContext(ctx); err != nil {
-			return err
-		}
-		if err := checkClaimContext(work); err != nil {
+		if err := checkClaimPair(ctx, work); err != nil {
 			return err
 		}
 		permit := l.sendPermit()
@@ -115,17 +117,17 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 	defer stop()
 	local := t.Source.Intent.Destination
 	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
-		if err := checkClaimContext(ctx); err != nil {
+		// This defer runs before the domain joins its exclusive borrower.
+		// The outer defer also covers failure to acquire the domain.
+		defer stop()
+		if err := checkClaimPair(ctx, work); err != nil {
 			return err
 		}
 		l, err := g.claimImport(p)
 		if err != nil {
 			return err
 		}
-		if err := checkClaimContext(ctx); err != nil {
-			return err
-		}
-		if err := checkClaimContext(work); err != nil {
+		if err := checkClaimPair(ctx, work); err != nil {
 			return err
 		}
 		permit := l.receivePermit()
@@ -133,7 +135,7 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 		if err != nil {
 			return err
 		}
-		if got.comparedSetup.completedSetup != permit.setupPermit.claimedImport {
+		if got.comparedSetup.completedSetup == nil || got.comparedSetup.completedSetup != permit.setupPermit.claimedImport {
 			return ErrTransferConflict
 		}
 		i, err := l.afterSetup(got.comparedSetup)

@@ -14,17 +14,17 @@ func TestStageSyncReceipt(t *testing.T) {
 		require.False(t, reflect.TypeOf(other).ConvertibleTo(reflect.TypeOf(SyncedStage{})))
 	}
 	var omitted stageSyncWindow
-	require.Nil(t, omitted.closeSyncWindow())
+	require.Nil(t, omitted.closeSyncWindow(nil))
 	issued := new(ReceivedStage)
 	w := stageSyncWindow{issuedSync: issued, syncAttempted: true}
-	require.Same(t, issued, w.closeSyncWindow())
-	require.Nil(t, w.closeSyncWindow())
+	require.Same(t, issued, w.closeSyncWindow(nil))
+	require.Nil(t, w.closeSyncWindow(nil))
 
 	// A result left by an overlapping callback is never usable.
 	busy := stageSyncWindow{syncAttempted: true}
 	busy.windowLock.Lock()
 	done := make(chan *ReceivedStage, 1)
-	go func() { done <- busy.closeSyncWindow() }()
+	go func() { done <- busy.closeSyncWindow(nil) }()
 	require.Eventually(t, busy.windowClosing.Load, 3*time.Second, time.Millisecond)
 	require.Empty(t, done)
 	busy.issuedSync = issued
@@ -54,7 +54,7 @@ func TestStageSyncRejectsDetachedChecks(t *testing.T) {
 	refusedSync(t, r, StagePin{pinnedSetup: new(setupBinding)}, unexpected, ErrTransferConflict)
 	refusedSync(t, r, pin, unexpected, context.Canceled)
 	refusedSync(t, r, pin, unexpected, ErrTransferBusy)
-	require.Nil(t, a.syncWindow.closeSyncWindow())
+	require.Nil(t, a.syncWindow.closeSyncWindow(nil))
 	refusedSync(t, r, pin, unexpected, ErrTransferConflict)
 }
 
@@ -83,4 +83,33 @@ func TestStageSyncPanicEndsCheck(t *testing.T) {
 	require.Panics(t, func() { _ = permit.CheckStageSync(StagePin{}) })
 	require.ErrorIs(t, permit.CheckStageSync(StagePin{}), ErrTransferConflict)
 	require.ErrorIs(t, permit.syncLoan.retireSyncLoan(), ErrTransferConflict)
+}
+
+func TestStageSyncCloseCancelsBeforeJoin(t *testing.T) {
+	work, stop := context.WithCancel(t.Context())
+	defer stop()
+	var clean stageSyncWindow
+	require.Nil(t, clean.closeSyncWindow(stop))
+	require.NoError(t, work.Err())
+
+	pin := StagePin{pinnedSetup: new(setupBinding)}
+	active := stageSyncWindow{windowPin: pin}
+	active.windowLock.Lock()
+	done := make(chan *ReceivedStage, 1)
+	go func() { done <- active.closeSyncWindow(stop) }()
+	select {
+	case <-work.Done():
+	case <-time.After(3 * time.Second):
+		active.windowLock.Unlock()
+		<-done
+		t.Fatal("sync window waited for an active borrow without canceling work")
+	}
+	closing := active.windowClosing.Load()
+	stillHeld := active.windowPin == pin
+	active.windowLock.Unlock()
+	require.Nil(t, <-done)
+	require.True(t, closing)
+	require.True(t, stillHeld)
+	require.Zero(t, active.windowPin)
+	require.ErrorIs(t, work.Err(), context.Canceled)
 }

@@ -2,12 +2,15 @@ package shared
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend"
 )
 
 // Below the storage boundary these fixtures supply the same observations
@@ -53,7 +56,11 @@ func TestReceiptJournalPreservesOrderedPrefix(t *testing.T) {
 	} {
 		bad := second
 		change(&bad.inspectedDrain.drainedReceipt)
-		f.expectRefusal(t, func() error { return s.recordPrivateImport(bad) })
+		f.expectRefusal(t, func() error {
+			err := s.recordPrivateImport(bad)
+			require.ErrorIs(t, err, ErrTransferConflict)
+			return err
+		})
 	}
 	require.NoError(t, s.recordPrivateImport(second))
 	require.Equal(t, charge, f.b.pool.destinations.total)
@@ -197,4 +204,62 @@ func TestReceiptJournalConcurrentReplay(t *testing.T) {
 	require.Len(t, r.Received.Members, 1)
 	require.Equal(t, workerReceived, r.importCheckpoint.Phase)
 	f.denyRefund(t)
+}
+
+// A bound booking and a retained booking have the same journal
+// obligations, including a retry after an acknowledgment was lost.
+func TestReceiptJournalBoundReplay(t *testing.T) {
+	f, request, _ := newDirtyBoundFixture(t)
+	s := f.b.store
+	i := f.inspected(t)
+	charge := f.b.pool.destinations.total
+	require.NoError(t, s.recordPrivateImport(i))
+	row, epochs := f.b.snapshot(t), epochRows(t, s, importEpochs)
+	require.NoError(t, s.recordPrivateImport(i))
+	hold := f.b.pool.HoldUnaccountedFootprint()
+	err := s.recordPrivateImport(i)
+	hold.Release()
+	require.ErrorIs(t, err, ErrResourceAccountingIncomplete)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := i
+	stopped.inspectionContext = &receiptDeadline{Context: ctx, remaining: 2, cancel: cancel}
+	require.ErrorIs(t, s.recordPrivateImport(stopped), context.Canceled)
+	expired := i
+	expired.inspectionContext = pastClaimDeadline{t.Context()}
+	require.ErrorIs(t, s.recordPrivateImport(expired), context.DeadlineExceeded)
+	other := newReceivedFixture(t)
+	require.ErrorIs(t, other.b.store.recordPrivateImport(i), ErrTransferConflict)
+
+	_, refund := f.b.liveCommands(t, request)
+	require.ErrorIs(t, s.AbortRunningDestination(refund), ErrTransferBusy)
+	require.NoError(t, s.recordPrivateImport(i))
+	require.Equal(t, charge, f.b.pool.destinations.total)
+	require.Equal(t, row, f.b.snapshot(t))
+	require.Equal(t, epochs, epochRows(t, s, importEpochs))
+}
+
+func TestReceiptJournalRejectsClearedPredecessor(t *testing.T) {
+	f := newReceivedFixture(t)
+	f.dirty(t)
+	i := f.inspected(t)
+	require.NoError(t, f.edit(func(r *destinationRecord) { r.importCheckpoint.Phase = workerCleared }))
+	f.expectRefusal(t, func() error {
+		err := f.b.store.recordPrivateImport(i)
+		require.ErrorIs(t, err, ErrTransferConflict)
+		return err
+	})
+}
+
+func TestReceiptJournalCheckpointFitsSlot(t *testing.T) {
+	// The variable-length prefix is charged against the booking.
+	// The separate epoch slot pays for the key and the full checkpoint.
+	digest := strings.Repeat("f", 64)
+	e := epochCheckpoint{Phase: workerReceived, Epoch: math.MaxUint64, Volume: backend.MaxOperationQuantity,
+		SetSHA256: digest, DomainSHA256: digest, Checksum: digest}
+	require.True(t, importEpochs.validWorker(e))
+	body, err := json.Marshal(e)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(digest)+len(body), epochSlot)
 }

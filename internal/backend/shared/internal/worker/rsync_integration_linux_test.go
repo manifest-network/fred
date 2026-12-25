@@ -23,7 +23,7 @@ import (
 
 func testRuntimeDigest(t *testing.T, image string, role treeSide, suffix string) string {
 	t.Helper()
-	digest := testutil.RsyncRuntimeDigest(t, image, testutil.RsyncTestRole(role), suffix)
+	digest := testutil.RsyncRuntimeDigest(t, image, runtimeTestRole(t, role), suffix)
 	return hex.EncodeToString(digest[:])
 }
 

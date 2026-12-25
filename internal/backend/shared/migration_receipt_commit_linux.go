@@ -87,8 +87,11 @@ func (r *destinationRecord) recordMember(v PrivateImportReceipt) (*destinationRe
 	}
 	p.Members = append(p.Members, v.receiptMember)
 	r.importCheckpoint.Phase = workerReceived
+	// The locked read already validated the persisted prefix. An
+	// invalid extension conflicts with that prefix. Keep corruption
+	// errors from the original read distinct from refused evidence.
 	if err := r.validateReceived(); err != nil {
-		return nil, err
+		return nil, ErrTransferConflict
 	}
 	return r, nil
 }

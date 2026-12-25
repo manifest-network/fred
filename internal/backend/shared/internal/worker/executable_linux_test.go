@@ -29,7 +29,8 @@ func TestOnlyBoundedReleaseInputs(t *testing.T) {
 	require.ErrorIs(t, err, errIsolation)
 	require.Zero(t, pin)
 	release.loaderSHA256[0] = 1
-	for _, bad := range []context.Context{nil, ctx, t.Context()} {
+	type nilContext struct{ context.Context }
+	for _, bad := range []context.Context{nil, (*nilContext)(nil), ctx, t.Context()} {
 		pin, err = release.pinLoader(bad, dir)
 		require.ErrorIs(t, err, errIsolation)
 		require.Zero(t, pin)
