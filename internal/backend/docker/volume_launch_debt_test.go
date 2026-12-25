@@ -38,11 +38,19 @@ func newVolumeDispatchHarness(t *testing.T) *volumeDispatchHarness {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = callbacks.Close() })
 	_, settlement := operationSettlementForCallbackTest(t, callbacks)
+	h := volumeDispatchForJournal(t, callbacks, settlement)
+	h.callbackPath = callbackPath
+	return h
+}
+
+func volumeDispatchForJournal(t *testing.T, callbacks *shared.CallbackStore, settlement *shared.OperationSettlement) *volumeDispatchHarness {
+	t.Helper()
 	value, ok := operationIntentTestAuthorities.Load(callbacks)
 	require.True(t, ok)
 	authority := value.(*operationIntentTestAuthority)
 	b := &Backend{stopCtx: t.Context(), storageIdentity: authority.storage.ID(), storeAuthorityGate: authority.gate,
 		storageVerifier: testDockerRuntimeStorageVerifier{id: authority.storage.ID()}}
+	var err error
 	b.volumeLaunches, err = newVolumeLaunchCoordinator(callbacks)
 	require.NoError(t, err)
 	docker := &mockDockerClient{}
@@ -54,7 +62,7 @@ func newVolumeDispatchHarness(t *testing.T) *volumeDispatchHarness {
 		"app": {Image: image.Reference()},
 	}}, map[string]imageexec.Image{"app": image})
 	require.NoError(t, err)
-	h := &volumeDispatchHarness{backend: b, compose: compose, prepared: prepared, settlement: settlement, callbacks: callbacks, callbackPath: callbackPath}
+	h := &volumeDispatchHarness{backend: b, compose: compose, prepared: prepared, settlement: settlement, callbacks: callbacks}
 	// Inject a refusal through the bound authority seam, not through a caller
 	// flag that purports to prove whether a launch was dispatched.
 	authorize := func(ctx context.Context, operation string) (context.Context, func(), error) {
