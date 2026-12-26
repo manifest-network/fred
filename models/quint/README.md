@@ -165,7 +165,8 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance and acceptance. | 674 / 100 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
 | [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
-| [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Keep verified instances across unused grants and failed retries. Recheck volatile evidence after power loss and keep the whole booking until all remaining work is reclaimed or committed. Rebuild a lost comparison over the same synchronized stage after restart. Require an empty recorded prefix and no remaining trees at refund. | 1,200 normally, 2,484 with a missed removal, 1,380 with a pending record |
+| [migration_durable_receipt](migration_durable_receipt.qnt) | Distinguish delayed writer errors from independent reader and barrier errors. Check private metadata ordering, original handles, the last storage observation and single-use dispatch. | 443 |
+| [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Reinspect recorded members. Require fresh drain evidence for the exact interrupted attempt before reclamation, even after another restart. Check drain and physical removal separately. Require an empty recorded prefix and no remaining trees at refund. | 3,008 normally, 7,668 with a missed removal, 3,296 with a pending record |
 | [migration_receipt_commit](migration_receipt_commit.qnt) | Second private instance after an unused epoch. Separate signed drain, exclusive storage recheck, atomic ordered append and acknowledgment. Lose either reply, drop a volatile comparison on restart and recheck a recorded member before reporting it. A failed inspection or canceled commit releases the pin under fair cleanup. A fresh caller must acquire a new pin and inspect again. Authenticate the worker stamp at drain and append, including both retries. Stable progress requires fair drain, inspection and publication. | 1,210 |
 | [migration_receipt_recovery](migration_receipt_recovery.qnt) | Reconstruct only a committed member from a retained or bound booking. Check initial receipt origin and stopped cohort at lookup; bind phase and cohort changes thereafter to the owner revision inside `epochJournal.checksum`. Linearize lookup and confirmation at the locked journal read (capturing `checkedStamp` so journal advances and owner updates may interleave while `Checked` or `Reported`), then recheck the caller on return. Distinguish busy (`ErrTransferBusy`) from stale/conflict (`ErrTransferConflict`) refusals, cover re-indexed volume aliasing, all scope/member fields, member-2 retirement invalidation and repeated confirmation. Under fair scheduling each call finishes; a fresh retry after a transient failure or settled busy row succeeds under stable conditions. | 12,598 |
 | [migration_recovery_reader](migration_recovery_reader.qnt) | One charged prefix, two local reader claims, one transfer retirement and one accounting or group interruption. Protect against stale releases, a crash during process creation and a late orphan. | 540 |
@@ -694,6 +695,38 @@ after detachment and distinguish a canceled attempt from a stale effect.
 ```sh
 quint test --backend=typescript --main=migrationStorageReturnTests migration_storage_return_test.qnt
 quint test --backend=rust --main=migrationStorageReturnTests migration_storage_return_test.qnt
+```
+
+### Volume receipts and recovery
+
+The writer and reader use distinct file descriptions. In the delayed
+writeback control, the reader observes matching cached bytes after the
+writer skips its own sync. The first private root update is already
+unsafe. A separate schedule carries the fault through all four storage
+operations to a false success. The two evaluators also exercise a loss
+during a pending call, a failed final inspection and substitution of an
+earlier receipt.
+
+The storage owner makes its last observation while the original
+directory and marker are open. A later dispatch cannot inspect those
+files. Its result is volatile until a separate drain and journal
+transaction records the member. Progress after losing authority assumes
+that the pending call eventually returns and the owner runs cleanup.
+The temporal controls drop each condition in turn.
+
+In the prefix model, a warm restart may preserve every byte. A crash
+still invalidates the unfinished attempt. Reclaim it only after fresh
+evidence of drain. An already recorded prefix can survive the same
+crash, but sealing requires a new inspection of all its entries.
+The inspection abstracts local verification of the committed identity
+and contents. It does not grant filesystem access.
+
+Both CLI runners select these schedules by model. To check them with
+the other evaluator, run the following from this directory.
+
+```sh
+quint test --backend=rust --main=migrationDurableReceiptTests migration_durable_receipt_test.qnt
+quint test --backend=rust --main=migrationPrefixTests migration_prefix_test.qnt
 ```
 
 ### Rechecking a committed member after restart

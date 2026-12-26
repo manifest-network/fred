@@ -456,6 +456,36 @@ the local root and marker inodes and the complete digest before
 sealing. Re-establish the filesystem identity independently after
 restart. A comparison grants no right to publish or clean up.
 
+The [durable receipt model](../models/quint/migration_durable_receipt.qnt)
+separates a successful comparison from permission to report a locally
+durable volume. Require the [receiver's own file syncs](https://download.samba.org/pub/rsync/rsync.1)
+as well as the independent reader's flush. A reader that opens the
+file later can see matching cached bytes without observing an earlier
+writeback error. A failed writer, independent comparison or flush
+cannot authorize even a private metadata update. Keep the original
+directory and project marker open through the last storage check.
+Match the exact attempt, setup, project and layout before changing
+metadata.
+
+The planned XFS barrier makes a fresh metadata update to the private
+staging root, outside all tenant directories, then syncs that root.
+Also sync the original marker and the directory containing the stage. The ordering
+assumption is specific to [XFS checkpoint sequencing](https://docs.kernel.org/filesystems/xfs/xfs-delayed-logging-design.html).
+Directory sync forces the inode log on
+[Linux 5.15](https://github.com/gregkh/linux/blob/linux-5.15.y/fs/xfs/xfs_file.c#L102-L112)
+and [Linux 6.18](https://github.com/torvalds/linux/blob/v6.18/fs/xfs/xfs_file.c#L62-L72).
+The model checks the order of successful operations. It assumes the
+filesystem and device honor their persistence contracts.
+
+Recheck custody, quota, file identities and storage authority after
+the barrier, while both pins are live. A call already in progress may
+finish after revocation. Reject further changes and discard its result.
+The outer dispatch checks the worker, caller, session, journal and
+original deadline. It cannot reopen those paths. It must accept the
+exact issued receipt at most once. The later receipt commit separately
+rechecks storage under its own borrow. A local receipt grants no
+permission to activate or refund.
+
 The [verification model](../models/quint/migration_verification.qnt)
 starts when the receiver has joined. Keep the same claimed epoch, group
 identity and exclusive lock. Wait for every writer to leave the group
@@ -935,17 +965,20 @@ how B remembers progress when each grant covers one volume. Start with
 the first durable instance. Advance one position only after the worker
 has drained, the exact tree is durable and a comparison for that instance
 and epoch succeeded. Record the result and settle the worker in one
-transaction. A power loss invalidates an in-memory comparison. Recheck
-the recovered stage before accepting it. A failed second transfer or
-retirement of an unused grant preserves the verified first volume.
-Keep the whole booking through cleanup. Before sealing the set, inspect
-every stage again. An abort must reclaim all of them before refund.
-Check both the recorded prefix and the absence of physical staging
-trees at refund. The fault controls separately lose track of an existing
-tree and leave the recorded obligation after physical removal.
-A recovery witness rechecks the same synchronized second stage after
-losing the original comparison and commits both volumes without another
-transfer.
+transaction. A restart can recover only recorded members. A complete
+sync, matching cached bytes or a delayed comparison cannot substitute
+for that transaction. Keep the unrecorded attempt private and charged.
+Prove the worker group has drained and reclaim that exact attempt
+before advancing to a fresh epoch. A failed second transfer or an
+unused grant preserves the verified first volume.
+
+Before sealing the set, inspect every recorded member again. On abort,
+check both the empty recorded prefix and the absence of physical
+staging trees before refund. Separate controls lose track of an
+existing tree or leave a recorded obligation after physical removal.
+One schedule rechecks both recorded volumes after restart. Another
+loses the second attempt after sync but before recording, then drains,
+reclaims and retries it at epoch three.
 
 The [stream model](../models/quint/migration_stream.qnt) specifies the
 remaining admission and drain requirements. Check the actual layout,
