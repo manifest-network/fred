@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -163,6 +164,8 @@ func TestTransferAdapterDetachment(t *testing.T) {
 					require.True(t, detached)
 					if fault == "during-check" {
 						cancel()
+						// Force the caller to check again after this wait.
+						return nil
 					}
 				}
 				return work.Err()
@@ -183,6 +186,134 @@ func TestTransferAdapterDetachment(t *testing.T) {
 			default:
 				require.ErrorIs(t, err, context.Canceled)
 			}
+		})
+	}
+}
+
+// Neither callback wakes the linked context in this schedule. A journal
+// check inside the scope must close Done and wake existing children.
+func TestAdapterWorkSeesDelayedCancellation(t *testing.T) {
+	for _, source := range []string{"caller", "backend"} {
+		t.Run(source, func(t *testing.T) {
+			caller, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			backend, stop := context.WithCancel(t.Context())
+			defer stop()
+			got, err := withAdapterLifetime(delayedAdapterStop{caller}, delayedAdapterStop{backend}, func(work context.Context) error {
+				return work.Err()
+			}, func(work context.Context) (shared.PublishedSource, error) {
+				child, finish := context.WithCancel(work)
+				defer finish()
+				require.NoError(t, work.Err())
+				if source == "caller" {
+					cancel()
+				} else {
+					stop()
+				}
+				require.ErrorIs(t, work.Err(), context.Canceled)
+				select {
+				case <-work.Done():
+				default:
+					t.Fatal("Err reported cancellation with Done still open")
+				}
+				require.ErrorIs(t, child.Err(), context.Canceled)
+				return shared.PublishedSource{}, work.Err()
+			})
+			require.Zero(t, got)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+// The deadline is fixed at construction. Unlike a real timer, this
+// clock cannot deliver cancellation, even after the deadline passes.
+type unsignaledDeadline struct {
+	delayedAdapterStop
+	by time.Time
+}
+
+func (c unsignaledDeadline) Deadline() (time.Time, bool) { return c.by, true }
+
+func TestAdapterWorkDeadline(t *testing.T) {
+	for _, kind := range []string{"pending-timer", "pending-notification", "explicit-cancel", "backend-deadline"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				deadline := time.Now().Add(time.Second)
+				caller := ctx
+				var shutdown context.Context
+				want := context.DeadlineExceeded
+				switch kind {
+				case "pending-timer":
+					caller = unsignaledDeadline{delayedAdapterStop{ctx}, deadline}
+				case "pending-notification":
+					timed, stop := context.WithDeadline(ctx, deadline)
+					defer stop()
+					caller = delayedAdapterStop{timed}
+				case "backend-deadline":
+					shutdown = unsignaledDeadline{delayedAdapterStop{ctx}, deadline}
+					want = context.Canceled
+				case "explicit-cancel":
+					// A cancellation cause alone must not reclassify Err.
+					want = context.Canceled
+				}
+				err := withAdapterScope(caller, shutdown, func(c context.Context) error { return c.Err() }, func(work context.Context) error {
+					require.NoError(t, work.Err())
+					child, finish := context.WithCancel(work)
+					defer finish()
+					notified := make(chan error, 1)
+					detach := context.AfterFunc(work, func() { notified <- work.Err() })
+					defer detach()
+					if kind == "explicit-cancel" {
+						cancel(context.DeadlineExceeded)
+					} else {
+						time.Sleep(2 * time.Second)
+					}
+					if kind == "pending-notification" {
+						require.ErrorIs(t, caller.Err(), context.DeadlineExceeded)
+					}
+					if kind == "pending-timer" {
+						require.NoError(t, caller.Err())
+					}
+					const readers = 8
+					answers := make(chan error, readers)
+					for range readers {
+						go func() {
+							got := work.Err()
+							select {
+							case <-work.Done():
+								answers <- got
+							default:
+								answers <- nil
+							}
+						}()
+					}
+					for range readers {
+						require.Equal(t, want, <-answers)
+					}
+					synctest.Wait()
+					select {
+					case seen := <-notified:
+						require.Equal(t, want, seen)
+					default:
+						t.Fatal("work cancellation failed to notify callback")
+					}
+					select {
+					case <-child.Done():
+						require.Error(t, child.Err())
+					default:
+						t.Fatal("child still waiting after owner stopped")
+					}
+					if want == context.DeadlineExceeded {
+						require.ErrorIs(t, context.Cause(work), want)
+						require.ErrorIs(t, context.Cause(child), want)
+					}
+					cancel(nil)
+					return work.Err()
+				})
+				require.Equal(t, want, err)
+			})
 		})
 	}
 }
