@@ -126,23 +126,41 @@ func (j epochJournal) reconcileWorker(e epochCheckpoint, scope migration.Transfe
 	if err != nil || e.SetSHA256 != set || e.Volume != scope.Volume || e.Epoch != scope.Epoch || !j.validWorker(e) {
 		return epochCheckpoint{}, ErrTransferConflict
 	}
+	// A guarded export must refer to a launch. Recheck the original
+	// domain even on replay. Revoking an unused admission leaves no
+	// domain stamp and cannot be mistaken for a claimed sender drain.
+	sender := j == exportEpochs && guard != (workerGuard{})
 	switch e.Phase {
-	case workerDrained, workerDirty, workerReceived, workerCleared:
+	case workerDirty, workerReceived, workerCleared:
 		return e, nil
 	case workerAdmitted:
+		if sender {
+			return epochCheckpoint{}, ErrTransferConflict
+		}
 		e.Phase = workerDrained
 		return e, nil
+	case workerDrained:
+		if !sender {
+			return e, nil
+		}
+		if e.DomainSHA256 == "" {
+			return epochCheckpoint{}, ErrTransferConflict
+		}
 	case workerClaimed:
-		local := scope.Source.Intent.Source
-		if j == importEpochs {
-			local = scope.Source.Intent.Destination
-		}
-		stamp, err := guard.checkWorker(local)
-		if err != nil {
-			return epochCheckpoint{}, ErrTransferBusy
-		}
-		return j.afterWorker(e, stamp)
+		// Both live claims and guarded replays require a vacant domain.
 	default:
 		return epochCheckpoint{}, ErrTransferConflict
 	}
+	local := scope.Source.Intent.Source
+	if j == importEpochs {
+		local = scope.Source.Intent.Destination
+	}
+	stamp, err := guard.checkWorker(local)
+	if err != nil || stamp != e.DomainSHA256 {
+		return epochCheckpoint{}, ErrTransferBusy
+	}
+	if e.Phase == workerDrained {
+		return e, nil
+	}
+	return j.afterWorker(e, stamp)
 }

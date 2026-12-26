@@ -34,6 +34,7 @@ func (b *borrow) begin(local migration.Peer, device Device) error {
 	if err := l.checkLocked(local, device, nil); err != nil {
 		return err
 	}
+	l.latestReader = nil
 	l.borrower = b
 	return nil
 }

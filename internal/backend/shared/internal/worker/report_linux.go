@@ -240,9 +240,13 @@ func readSealedReport(file *os.File, scope migration.Transfer) ([]byte, error) {
 }
 
 func readFrozenDescription(file *os.File) ([]byte, error) {
+	return readFrozenBytes(file, int64(descriptionHeader), int64(maxDescription))
+}
+
+func readFrozenBytes(file *os.File, minimum, maximum int64) ([]byte, error) {
 	// Observe seals before size. The sender could have passed an
 	// alias with a shared seek offset, so always read at zero.
-	if file == nil {
+	if file == nil || minimum <= 0 || maximum < minimum || maximum > int64(maxDescription) {
 		return nil, errRootLoan
 	}
 	seals, err := unix.FcntlInt(file.Fd(), unix.F_GET_SEALS, 0)
@@ -253,7 +257,7 @@ func readFrozenDescription(file *os.File) ([]byte, error) {
 	var fs unix.Statfs_t
 	if unix.Fstatfs(int(file.Fd()), &fs) != nil || fs.Type != unix.TMPFS_MAGIC ||
 		unix.Fstat(int(file.Fd()), &st) != nil || st.Mode != unix.S_IFREG|0400 || st.Nlink != 0 ||
-		st.Size < int64(descriptionHeader) || st.Size > int64(maxDescription) {
+		st.Size < minimum || st.Size > maximum {
 		return nil, errRootLoan
 	}
 	body := make([]byte, st.Size)

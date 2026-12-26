@@ -89,7 +89,7 @@ func (s birthSlot) reserveCommand(local migration.Peer, dev uint64) (*loaderComm
 	l := t.birthOwner.slot
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if t.issuedCommand != nil {
+	if t.issuedCommand != nil || t.issuedReader != nil {
 		return nil, 0, ErrDomain
 	}
 	stamp, err := t.vacantBirthLocked()

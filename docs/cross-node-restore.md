@@ -612,10 +612,42 @@ broad kernel privileges. It uses no rsync bundle, shell or peer socket.
 Give the reader null standard streams, the one-shot stage socket,
 the sealed input, the executable and the write end of the private
 [result pipe](../internal/backend/shared/internal/worker/result_linux.go).
-It checks XFS and both commitments, syncs and inspects the tree, then
-reports the local digest. The supervisor must enforce the time and
-resource budget through process exit. A digest alone grants no right to
-accept, publish or delete a stage.
+Both invocations check XFS and the commitments to the loan and input.
+The `verify` role syncs and inspects a new delivery against the sender's
+authenticated description. The `recheck` role reads an existing member
+without repeating the delivery sync. Its [local input](../internal/backend/shared/internal/worker/recheck_linux.go)
+binds the original transfer, the active journal checksum, both inodes
+and the exact local tree digest, including sparse layout. Its result
+has a distinct wire tag. Neither reader accepts the other's input.
+
+The child cannot establish that the journal or its assignment is still
+current. The supervisor must check those independently, enforce the
+resource and time limits through process exit, and require a clean
+exit and a complete reply on the original pipe. A digest alone grants
+no right to accept, publish or delete a stage.
+
+The [local reader supervisor](../internal/backend/shared/internal/worker/recheck_supervisor_linux.go)
+requires a fresh [reservation](../internal/backend/shared/internal/worker/recheck_claim_linux.go)
+under the original idle lock. A persisted checkpoint alone cannot
+create a process. All copies spend the same attempt before opening the
+reader. The worker rechecks custody before starting the child, before
+lending the directory and after a clean exit. Each call needs its own
+`CheckedReaderClaim`. The owner checks the exact reservation, record,
+device and group using that callback’s `ReaderAttempt`. A zero answer
+or a previous answer from the same reader must fail. Retire the attempt
+on return or panic. The answer alone says nothing about the journal or
+storage, which the owner must also inspect. Check the exact group,
+device, release, pidfd and populated directory and marker independently.
+A refused loan still needs a joined child. Keep the original domain
+locked until that wait finishes, including during cancellation or panic.
+
+The local result has a separate Go type and carries no paired delivery
+authority. Its owner must check it after joining the exclusive operation,
+while the original caller and idle lease are live. Another borrow
+invalidates that result even under the same lock. The journal and XFS
+owners still owe the final storage and checkpoint checks. After losing
+the supervisor, reconcile the outstanding hold under the original
+vacant group and perform a fresh comparison if needed.
 
 The private [regular file reader](../internal/backend/shared/internal/worker/content_linux.go)
 compares logical bytes independently of sparse layout. Version 1 hashes
@@ -1314,6 +1346,16 @@ checkpoint in one transaction, changes the phase without advancing the
 epoch and invalidates even a copied paired receipt. Recovery uses the
 same checks. Draining leaves the destination charged and the source
 protected. A separate cancellation or handoff controls their release.
+
+A [claimed sender](../internal/backend/shared/migration_export_drain_linux.go)
+requires the exact signed export drain under a bounded caller. Reopen
+the pinned source and the assigned group after a process restart.
+Acquire the group before the source command lock and hold it through
+the journal update. Recheck the group even on a guarded replay. A
+replacement group or an unspent admission cannot establish this result.
+A late cancellation can hide a committed drain. Retry the same attempt
+with a fresh signature. This only settles the sender. It preserves the
+source pin and cannot attest a destination receipt.
 
 For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
 identity in the launch claim. Place the child into that group at creation
@@ -2233,7 +2275,21 @@ uses the local plan to choose the signed instance. It prepares and
 receives under separate storage mutation checks. Require successful
 attestation of each change. After delivery, check the still-open files,
 project, quota and storage identity again before returning the receipt.
-These callbacks have no external request path.
+Both adapters attach backend shutdown cancellation before entering
+storage and keep it attached through journal confirmation and cleanup.
+A wake-up can arrive after a storage wait ends. At each check of the
+linked context, observe both original owners directly. If either has
+expired, close the linked context before reporting cancellation. This
+also wakes children already waiting on it. If the caller’s deadline wins,
+the adapter reports `context.DeadlineExceeded` even while the timer is
+pending. A child woken by this check can report `context.Canceled` with
+the timeout in `context.Cause`. A backend stop or an explicit cancellation
+that wins first remains a cancellation. A check after an effect can reject
+the reply but cannot undo a transaction that already committed.
+After detachment, recheck the original caller, shutdown and local storage
+authority before returning a result. Check the caller and backend again
+if the local check took time. Each mutation still owes its own storage
+attestation even on cancellation. These callbacks have no external request path.
 
 The [adapter model](../models/quint/migration_adapters.qnt) exercises
 both directions of local failure after the terminal notice. The source
@@ -2241,6 +2297,10 @@ can reject its final check while the destination completes comparison.
 The destination can also fail its mutation postcheck after a successful
 send. Neither observation can settle the other host or refund storage.
 Keep both reservations until the child has drained.
+The receiver can lose authority after inspecting the open files, even
+after the journal has confirmed. It must then discard the comparison.
+Eventual refusal on shutdown or cancellation assumes delivery of the
+cancel signal, completion of outstanding calls and fair cleanup.
 
 The [destination permit](../internal/backend/shared/migration_preparation_linux.go)
 spends the one preparation attempt shared by all copies of the launch
