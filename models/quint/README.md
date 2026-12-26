@@ -172,6 +172,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_recovery_reader](migration_recovery_reader.qnt) | One charged prefix, two local reader claims, one transfer retirement and one accounting or group interruption. Protect against stale releases, a crash during process creation and a late orphan. | 540 |
 | [migration_reader_return](migration_reader_return.qnt) | Require the original live caller and lease, the latest exclusive borrow, a clean exit, vacancy and the exact local reply. A paired result or a reopened group cannot replace them. | 921 |
 | [migration_reader_checks](migration_reader_checks.qnt) | Demand a fresh answer to each of the three custody calls. Reject omitted and replayed answers and join a started child on refusal. | 301 |
+| [migration_recorded_set](migration_recorded_set.qnt) | Recheck all committed members in order. Require the same owner, the current pass and exactly two reader transitions per comparison. | 3,412 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
@@ -395,6 +396,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_recovery_reader` | Cancellation while the supervisor is live | The hold is eventually retired by the supervisor or by reconciliation after a crash. | The same assumptions as for a lost supervisor, plus a live supervisor eventually attempting retirement when enabled. |
 | `migration_reader_return` | A local reader has received the stage | The supervisor returns a local observation or refuses it. | The child eventually exits and the original supervisor completes its wait, result check, join and return decision under weak fairness. |
 | `migration_reader_checks` | One spent reader reservation | Each call completes or refuses and the supervisor joins a started child. | Weak fairness for owner response, callback return, the local check and wait. Dropping any one allows indefinite delay. |
+| `migration_recorded_set` | An ordered pass starts | It reports a local observation or refuses it. | Selection, the bounded reader call, journal inspection and reply each need weak fairness. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
@@ -785,6 +787,33 @@ Seventeen safety mutations, five reachability witnesses and four
 missing fairness controls accompany the two positive checks. The
 [45 schedules](migration_reader_checks_test.qnt) include recovered
 failure, stale and omitted responses, and loss during each call.
+
+The [ordered recovery model](migration_recorded_set.qnt) checks a
+single bound volume or a pair of retained members. A later unused
+grant can leave both receipts intact. Every answer must match the
+pass, member, starting revision, group, device and owner stamp. The
+journal must advance twice per comparison, once to claim and once to
+retire. Losing the retirement leaves a different active hold from a
+second reader starting after retirement.
+
+A retry opens a new pass against the current journal. A completed
+answer from the first pass has an old revision. Even if an abandoned
+callback saved the first request before claiming the reader, the
+invocation still differs. A second pass cannot reset a busy reader or
+wrap the revision. In this finite model a pass can end at six, the
+last usable even revision. A pair starting at four cannot fit.
+
+The last journal read is the observation point. A subsequent grant
+retirement can change the owner before the reply. Cancellation before
+the final liveness check suppresses the reply. No observation seals
+a stage, exposes a volume or permits a refund. The model assumes
+single-member pin and child custody. It makes no claim that earlier
+files remain unchanged after their descriptors close.
+
+TLC explores 3,412 states for safety and conditional progress. The
+[82 schedules](migration_recorded_set_test.qnt) exercise admission,
+re-entry, exact exhaustion, competing claims, interrupted reads,
+second passes and cancellation.
 
 The [reader return model](migration_reader_return.qnt) follows the
 original owner from a submitted root through the final decision. A
