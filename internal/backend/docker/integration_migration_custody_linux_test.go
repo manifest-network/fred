@@ -26,9 +26,9 @@ func (p transferTrial) inspectPreparation(t *testing.T, inspect func(context.Con
 	stop := errors.New("stop after observing the private stage")
 	var saved heldImport
 	builder := p.preparer
-	builder.receivePrivate = func(ctx context.Context, h heldImport, _ shared.ReceivePermit) (shared.ComparedStage, error) {
-		saved = h
-		inspect(ctx, h)
+	builder.receivePrivate = func(ctx context.Context, delivery importDelivery, _ shared.ReceivePermit) (shared.ComparedStage, error) {
+		saved = delivery.deliveryView
+		inspect(ctx, saved)
 		return shared.ComparedStage{}, stop
 	}
 	result, err := p.runReceiver(builder.receiverFor(p.destPlan))
@@ -106,22 +106,34 @@ func TestIntegration_XFS_StagePinLifetime(t *testing.T) {
 	require.Empty(t, calls)
 }
 
+// Observe the real sync result, separately from the adapter's
+// storage postcheck. Earlier successful pin reads cannot imply sync.
+func observeImportSync(d *importDelivery, synced *atomic.Bool) {
+	receive := d.receiveAndSync
+	d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+		got, err := receive(bound, receiver)
+		synced.Store(err == nil)
+		return got, err
+	}
+}
+
 func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 	rig := newTransferRig(t)
 	p := rig.prepare(t, 4, 32)
 	receive := p.preparer.receivePrivate
-	var changed atomic.Bool
-	var delivered atomic.Int32
+	var changed, synced atomic.Bool
 	var postcheck error
 	var saved heldImport
-	p.preparer.receivePrivate = func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
-		saved = h
+	p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		observeImportSync(&delivery, &synced)
+		h := &delivery.deliveryView
+		saved = *h
 		observe := h.observeImport
 		h.observeImport = func(work context.Context, phase importContents) error {
 			// The independent reader runs under its own mutation deadline.
 			// Change a real limit only once the adapter returns to the outer
 			// session for its final inspection of the populated stage.
-			if phase != importDelivered || delivered.Add(1) != 5 {
+			if phase != importDelivered || !synced.Load() {
 				return observe(work, phase)
 			}
 			if err := observe(work, phase); err != nil {
@@ -135,7 +147,7 @@ func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 			postcheck = observe(work, phase)
 			return postcheck
 		}
-		return receive(ctx, h, permit)
+		return receive(ctx, delivery, permit)
 	}
 	got, sendErr, recvErr := p.exchange()
 	require.NoError(t, sendErr, "receiver error %v", recvErr)
@@ -199,6 +211,7 @@ func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
 			b.recoveryDockerReadTimeout = time.Hour
 			verifier := b.storageVerifier
 			var postchecks, delivered atomic.Int32
+			var synced, afterStep atomic.Bool
 			fault := int32(1)
 			if at == "comparison" {
 				fault = 2
@@ -222,17 +235,22 @@ func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
 				return stage, err
 			}
 			receive := p.preparer.receivePrivate
-			p.preparer.receivePrivate = func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
-				saved = h
+			p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+				observeImportSync(&delivery, &synced)
+				h := &delivery.deliveryView
+				saved = *h
 				observe := h.observeImport
 				h.observeImport = func(work context.Context, phase importContents) error {
 					err := observe(work, phase)
+					if phase == importDelivered && synced.Load() {
+						afterStep.Store(true)
+					}
 					if phase == importDelivered && err == nil {
 						delivered.Add(1)
 					}
 					return err
 				}
-				return receive(ctx, h, permit)
+				return receive(ctx, delivery, permit)
 			}
 			var got shared.ComparedStage
 			var recvErr error
@@ -246,6 +264,8 @@ func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
 			}
 			require.NoError(t, p.ctx.Err())
 			require.Equal(t, fault, postchecks.Load())
+			require.Equal(t, at == "comparison", synced.Load())
+			require.False(t, afterStep.Load())
 			require.ErrorIs(t, recvErr, lost)
 			latched := b.terminalStorageAuthorityError()
 			require.ErrorIs(t, latched, backendidentity.ErrMutationOutcomeAmbiguous)
@@ -322,8 +342,9 @@ func TestIntegration_XFS_ActiveReceiverQuotaLoss(t *testing.T) {
 			var revoked atomic.Bool
 			var postRevocation, delivered atomic.Int32
 			var rejection error
-			p.preparer.receivePrivate = func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
-				saved = h
+			p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+				h := &delivery.deliveryView
+				saved = *h
 				observe := h.observeImport
 				h.observeImport = func(work context.Context, phase importContents) error {
 					if revoked.Load() {
@@ -362,7 +383,7 @@ func TestIntegration_XFS_ActiveReceiverQuotaLoss(t *testing.T) {
 					rejection = observe(work, phase)
 					return rejection
 				}
-				return receive(ctx, h, permit)
+				return receive(ctx, delivery, permit)
 			}
 			done := make(chan error, 1)
 			go func() { done <- p.runSender() }()

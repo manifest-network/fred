@@ -16,12 +16,12 @@ type importPreparer struct {
 	importShutdown   context.Context
 	importInspection storageInspection
 	preparePrivate   func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
-	receivePrivate   func(context.Context, heldImport, shared.ReceivePermit) (shared.ComparedStage, error)
+	receivePrivate   func(context.Context, importDelivery, shared.ReceivePermit) (shared.ComparedStage, error)
 }
 
 // Keep both original inodes open across the storage postcheck. Neither
 // the preparation callback nor a detached receipt owns these handles.
-func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstance, permit shared.StagePermit, use func(heldImport) error) error {
+func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstance, permit shared.StagePermit, use func(importDelivery) error) error {
 	if p.preparePrivate == nil || util.IsNilInterface(ctx) || use == nil {
 		return errImportSetup
 	}
@@ -40,10 +40,13 @@ func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstan
 	if files.heldDirectory == nil || files.heldMarker == nil {
 		return errImportSetup
 	}
-	// Only this frame holds the pair being closed. The receiver
-	// borrows a check and cannot replace either file before cleanup.
-	return use(heldImport{setupFacts: stage, observeImport: func(ctx context.Context, phase importContents) error {
+	// Only this frame holds the pair being closed. The worker
+	// borrows a check. The adapter alone can receive and sync the stage.
+	view := heldImport{setupFacts: stage, observeImport: func(ctx context.Context, phase importContents) error {
 		return p.importInspection.checkHeldImport(ctx, selected, stage, files, phase)
+	}}
+	return use(importDelivery{deliveryView: view, receiveAndSync: func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+		return p.importInspection.receiveImport(bound, selected, stage, files, receiver)
 	}})
 }
 
@@ -67,14 +70,19 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 	}}
 	// The delivery changes an existing private stage. Give it its
 	// own authority check and postcheck, separate from allocation.
-	receive := func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+	receive := func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		if delivery.receiveAndSync == nil {
+			return shared.ComparedStage{}, errImportSetup
+		}
+		h := delivery.deliveryView
 		pin := h.setupFacts.stageBinding
 		return permit.WithReceiver(ctx, h.setupFacts.setupReceipt, pin, h, func(v shared.StageReceiver) (shared.ReceivedStage, error) {
-			var none, got shared.ReceivedStage
+			var none shared.ReceivedStage
+			var got syncedImport
 			const operation = "receive private XFS import"
 			result := substratemutation.RunStep(ctx, operation, b.authorizeStorageMutation, b.completeStorageMutation, func(bound context.Context) error {
 				var err error
-				got, err = v.ReceiveStage(bound)
+				got, err = delivery.receiveAndSync(bound, v)
 				return err
 			})
 			if err := b.resolveBackgroundStorageStep(operation, result); err != nil {
@@ -88,7 +96,7 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 			if err := h.CheckDeliveredImport(ctx, pin); err != nil {
 				return none, err
 			}
-			return got, nil
+			return got.syncedComparison, nil
 		})
 	}
 	return importPreparer{importShutdown: b.stopCtx, importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
@@ -138,7 +146,7 @@ func (p importPreparer) receiverFor(plan transferPlan) shared.ReceivePrivate {
 		}
 		return withAdapterLifetime(ctx, p.importShutdown, local, func(work context.Context) (shared.ComparedStage, error) {
 			var result shared.ComparedStage
-			err := p.prepareStage(work, selected, permit.Preparation(), func(h heldImport) error {
+			err := p.prepareStage(work, selected, permit.Preparation(), func(delivery importDelivery) error {
 				if err := local(work); err != nil {
 					return err
 				}
@@ -146,7 +154,7 @@ func (p importPreparer) receiverFor(plan transferPlan) shared.ReceivePrivate {
 					return err
 				}
 				var err error
-				result, err = p.receivePrivate(work, h, permit)
+				result, err = p.receivePrivate(work, delivery, permit)
 				return err
 			})
 			return result, err

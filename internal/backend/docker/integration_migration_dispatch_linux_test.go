@@ -395,11 +395,11 @@ func (p transferTrial) checkCanceledSetup(t *testing.T, after bool) {
 		return got, err
 	}
 	delivering := false
-	builder.receivePrivate = func(ctx context.Context, h heldImport, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+	builder.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
 		delivering = true
 		stopped, cancel := context.WithCancel(ctx)
 		cancel()
-		return p.preparer.receivePrivate(stopped, h, permit)
+		return p.preparer.receivePrivate(stopped, delivery, permit)
 	}
 	got, err := p.runReceiver(builder.receiverFor(p.destPlan))
 	require.ErrorIs(t, err, context.Canceled)

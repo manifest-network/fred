@@ -56,7 +56,7 @@ func TestImportAdapterLifetime(t *testing.T) {
 				}
 				return freshImport{}, nil
 			}
-			p.receivePrivate = func(ctx context.Context, _ heldImport, _ shared.ReceivePermit) (shared.ComparedStage, error) {
+			p.receivePrivate = func(ctx context.Context, _ importDelivery, _ shared.ReceivePermit) (shared.ComparedStage, error) {
 				entered = true
 				waiting = ctx
 				require.NoError(t, ctx.Err())
