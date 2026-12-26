@@ -90,4 +90,11 @@ module migrationVerificationTests {
   run lostResultTest = queued.then(waited(false)).expect(not(noFailedAfterReport))
     .then(crash).then(exitOrphan).then(recover)
     .expect(safe and not(noRecovery) and not(s.report or s.survived))
+  run cleanExit = queued.then(waited(true)).expect(s.report and s.survived)
+  run lostCleanExitTest = cleanExit.then(crash).expect(safe and cleared)
+    .then(exitOrphan).then(recover).expect(safe and not(noRecovery) and not(s.report or s.survived))
+  run lostCollectedExitTest = cleanExit.then(readerGone).then(crash)
+    .then(recover).expect(safe and cleared and not(noRecovery))
+  run replayReportTest = cleanExit.then(loseSupervisor(true, false)).expect(not(cleared) and not(s.survived))
+  run replayExitTest = cleanExit.then(loseSupervisor(false, true)).expect(not(cleared) and not(s.report))
 }

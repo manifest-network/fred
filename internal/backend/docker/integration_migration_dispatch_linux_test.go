@@ -73,7 +73,7 @@ func transferBooking(f fitCase) shared.DestinationConfig {
 }
 
 func pairTransferHosts(t *testing.T, ctx context.Context, a, b transferHost, scope migration.Transfer,
-	pin shared.RetainedSourcePin, target migration.Target, booking shared.DestinationReservation) (shared.PairedExport, shared.PairedImport) {
+	pin shared.RetainedSourcePin, target migration.Target, booking shared.DestinationReservation) (shared.PairedExport, shared.PairedImport, func() error) {
 	t.Helper()
 	peers := transfertest.Link(t, scope.Source.Intent, a.authority, b.authority)
 	// A peer with valid grants still cannot skip the first instance.
@@ -108,7 +108,7 @@ func pairTransferHosts(t *testing.T, ctx context.Context, a, b transferHost, sco
 	left := <-done
 	require.NoError(t, left.err)
 	require.NoError(t, err)
-	return left.pair, right
+	return left.pair, right, out.Close
 }
 
 type transferRig struct {
@@ -123,7 +123,10 @@ func newTransferRig(t *testing.T) transferRig {
 
 type transferTrial struct {
 	senderProbe, receiverProbe transfertest.WorkerProbe
-	checkReceiverSpent         func(*testing.T)
+	checkReceiverSpent         func(*testing.T) error
+	checkSenderSpent           func(*testing.T) error
+	closeExport                func() error
+	cancelSender               context.CancelFunc
 	cancelTransfer             context.CancelFunc
 	ctx                        context.Context
 	scope                      migration.Transfer
@@ -199,13 +202,26 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	receiver, devB, destProbe := rig.release.MonitoredWorker(t, intent.Destination, y.scannedVolumeRoot.Device)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
-	left, right := pairTransferHosts(t, ctx, a, b, scope, pin, request.Target, booking)
+	left, right, closeExport := pairTransferHosts(t, ctx, a, b, scope, pin, request.Target, booking)
+	sendCtx, cancelSender := context.WithCancel(ctx)
+	t.Cleanup(cancelSender)
 
 	retained, err := a.backend.retentionStore.PinnedSource(pin)
 	require.NoError(t, err)
 	return transferTrial{
 		senderProbe: sourceProbe, receiverProbe: destProbe, cancelTransfer: cancel,
-		checkReceiverSpent: func(t *testing.T) {
+		closeExport: closeExport, cancelSender: cancelSender,
+		checkSenderSpent: func(t *testing.T) error {
+			t.Helper()
+			// A canceled dispatch context would reject even an unused claim.
+			err := left.RunSender(t.Context(), sender, devA, func(context.Context, migration.Transfer, shared.SendPermit) (shared.PublishedSource, error) {
+				t.Fatal("second attempt reached sender storage")
+				return shared.PublishedSource{}, nil
+			})
+			require.Error(t, err)
+			return err
+		},
+		checkReceiverSpent: func(t *testing.T) error {
 			t.Helper()
 			got, err := right.RunReceiver(t.Context(), receiver, devB, func(context.Context, migration.Transfer, shared.ReceivePermit) (shared.ComparedStage, error) {
 				t.Fatal("second attempt reached receiver storage")
@@ -213,11 +229,12 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 			})
 			require.Error(t, err)
 			require.Zero(t, got)
+			return err
 		},
 		ctx: ctx, scope: scope, source: a, retained: x, staging: y, names: names,
 		destination: b, selected: selected, destPlan: destPlan, preparer: write,
 		reader: read, sourcePlan: sourcePlan,
-		runExport: func(send shared.SendRetained) error { return left.RunSender(ctx, sender, devA, send) },
+		runExport: func(send shared.SendRetained) error { return left.RunSender(sendCtx, sender, devA, send) },
 		runReceiver: func(receive shared.ReceivePrivate) (shared.ComparedStage, error) {
 			return right.RunReceiver(ctx, receiver, devB, receive)
 		},
@@ -321,7 +338,7 @@ func TestIntegration_XFS_PairedTransfer(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, p.selected.checkImportQuota(id, row))
 			checkRetainedTree(t, dest)
-			require.ErrorIs(t, p.runSender(), shared.ErrTransferConflict)
+			require.ErrorIs(t, p.checkSenderSpent(t), shared.ErrTransferConflict)
 			p.checkNoReceiveReplay(t)
 			p.unchanged(t)
 		})
@@ -344,7 +361,7 @@ func TestIntegration_XFS_PairedTransfer(t *testing.T) {
 		err := p.runSender()
 		require.ErrorIs(t, err, backend.ErrDemoteDataExceedsTier)
 		require.NotContains(t, err.Error(), second)
-		require.ErrorIs(t, p.runSender(), shared.ErrTransferConflict)
+		require.ErrorIs(t, p.checkSenderSpent(t), shared.ErrTransferConflict)
 		p.unchanged(t)
 	})
 	t.Run("active-writer", func(t *testing.T) {
@@ -353,7 +370,7 @@ func TestIntegration_XFS_PairedTransfer(t *testing.T) {
 			return []ContainerInfo{{ContainerID: "active", LeaseUUID: p.scope.Source.Intent.SourceLease}}, nil
 		}}
 		require.ErrorIs(t, p.runSender(), errExportStorage)
-		require.ErrorIs(t, p.runSender(), shared.ErrTransferConflict)
+		require.ErrorIs(t, p.checkSenderSpent(t), shared.ErrTransferConflict)
 		p.unchanged(t)
 	})
 }

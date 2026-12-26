@@ -43,7 +43,10 @@ type lease struct {
 	directory *os.File
 	ctx       context.Context
 	borrower  *borrow
-	closing   bool
+	// Only the latest borrow can leave a reader observation for its
+	// original idle owner. Reopening or lending again revokes it.
+	latestReader *readerAttempt
+	closing      bool
 }
 
 func Open(local migration.Peer, policy Policy) (Domain, error) {
@@ -116,6 +119,7 @@ func (l *lease) release() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.closing = true
+	l.latestReader = nil
 	// Revoke new checks, then wait without holding the mutex needed
 	// by an outstanding borrower to finish and report its outcome.
 	if b := l.borrower; b != nil {

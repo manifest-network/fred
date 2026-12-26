@@ -13,6 +13,7 @@ import (
 // and XFS manager. A caller supplies the selected instance and single-use
 // permit. There is no caller-selected path, project, size or operation.
 type importPreparer struct {
+	importShutdown   context.Context
 	importInspection storageInspection
 	preparePrivate   func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
 	receivePrivate   func(context.Context, importDelivery, shared.ReceivePermit) (shared.ComparedStage, error)
@@ -98,7 +99,7 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 			return got.syncedComparison, nil
 		})
 	}
-	return importPreparer{importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
+	return importPreparer{importShutdown: b.stopCtx, importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 		var none, stage freshImport
 		destination := selected.instanceScope.Source.Intent.Destination
 		if selected.instanceScope.Validate() != nil || destination.Backend != storage.BackendName() ||
@@ -131,23 +132,32 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 // Hold the files continuously from allocation through verification.
 // The caller never receives a path, a mutation function or an open file.
 func (p importPreparer) receiverFor(plan transferPlan) shared.ReceivePrivate {
-	if p.preparePrivate == nil || p.receivePrivate == nil {
+	local := p.importInspection.stillLocal
+	if p.preparePrivate == nil || p.receivePrivate == nil || local == nil {
 		return nil
 	}
 	return func(ctx context.Context, scope migration.Transfer, permit shared.ReceivePermit) (shared.ComparedStage, error) {
-		var none, result shared.ComparedStage
+		if util.IsNilInterface(ctx) {
+			return shared.ComparedStage{}, errImportSetup
+		}
 		selected, err := plan.selectInstance(scope)
 		if err != nil {
-			return none, err
+			return shared.ComparedStage{}, err
 		}
-		err = p.prepareStage(ctx, selected, permit.Preparation(), func(delivery importDelivery) error {
-			var err error
-			result, err = p.receivePrivate(ctx, delivery, permit)
-			return err
+		return withAdapterLifetime(ctx, p.importShutdown, local, func(work context.Context) (shared.ComparedStage, error) {
+			var result shared.ComparedStage
+			err := p.prepareStage(work, selected, permit.Preparation(), func(delivery importDelivery) error {
+				if err := local(work); err != nil {
+					return err
+				}
+				if err := checkAdapterLifetime(ctx, p.importShutdown); err != nil {
+					return err
+				}
+				var err error
+				result, err = p.receivePrivate(work, delivery, permit)
+				return err
+			})
+			return result, err
 		})
-		if err != nil {
-			return none, err
-		}
-		return result, nil
 	}
 }
