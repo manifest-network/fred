@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -111,6 +112,7 @@ func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 		"step-prebirth-active", "step-return-blocked", "step-return-active", "sender-return-active",
 		"postcheck-expired", "confirmation-expired",
 		"sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation",
+		"sync-closing", "sync-panic", "sync-session", "sync-join", "sync-inflight", "retained-deadline",
 		"first-source-wait", "last-source-wait",
 	} {
 		t.Run(after, func(t *testing.T) {
@@ -332,9 +334,13 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 						return SentSource{}, err
 					}
 					sentOK = true
-					switch after {
-					case "storage-error", "sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation":
+					if after == "sync-session" {
+						close(sentReady)
+					}
+					if after == "storage-error" || after == "retained-deadline" || strings.HasPrefix(after, "sync-") {
 						return sent, postcheck
+					}
+					switch after {
 					case "other-opening":
 						sent.sentOpening = &sourceOpening{}
 					case "missing":
@@ -358,6 +364,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			}()
 			var returnWoke bool
 			var escaped ReceivedStage
+			var checkJoin func()
 			unexpectedSync := func(StageSync) error { t.Fatal("unexpected repeated sync"); return nil }
 			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
 				if after == "attachment-ended" {
@@ -399,7 +406,31 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				escaped = got
 				var synced SyncedStage
-				if after != "sync-omitted" {
+				switch after {
+				case "sync-session":
+					// The worker borrow uses an independent live context. The
+					// original reader window must still observe session closure.
+					select {
+					case <-sentReady:
+					case <-ctx.Done():
+						return SyncedStage{}, ctx.Err()
+					}
+					refusedSync(t, got, stage.want, func(s StageSync) error {
+						require.NoError(t, s.CheckStageSync(stage.want))
+						_ = y.importAttemptReceipt.pulling.channel.Close()
+						require.NoError(t, got.receivedWork.Err())
+						require.ErrorIs(t, s.CheckStageSync(stage.want), ErrTransferBusy)
+						return nil // Suppress the error. The loan must stay poisoned.
+					}, ErrTransferConflict)
+					refusedSync(t, got, stage.want, unexpectedSync, ErrTransferBusy)
+				case "sync-inflight":
+					checkClosingSync(t, got, stage.want)
+				case "sync-join":
+					checkJoin = startOverlappingSync(t, got, stage.want)
+				case "sync-omitted":
+				case "sync-closing", "sync-panic":
+					checkInterruptedSync(t, got, stage.want, after)
+				default:
 					other := StagePin{pinnedSetup: &setupBinding{setupOrigin: stage.want.pinnedSetup.setupOrigin}}
 					refusedSync(t, got, other, unexpectedSync, ErrTransferConflict)
 					var saved StageSync
@@ -489,6 +520,10 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					synced.syncResult.receivedWork = &expireOnConfirmation{Context: synced.syncResult.receivedWork}
 				case "other-opening":
 					synced.syncResult.receivedOpening = &receiveOpening{}
+				case "retained-deadline":
+					// Isolate the deadline carried by this issuance. The
+					// underlying worker and outer caller are still live.
+					synced.syncResult.receivedUntil = time.Now().Add(-time.Second)
 				case "sync-rebuilt":
 					other := *synced.syncResult
 					synced.syncResult = &other
@@ -511,6 +546,10 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				return synced, nil
 			})
+			if after == "sync-join" {
+				require.NotNil(t, checkJoin)
+				checkJoin()
+			}
 			refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferConflict)
 			sendErr := <-done
 			if after == "attachment-ended" {
@@ -569,8 +608,12 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.Zero(t, published)
 				require.Error(t, recvErr)
 				require.Zero(t, result)
-				if after == "sync-omitted" || after == "sync-rebuilt" || after == "sync-failed" || after == "sync-canceled" || after == "sync-mismatch" || after == "sync-attachment" || after == "sync-work" || after == "sync-confirmation" {
+				if strings.HasPrefix(after, "sync-") {
 					require.ErrorIs(t, recvErr, ErrTransferConflict)
+				}
+				if after == "retained-deadline" {
+					require.NoError(t, recvCtx.Err())
+					require.ErrorIs(t, recvErr, context.DeadlineExceeded)
 				}
 				if after == "storage-error" {
 					require.ErrorIs(t, sendErr, postcheck)
@@ -683,6 +726,167 @@ func checkCanceledStep(t *testing.T, ctx context.Context, in ReceivePermit, r St
 	require.NoError(t, ctx.Err())
 	require.Equal(t, 2, stage.emptyChecks)
 	require.Zero(t, stage.deliveredChecks)
+}
+
+// The step is local to a single synchronous comparison. Pause the
+// window closer between publishing revocation and notifying the work
+// context. Both the journal and the original contexts still match.
+type closingSyncStep struct {
+	context.Context
+	observe func()
+}
+
+func (c *closingSyncStep) Deadline() (time.Time, bool) {
+	if c.observe != nil {
+		c.observe()
+	}
+	return c.Context.Deadline()
+}
+
+func checkClosingSync(t *testing.T, r ReceivedStage, pin StagePin) {
+	t.Helper()
+	step := &closingSyncStep{Context: r.receivedStep}
+	r.receivedStep = step
+	w := &r.receivedOpening.syncWindow
+	stopping, release := make(chan struct{}), make(chan struct{})
+	closed := make(chan *ReceivedStage, 1)
+	var saved StageSync
+	refusedSync(t, r, pin, func(s StageSync) error {
+		saved = s
+		defer close(release)
+		calls := 0
+		step.observe = func() {
+			calls++
+			if calls != 2 {
+				return
+			}
+			// checkSyncOwner has returned from confirmReader. Hold the
+			// stop notification back until the nested check returns.
+			go func() {
+				closed <- w.closeSyncWindow(func() {
+					close(stopping)
+					<-release
+					r.receivedOpening.stopReceive()
+				})
+			}()
+			select {
+			case <-stopping:
+			case <-time.After(5 * time.Second):
+				t.Fatal("window did not start closing")
+			}
+		}
+		err := s.CheckStageSync(pin)
+		require.Equal(t, 2, calls)
+		require.True(t, w.windowClosing.Load())
+		require.NoError(t, r.receivedWork.Err())
+		require.ErrorIs(t, err, ErrTransferConflict)
+		return nil
+	}, ErrTransferConflict)
+	select {
+	case issued := <-closed:
+		require.Nil(t, issued)
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync window did not join the check")
+	}
+	require.ErrorIs(t, saved.CheckStageSync(pin), ErrTransferConflict)
+}
+
+// Return from the actual receiver callback with an outstanding action.
+// WithReceiver must cancel and join the action itself. The test never
+// calls closeSyncWindow and never lends storage to this goroutine.
+func startOverlappingSync(t *testing.T, r ReceivedStage, pin StagePin) func() {
+	t.Helper()
+	entered, left := make(chan struct{}), make(chan struct{})
+	returned := make(chan struct{})
+	type result struct {
+		stage SyncedStage
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var checkErr error
+		got, err := r.WithStageSync(pin, func(s StageSync) error {
+			defer close(left)
+			close(entered)
+			select {
+			case <-r.receivedOpening.receiveContext.Done():
+				checkErr = s.CheckStageSync(pin)
+				select {
+				case <-returned:
+					return errors.New("WithReceiver returned during sync")
+				case <-time.After(25 * time.Millisecond):
+					return checkErr
+				}
+			case <-time.After(5 * time.Second):
+				return errors.New("receiver did not stop outstanding sync")
+			}
+		})
+		if !errors.Is(checkErr, ErrTransferConflict) {
+			err = errors.New("closing window admitted a sync check")
+		}
+		done <- result{got, err}
+	}()
+	select {
+	case <-entered:
+	case got := <-done:
+		t.Fatalf("sync refused before action: %v", got.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync did not start")
+	}
+	return func() {
+		t.Helper()
+		close(returned)
+		select {
+		case <-left:
+		default:
+			t.Fatal("WithReceiver returned before the sync action finished")
+		}
+		select {
+		case got := <-done:
+			require.ErrorIs(t, got.err, ErrTransferConflict)
+			require.Zero(t, got.stage)
+		case <-time.After(5 * time.Second):
+			t.Fatal("sync did not return")
+		}
+	}
+}
+
+// Exercise a real compared reader so the action begins with a live
+// journal, domain and mutation deadline. Suppress the interruption at
+// the adapter boundary. The receiver must still refuse the comparison.
+func checkInterruptedSync(t *testing.T, r ReceivedStage, pin StagePin, after string) {
+	t.Helper()
+	w := &r.receivedOpening.syncWindow
+	var saved StageSync
+	retry := func(StageSync) error { t.Fatal("interrupted sync retried"); return nil }
+	switch after {
+	case "sync-closing":
+		closed := make(chan *ReceivedStage, 1)
+		refusedSync(t, r, pin, func(s StageSync) error {
+			saved = s
+			require.NoError(t, s.CheckStageSync(pin))
+			go func() { closed <- w.closeSyncWindow(r.receivedOpening.stopReceive) }()
+			require.Eventually(t, w.windowClosing.Load, 3*time.Second, time.Millisecond)
+			require.Empty(t, closed)
+			require.Eventually(t, func() bool { return r.receivedWork.Err() != nil }, 3*time.Second, time.Millisecond)
+			require.ErrorIs(t, s.CheckStageSync(pin), ErrTransferConflict)
+			return nil
+		}, ErrTransferConflict)
+		require.Nil(t, <-closed)
+		refusedSync(t, r, pin, retry, ErrTransferConflict)
+	case "sync-panic":
+		require.PanicsWithValue(t, "storage panic", func() {
+			_, _ = r.WithStageSync(pin, func(s StageSync) error {
+				saved = s
+				panic("storage panic")
+			})
+		})
+		require.ErrorIs(t, saved.CheckStageSync(pin), ErrTransferConflict)
+		refusedSync(t, r, pin, retry, ErrTransferBusy)
+		require.Nil(t, w.closeSyncWindow(r.receivedOpening.stopReceive))
+	}
+	require.NotZero(t, saved)
+	require.ErrorIs(t, saved.CheckStageSync(pin), ErrTransferConflict)
 }
 
 // A storage inspection may block on its context. Its worker must use

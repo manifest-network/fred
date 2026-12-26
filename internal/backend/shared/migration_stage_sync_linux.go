@@ -118,7 +118,15 @@ func (r ReceivedStage) WithStageSync(pin StagePin, action func(StageSync) error)
 		if pin != want || w.windowClosing.Load() {
 			return ErrTransferConflict
 		}
-		return r.checkSyncOwner()
+		if err := r.checkSyncOwner(); err != nil {
+			return err
+		}
+		// The window can close during the journal check, before
+		// cancellation reaches the storage callback.
+		if w.windowClosing.Load() {
+			return ErrTransferConflict
+		}
+		return nil
 	}}
 	var retired error
 	err := func() error {
