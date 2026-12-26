@@ -110,7 +110,7 @@ func TestIntegration_XFS_StagePinLifetime(t *testing.T) {
 // storage postcheck. Earlier successful pin reads cannot imply sync.
 func observeImportSync(d *importDelivery, synced *atomic.Bool) {
 	receive := d.receiveAndSync
-	d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+	d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
 		got, err := receive(bound, receiver)
 		synced.Store(err == nil)
 		return got, err

@@ -74,9 +74,9 @@ func TestWorkerTransferZeroPermissions(t *testing.T) {
 		t.Fatal("invalid export reached storage")
 		return SentSource{}, nil
 	}
-	receiver := func(StageReceiver) (ReceivedStage, error) {
+	receiver := func(StageReceiver) (SyncedStage, error) {
 		t.Fatal("invalid import reached storage")
-		return ReceivedStage{}, nil
+		return SyncedStage{}, nil
 	}
 	for _, call := range []context.Context{nil, ctx} {
 		writes := new(checkedStageFixture)

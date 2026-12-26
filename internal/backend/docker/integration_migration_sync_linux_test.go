@@ -29,6 +29,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 		revokeSync
 		closePin
 		loseParentAuthority
+		loseParentSync
 		replaceParent
 	)
 	for _, tc := range []struct {
@@ -44,6 +45,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 		{"authority-before-parent-open", 3, loseParentAuthority},
 		{"substituted-parent", 3, replaceParent},
 		{"before-parent-sync", 4, refuseCheck},
+		{"after-parent-identity", 4, loseParentSync},
 		{"postcheck", 5, refuseCheck},
 		{"marker-io", 1, closePin},
 		{"root-io", 3, closePin},
@@ -77,7 +79,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				}
 				if tc.fault == revokeSync {
 					deliver := d.receiveAndSync
-					d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (syncedImport, error) {
+					d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
 						work, cancel := context.WithCancel(bound)
 						defer cancel()
 						revoke = cancel
@@ -152,7 +154,20 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 			moved := parent + "-held"
 			localChecks := 0
 			swapParent := tc.fault == loseParentAuthority || tc.fault == replaceParent
-			if swapParent || tc.fault == revokeSync {
+			renamed := false
+			restoreParent := func() {
+				t.Helper()
+				if !renamed {
+					return
+				}
+				if err := os.Remove(parent); !errors.Is(err, os.ErrNotExist) {
+					require.NoError(t, err, "replacement must stay empty")
+				}
+				require.NoError(t, os.Rename(moved, parent))
+				renamed = false
+			}
+			t.Cleanup(restoreParent)
+			if swapParent || tc.fault == revokeSync || tc.fault == loseParentSync {
 				live := p.preparer.importInspection.stillLocal
 				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
 					if observing.Load() != 0 || len(times) != stop {
@@ -161,6 +176,13 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 					localChecks++
 					if err := live(ctx); err != nil {
 						return err
+					}
+					if tc.fault == loseParentSync {
+						// The third local check follows mount and path verification.
+						if localChecks == 3 {
+							return lost
+						}
+						return nil
 					}
 					switch localChecks {
 					case 2: // end of the pre-sync check
@@ -173,6 +195,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 						if err := os.Rename(parent, moved); err != nil {
 							return err
 						}
+						renamed = true
 						return os.Mkdir(parent, 0o700)
 					case 3: // after root sync, before opening the parent
 						if tc.fault == loseParentAuthority {
@@ -184,9 +207,8 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 			}
 
 			got, sendErr, recvErr := p.exchange()
-			if swapParent {
-				require.NoError(t, os.Remove(parent), "replacement must stay empty")
-				require.NoError(t, os.Rename(moved, parent))
+			restoreParent()
+			if swapParent || tc.fault == loseParentSync {
 				require.Equal(t, 3, localChecks)
 			}
 			require.NoError(t, sendErr, "receiver error %v", recvErr)
