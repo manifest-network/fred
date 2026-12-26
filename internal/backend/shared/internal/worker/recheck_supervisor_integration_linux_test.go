@@ -17,9 +17,11 @@ import (
 	"github.com/manifest-network/fred/internal/testutil"
 )
 
-type recheckProbe func(context.Context, ReaderAttempt) error
+type recheckProbe func(context.Context, ReaderAttempt) (CheckedReaderClaim, error)
 
-func (f recheckProbe) CheckReaderClaim(ctx context.Context, a ReaderAttempt) error { return f(ctx, a) }
+func (f recheckProbe) CheckReaderClaim(ctx context.Context, a ReaderAttempt) (CheckedReaderClaim, error) {
+	return f(ctx, a)
+}
 
 // Check the creation and submission boundaries independently. A failed
 // check must consume the exact reservation and leave no process or
@@ -38,7 +40,8 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 	installed := commandRelease(t, stagedTree)
 	configured, err := bare.BindRelease(installed.releaseDir, releaseFixturePins(t, installed))
 	require.NoError(t, err)
-	for _, mode := range []string{"valid", "after-cancel", "after-borrow", "before-start", "before-submit", "after-wait", "foreign-row", "caller-canceled", "lease-canceled", "marker-closed", "panic", "bare", "bad-tree", "wrong-pins", "wrong-device", "unknown-claim", "no-deadline"} {
+	for _, mode := range []string{"omit-creation", "omit-submission", "omit-result", "replay-submission", "replay-result",
+		"blocked-caller", "blocked-lease", "after-lease", "valid", "after-cancel", "after-borrow", "before-start", "before-submit", "after-wait", "foreign-row", "caller-canceled", "lease-canceled", "marker-closed", "panic", "bare", "bad-tree", "wrong-pins", "wrong-device", "unknown-claim", "no-deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			domain := configured
 			if mode == "bare" {
@@ -64,6 +67,7 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 			var claim ReaderClaim
 			var match LocalMatch
 			var last ReaderAttempt
+			var prior CheckedReaderClaim
 			var stamp string
 			var checks int
 			err = domain.WithIdle(leaseCtx, peer, device, func(i Idle) error {
@@ -82,22 +86,38 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 				unrelated, _, err := i.ReserveRecheck(r, device)
 				require.NoError(t, err)
 				saved := claim
-				probe := recheckProbe(func(ctx context.Context, a ReaderAttempt) error {
+				probe := recheckProbe(func(ctx context.Context, a ReaderAttempt) (CheckedReaderClaim, error) {
+					var none CheckedReaderClaim
 					checks++
+					if checks > 1 {
+						_, stale := claim.CheckReaderAttempt(last, r, device, stamp)
+						require.ErrorIs(t, stale, ErrDomain, "a copied attempt survived into check %d", checks)
+					}
 					last = a
+					if (checks == 1 && mode == "omit-creation") || (checks == 2 && mode == "omit-submission") || (checks == 3 && mode == "omit-result") {
+						return none, nil
+					}
+					if (checks == 2 && mode == "replay-submission") || (checks == 3 && mode == "replay-result") {
+						require.NotZero(t, prior)
+						return prior, nil
+					}
 					deadline, ok := ctx.Deadline()
 					require.True(t, ok)
 					limit, _ := leaseCtx.Deadline()
 					require.Equal(t, limit, deadline)
-					seen, checkErr := claim.CheckReaderAttempt(a, r, device)
+					seen, checkErr := claim.CheckReaderAttempt(a, r, device, stamp)
 					require.NoError(t, checkErr)
-					require.Equal(t, stamp, seen)
-					_, checkErr = unrelated.CheckReaderAttempt(a, r, device)
+					require.NotZero(t, seen)
+					prior = seen
+					_, checkErr = unrelated.CheckReaderAttempt(a, r, device, stamp)
 					require.ErrorIs(t, checkErr, ErrDomain)
-					copied := *a.checkingReader
-					_, checkErr = saved.CheckReaderAttempt(ReaderAttempt{checkingReader: &copied}, r, device)
+					_, checkErr = saved.CheckReaderAttempt(a, r, device, "")
 					require.ErrorIs(t, checkErr, ErrDomain)
-					command := a.checkingReader.issuedRecheck
+					copied := *a.pendingReaderCheck.checkingReader
+					wrong := ReaderAttempt{pendingReaderCheck: &readerCheck{checkingReader: &copied}}
+					_, checkErr = saved.CheckReaderAttempt(wrong, r, device, stamp)
+					require.ErrorIs(t, checkErr, ErrDomain)
+					command := a.pendingReaderCheck.checkingReader.issuedRecheck
 					cmd := command.readerExec
 					require.Equal(t, "recheck", cmd.Args[1])
 					require.Equal(t, checks == 3, command.readerLoan.pendingLoan.loanSpent.Load())
@@ -105,7 +125,7 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 					case 1:
 						require.Nil(t, cmd.Process)
 						if mode == "before-start" {
-							return errors.New("authority lost before start")
+							return none, errors.New("authority lost before start")
 						}
 					case 2:
 						require.NotNil(t, cmd.Process)
@@ -113,11 +133,23 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 						require.NotNil(t, command.readerHandle)
 						switch mode {
 						case "before-submit":
-							return errors.New("authority lost before submission")
+							return none, errors.New("authority lost before submission")
 						case "caller-canceled":
 							stop()
 						case "lease-canceled":
 							end()
+						case "blocked-lease", "blocked-caller":
+							if mode == "blocked-lease" {
+								end()
+							} else {
+								stop()
+							}
+							select {
+							case <-ctx.Done():
+								require.ErrorIs(t, ctx.Err(), context.Canceled)
+							case <-time.After(3 * time.Second):
+								t.Fatal("lost cancellation while waiting in custody check")
+							}
 						case "marker-closed":
 							require.NoError(t, marker.Close())
 						case "panic":
@@ -126,18 +158,18 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 					case 3:
 						require.True(t, cmd.ProcessState.Success())
 						if mode == "after-wait" {
-							return errors.New("authority lost after wait")
+							return none, errors.New("authority lost after wait")
 						}
 						if mode == "foreign-row" {
 							other := r
 							other.CheckpointSHA256[0] ^= 1
-							_, checkErr = claim.CheckReaderAttempt(a, other, device)
-							return checkErr
+							_, checkErr = claim.CheckReaderAttempt(a, other, device, stamp)
+							return none, checkErr
 						}
 					default:
 						t.Fatal("unexpected custody check")
 					}
-					return nil
+					return seen, nil
 				})
 				attempt := func(x Exclusive) error {
 					ctx := user
@@ -156,7 +188,7 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 					require.PanicsWithValue(t, "revoke at submission", func() { _ = i.WithExclusive(peer, device, attempt) })
 				} else {
 					runErr := i.WithExclusive(peer, device, attempt)
-					if mode == "valid" || mode == "after-cancel" || mode == "after-borrow" {
+					if mode == "valid" || mode == "after-cancel" || mode == "after-borrow" || mode == "after-lease" {
 						require.NoError(t, runErr)
 					} else {
 						require.Error(t, runErr)
@@ -166,25 +198,25 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 				switch mode {
 				case "no-deadline", "wrong-pins", "bare":
 					want = 0
-				case "before-start":
+				case "before-start", "omit-creation":
 					want = 1
-				case "valid", "after-wait", "foreign-row", "after-cancel", "after-borrow":
+				case "omit-result", "replay-result", "after-lease", "valid", "after-wait", "foreign-row", "after-cancel", "after-borrow":
 					want = 3
 				}
 				require.Equal(t, want, checks)
-				_, attemptErr := claim.CheckReaderAttempt(last, r, device)
+				_, attemptErr := claim.CheckReaderAttempt(last, r, device, stamp)
 				require.ErrorIs(t, attemptErr, ErrDomain)
 				if checks >= 2 {
-					cmd := last.checkingReader.issuedRecheck
+					cmd := last.pendingReaderCheck.checkingReader.issuedRecheck
 					require.NotNil(t, cmd.readerExec.ProcessState)
 					_, statErr := cmd.readerHandle.Stat()
 					require.ErrorIs(t, statErr, os.ErrClosed)
 				}
-				if mode != "lease-canceled" {
+				if mode != "lease-canceled" && mode != "blocked-lease" {
 					requireEmptyAfterWait(t, func() error { _, checkErr := i.Check(peer, device); return checkErr })
 				}
 				resultStamp, resultErr := claim.CheckLocalMatch(i, match, r, device)
-				if mode == "valid" || mode == "after-cancel" || mode == "after-borrow" {
+				if mode == "valid" || mode == "after-cancel" || mode == "after-borrow" || mode == "after-lease" {
 					require.NoError(t, resultErr)
 					require.Equal(t, stamp, resultStamp)
 					_, wrong := unrelated.CheckLocalMatch(i, match, r, device)
@@ -193,8 +225,10 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 					other.Scope.Epoch++
 					_, wrong = claim.CheckLocalMatch(i, match, other, device)
 					require.ErrorIs(t, wrong, ErrDomain)
-					if mode == "after-cancel" || mode == "after-borrow" {
-						if mode == "after-cancel" {
+					if mode == "after-cancel" || mode == "after-borrow" || mode == "after-lease" {
+						if mode == "after-lease" {
+							end()
+						} else if mode == "after-cancel" {
 							stop()
 						} else {
 							require.NoError(t, i.WithExclusive(peer, device, func(Exclusive) error { return nil }))
@@ -206,7 +240,7 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 					require.Zero(t, match)
 					require.ErrorIs(t, resultErr, ErrDomain)
 				}
-				if mode != "lease-canceled" && mode != "no-deadline" {
+				if mode != "lease-canceled" && mode != "blocked-lease" && mode != "after-lease" && mode != "no-deadline" {
 					// A fresh borrow under the original lease cannot
 					// recover a consumed attempt, even after refusal.
 					require.ErrorIs(t, i.WithExclusive(peer, device, func(x Exclusive) error {
@@ -228,9 +262,9 @@ func TestIntegration_WorkerRecheckSupervisor(t *testing.T) {
 				return i.WithExclusive(peer, device, func(x Exclusive) error {
 					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 					defer cancel()
-					got, secondErr := claim.Recheck(ctx, x, recheckProbe(func(context.Context, ReaderAttempt) error {
+					got, secondErr := claim.Recheck(ctx, x, recheckProbe(func(context.Context, ReaderAttempt) (CheckedReaderClaim, error) {
 						t.Error("reopened group used prior claim")
-						return ErrDomain
+						return CheckedReaderClaim{}, ErrDomain
 					}), original.volume, marker, original.bindings)
 					require.Zero(t, got)
 					require.ErrorIs(t, secondErr, ErrDomain)

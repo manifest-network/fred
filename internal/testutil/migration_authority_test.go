@@ -38,45 +38,53 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
-			"ReaderClaim{}":       {"Idle.ReserveRecheck"},
-			"ReaderAttempt{}":     {"localReader.readerCurrent"},
-			"LocalMatch{}":        {"ReaderClaim.Recheck"},
-			"readerReservation{}": {"Idle.ReserveRecheck"},
-			"readerAttempt{}":     {"birthSlot.reserveRecheck"},
-			"localReader{}":       {"ReaderClaim.Recheck"},
-			"pairedReader{}":      {"birthSlot.inspectDelivery"},
-			"recheckedTree{}":     {"treeAnchor.recheckReceived"},
-			"recheckResult{}":     {"resultPipe.collectRecheck"},
-			"reservation":         {"type ReaderClaim", "Idle.ReserveRecheck", "ReaderClaim.Recheck", "ReaderClaim.CheckReaderAttempt", "ReaderClaim.CheckLocalMatch"},
-			"checkingReader":      {"type ReaderAttempt", "localReader.readerCurrent", "ReaderClaim.CheckReaderAttempt"},
-			"matchedReader":       {"type LocalMatch", "ReaderClaim.Recheck", "ReaderClaim.CheckLocalMatch"},
-			"readerLease":         {"type readerReservation", "Idle.ReserveRecheck", "birthSlot.reserveRecheck", "ReaderClaim.Recheck", "ReaderClaim.CheckLocalMatch", "ReaderClaim.CheckReaderAttempt", "localReader.readerLive", "localReader.prepareRecheck", "readerAttempt.ownsReaderLocked"},
-			"readerDevice":        {"type readerReservation", "Idle.ReserveRecheck", "birthSlot.reserveRecheck", "ReaderClaim.Recheck", "ReaderClaim.CheckLocalMatch", "ReaderClaim.CheckReaderAttempt", "localReader.readerCurrent", "readerAttempt.anchorRecheck"},
-			"readerStamp":         {"type readerReservation", "Idle.ReserveRecheck", "birthSlot.reserveRecheck", "ReaderClaim.CheckLocalMatch", "ReaderClaim.CheckReaderAttempt", "localReader.readerCreationLocked", "birthSlot.recheckMember"},
-			"activeRecord":        {"type readerReservation", "Idle.ReserveRecheck", "birthSlot.reserveRecheck", "ReaderClaim.Recheck", "ReaderClaim.CheckLocalMatch", "ReaderClaim.CheckReaderAttempt", "localReader.readerCurrent", "readerAttempt.anchorRecheck", "localReader.prepareRecheck", "birthSlot.recheckMember"},
-			"spentReader":         {"type readerReservation", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked"},
-			"originalReader":      {"type readerAttempt", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked", "readerAttempt.anchorRecheck", "localReader.readerLive", "localReader.readerCurrent", "localReader.readerCreationLocked", "localReader.prepareRecheck", "birthSlot.recheckMember"},
-			"readerBirth":         {"type readerAttempt", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked", "ReaderClaim.CheckReaderAttempt", "localReader.readerCreationLocked"},
-			"issuedRecheck":       {"type readerAttempt", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked", "localReader.readerCreationLocked", "localReader.prepareRecheck", "birthSlot.recheckMember"},
-			"activeAttempt":       {"type localReader", "ReaderClaim.Recheck", "localReader.readerLive", "localReader.readerCurrent", "localReader.readerCreationLocked", "localReader.prepareRecheck", "birthSlot.recheckMember"},
-			"readerAnchor":        {"type localReader", "ReaderClaim.Recheck", "localReader.readerCurrent", "localReader.prepareRecheck"},
+			"ReaderClaim{}":        {"Idle.ReserveRecheck"},
+			"CheckedReaderClaim{}": {"ReaderClaim.CheckReaderAttempt"},
+			"readerCheck{}":        {"localReader.confirmReader"},
+			"readerCheck":          {"type readerCheck", "type ReaderAttempt", "type CheckedReaderClaim", "localReader.confirmReader"},
+			"pendingReaderCheck":   {"type ReaderAttempt", "localReader.confirmReader", "ReaderClaim.CheckReaderAttempt"},
+			"answeredReaderCheck":  {"type CheckedReaderClaim", "localReader.confirmReader", "ReaderClaim.CheckReaderAttempt"},
+			"checkEnded":           {"type readerCheck", "localReader.confirmReader", "ReaderClaim.CheckReaderAttempt"},
+			"readerActive":         {"ReaderClaim.readerActive", "ReaderClaim.CheckReaderAttempt", "localReader.readerCurrent"},
+			"confirmReader":        {"localReader.confirmReader", "localReader.readerCurrent"},
+			"ReaderAttempt{}":      {"localReader.confirmReader"},
+			"LocalMatch{}":         {"ReaderClaim.Recheck"},
+			"readerReservation{}":  {"Idle.ReserveRecheck"},
+			"readerAttempt{}":      {"birthSlot.reserveRecheck"},
+			"localReader{}":        {"ReaderClaim.Recheck"},
+			"pairedReader{}":       {"birthSlot.inspectDelivery"},
+			"recheckedTree{}":      {"treeAnchor.recheckReceived"},
+			"recheckResult{}":      {"resultPipe.collectRecheck"},
+			"reservation":          {"type ReaderClaim", "Idle.ReserveRecheck", "ReaderClaim.Recheck", "ReaderClaim.CheckReaderAttempt", "ReaderClaim.CheckLocalMatch", "ReaderClaim.readerActive"},
+			"checkingReader":       {"type readerCheck", "localReader.confirmReader", "ReaderClaim.CheckReaderAttempt"},
+			"matchedReader":        {"type LocalMatch", "ReaderClaim.Recheck", "ReaderClaim.CheckLocalMatch"},
+			"readerLease":          {"type readerReservation", "Idle.ReserveRecheck", "birthSlot.reserveRecheck", "ReaderClaim.Recheck", "ReaderClaim.CheckLocalMatch", "ReaderClaim.readerActive", "localReader.readerLive", "localReader.prepareRecheck", "readerAttempt.ownsReaderLocked"},
+			"readerDevice":         {"type readerReservation", "Idle.ReserveRecheck", "birthSlot.reserveRecheck", "ReaderClaim.Recheck", "ReaderClaim.CheckLocalMatch", "ReaderClaim.CheckReaderAttempt", "readerAttempt.anchorRecheck"},
+			"readerStamp":          {"type readerReservation", "Idle.ReserveRecheck", "birthSlot.reserveRecheck", "ReaderClaim.CheckLocalMatch", "ReaderClaim.CheckReaderAttempt", "localReader.readerCreationLocked", "birthSlot.recheckMember", "ReaderClaim.readerActive"},
+			"activeRecord":         {"type readerReservation", "Idle.ReserveRecheck", "birthSlot.reserveRecheck", "ReaderClaim.Recheck", "ReaderClaim.CheckLocalMatch", "ReaderClaim.CheckReaderAttempt", "readerAttempt.anchorRecheck", "localReader.prepareRecheck", "birthSlot.recheckMember"},
+			"spentReader":          {"type readerReservation", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked"},
+			"originalReader":       {"type readerAttempt", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked", "readerAttempt.anchorRecheck", "localReader.readerLive", "localReader.readerCreationLocked", "localReader.prepareRecheck", "birthSlot.recheckMember"},
+			"readerBirth":          {"type readerAttempt", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked", "ReaderClaim.readerActive", "localReader.readerCreationLocked"},
+			"issuedRecheck":        {"type readerAttempt", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked", "localReader.readerCreationLocked", "localReader.prepareRecheck", "birthSlot.recheckMember"},
+			"activeAttempt":        {"type localReader", "ReaderClaim.Recheck", "localReader.readerLive", "localReader.readerCurrent", "localReader.readerCreationLocked", "localReader.prepareRecheck", "birthSlot.recheckMember", "localReader.confirmReader"},
+			"readerAnchor":         {"type localReader", "ReaderClaim.Recheck", "localReader.readerCurrent", "localReader.prepareRecheck"},
 
-			"readerInvocation":     {"type readerAttempt", "birthSlot.reserveRecheck", "localReader.readerLive", "ReaderClaim.CheckReaderAttempt", "ReaderClaim.CheckLocalMatch"},
+			"readerInvocation":     {"type readerAttempt", "birthSlot.reserveRecheck", "localReader.readerLive", "ReaderClaim.readerActive", "ReaderClaim.CheckLocalMatch"},
 			"latestReader":         {"type lease", "lease.release", "borrow.begin", "birthSlot.reserveRecheck", "readerAttempt.ownsReaderLocked"},
 			"readerProof":          {"type localReader", "ReaderClaim.Recheck", "localReader.readerCurrent"},
-			"readerOwner":          {"type localReader", "ReaderClaim.Recheck", "localReader.readerCurrent"},
+			"readerOwner":          {"type localReader", "ReaderClaim.Recheck", "localReader.confirmReader"},
 			"readerMarker":         {"type localReader", "ReaderClaim.Recheck", "localReader.readerCurrent"},
 			"observedRecheck":      {"type recheckedTree", "treeAnchor.recheckReceived", "recheckedTree.publishRecheck"},
 			"recordedDigest":       {"type recheckResult", "birthSlot.recheckMember", "resultPipe.collectRecheck"},
-			"CheckReaderClaim":     {"type readerCustody", "localReader.readerCurrent"},
+			"CheckReaderClaim":     {"type readerCustody", "localReader.confirmReader"},
 			"ReserveRecheck":       {"Idle.ReserveRecheck"},
 			"CheckLocalMatch":      {"ReaderClaim.CheckLocalMatch"},
-			"CheckReaderAttempt":   {"ReaderClaim.CheckReaderAttempt", "localReader.readerCurrent"},
+			"CheckReaderAttempt":   {"ReaderClaim.CheckReaderAttempt"},
 			"Recheck":              {"ReaderClaim.Recheck", "RunRecoveryReader", "recheckedTree.publishRecheck"},
 			"reserveRecheck":       {"birthSlot.reserveRecheck", "ReaderClaim.Recheck"},
 			"recheckMember":        {"birthSlot.recheckMember", "ReaderClaim.Recheck"},
 			"anchorRecheck":        {"readerAttempt.anchorRecheck", "ReaderClaim.Recheck"},
-			"ownsReaderLocked":     {"readerAttempt.ownsReaderLocked", "localReader.readerCreationLocked", "ReaderClaim.CheckReaderAttempt", "ReaderClaim.CheckLocalMatch"},
+			"ownsReaderLocked":     {"readerAttempt.ownsReaderLocked", "localReader.readerCreationLocked", "ReaderClaim.readerActive", "ReaderClaim.CheckLocalMatch"},
 			"prepareRecheck":       {"localReader.prepareRecheck", "birthSlot.recheckMember"},
 			"encodeReaderRecord":   {"ReaderRecord.encodeReaderRecord", "Idle.ReserveRecheck", "localReader.prepareRecheck"},
 			"configureReader":      {"readerCommand.configureReader", "birthSlot.prepareReader", "localReader.prepareRecheck"},
@@ -275,7 +283,7 @@ func bypass(){
 			"beforeSubmission":    {"type boundLoader", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission", "startedLoader.lendRoot"},
 			"confirmScope":        {"loaderCommand.confirmScope", "senderWiring.beforeCreation", "receiverWiring.beforeCreation", "sendingWorker.beforeSubmission", "receivingWorker.beforeSubmission"},
 			"spendCreation":       {"birthSlot.spendCreation", "birthSlot.startLoader"},
-			"liveDeadline":        {"liveDeadline", "claimedExportCustody.CheckExportClaim", "claimedImportCustody.CheckImportClaim", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.afterChild", "deliveredStage.inReaderWindow", "ReaderClaim.Recheck", "birthSlot.waitVacant", "localReader.readerLive", "birthSlot.reserveRecheck", "ReaderClaim.CheckReaderAttempt", "ReaderClaim.CheckLocalMatch"},
+			"liveDeadline":        {"liveDeadline", "claimedExportCustody.CheckExportClaim", "claimedImportCustody.CheckImportClaim", "birthSlot.startLoader", "startedLoader.lendRoot", "birthSlot.afterChild", "deliveredStage.inReaderWindow", "ReaderClaim.Recheck", "birthSlot.waitVacant", "localReader.readerLive", "birthSlot.reserveRecheck", "ReaderClaim.readerActive", "ReaderClaim.CheckLocalMatch"},
 			"startedLoader{}":     {"birthSlot.startLoader"},
 			"startedPlan":         {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
 			"exactChild":          {"type startedLoader", "birthSlot.startLoader", "startedLoader.lendRoot"},
@@ -379,7 +387,7 @@ func bypass(){
 			"withBirth":           {"Exclusive.withBirth", "LaunchClaim.SendExport", "LaunchClaim.ReceiveImport", "ReaderClaim.Recheck"},
 			"finishBirth":         {"Exclusive.withBirth", "birthLease.finishBirth"},
 			"boundLocked":         {"lease.boundLocked", "lease.checkLocked", "birthLease.currentBirthLocked", "launchBinding.completedLocked"},
-			"currentBirthLocked":  {"birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.spendCreation", "LaunchClaim.CheckAttempt", "ReaderClaim.CheckReaderAttempt"},
+			"currentBirthLocked":  {"birthLease.currentBirthLocked", "birthLease.vacantBirthLocked", "birthSlot.occupiedBirth", "birthSlot.spendCreation", "LaunchClaim.CheckAttempt", "ReaderClaim.readerActive"},
 			"leafDomain":          {"leafDomain", "birthLease.currentBirthLocked", "launchBinding.completedLocked", "lease.checkLocked"},
 			"vacantBirth":         {"birthSlot.vacantBirth", "birthSlot.prepareCommand", "birthSlot.inspectDelivery", "birthSlot.recheckMember", "birthSlot.waitVacant"},
 			"occupiedBirth":       {"birthSlot.occupiedBirth", "startedLoader.lendRoot", "birthSlot.runReader"},
@@ -844,6 +852,14 @@ func bypass(){
     _=sys.Kill
     _=x.inspectDelivery
     _=ReaderClaim{}
+    _=CheckedReaderClaim{}
+    _=readerCheck{}
+    _=x.readerCheck
+    _=x.pendingReaderCheck
+    _=x.answeredReaderCheck
+    _=x.checkEnded
+    _=x.readerActive
+    _=x.confirmReader
     _=ReaderAttempt{}
     _=LocalMatch{}
     _=readerReservation{}
@@ -2464,6 +2480,7 @@ func bypass(v Verifier,a AbortSource) {
 			"ReserveLaunch":                   {"workerGuard.claimExport", "workerGuard.claimImport"},
 			"ReaderClaim":                     {},
 			"ReaderAttempt":                   {},
+			"CheckedReaderClaim":              {},
 			"ReaderRecord":                    {},
 			"LocalMatch":                      {},
 			"ReserveRecheck":                  {},
@@ -2794,6 +2811,7 @@ func bypass(store *RetentionStore) {
     _=x.executionClaim
     _=sys.ReaderClaim
     _=sys.ReaderAttempt
+    _=sys.CheckedReaderClaim
     _=sys.ReaderRecord
     _=sys.LocalMatch
     _=sys.ReserveRecheck
