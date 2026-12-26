@@ -171,6 +171,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_reader_return](migration_reader_return.qnt) | Require the original live caller and lease, the latest exclusive borrow, a clean exit, vacancy and the exact local reply. A paired result or a reopened group cannot replace them. | 921 |
 | [migration_reader_checks](migration_reader_checks.qnt) | Demand a fresh answer to each of the three custody calls. Reject omitted and replayed answers and join a started child on refusal. | 301 |
 | [migration_recorded_set](migration_recorded_set.qnt) | Recheck all committed members in order. Require the same owner, the current pass and exactly two reader transitions per comparison. | 3,412 |
+| [migration_private_seal](migration_private_seal.qnt) | Seal only the freshly compared, excluded set at the current booking. Reconcile an interrupted write without exposing the data or refunding the booking. | 330 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
@@ -372,6 +373,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_reader_return` | A local reader has received the stage | The supervisor returns a local observation or refuses it. | The child eventually exits and the original supervisor completes its wait, result check, join and return decision under weak fairness. |
 | `migration_reader_checks` | One spent reader reservation | Each call completes or refuses and the supervisor joins a started child. | Weak fairness for owner response, callback return, the local check and wait. Dropping any one allows indefinite delay. |
 | `migration_recorded_set` | An ordered pass starts | It reports a local observation or refuses it. | Selection, the bounded reader call, journal inspection and reply each need weak fairness. |
+| `migration_private_seal` | A local seal attempt starts | It reports success, refusal or uncertainty. A recoverable restart under stable conditions succeeds. | Lookup, comparison, admission, commit and readback each require weak fairness. After restart the stronger property also requires successful operations and no interference. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
@@ -730,6 +732,30 @@ TLC explores 3,412 states for safety and conditional progress. The
 [82 schedules](migration_recorded_set_test.qnt) exercise admission,
 re-entry, exact exhaustion, competing claims, interrupted reads,
 second passes and cancellation.
+
+The [private seal model](migration_private_seal.qnt) adds one local
+journal transition after a complete ordered comparison. The storage
+owner excludes writers through the transaction. The two members together
+advance the reader revision by four. The ordered model checks those
+individual calls. Here the storage scope, complete answer, current owner,
+retirement, reader revision and accounting status must still agree at
+write admission. A seal freezes the booking and preserves its full
+charge. It grants no right to expose data, start a workload or release
+the source.
+
+A crash can discard the comparison, roll back the transaction or lose
+the reply after commit. Only an exact readback can report success. A
+late cancellation can hide a committed seal. After restart, a matching
+booking with a settled worker can read back the seal or perform a new
+comparison from the beginning. A changed owner or unfinished reader
+still blocks recovery.
+
+TLC explores 330 states for safety and conditional progress and
+140 for successful recovery after at most one interruption. Each
+progress property has five controls that remove one fairness assumption
+at a time. The [56 schedules](migration_private_seal_test.qnt) cover
+competing claims, a lost storage reservation, interruption on either
+side of commit, ambiguous readback and retry.
 
 The [reader return model](migration_reader_return.qnt) follows the
 original owner from a submitted root through the final decision. A
