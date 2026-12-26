@@ -110,6 +110,7 @@ func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 		"missing", "caller-ended", "session-ended", "step-canceled", "step-blocked", "step-panic", "step-skipped",
 		"step-prebirth-active", "step-return-blocked", "step-return-active", "sender-return-active",
 		"postcheck-expired", "confirmation-expired",
+		"sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation",
 		"first-source-wait", "last-source-wait",
 	} {
 		t.Run(after, func(t *testing.T) {
@@ -332,7 +333,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					}
 					sentOK = true
 					switch after {
-					case "storage-error":
+					case "storage-error", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation":
 						return sent, postcheck
 					case "other-opening":
 						sent.sentOpening = &sourceOpening{}
@@ -356,6 +357,8 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				done <- err
 			}()
 			var returnWoke bool
+			var escaped ReceivedStage
+			unexpectedSync := func(StageSync) error { t.Fatal("unexpected repeated sync"); return nil }
 			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
 				if after == "attachment-ended" {
 					// End just the original attachment on the final storage
@@ -391,6 +394,68 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				limit, limited := got.receivedWork.Deadline()
 				require.True(t, limited && limit.Equal(by))
+				if _, err := v.ReceiveStage(bound); !errors.Is(err, ErrTransferBusy) {
+					return ReceivedStage{}, errors.New("repeated receive")
+				}
+				escaped = got
+				switch after {
+				case "accepted", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation":
+					other := StagePin{pinnedSetup: &setupBinding{setupOrigin: stage.want.pinnedSetup.setupOrigin}}
+					require.ErrorIs(t, got.WithStageSync(other, unexpectedSync), ErrTransferConflict)
+					var saved StageSync
+					// As in the attachment-ended test, make cancellation
+					// observable to the owner before derived work sees it.
+					var endAttachment context.CancelFunc
+					if after == "sync-attachment" {
+						var caller context.Context
+						caller, endAttachment = context.WithCancel(recvCtx)
+						defer endAttachment()
+						got.receivedOpening.receiverOwner.attachmentCaller = caller
+					}
+					if after == "sync-work" {
+						got.receivedWork = pastClaimDeadline{got.receivedWork}
+					}
+					if after == "sync-confirmation" {
+						got.receivedWork = &expireOnConfirmation{Context: got.receivedWork}
+					}
+					syncErr := got.WithStageSync(stage.want, func(s StageSync) error {
+						saved = s
+						require.NoError(t, s.CheckStageSync(stage.want))
+						require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferBusy)
+						switch after {
+						case "sync-failed":
+							return postcheck
+						case "sync-attachment":
+							endAttachment()
+							require.NoError(t, got.receivedWork.Err())
+							require.ErrorIs(t, s.CheckStageSync(stage.want), context.Canceled)
+						case "sync-canceled":
+							releaseStep()
+						case "sync-mismatch":
+							require.ErrorIs(t, s.CheckStageSync(other), ErrTransferConflict)
+							require.ErrorIs(t, s.CheckStageSync(stage.want), ErrTransferConflict)
+						}
+						return nil
+					})
+					switch after {
+					case "sync-attachment":
+						require.ErrorIs(t, syncErr, ErrTransferConflict)
+					case "sync-work", "sync-confirmation":
+						require.ErrorIs(t, syncErr, context.DeadlineExceeded)
+						require.Zero(t, saved)
+					case "sync-failed":
+						require.ErrorIs(t, syncErr, postcheck)
+					case "sync-canceled":
+						require.ErrorIs(t, syncErr, context.Canceled)
+					case "sync-mismatch":
+						require.ErrorIs(t, syncErr, ErrTransferConflict)
+					default:
+						require.NoError(t, syncErr)
+					}
+					// Suppressing syncErr must still lose the comparison.
+					require.ErrorIs(t, saved.CheckStageSync(stage.want), ErrTransferConflict)
+					require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferBusy)
+				}
 				if after == "accepted" {
 					// Normal step cleanup must not revoke the receipt. Expiry
 					// of its original shorter deadline still must, even when
@@ -406,9 +471,6 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 						_, _, err := got.receivedDomain.CheckReturnedImportDomain()
 						require.Error(t, err)
 					})
-				}
-				if _, err := v.ReceiveStage(bound); !errors.Is(err, ErrTransferBusy) {
-					return ReceivedStage{}, errors.New("repeated receive")
 				}
 				if err := errors.Join(b.root.Close(), b.marker.Close()); err != nil {
 					return ReceivedStage{}, err
@@ -438,6 +500,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				return got, nil
 			})
+			require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferConflict)
 			sendErr := <-done
 			if after == "attachment-ended" {
 				require.NoError(t, sendErr)
@@ -495,6 +558,9 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.Zero(t, published)
 				require.Error(t, recvErr)
 				require.Zero(t, result)
+				if after == "sync-failed" || after == "sync-canceled" || after == "sync-mismatch" || after == "sync-attachment" || after == "sync-work" || after == "sync-confirmation" {
+					require.ErrorIs(t, recvErr, ErrTransferConflict)
+				}
 				if after == "storage-error" {
 					require.ErrorIs(t, sendErr, postcheck)
 					require.ErrorIs(t, recvErr, postcheck)

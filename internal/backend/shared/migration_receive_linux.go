@@ -28,6 +28,7 @@ type receiveOpening struct {
 	receiveStarted  bool
 	receiveRetiring bool
 	receiveDone     chan struct{}
+	syncWindow      stageSyncWindow
 }
 
 func (a *receiveOpening) beginReceive() (func(), bool) {
@@ -62,6 +63,7 @@ type ReceivedStage struct {
 	receivedDomain  worker.CheckedImport
 	receivedUntil   time.Time
 	receivedWork    context.Context
+	receivedStep    context.Context
 }
 
 // ComparedStage records only a local comparison. It grants no right
@@ -114,14 +116,21 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err != nil {
 			return err
 		}
-		a := &receiveOpening{receiveContext: work, stopReceive: stop, receiverBorrow: x, receiverOwner: i}
+		a := &receiveOpening{receiveContext: work, stopReceive: stop, receiverBorrow: x, receiverOwner: i, syncWindow: stageSyncWindow{windowPin: pin}}
 		// A callback can return without starting, return while a receive
 		// is still active, or unwind in a panic. Retire every copy and
 		// join any active receive before releasing the worker borrow.
 		defer a.retireReceive()
-		got, err := action(StageReceiver{receivingOpening: a})
+		var syncErr error
+		got, err := func() (ReceivedStage, error) {
+			defer func() { syncErr = a.syncWindow.closeSyncWindow(a.stopReceive) }()
+			return action(StageReceiver{receivingOpening: a})
+		}()
 		if err != nil {
 			return err
+		}
+		if syncErr != nil {
+			return syncErr
 		}
 		if got.receivedOpening != a {
 			return ErrTransferConflict
@@ -220,5 +229,5 @@ func (v StageReceiver) ReceiveStage(bound context.Context) (ReceivedStage, error
 		return none, err
 	}
 	by, _ := work.Deadline()
-	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedWork: work, receivedUntil: by}, nil
+	return ReceivedStage{receivedOpening: a, receivedDomain: checked, receivedWork: work, receivedUntil: by, receivedStep: bound}, nil
 }
