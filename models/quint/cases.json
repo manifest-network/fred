@@ -3882,7 +3882,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 282
+    "distinct_states": 3412
   },
   {
     "model": "migration_recorded_set.qnt",
@@ -3930,6 +3930,14 @@
     "invariant": "scoped",
     "expect_violation": true,
     "step": "wrap",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "wrapOne",
     "exhaustive": true
   },
   {
@@ -3999,6 +4007,15 @@
     "variant": "migrationRecordedSet",
     "invariant": "ordered",
     "expect_violation": true,
+    "step": "wrongRevision",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "ordered",
+    "expect_violation": true,
     "step": "ignoreError",
     "exhaustive": true,
     "sample": false
@@ -4035,6 +4052,15 @@
     "variant": "migrationRecordedSet",
     "invariant": "ordered",
     "expect_violation": true,
+    "step": "competingReader",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "ordered",
+    "expect_violation": true,
     "step": "noTransitions",
     "exhaustive": true,
     "sample": false
@@ -4055,6 +4081,33 @@
     "expect_violation": true,
     "step": "leak",
     "exhaustive": true
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "closed",
+    "expect_violation": true,
+    "step": "leakOnError",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "onTime",
+    "expect_violation": true,
+    "step": "startCanceled",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "onTime",
+    "expect_violation": true,
+    "step": "checkCanceled",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_recorded_set.qnt",
@@ -4166,13 +4219,76 @@
   {
     "model": "migration_recorded_set.qnt",
     "variant": "migrationRecordedSet",
+    "invariant": "noPairLimit",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "noOneLimit",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "noRetry",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "noReplay",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "noSameStamp",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "noExhaustion",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
+    "invariant": "noHeldRetry",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_recorded_set.qnt",
+    "variant": "migrationRecordedSet",
     "invariant": "safe",
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 282
+    "distinct_states": 3412
   },
   {
     "model": "migration_recorded_set.qnt",
