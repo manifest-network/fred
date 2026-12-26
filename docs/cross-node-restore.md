@@ -459,13 +459,16 @@ restart. A comparison grants no right to publish or clean up.
 The [durable receipt model](../models/quint/migration_durable_receipt.qnt)
 separates a successful comparison from permission to report a locally
 durable volume. Require the [receiver's own file syncs](https://download.samba.org/pub/rsync/rsync.1)
-as well as the independent reader's flush. A reader that opens the
-file later can see matching cached bytes without observing an earlier
-writeback error. A failed writer, independent comparison or flush
-cannot authorize even a private metadata update. Keep the original
-directory and project marker open through the last storage check.
-Match the exact attempt, setup, project and layout before changing
-metadata.
+as well as the independent reader's flush. The [fixed receiver arguments](../internal/backend/shared/internal/worker/rsync_linux.go)
+select `--fsync` so the receiving process can report errors on its
+original file descriptor. A reader that opens the file later can see
+matching cached bytes without observing an earlier writeback error.
+A failed writer, independent comparison or flush cannot authorize
+even a private metadata update. A successful exit leaves directory
+durability and the final storage inspection to the storage owner.
+Keep the original directory and project marker open through the last
+storage check. Match the exact attempt, setup, project and layout
+before changing metadata.
 
 The planned XFS barrier makes a fresh metadata update to the private
 staging root, outside all tenant directories, then syncs that root.
