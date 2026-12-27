@@ -119,6 +119,7 @@ module migrationOpening {
   action trustLast = any { step, advance(Caller, LastJournal) }
   action trustBound = any { step, advance(Step, LastJournal) }
   action trustStep = any { step, advance(Step, Postcheck) }
+  action trustFirstSession = any { step, advance(Session, FirstJournal) }
   action trustSession = any { step, advance(Session, LastJournal) }
   action forgetDeadline = any { step, seal(Normal, Deadline) }
   action forgetSession = any { step, seal(Normal, Session) }

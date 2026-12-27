@@ -41,6 +41,7 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 	}
 	defer stop()
 	local := t.Source.Intent.Source
+	var until time.Time
 	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
 		// This defer runs before the domain joins its exclusive borrower.
 		// The outer defer also covers failure to acquire the domain.
@@ -70,15 +71,19 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 			if err := p.senderLink.CheckExportRun(v.channel, t); err != nil {
 				return err
 			}
-			return checkAdapterReturn(work, pub.publishedUntil)
+			until = pub.publishedUntil
+			return checkAdapterReturn(work, until)
 		})
 	})
 	if err != nil {
 		return err
 	}
-	// A caller can cancel before the derived adapter context observes
-	// it. Check the caller itself after releasing the journal and group.
-	return checkClaimContext(ctx)
+	// Cleanup canceled the adapter context. The original caller,
+	// retained deadline and bound session must survive the group join.
+	if err := checkAdapterReturn(ctx, until); err != nil {
+		return err
+	}
+	return p.senderLink.CheckExportRun(v.channel, t)
 }
 
 // PrivateImportReceipt is local evidence for one fully returned receiver.
@@ -116,6 +121,7 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 	}
 	defer stop()
 	local := t.Source.Intent.Destination
+	var until time.Time
 	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
 		// This defer runs before the domain joins its exclusive borrower.
 		// The outer defer also covers failure to acquire the domain.
@@ -164,7 +170,8 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 			if err := p.receiverLink.CheckImportRun(v.channel, t); err != nil {
 				return err
 			}
-			if err := checkAdapterReturn(work, got.comparedUntil); err != nil {
+			until = got.comparedUntil
+			if err := checkAdapterReturn(work, until); err != nil {
 				return err
 			}
 			result = PrivateImportReceipt{
@@ -177,9 +184,12 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 	if err != nil {
 		return none, err
 	}
-	// Keep a valid comparison private if caller cancellation has not
-	// propagated to work yet.
-	if err := checkClaimContext(ctx); err != nil {
+	// The caller can outlive the earlier storage or session deadline.
+	// Neither check inside the journal covers the wait for domain release.
+	if err := checkAdapterReturn(ctx, until); err != nil {
+		return none, err
+	}
+	if err := p.receiverLink.CheckImportRun(v.channel, t); err != nil {
 		return none, err
 	}
 	return result, nil
@@ -191,6 +201,10 @@ func checkAdapterReturn(ctx context.Context, by time.Time) error {
 	if err := checkClaimContext(ctx); err != nil {
 		return err
 	}
+	return checkReturnDeadline(by)
+}
+
+func checkReturnDeadline(by time.Time) error {
 	if by.IsZero() || !time.Now().Before(by) {
 		return context.DeadlineExceeded
 	}
