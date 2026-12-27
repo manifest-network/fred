@@ -86,7 +86,11 @@ func (v LaunchClaim) releaseFor(role treeSide) (loaderInstall, error) {
 	if b == nil || b.claimLease == nil {
 		return none, errIsolation
 	}
-	l := b.claimLease
+	return b.claimLease.lockedRelease(role)
+}
+
+func (l *lease) lockedRelease(role treeSide) (loaderInstall, error) {
+	var none loaderInstall
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closing || l.directory == nil || leaseContextError(l.ctx) != nil ||

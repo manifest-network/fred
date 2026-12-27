@@ -181,9 +181,10 @@ module migrationVerification {
 
   // Losing the parent destroys its private channel and all results.
   // Even after measurement, restart has no successful receive to replay.
-  action crash = all {
-    open, s' = { ...s, phase: Lost, report: false, survived: false },
+  action loseSupervisor(keepReport: bool, keepExit: bool): bool = all {
+    open, s' = { ...s, phase: Lost, report: keepReport and s.report, survived: keepExit and s.survived },
   }
+  action crash = loseSupervisor(false, false)
   action exitOrphan = all {
     s.phase == Lost, s.reader, s' = { ...s, reader: false },
   }
@@ -206,7 +207,11 @@ module migrationVerification {
   val observed = s.phase == Compared implies and {
     authorized, pinned, authentic, s.survived, s.report, s.flushed, s.exact,
   }
-  val safe = and { admitted, bounded, excluded, observed }
+  val cleared = (s.phase == Lost or s.phase == Reconciled) implies not(s.report or s.survived)
+  val safe = and { admitted, bounded, excluded, observed, cleared }
+
+  action replayReport = any { step, loseSupervisor(true, false) }
+  action replayExit = any { step, loseSupervisor(false, true) }
 
   action leaderOnly = any { step, reserve("leader") }
   action otherLoan = any { step, reserve("loan") }

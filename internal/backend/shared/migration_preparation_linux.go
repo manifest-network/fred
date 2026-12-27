@@ -95,6 +95,9 @@ func (p StagePermit) WithStage(ctx context.Context, s *RetentionStore, t migrati
 	if err != nil {
 		return none, err
 	}
+	if err := g.checkStorageContext(ctx); err != nil {
+		return none, err
+	}
 	return StageReceipt{completedSetup: l}, nil
 }
 

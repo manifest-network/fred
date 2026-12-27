@@ -139,17 +139,18 @@ module migrationDispatch {
 }
 
 // Refine one local storage boundary. Deadline order is sufficient.
-// The caller/session expires at 2. Storage can supply no deadline (0),
-// an earlier one, the same one or a later one. Nothing forces timer
+// The session expires at 2 and the caller at 3. Storage may have no
+// deadline (0), an earlier one, the same one or a later one. Nothing forces timer
 // delivery before a check. The adapter can discard its context after
 // postcheck, so dispatch sees only the time retained on the result.
 module migrationDispatchDeadline {
-  type Phase = Outside | Borrowed | Issued | Accepted
+  type Phase = Outside | Borrowed | Issued | Confirmed | Accepted | Rejected
   type Record = Bound | StorageOnly | DomainOnly
   type State = {
     phase: Phase, now: int, storage: int, timer: bool, until: int, stale: bool,
   }
   var s: State
+  pure val caller = 3
   pure val domain = 2
   val timely = s.now < domain and (s.storage == 0 or s.now < s.storage)
   val effective = if (s.storage > 0 and s.storage < domain) s.storage else domain
@@ -175,13 +176,25 @@ module migrationDispatchDeadline {
   action dispatch(ignoreStorage: bool): bool = all {
     s.phase == Issued, s.now < domain, s.until > 0,
     ignoreStorage or s.now < s.until,
-    s' = { ...s, phase: Accepted, stale: s.stale or not(timely) },
+    s' = { ...s, phase: Confirmed, stale: s.stale or not(timely) },
   }
-  action step = any { enter(false), postcheck(false, Bound), dispatch(false), tick, signal, s' = s }
+  // Dispatch confirmed the journal while the group was held. Teardown
+  // can take time. The original caller may still be live after either
+  // the session or an earlier storage deadline has elapsed.
+  action afterJoin(callerOnly: bool): bool = {
+    val accept = s.now < caller and (callerOnly or s.now < s.until)
+    all {
+      s.phase == Confirmed,
+      s' = { ...s, phase: if (accept) Accepted else Rejected,
+        stale: s.stale or (accept and not(timely)) },
+    }
+  }
+  action step = any { enter(false), postcheck(false, Bound), dispatch(false), afterJoin(false),
+    tick, signal, s' = s }
   val timelyUse = not(s.stale)
   // A deadline must be one of the inputs, and no later than either.
   // In particular a missing storage deadline must not suppress success.
-  val exact = Set(Issued, Accepted).contains(s.phase) implies and {
+  val exact = Set(Issued, Confirmed, Accepted, Rejected).contains(s.phase) implies and {
     s.until > 0, s.until == domain or s.until == s.storage,
     s.until <= domain, s.storage == 0 or s.until <= s.storage,
   }
@@ -191,6 +204,12 @@ module migrationDispatchDeadline {
   action rawAdapter = any { step, postcheck(false, StorageOnly) }
   action dropShorter = any { step, postcheck(false, DomainOnly) }
   action lateDispatch = any { step, dispatch(true) }
+  action lateReturn = any { step, afterJoin(true) }
+  val noShortWait = not(s.phase == Confirmed and s.until == 1 and s.now == 1 and not(s.timer))
+  val noSessionWait = not(s.phase == Confirmed and s.until == domain and s.now == domain and not(s.timer))
+  val noRefusal = not(s.phase == Rejected and s.now < caller)
+  temporal answered = (s.phase == Confirmed) leadsTo Set(Accepted, Rejected).contains(s.phase)
+  temporal resolution = weakFair(afterJoin(false), s) implies answered
   val noIndependent = not(s.phase == Accepted and s.storage == 0)
   val noShort = not(s.phase == Accepted and s.storage == 1)
   val noLong = not(s.phase == Accepted and s.storage == 3)

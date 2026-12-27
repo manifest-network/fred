@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,9 +52,13 @@ func TestIntegration_XFS_StagePinLifetime(t *testing.T) {
 	next := rig.prepare(t, 4, 32)
 	rejected := errors.New("destination no longer owned")
 	var calls []string
+	var observing bool
 	failAt := 0
 	check := func(name string, fn func(context.Context) error) func(context.Context) error {
 		return func(ctx context.Context) error {
+			if !observing {
+				return fn(ctx)
+			}
 			calls = append(calls, name)
 			if err := fn(ctx); err != nil {
 				return err
@@ -68,6 +73,7 @@ func TestIntegration_XFS_StagePinLifetime(t *testing.T) {
 	v.stillLocal = check("local", v.stillLocal)
 	v.refreshBackend = check("refresh", v.refreshBackend)
 	next.inspectPreparation(t, func(ctx context.Context, h heldImport) {
+		observing = true
 		pin := h.setupFacts.stageBinding
 		require.True(t, pin != (shared.StagePin{}) && pin != foreign)
 		require.ErrorIs(t, h.CheckEmptyImport(ctx, shared.StagePin{}), errImportSetup)
@@ -134,7 +140,7 @@ func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 				return err
 			}
 			id := h.setupFacts.freshName.importID
-			if err := lowerTransferQuota(work, id, rig.to); err != nil {
+			if err := lowerTransferQuota(work, id, 31, rig.to); err != nil {
 				return err
 			}
 			changed.Store(true)
@@ -150,7 +156,7 @@ func TestIntegration_XFS_TransferQuotaLoss(t *testing.T) {
 	require.ErrorIs(t, recvErr, errImportQuota)
 	require.Zero(t, got)
 	require.NoError(t, p.ctx.Err())
-	p.checkReceiverReleased(t, saved)
+	require.ErrorIs(t, p.checkReceiverReleased(t, saved), shared.ErrTransferConflict)
 	dest, id := p.stage(t)
 	require.Equal(t, id, saved.setupFacts.freshName.importID)
 	checkRetainedTree(t, dest)
@@ -179,7 +185,7 @@ func onlyAttestationFailure(err, latched error) bool {
 	return false
 }
 
-func (p transferTrial) checkReceiverReleased(t *testing.T, saved heldImport) {
+func (p transferTrial) checkReceiverReleased(t *testing.T, saved heldImport) error {
 	t.Helper()
 	p.senderProbe.RequireIdle(t)
 	p.receiverProbe.RequireIdle(t)
@@ -187,7 +193,7 @@ func (p transferTrial) checkReceiverReleased(t *testing.T, saved heldImport) {
 	require.NotZero(t, pin)
 	require.ErrorIs(t, saved.CheckEmptyImport(t.Context(), pin), errImportSetup)
 	require.ErrorIs(t, saved.CheckDeliveredImport(t.Context(), pin), errImportSetup)
-	p.checkReceiverSpent(t)
+	return p.checkReceiverSpent(t)
 }
 
 // The first independent postcheck runs after allocating the private
@@ -275,12 +281,12 @@ func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
 				require.Zero(t, saved)
 				require.Zero(t, delivered.Load())
 				p.receiverProbe.RequireIdle(t)
-				p.checkReceiverSpent(t)
+				require.ErrorIs(t, p.checkReceiverSpent(t), latched)
 			} else {
 				// Reader launch, submission, comparison and checked
 				// return all ran. No post-attestation observation ran.
 				require.Equal(t, int32(4), delivered.Load())
-				p.checkReceiverReleased(t, saved)
+				require.ErrorIs(t, p.checkReceiverReleased(t, saved), latched)
 				dest, _ := p.stage(t)
 				checkRetainedTree(t, dest)
 			}
@@ -289,59 +295,132 @@ func TestIntegration_XFS_ImportAttestationLoss(t *testing.T) {
 	}
 }
 
-// Revoke a real quota with the receiver already in its private cgroup,
-// before the writer can take the root. A late postcheck is insufficient.
+// Revoke real custody while the receiver worker is already populated in its
+// private cgroup, before it can receive the root descriptor. Covers quota,
+// on-disk pin, and backend storage revocation on the active writer plus quota
+// revocation on the active reader.
 func TestIntegration_XFS_ActiveReceiverQuotaLoss(t *testing.T) {
 	rig := newTransferRig(t)
-	p := rig.prepare(t, 4, 32)
-	receive := p.preparer.receivePrivate
-	var saved heldImport
-	var revoked atomic.Bool
-	var rejection error
-	p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
-		h := &delivery.deliveryView
-		saved = *h
-		observe := h.observeImport
-		h.observeImport = func(work context.Context, phase importContents) error {
-			if err := observe(work, phase); err != nil || phase != importEmpty {
-				return err
-			}
-			active, err := p.receiverProbe.Populated()
-			if err != nil || !active {
-				return err
-			}
-			if !revoked.CompareAndSwap(false, true) {
-				return errImportQuota
-			}
-			id := h.setupFacts.freshName.importID
-			if err := lowerTransferQuota(work, id, rig.to); err != nil {
-				return err
-			}
-			rejection = observe(work, phase)
-			return rejection
-		}
-		return receive(ctx, delivery, permit)
+	storageLost := errors.New("destination storage authority lost during active transfer")
+	cases := []struct {
+		name       string
+		phase      importContents
+		expectErr  error
+		expectData bool
+	}{
+		{name: "writer-quota", phase: importEmpty, expectErr: errImportQuota},
+		{name: "writer-pins", phase: importEmpty, expectErr: errImportSetup},
+		{name: "writer-storage", phase: importEmpty, expectErr: storageLost},
+		{name: "reader-quota", phase: importDelivered, expectErr: errImportQuota, expectData: true},
 	}
-	done := make(chan error, 1)
-	go func() { done <- p.runSender() }()
-	got, recvErr := p.runReceiver(p.preparer.receiverFor(p.destPlan))
-	// The sender may still be waiting for the peer. Wake it and
-	// join its dispatch before checking either kernel lock.
-	stalled := p.ctx.Err()
-	p.cancelTransfer()
-	sendErr := <-done
-	require.NoError(t, stalled, "receiver error %v", recvErr)
-	require.True(t, revoked.Load(), "receiver error %v", recvErr)
-	require.ErrorIs(t, rejection, errImportQuota)
-	require.Error(t, recvErr)
-	require.Error(t, sendErr)
-	require.Zero(t, got)
-	p.checkReceiverReleased(t, saved)
-	p.unchanged(t)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := rig.prepare(t, 4, 32)
+			var denyStorage atomic.Bool
+			if tc.name == "writer-storage" {
+				b := p.destination.backend
+				outer, ok := p.ctx.Deadline()
+				require.True(t, ok)
+				// Keep postcheck reads distinguishable from session-bounded checks
+				// so only the active-worker storage read fails here.
+				b.recoveryDockerReadTimeout = time.Hour
+				verifier := b.storageVerifier
+				installMutationTestVerifier(t, b, func(ctx context.Context) error {
+					if err := verifier.Verify(ctx); err != nil {
+						return err
+					}
+					if denyStorage.Load() {
+						if by, ok := ctx.Deadline(); !ok || !by.After(outer) {
+							return storageLost
+						}
+					}
+					return nil
+				})
+			}
+			receive := p.preparer.receivePrivate
+			var saved heldImport
+			var revoked atomic.Bool
+			var postRevocation, delivered atomic.Int32
+			var rejection error
+			p.preparer.receivePrivate = func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+				h := &delivery.deliveryView
+				saved = *h
+				observe := h.observeImport
+				h.observeImport = func(work context.Context, phase importContents) error {
+					if revoked.Load() {
+						postRevocation.Add(1)
+					}
+					if phase == importDelivered {
+						delivered.Add(1)
+					}
+					if err := observe(work, phase); err != nil || phase != tc.phase {
+						return err
+					}
+					active, err := p.receiverProbe.Populated()
+					if err != nil || !active {
+						return err
+					}
+					if !revoked.CompareAndSwap(false, true) {
+						return tc.expectErr
+					}
+					id := h.setupFacts.freshName.importID
+					switch tc.name {
+					case "writer-quota", "reader-quota":
+						if err := lowerTransferQuota(work, id, 31, rig.to); err != nil {
+							return err
+						}
+					case "writer-pins":
+						markerPath := filepath.Join(p.staging.dataPath, h.setupFacts.freshName.value(), projectIDFile)
+						if err := os.Remove(markerPath); err != nil {
+							return err
+						}
+						if err := os.WriteFile(markerPath, []byte(fmt.Sprintf("%d\n", id)), 0o600); err != nil {
+							return err
+						}
+					case "writer-storage":
+						denyStorage.Store(true)
+					}
+					rejection = observe(work, phase)
+					return rejection
+				}
+				return receive(ctx, delivery, permit)
+			}
+			done := make(chan error, 1)
+			go func() { done <- p.runSender() }()
+			got, recvErr := p.runReceiver(p.preparer.receiverFor(p.destPlan))
+			// The sender may still be waiting for the peer. Wake it and
+			// join its dispatch before checking either kernel lock.
+			stalled := p.ctx.Err()
+			p.cancelTransfer()
+			sendErr := <-done
+			require.NoError(t, stalled, "receiver error %v", recvErr)
+			require.True(t, revoked.Load(), "receiver error %v", recvErr)
+			require.ErrorIs(t, rejection, tc.expectErr)
+			require.Zero(t, postRevocation.Load(), "unexpected storage check after active revocation")
+			require.ErrorContains(t, recvErr, "migration root delivery failed")
+			if !tc.expectData {
+				require.Error(t, sendErr)
+				require.Zero(t, delivered.Load(), "writer revocation must not advance to delivered checks")
+			}
+			require.Zero(t, got)
+			require.ErrorContains(t, p.checkReceiverReleased(t, saved), "migration stream does not match local peer policy")
+			dest, id := p.stage(t)
+			require.Equal(t, id, saved.setupFacts.freshName.importID)
+			if tc.expectData {
+				checkRetainedTree(t, dest)
+			} else {
+				entries, err := os.ReadDir(dest)
+				require.NoError(t, err)
+				require.Len(t, entries, 1)
+				require.Equal(t, projectIDFile, entries[0].Name())
+			}
+			p.unchanged(t)
+		})
+	}
 }
 
-func lowerTransferQuota(ctx context.Context, id uint32, mount string) error {
-	cmd := xfsLimitCmd(id, "31m", inodeHardFloor)
+func lowerTransferQuota(ctx context.Context, id uint32, limitMB int, mount string) error {
+	cmd := xfsLimitCmd(id, fmt.Sprintf("%dm", limitMB), inodeHardFloor)
 	if out, err := exec.CommandContext(ctx, "xfs_quota", xfsQuotaArgs(cmd, mount)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("lower test quota: %w (%s)", err, out)
 	}
