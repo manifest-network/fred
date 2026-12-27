@@ -401,7 +401,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_reader_checks` | One spent reader reservation | Each call completes or refuses and the supervisor joins a started child. | Weak fairness for owner response, callback return, the local check and wait. Dropping any one allows indefinite delay. |
 | `migration_recorded_set` | An ordered pass starts | It reports a local observation or refuses it. | Selection, the bounded reader call, journal inspection and reply each need weak fairness. |
 | `migration_private_seal` | A local seal attempt starts | It reports success, refusal or uncertainty. A recoverable restart under stable conditions succeeds. | Lookup, comparison, admission, commit and readback each require weak fairness. After restart the stronger property also requires successful operations and no interference. |
-| `migration_handoff_snapshot` | A snapshot caller begins, or B reopens a recoverable booking | An attempt settles. After restart B recovers the exact saved layout, or writes it with fresh input and enough space. | Weak fairness for lookup, write admission, commit and readback. The stronger retry property assumes stable storage and no further interference. |
+| `migration_handoff_snapshot` | A snapshot caller begins, or B reopens a recoverable booking with no outstanding accounting hold | An attempt settles. After restart B recovers the exact saved layout, or writes it with fresh input and enough space. | Weak fairness for lookup, write admission, commit and readback. The stronger retry property assumes stable storage and no further interference. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
@@ -863,11 +863,18 @@ or conflicting answer after admission leaves the result unknown. Both
 copies stay charged and private throughout. No step binds a lease,
 transfers custody, releases storage or launches a workload.
 
-TLC visits 722 states for safety and conditional termination, and 338
+An accounting hold prevents both writes and reads. On restart the model
+retains this exclusion until reconciliation, which lies outside the model.
+An outstanding hold can force a refusal even if a write committed before
+the crash. Restart changes the local issuer. Cached observations and
+replays with a different layout cannot stand in for a fresh matching seal.
+
+TLC visits 1,284 states for safety and conditional termination, and 564
 for successful recovery with at most one restart. Each temporal property
 has four controls that omit one fairness assumption at a time. The
-[52 schedules](migration_handoff_snapshot_test.qnt) exercise both commit
-outcomes, caller mutation, readback faults and recovery without a source.
+[72 schedules](migration_handoff_snapshot_test.qnt) cover both commit
+outcomes, accounting holds, caller mutation, competing owners, stale
+replays, readback faults and recovery without a source.
 
 The [reader return model](migration_reader_return.qnt) follows the
 original owner from a submitted root through the final decision. A

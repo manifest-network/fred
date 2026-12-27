@@ -9,11 +9,13 @@ module migrationHandoffSnapshot {
   type Reply = Exact | Unreadable | Missing | Altered
   type Input = Fit | Spare | Legacy | TooLarge | Unsealed | Foreign | WrongFence | Stale
     | Payload | Profile | Reordered | TagMoved
-  type Change = Stable | Canceled | Blocked | Competitor | Mutated
+  type Change = Stable | Canceled | Blocked | Competitor | Mutated | Replaced
+  type Retry = Fresh | NoSource | Cached | OtherStore | OtherFence | OldCheckpoint | DifferentInput
+  type LookupFault = CheckAll | ForgetBlock | SkipTicket | SkipLayout | InventInput
   type State = {
     phase: Phase, input: Input, change: Change, local: Origin, ticket: Origin,
     caller: Layout, frozen: Layout, saved: Layout, stopped: bool,
-    reserved: int, other: int, writes: int, reopened: bool, supplied: bool,
+    blocked: bool, interrupted: bool, found: bool, debt: bool, reserved: int, other: int, writes: int, reopened: bool, supplied: bool,
     reply: Reply, digest: int, charged: bool, hidden: bool,
   }
   var s: State
@@ -47,7 +49,7 @@ module migrationHandoffSnapshot {
   action start(i: Input): bool = s' = {
     phase: Lookup, input: i, change: Stable, local: original, ticket: observation(i),
     caller: description(i), frozen: none, saved: none, stopped: false,
-    reserved: allowance(i), other: 0, writes: 0, reopened: false, supplied: true,
+    blocked: false, interrupted: false, found: false, debt: false, reserved: allowance(i), other: 0, writes: 0, reopened: false, supplied: true,
     reply: Missing, digest: 0, charged: true, hidden: true,
   }
   action init = {
@@ -58,22 +60,35 @@ module migrationHandoffSnapshot {
   val durable = s.saved != none
   val terminal = Set(Reported, Refused, Unknown, Absent).contains(s.phase)
   val used = if (durable) encoded else 0
-  val exact = s.input != Unsealed and s.local == s.ticket
+  val ticketMatches = and {
+    s.ticket == s.local, s.local.store == (if (s.reopened) 3 else 1),
+    s.local.fence == original.fence, s.local.checkpoint == 1 + s.writes,
+  }
+  val exact = s.input != Unsealed and not(s.blocked) and ticketMatches
   val room = encoded <= s.reserved
-  val eligible = exact and room and s.caller == expected
-  // Reopening loses the seal handle. Only a fresh booking can read the
-  // local result. The old source and its layout need not be available.
-  action open(ignore: Input): bool = {
-    val admitted = eligible or (s.input == ignore and ignore != Fit)
+  val eligible = exact and room and s.supplied and s.caller == expected
+  val replay = not(s.supplied) or s.caller == s.saved
+  // The durable result is private to its local owner. A caller reading
+  // only the journal supplies no layout. An idempotent write retry does.
+  action begin(ignore: Input, fault: LookupFault): bool = {
+    val bypass = not(s.reopened) and s.input == ignore and ignore != Fit
+    val inaccessible = or {
+      s.blocked and fault != ForgetBlock, s.input == Unsealed,
+      not(ticketMatches) and fault != SkipTicket,
+    }
+    val wrongInput = s.caller != expected or not(room)
     all {
       s.phase == Lookup,
-      s' = if (durable) { ...s, phase: Readback }
-           else if (s.input == Unsealed and ignore != Unsealed) { ...s, phase: Refused }
+      s' = if (bypass) { ...s, phase: Ready, frozen: s.caller }
+           else if (inaccessible) { ...s, phase: Refused }
+           else if (durable) { ...s, phase: if (replay or fault == SkipLayout) Readback else Refused }
+           else if (not(s.supplied) and fault == InventInput) { ...s, phase: Ready, frozen: expected }
            else if (not(s.supplied)) { ...s, phase: Absent }
-           else if (admitted) { ...s, phase: Ready, frozen: s.caller }
-           else { ...s, phase: Refused },
+           else if (wrongInput) { ...s, phase: Refused }
+           else { ...s, phase: Ready, frozen: s.caller },
     }
   }
+  action open(ignore: Input): bool = begin(ignore, CheckAll)
   action lookup = open(Fit)
   pure def commit(v: State, l: Layout): State = {
     ...v, phase: Readback, writes: v.writes + 1, saved: l,
@@ -87,11 +102,12 @@ module migrationHandoffSnapshot {
       s.phase == Ready, s.change == Stable, c != Stable,
       s' = if (c == Competitor) { ...other, phase: Ready, change: c }
            else if (c == Mutated) { ...s, caller: description(Payload), change: c }
-           else { ...s, change: c },
+           else if (c == Replaced) { ...s, change: c, local: { ...s.local, fence: 2 } }
+           else { ...s, change: c, blocked: s.blocked or c == Blocked },
     }
   }
   action interfere = {
-    nondet c = Set(Canceled, Blocked, Competitor, Mutated).oneOf()
+    nondet c = Set(Canceled, Blocked, Competitor, Mutated, Replaced).oneOf()
     race(c)
   }
   // One unrelated booking can consume every byte outside this hold.
@@ -101,8 +117,9 @@ module migrationHandoffSnapshot {
   }
   action enter(ignore: Change): bool = all {
     s.phase == Ready,
-    s' = if ((s.change == Canceled and ignore != Canceled) or (s.change == Blocked and ignore != Blocked)
-            or ((s.ticket != s.local or durable) and ignore != Competitor))
+    s' = if ((s.change == Canceled and ignore != Canceled) or (s.blocked and ignore != Blocked)
+            or (s.ticket.fence != s.local.fence and ignore != Replaced)
+            or (s.ticket.checkpoint != s.local.checkpoint and ignore != Competitor))
          { ...s, phase: Refused } else { ...s, phase: Writing },
   }
   action admit = enter(Stable)
@@ -117,7 +134,7 @@ module migrationHandoffSnapshot {
   }
   action read(r: Reply, ignore: bool, wrongDigest: bool): bool = all {
     s.phase == Readback,
-    s' = if ((r == Exact and not(s.stopped) and s.saved == expected) or ignore)
+    s' = if ((r == Exact and not(s.stopped) and not(s.blocked) and s.saved == expected) or ignore)
       { ...s, phase: Reported, reply: r, digest: if (wrongDigest) 2 else s.saved.manifest }
       else { ...s, phase: Unknown, reply: r },
   }
@@ -125,30 +142,54 @@ module migrationHandoffSnapshot {
     nondet r = Set(Exact, Unreadable, Missing, Altered).oneOf()
     read(r, false, false)
   }
-  action restart(applied: bool, source: bool): bool = {
+  // A store accounting exclusion can also arrive after commit. A
+  // restart alone never resolves it. This model has no reconciliation.
+  action blockRead = all {
+    s.phase == Readback, not(s.blocked), s' = { ...s, blocked: true },
+  }
+  // Store 3 denotes a new local issuer, even when the bytes survived.
+  // Only caller observations are renewed. Retain input and budget faults.
+  action reopen(applied: bool, how: Retry): bool = {
     val after = if (applied) commit(s, s.frozen) else s
+    val newLocal = { ...after.local, store: 3 }
+    val fresh = { ...newLocal, fence: original.fence }
+    val renewed = match how {
+      | Cached => after.ticket
+      | OtherStore => { ...fresh, store: 2 }
+      | OtherFence => { ...fresh, fence: 2 }
+      | OldCheckpoint => { ...fresh, checkpoint: 1 }
+      | _ => fresh
+    }
+    val source = how != NoSource
+    val originalInput = if (Set(Foreign, WrongFence, Stale).contains(s.input)) Fit else s.input
     all {
       not(s.reopened), not(terminal) or s.phase == Unknown,
       not(applied) or s.phase == Writing,
+      Set(Fresh, NoSource).contains(how) or (s.phase == Readback and durable),
       s' = { ...after, phase: Lookup, reopened: true, supplied: source, stopped: false,
-        ticket: after.local, change: Stable, reply: Missing, frozen: none,
-        caller: if (source) description(s.input) else none },
+        debt: after.blocked, found: after.saved != none, interrupted: s.phase == Writing or (s.phase == Unknown and not(durable)),
+        input: originalInput, ticket: renewed, local: newLocal, change: Stable, reply: Missing, frozen: none,
+        caller: if (how == DifferentInput) description(Profile)
+                else if (source) description(originalInput) else none },
     }
   }
+  action restart(applied: bool, source: bool): bool = reopen(applied, if (source) Fresh else NoSource)
   action crash = {
+    nondet how = Set(Fresh, NoSource, Cached, OtherStore, OtherFence, OldCheckpoint, DifferentInput).oneOf()
     nondet a = Bool.oneOf()
-    nondet b = Bool.oneOf()
-    restart(a, b)
+    reopen(a, how)
   }
-  action step = any { lookup, interfere, fill(false), admit, write, cancel, confirm, crash, s' = s }
+  action step = any { lookup, interfere, fill(false), admit, write, cancel, confirm, crash, blockRead, s' = s }
 
   val scope = (s.phase == Ready or s.phase == Writing) implies and {
-    s.ticket == original, s.input != Unsealed, s.frozen == expected, s.supplied,
-    allowance(s.input) >= encoded,
+    s.ticket == { ...original, store: if (s.reopened) 3 else 1 },
+    s.input != Unsealed, s.frozen == expected, s.supplied, allowance(s.input) >= encoded,
   }
   val serialized = s.phase == Writing implies and {
-    s.change != Canceled, s.change != Blocked, not(durable), s.ticket == s.local,
+    s.change != Canceled, not(s.blocked), not(durable), s.ticket == s.local,
   }
+  val recovered = (s.found and s.phase == Readback) implies (ticketMatches and replay)
+  val protected = s.debt implies (s.blocked and Set(Lookup, Refused).contains(s.phase))
   val once = and {
     s.writes <= 1, durable == (s.writes == 1),
     s.local.checkpoint == 1 + s.writes, durable implies s.saved == expected,
@@ -158,11 +199,11 @@ module migrationHandoffSnapshot {
     used + s.reserved + s.other <= capacity,
   }
   val honest = s.phase == Reported implies and {
-    s.reply == Exact, durable, not(s.stopped), s.digest == expected.manifest,
+    s.reply == Exact, durable, not(s.stopped), not(s.blocked), s.digest == expected.manifest,
   }
-  val missing = s.phase == Absent implies (not(durable) and s.reopened and not(s.supplied) and s.input != Unsealed)
+  val missing = s.phase == Absent implies (not(durable) and s.reopened and not(s.supplied) and exact)
   val privateSet = s.charged and s.hidden
-  val safe = and { scope, serialized, once, prepaid, honest, missing, privateSet }
+  val safe = and { scope, serialized, recovered, protected, once, prepaid, honest, missing, privateSet }
 
   // Each fault bypasses one comparison or substitutes one observation.
   action legacy = any { step, open(Legacy) }
@@ -175,6 +216,17 @@ module migrationHandoffSnapshot {
   action profiles = any { step, open(Profile) }
   action order = any { step, open(Reordered) }
   action images = any { step, open(TagMoved) }
+  action forgetDebt = any { step, begin(Fit, ForgetBlock) }
+  action lostOwner = any { step, enter(Replaced) }
+  action cachedTicket = any { step, all { durable, begin(Fit, SkipTicket) } }
+  action changedLayout = any { step, begin(Fit, SkipLayout) }
+  action unsupplied = any { step, begin(Fit, InventInput) }
+  action readBlocked = any { step, all { s.blocked, read(Exact, true, false) } }
+  action earlyAbsence = any { step, all { s.phase == Lookup, not(s.reopened), s' = { ...s, phase: Absent } } }
+  action secondWrite = any { step, all { s.phase == Lookup, s.found, s' = commit(s, s.saved) } }
+  action releaseSpare = any { step, all { durable, s.reserved > 0, s' = { ...s, reserved: 0 } } }
+  action overspend = any { step, all { durable, s.reserved == 0, s' = { ...s, reserved: -1 } } }
+  action stealUsed = any { step, all { durable, s.other == 0, s' = { ...s, other: capacity - s.reserved } } }
   action skipCancel = any { step, enter(Canceled) }
   action skipAccounting = any { step, enter(Blocked) }
   action overwrite = any { step, enter(Competitor) }
@@ -191,6 +243,12 @@ module migrationHandoffSnapshot {
   action publish = any { step, all { durable, s' = { ...s, hidden: false } } }
 
   // Counterexamples to these predicates witness reachable outcomes.
+  val noDebt = not(s.debt and s.supplied and not(durable) and s.phase == Refused)
+  val noBlockedRead = not(s.debt and durable and s.phase == Refused)
+  val noStale = not(s.found and not(ticketMatches) and s.phase == Refused)
+  val noMismatch = not(s.found and not(replay) and s.phase == Refused)
+  val noReplaced = not(s.change == Replaced and not(durable) and s.phase == Refused)
+  val noReplayed = not(s.found and s.supplied and s.phase == Reported)
   val noFit = not(s.phase == Reported and s.input == Fit and s.other == 2 and not(s.reopened))
   val noSpare = not(s.phase == Reported and s.input == Spare and s.reserved == 1 and s.other == 1)
   val noCompetition = not(s.change == Competitor and s.phase == Refused and durable)
@@ -199,9 +257,9 @@ module migrationHandoffSnapshot {
   val noBlock = not(s.phase == Refused and s.change == Blocked and not(durable))
   val noLate = not(s.phase == Unknown and s.stopped and durable)
   val noRollback = not(s.phase == Unknown and not(durable))
-  val noAbsence = not(s.phase == Absent)
+  val noAbsence = not(s.interrupted and s.phase == Absent)
   val noLocal = not(s.phase == Reported and s.reopened and not(s.supplied))
-  val noRetry = not(s.phase == Reported and s.reopened and s.supplied and s.ticket == original)
+  val noRetry = not(s.phase == Reported and s.interrupted and s.reopened and s.supplied and not(s.found))
 
   temporal settles = not(terminal) leadsTo terminal
   temporal progress = (weakFair(lookup,s) and weakFair(admit,s) and weakFair(write,s) and weakFair(confirm,s)) implies settles
@@ -217,9 +275,9 @@ module migrationHandoffSnapshot {
   action goodRead = read(Exact, false, false)
   action recover = any {
     all { not(s.reopened), step },
-    all { s.reopened, any { lookup, admit, goodWrite, goodRead, s' = s } },
+    all { s.reopened, any { lookup, fill(false), admit, goodWrite, goodRead, s' = s } },
   }
-  val possible = s.phase == Lookup and s.reopened and (durable or (s.supplied and eligible))
+  val possible = s.phase == Lookup and s.reopened and ((durable and exact and replay) or (not(durable) and eligible))
   temporal succeeds = possible leadsTo (s.phase == Reported)
   temporal restored = (weakFair(lookup,s) and weakFair(admit,s) and weakFair(goodWrite,s) and weakFair(goodRead,s)) implies succeeds
   temporal noRetryLookup = (weakFair(admit,s) and weakFair(goodWrite,s) and weakFair(goodRead,s)) implies succeeds
