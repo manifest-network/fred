@@ -50,7 +50,7 @@ func TestImportPreparationRejectsUnboundWriters(t *testing.T) {
 	b, _ := newBackendWithRetention(t)
 	var permit shared.StagePermit
 	delivered := 0
-	take := func(heldImport) error { delivered++; return nil }
+	take := func(importDelivery) error { delivered++; return nil }
 	var nilXFS *xfsVolumeManager
 	x := newXFSVolumeManager(t.TempDir(), "", 0, slog.Default())
 	for _, ops := range []storageMutationOperations{

@@ -479,10 +479,21 @@ receiver. A failed check invalidates the comparison even when a caller
 suppresses the error. The borrow carries no file handles and supplies
 no proof of a completed filesystem operation.
 
-The planned XFS barrier makes a fresh metadata update to the private
-staging root, outside all tenant directories, then syncs that root.
-Also sync the original marker and the directory containing the stage. The ordering
-assumption is specific to [XFS checkpoint sequencing](https://docs.kernel.org/filesystems/xfs/xfs-delayed-logging-design.html).
+The [XFS storage owner](../internal/backend/docker/volume_xfs_import_sync_linux.go)
+keeps the delivery operation separate from the worker's read-only
+inspection. Only a comparison from the original receiving step can
+start the metadata barrier. It syncs the pinned marker, changes the
+private staging root's modification time by one nanosecond with
+[utimensat and AT_EMPTY_PATH](https://man7.org/linux/man-pages/man2/utimensat.2.html)
+and checks the new value on the same descriptor. That fresh inode
+transaction follows the independent tree flush. No tenant file or
+symlink supplies a path for the update. The owner then syncs the root
+and the containing directory on the original mount.
+
+Check the comparison, worker, session, journal, storage identity, pins
+and project limits between operations and on return. A failed check or
+I/O error leaves the original stage private and the booking charged.
+The ordering assumption is specific to [XFS checkpoint sequencing](https://docs.kernel.org/filesystems/xfs/xfs-delayed-logging-design.html).
 Directory sync forces the inode log on
 [Linux 5.15](https://github.com/gregkh/linux/blob/linux-5.15.y/fs/xfs/xfs_file.c#L102-L112)
 and [Linux 6.18](https://github.com/torvalds/linux/blob/v6.18/fs/xfs/xfs_file.c#L62-L72).
