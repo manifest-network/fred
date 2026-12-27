@@ -912,6 +912,8 @@ func checkBlockedStep(t *testing.T, ctx context.Context, in ReceivePermit, r Sta
 	}
 	got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
 		_, err := v.ReceiveStage(step)
+		// A zero sync result would independently reject a successful call.
+		require.Error(t, err)
 		return SyncedStage{}, err
 	})
 	require.Error(t, err)

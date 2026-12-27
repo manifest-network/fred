@@ -2250,9 +2250,13 @@ operation does not respond to cancellation. On pool contention, refuse
 a preparation check without waiting or releasing the claim.
 
 Recheck the journal owner, idle group, session and deadlines before
-accepting a result. Check the original caller before the claim, before
-entering storage and after releasing the group. Cancellation delivery
-and deadline timers can run late.
+accepting a result. Check the original caller before the claim and
+before entering storage. After releasing the group, check that caller
+again and compare the current time with the earlier deadline retained
+on the exact result. An otherwise successful send or comparison can
+expire during teardown while the caller is still live. Normal cleanup
+cancels the adapter context, so its cancellation alone cannot decide
+this last check.
 An adapter error discards even a genuine result. Neither result authorizes activation,
 acknowledges the peer's storage outcome or clears the claim.
 The [dispatch tests](../internal/backend/shared/migration_dispatch_integration_linux_test.go)

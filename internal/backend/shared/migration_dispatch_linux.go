@@ -37,6 +37,7 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 	}
 	defer stop()
 	local := t.Source.Intent.Source
+	var until time.Time
 	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
 		// This defer runs before the domain joins its exclusive borrower.
 		// The outer defer also covers failure to acquire the domain.
@@ -66,15 +67,16 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 			if err := p.senderLink.CheckExportRun(v.channel, t); err != nil {
 				return err
 			}
-			return checkAdapterReturn(work, pub.publishedUntil)
+			until = pub.publishedUntil
+			return checkAdapterReturn(work, until)
 		})
 	})
 	if err != nil {
 		return err
 	}
-	// A caller can cancel before the derived adapter context observes
-	// it. Check the caller itself after releasing the journal and group.
-	return checkClaimContext(ctx)
+	// The adapter context has been canceled for cleanup. Recheck the
+	// original caller and the retained deadline after releasing the group.
+	return checkAdapterReturn(ctx, until)
 }
 
 // RunReceiver accepts only a comparison from the preparation issued
@@ -99,6 +101,7 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 	}
 	defer stop()
 	local := t.Source.Intent.Destination
+	var until time.Time
 	err = withinWorkerDomain(work, d, local, device, func(g workerGuard) error {
 		// This defer runs before the domain joins its exclusive borrower.
 		// The outer defer also covers failure to acquire the domain.
@@ -135,7 +138,8 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 			if err := p.receiverLink.CheckImportRun(v.channel, t); err != nil {
 				return err
 			}
-			if err := checkAdapterReturn(work, got.comparedUntil); err != nil {
+			until = got.comparedUntil
+			if err := checkAdapterReturn(work, until); err != nil {
 				return err
 			}
 			result = got
@@ -145,9 +149,9 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 	if err != nil {
 		return none, err
 	}
-	// Keep a valid comparison private if caller cancellation has not
-	// propagated to work yet.
-	if err := checkClaimContext(ctx); err != nil {
+	// The caller can outlive the earlier storage or session deadline.
+	// Neither check inside the journal covers the wait for domain release.
+	if err := checkAdapterReturn(ctx, until); err != nil {
 		return none, err
 	}
 	return result, nil
