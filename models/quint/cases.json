@@ -12263,7 +12263,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 1542
+    "distinct_states": 1557
   },
   {
     "model": "migration_storage_return.qnt",
@@ -12537,6 +12537,81 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lostSender",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lostReceiver",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lostDomain",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noSenderRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noReceiverRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noDomainRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 1557,
+    "temporal": "progress",
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false,
+    "temporal": "completion"
   },
   {
     "model": "migration_dispatch.qnt",

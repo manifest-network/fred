@@ -13,6 +13,12 @@ module migrationDispatchTests {
   run previousTest = sending.then(finish).then(leave(Previous, OK)).then(retire(true)).then(unlock(false))
     .expect(safe and not(noSubstitution)).then(accept(Previous, Live, false)).expect(not(local))
   run callerTest = sent.then(lose(Caller)).expect(safe).then(accept(Here, Caller, false)).expect(not(current))
+  // The worker domain has already been released. The caller is
+  // still live, but the session can close before the outer result.
+  run senderClosedTest = sent.then(lose(Channel)).expect(safe and released and not(live))
+    .then(accept(Here, Channel, false)).expect(not(current))
+  run receiverClosedTest = received.then(lose(Channel)).expect(safe and released and not(live))
+    .then(accept(Here, Channel, false)).expect(not(current))
   run deadlineTest = received.then(lose(Deadline)).expect(safe).then(accept(Here, Deadline, false)).expect(not(current))
   run senderErrorTest = sending.then(leave(Absent, Failed)).then(retire(true)).expect(safe and not(noSenderWait))
     .then(drain).then(unlock(false)).expect(safe and released)

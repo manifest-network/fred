@@ -74,9 +74,12 @@ func (p PairedExport) RunSender(ctx context.Context, d worker.Domain, device wor
 	if err != nil {
 		return err
 	}
-	// The adapter context has been canceled for cleanup. Recheck the
-	// original caller and the retained deadline after releasing the group.
-	return checkAdapterReturn(ctx, until)
+	// Cleanup canceled the adapter context. The original caller,
+	// retained deadline and bound session must survive the group join.
+	if err := checkAdapterReturn(ctx, until); err != nil {
+		return err
+	}
+	return p.senderLink.CheckExportRun(v.channel, t)
 }
 
 // RunReceiver accepts only a comparison from the preparation issued
@@ -154,6 +157,9 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 	if err := checkAdapterReturn(ctx, until); err != nil {
 		return none, err
 	}
+	if err := p.receiverLink.CheckImportRun(v.channel, t); err != nil {
+		return none, err
+	}
 	return result, nil
 }
 
@@ -163,6 +169,10 @@ func checkAdapterReturn(ctx context.Context, by time.Time) error {
 	if err := checkClaimContext(ctx); err != nil {
 		return err
 	}
+	return checkReturnDeadline(by)
+}
+
+func checkReturnDeadline(by time.Time) error {
 	if by.IsZero() || !time.Now().Before(by) {
 		return context.DeadlineExceeded
 	}
