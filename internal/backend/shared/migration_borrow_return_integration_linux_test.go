@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 )
 
 // Observe the end of the real exclusive borrow through the original
@@ -47,6 +49,8 @@ func TestIntegration_WorkerBorrowReturn(t *testing.T) {
 					return err == nil
 				}}
 				arm := func() error {
+					_, err := g.checkWorker(peer)
+					require.ErrorIs(t, err, worker.ErrOccupied)
 					caller.armed.Store(true)
 					require.NoError(t, caller.Err(), "the callback must hold the borrow")
 					return nil
@@ -58,10 +62,16 @@ func TestIntegration_WorkerBorrowReturn(t *testing.T) {
 					permit, store := launch.exportPermit(), p.a.stores.retentions
 					err = permit.WithSource(caller, store, p.scope, dev, func(ExportGuard) error { return arm() })
 					require.ErrorIs(t, err, context.Canceled)
-					require.ErrorIs(t, permit.WithSource(t.Context(), store, p.scope, dev, func(ExportGuard) error {
+					require.ErrorIs(t, launch.exportPermit().WithSource(t.Context(), store, p.scope, dev, func(ExportGuard) error {
 						t.Fatal("inspection replayed")
 						return nil
 					}), ErrTransferBusy)
+					result, err := launch.sendPermit().WithSender(t.Context(), store, p.scope, dev, func(ExportGuard, SourceSender) (SentSource, error) {
+						t.Fatal("inspection left sender available")
+						return SentSource{}, nil
+					})
+					require.ErrorIs(t, err, ErrTransferBusy)
+					require.Zero(t, result)
 					unchanged()
 				} else {
 					launch, err := g.claimImport(y)
@@ -71,7 +81,7 @@ func TestIntegration_WorkerBorrowReturn(t *testing.T) {
 					got, err := permit.WithStage(caller, store, p.scope, dev, func(StageGuard) error { return arm() })
 					require.ErrorIs(t, err, context.Canceled)
 					require.Zero(t, got)
-					again, err := permit.WithStage(t.Context(), store, p.scope, dev, func(StageGuard) error {
+					again, err := launch.stagePermit().WithStage(t.Context(), store, p.scope, dev, func(StageGuard) error {
 						t.Fatal("preparation replayed")
 						return nil
 					})

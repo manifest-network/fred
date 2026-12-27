@@ -114,7 +114,7 @@ func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 		"first-source-wait", "last-source-wait",
 	} {
 		t.Run(after, func(t *testing.T) {
-			if after == "grant-expired" {
+			if after == "grant-expired" || after == "borrow-step-deadline" {
 				synctest.Test(t, func(t *testing.T) {
 					checkJournalTransfer(t, release, from, to, after)
 				})
@@ -373,10 +373,6 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				// Always end strictly before the outer context, including
 				// on slow hosts where preparing storage consumed part of it.
 				by := end.Add(-time.Until(end) / 3)
-				if after == "borrow-step-deadline" {
-					by = time.Now().Add(4 * time.Second)
-					require.True(t, by.Before(end))
-				}
 				bound, releaseStep := context.WithDeadline(recvCtx, by)
 				stage.stepDeadline = by
 				defer releaseStep()
@@ -497,7 +493,11 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 						stop()
 						require.ErrorIs(t, bound.Err(), context.Canceled)
 						require.True(t, time.Now().Before(by))
+						// Advance the test clock without shortening the budget
+						// for the real worker and XFS operations.
 						time.Sleep(time.Until(by))
+						require.False(t, time.Now().Before(by))
+						require.NoError(t, recvCtx.Err())
 						expiredDuringRetirement = true
 					}
 				case "postcheck-expired":
@@ -547,6 +547,13 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.NoError(t, recvCtx.Err())
 				require.ErrorIs(t, recvErr, context.DeadlineExceeded)
 				require.Zero(t, result)
+				_, err = right.checkWorker(local.Destination)
+				require.NoError(t, err)
+				again, err := in.WithReceiver(ctx, r, stage.want, stage, unexpected)
+				require.ErrorIs(t, err, ErrTransferBusy)
+				require.Zero(t, again)
+				require.Equal(t, 3, stage.emptyChecks)
+				require.Equal(t, 4, stage.deliveredChecks)
 				return nil
 			}
 			if after == "step-return-blocked" {
