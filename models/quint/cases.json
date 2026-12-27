@@ -11368,7 +11368,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 1557
+    "distinct_states": 1571
   },
   {
     "model": "migration_storage_return.qnt",
@@ -11700,13 +11700,85 @@
   {
     "model": "migration_storage_return.qnt",
     "variant": "migrationStorageReturn",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lostInspection",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lostSetup",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "current",
+    "expect_violation": true,
+    "step": "lateStep",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noInspectionRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noSetupRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noLateStep",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noInspection",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
+    "invariant": "noPreparation",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_storage_return.qnt",
+    "variant": "migrationStorageReturn",
     "invariant": "safe",
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 1557,
     "temporal": "progress",
-    "sample": false
+    "sample": false,
+    "distinct_states": 1571
   },
   {
     "model": "migration_storage_return.qnt",
