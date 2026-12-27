@@ -84,7 +84,7 @@ func (p ReceivePermit) Preparation() StagePermit { return p.setupPermit }
 // WithReceiver holds the original worker through the storage step and
 // its postcheck. A failed or missing receipt never exports a comparison.
 func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin StagePin, owner stageStorage,
-	action func(StageReceiver) (ReceivedStage, error)) (ComparedStage, error) {
+	action func(StageReceiver) (SyncedStage, error)) (ComparedStage, error) {
 	var none ComparedStage
 	l, b := p.setupPermit.claimedImport, pin.pinnedSetup
 	if l == nil || r.completedSetup != l || b == nil || b.setupOrigin != l ||
@@ -121,31 +121,28 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		// is still active, or unwind in a panic. Retire every copy and
 		// join any active receive before releasing the worker borrow.
 		defer a.retireReceive()
-		var syncErr error
-		got, err := func() (ReceivedStage, error) {
-			defer func() { syncErr = a.syncWindow.closeSyncWindow(a.stopReceive) }()
+		var issued *ReceivedStage
+		got, err := func() (SyncedStage, error) {
+			defer func() { issued = a.syncWindow.closeSyncWindow(a.stopReceive) }()
 			return action(StageReceiver{receivingOpening: a})
 		}()
 		if err != nil {
 			return err
 		}
-		if syncErr != nil {
-			return syncErr
-		}
-		if got.receivedOpening != a {
+		if issued == nil || got.syncResult != issued || issued.receivedOpening != a {
 			return ErrTransferConflict
 		}
-		if err := i.checkAttachment(got.receivedWork); err != nil {
+		if err := i.checkAttachment(issued.receivedWork); err != nil {
 			return err
 		}
-		observed, err := i.journalOwner.confirmReader(got.receivedDomain)
-		if stopped := i.checkAttachment(got.receivedWork); stopped != nil {
+		observed, err := i.journalOwner.confirmReader(issued.receivedDomain)
+		if stopped := i.checkAttachment(issued.receivedWork); stopped != nil {
 			return stopped
 		}
 		if err != nil {
 			return err
 		}
-		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: got.receivedUntil}
+		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: issued.receivedUntil}
 		return nil
 	})
 	if err != nil {

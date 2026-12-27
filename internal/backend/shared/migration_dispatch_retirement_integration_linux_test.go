@@ -137,11 +137,11 @@ func (p admissionPair) checkDispatchRetirement(t *testing.T, w journalWorker, bo
 			work = context.WithoutCancel(work)
 		}
 		return ComparedStage{}, leave(func() error {
-			_, err := in.WithReceiver(work, r, stage.want, owner, func(receiver StageReceiver) (ReceivedStage, error) {
+			_, err := in.WithReceiver(work, r, stage.want, owner, func(receiver StageReceiver) (SyncedStage, error) {
 				if borrow == "detached-receiver" {
-					return ReceivedStage{}, block(receiver.receivingOpening.receiveContext)
+					return SyncedStage{}, block(receiver.receivingOpening.receiveContext)
 				}
-				return ReceivedStage{}, block(work)
+				return SyncedStage{}, block(work)
 			})
 			return err
 		})

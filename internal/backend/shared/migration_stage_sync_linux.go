@@ -53,6 +53,11 @@ func (l *stageSyncLoan) retireSyncLoan() error {
 	return nil
 }
 
+// SyncedStage identifies the one successful storage callback in this
+// opening. It still needs the storage postcheck and receiver return.
+// It carries no permission to record progress or activate a volume.
+type SyncedStage struct{ syncResult *ReceivedStage }
+
 // Copies of the comparison share one opportunity. Join any in-flight
 // borrow before leaving the receiver, even when the action panics.
 type stageSyncWindow struct {
@@ -60,49 +65,55 @@ type stageSyncWindow struct {
 	windowClosing atomic.Bool
 	windowPin     StagePin
 	syncAttempted bool
-	syncFailure   error
+	issuedSync    *ReceivedStage
 }
 
-func (w *stageSyncWindow) closeSyncWindow(stop context.CancelFunc) error {
-	// A racing action invalidates the result. Revoke its work before
-	// joining, while the receiver still owns the exclusive borrow.
+// The adapter must return the very receipt issued by this window.
+// Join a racing callback but never accept its result. A failure, panic
+// or omitted sync leaves the window without an issued receipt.
+func (w *stageSyncWindow) closeSyncWindow(stop context.CancelFunc) *ReceivedStage {
 	uncontended := w.windowLock.TryLock()
 	w.windowClosing.Store(true)
 	if !uncontended {
+		// Revoke work before joining while the receiver still owns the borrow.
 		if stop != nil {
 			stop()
 		}
 		w.windowLock.Lock()
-		w.syncFailure = ErrTransferConflict
 	}
 	defer w.windowLock.Unlock()
+	issued := w.issuedSync
+	w.issuedSync = nil
 	var zero StagePin
 	w.windowPin = zero
-	return w.syncFailure
+	if !uncontended {
+		return nil
+	}
+	return issued
 }
 
 // WithStageSync spends the matched opportunity even on failure. A
 // successful action supplies no evidence of the filesystem operations.
 // The storage owner still owes those operations and its own postcheck.
-func (r ReceivedStage) WithStageSync(pin StagePin, action func(StageSync) error) error {
+func (r ReceivedStage) WithStageSync(pin StagePin, action func(StageSync) error) (SyncedStage, error) {
+	var none SyncedStage
 	a := r.receivedOpening
 	var zero StagePin
 	if a == nil || action == nil || pin == zero || util.IsNilInterface(r.receivedStep) {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
 	w := &a.syncWindow
 	if !w.windowLock.TryLock() {
-		return ErrTransferBusy
+		return none, ErrTransferBusy
 	}
 	defer w.windowLock.Unlock()
 	if w.windowClosing.Load() || w.windowPin != pin {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
 	if w.syncAttempted {
-		return ErrTransferBusy
+		return none, ErrTransferBusy
 	}
 	w.syncAttempted = true
-	w.syncFailure = ErrTransferConflict
 	loan := &stageSyncLoan{checkCompared: func(want StagePin) error {
 		if pin != want || w.windowClosing.Load() {
 			return ErrTransferConflict
@@ -119,19 +130,19 @@ func (r ReceivedStage) WithStageSync(pin StagePin, action func(StageSync) error)
 		return action(permit)
 	}()
 	if err != nil {
-		return err
+		return none, err
 	}
 	if retired != nil || w.windowClosing.Load() {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
 	if err := r.checkSyncOwner(); err != nil {
-		return err
+		return none, err
 	}
 	if w.windowClosing.Load() {
-		return ErrTransferConflict
+		return none, ErrTransferConflict
 	}
-	w.syncFailure = nil
-	return nil
+	w.issuedSync = &r
+	return SyncedStage{syncResult: w.issuedSync}, nil
 }
 
 // The journal lock and the domain checks may block. Never call the

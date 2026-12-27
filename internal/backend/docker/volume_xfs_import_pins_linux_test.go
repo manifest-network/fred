@@ -24,7 +24,7 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 			defer cancel()
 			stop := errors.New("stop")
 			var escaped *importFiles
-			var copyOfLoan heldImport
+			var copyOfLoan importDelivery
 			var permit shared.StagePermit
 			p := importPreparer{preparePrivate: func(_ context.Context, _ plannedInstance, _ shared.StagePermit, files *importFiles) (freshImport, error) {
 				require.True(t, files.unusedImportFiles())
@@ -52,6 +52,7 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 				return freshImport{freshMarker: 123}, nil
 			}}
 			p.importInspection = storageInspection{
+				stageManager:   &xfsVolumeManager{},
 				stillLocal:     func(context.Context) error { return stop },
 				refreshBackend: func(context.Context) error { t.Fatal("reached storage after refusal"); return nil },
 			}
@@ -60,7 +61,7 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 				return p.prepareStage(ctx, plannedInstance{}, permit, func(delivery importDelivery) error {
 					h := delivery.deliveryView
 					calls++
-					copyOfLoan = h
+					copyOfLoan = delivery
 					require.ErrorIs(t, h.observeImport(ctx, importEmpty), stop)
 					require.Equal(t, uint64(123), h.setupFacts.freshMarker)
 					require.True(t, containsProjectID(escaped.heldMarker, 123))
@@ -89,7 +90,11 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 			switch mode {
 			case "success", "callback error", "callback panic":
 				require.Equal(t, 1, calls)
-				require.ErrorIs(t, copyOfLoan.observeImport(t.Context(), importEmpty), errImportSetup)
+				require.ErrorIs(t, copyOfLoan.deliveryView.observeImport(t.Context(), importEmpty), errImportSetup)
+				var receiver shared.StageReceiver
+				got, err := copyOfLoan.receiveAndSync(t.Context(), receiver)
+				require.ErrorIs(t, err, errImportSetup)
+				require.Zero(t, got)
 			default:
 				require.Zero(t, calls)
 			}
@@ -163,6 +168,12 @@ func TestImportRootStampFollowsPin(t *testing.T) {
 	require.NoError(t, err)
 
 	access := time.Unix(1_600_000_000, 123)
+	require.NoError(t, os.Chtimes(moved, access, access))
+	probe, err := dir.Stat()
+	require.NoError(t, err)
+	if !probe.ModTime().Equal(access) {
+		t.Skip("temporary filesystem cannot preserve nanosecond timestamps")
+	}
 	for _, tc := range []struct{ before, after int64 }{{0, 1}, {999_999_999, 999_999_998}} {
 		observed := time.Unix(1_700_000_000, tc.before)
 		require.NoError(t, os.Chtimes(moved, access, observed))
@@ -219,8 +230,14 @@ func TestImportSyncRequiresComparisonBeforeStorage(t *testing.T) {
 		require.ErrorIs(t, err, tc.want)
 		require.Zero(t, result)
 	}
+	var missingContext context.Context
+	require.ErrorIs(t, v.syncPinnedImport(missingContext, selected, stage, files, grant), errImportSetup)
+	require.ErrorIs(t, storageInspection{}.syncPinnedImport(ctx, selected, stage, files, grant), errImportSetup)
 	require.ErrorIs(t, v.syncPinnedImport(ctx, selected, stage, files, grant), shared.ErrTransferConflict)
 	files.releaseImportFiles()
+	result, err := v.receiveImport(ctx, selected, stage, files, receiver)
+	require.ErrorIs(t, err, errImportSetup)
+	require.Zero(t, result)
 	require.ErrorIs(t, v.syncPinnedImport(ctx, selected, stage, files, grant), errImportSetup)
 }
 

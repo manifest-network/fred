@@ -110,7 +110,7 @@ func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 		"missing", "caller-ended", "session-ended", "step-canceled", "step-blocked", "step-panic", "step-skipped",
 		"step-prebirth-active", "step-return-blocked", "step-return-active", "sender-return-active",
 		"postcheck-expired", "confirmation-expired",
-		"sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation",
+		"sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation",
 		"first-source-wait", "last-source-wait",
 	} {
 		t.Run(after, func(t *testing.T) {
@@ -170,9 +170,9 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				return err
 			})
 			require.NoError(t, err)
-			unexpected := func(StageReceiver) (ReceivedStage, error) {
+			unexpected := func(StageReceiver) (SyncedStage, error) {
 				t.Fatal("unrelated receipt reached storage")
-				return ReceivedStage{}, nil
+				return SyncedStage{}, nil
 			}
 			// The same launch can issue an equal-valued copy, but it does
 			// not own this exact setup. A wrong pin is also harmless.
@@ -206,7 +206,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			for _, bad := range []struct {
 				ctx     context.Context
 				storage stageStorage
-				action  func(StageReceiver) (ReceivedStage, error)
+				action  func(StageReceiver) (SyncedStage, error)
 			}{
 				{(*delayedStepCancellation)(nil), stage, unexpected},
 				{ctx, (*orderedStageChecks)(nil), unexpected},
@@ -228,12 +228,12 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				case "step-panic", "step-skipped":
 					var escaped StageReceiver
 					refused := errors.New("step failed before launch")
-					skip := func(v StageReceiver) (ReceivedStage, error) {
+					skip := func(v StageReceiver) (SyncedStage, error) {
 						escaped = v
 						if after == "step-panic" {
 							panic(refused)
 						}
-						return ReceivedStage{}, nil
+						return SyncedStage{}, nil
 					}
 					if after == "step-panic" {
 						require.PanicsWithValue(t, refused, func() {
@@ -333,7 +333,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					}
 					sentOK = true
 					switch after {
-					case "storage-error", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation":
+					case "storage-error", "sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation":
 						return sent, postcheck
 					case "other-opening":
 						sent.sentOpening = &sourceOpening{}
@@ -359,7 +359,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 			var returnWoke bool
 			var escaped ReceivedStage
 			unexpectedSync := func(StageSync) error { t.Fatal("unexpected repeated sync"); return nil }
-			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
+			result, recvErr := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
 				if after == "attachment-ended" {
 					// End just the original attachment on the final storage
 					// observation. The session and worker remain alive.
@@ -390,18 +390,18 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				}
 				got, err := v.ReceiveStage(bound)
 				if err != nil {
-					return ReceivedStage{}, err
+					return SyncedStage{}, err
 				}
 				limit, limited := got.receivedWork.Deadline()
 				require.True(t, limited && limit.Equal(by))
 				if _, err := v.ReceiveStage(bound); !errors.Is(err, ErrTransferBusy) {
-					return ReceivedStage{}, errors.New("repeated receive")
+					return SyncedStage{}, errors.New("repeated receive")
 				}
 				escaped = got
-				switch after {
-				case "accepted", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation":
+				var synced SyncedStage
+				if after != "sync-omitted" {
 					other := StagePin{pinnedSetup: &setupBinding{setupOrigin: stage.want.pinnedSetup.setupOrigin}}
-					require.ErrorIs(t, got.WithStageSync(other, unexpectedSync), ErrTransferConflict)
+					refusedSync(t, got, other, unexpectedSync, ErrTransferConflict)
 					var saved StageSync
 					// As in the attachment-ended test, make cancellation
 					// observable to the owner before derived work sees it.
@@ -418,10 +418,11 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					if after == "sync-confirmation" {
 						got.receivedWork = &expireOnConfirmation{Context: got.receivedWork}
 					}
-					syncErr := got.WithStageSync(stage.want, func(s StageSync) error {
+					var syncErr error
+					synced, syncErr = got.WithStageSync(stage.want, func(s StageSync) error {
 						saved = s
 						require.NoError(t, s.CheckStageSync(stage.want))
-						require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferBusy)
+						refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferBusy)
 						switch after {
 						case "sync-failed":
 							return postcheck
@@ -452,9 +453,12 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					default:
 						require.NoError(t, syncErr)
 					}
+					if syncErr != nil {
+						require.Zero(t, synced)
+					}
 					// Suppressing syncErr must still lose the comparison.
 					require.ErrorIs(t, saved.CheckStageSync(stage.want), ErrTransferConflict)
-					require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferBusy)
+					refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferBusy)
 				}
 				if after == "accepted" {
 					// Normal step cleanup must not revoke the receipt. Expiry
@@ -473,20 +477,27 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					})
 				}
 				if err := errors.Join(b.root.Close(), b.marker.Close()); err != nil {
-					return ReceivedStage{}, err
+					return SyncedStage{}, err
 				}
 				receivedOK = true
 				switch after {
 				case "storage-error":
-					return got, postcheck
+					return synced, postcheck
 				case "postcheck-expired":
-					got.receivedWork = pastClaimDeadline{got.receivedWork}
+					synced.syncResult.receivedWork = pastClaimDeadline{synced.syncResult.receivedWork}
 				case "confirmation-expired":
-					got.receivedWork = &expireOnConfirmation{Context: got.receivedWork}
+					synced.syncResult.receivedWork = &expireOnConfirmation{Context: synced.syncResult.receivedWork}
 				case "other-opening":
-					got.receivedOpening = &receiveOpening{}
+					synced.syncResult.receivedOpening = &receiveOpening{}
+				case "sync-rebuilt":
+					other := *synced.syncResult
+					synced.syncResult = &other
+				case "sync-omitted":
+					// Even a forged token around the real comparison
+					// cannot substitute for issuance by the window.
+					synced = SyncedStage{syncResult: &got}
 				case "missing":
-					return ReceivedStage{}, nil
+					return SyncedStage{}, nil
 				case "caller-ended":
 					stopRecv()
 				case "session-ended":
@@ -494,13 +505,13 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 					select {
 					case <-sentReady:
 					case <-ctx.Done():
-						return ReceivedStage{}, ctx.Err()
+						return SyncedStage{}, ctx.Err()
 					}
 					_ = y.importAttemptReceipt.pulling.channel.Close()
 				}
-				return got, nil
+				return synced, nil
 			})
-			require.ErrorIs(t, escaped.WithStageSync(stage.want, unexpectedSync), ErrTransferConflict)
+			refusedSync(t, escaped, stage.want, unexpectedSync, ErrTransferConflict)
 			sendErr := <-done
 			if after == "attachment-ended" {
 				require.NoError(t, sendErr)
@@ -558,7 +569,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.Zero(t, published)
 				require.Error(t, recvErr)
 				require.Zero(t, result)
-				if after == "sync-failed" || after == "sync-canceled" || after == "sync-mismatch" || after == "sync-attachment" || after == "sync-work" || after == "sync-confirmation" {
+				if after == "sync-omitted" || after == "sync-rebuilt" || after == "sync-failed" || after == "sync-canceled" || after == "sync-mismatch" || after == "sync-attachment" || after == "sync-work" || after == "sync-confirmation" {
 					require.ErrorIs(t, recvErr, ErrTransferConflict)
 				}
 				if after == "storage-error" {
@@ -661,8 +672,10 @@ func checkCanceledStep(t *testing.T, ctx context.Context, in ReceivePermit, r St
 	defer stop()
 	stage.beforeStart = stop
 	stage.stepDeadline, _ = step.Deadline()
-	got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
-		return v.ReceiveStage(&delayedStepCancellation{Context: step, release: resume})
+	got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
+		_, err := v.ReceiveStage(&delayedStepCancellation{Context: step, release: resume})
+		require.Error(t, err)
+		return SyncedStage{}, err
 	})
 	require.Error(t, err)
 	require.Zero(t, got)
@@ -693,8 +706,9 @@ func checkBlockedStep(t *testing.T, ctx context.Context, in ReceivePermit, r Sta
 			return errors.New("storage did not receive step cancellation")
 		}
 	}
-	got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
-		return v.ReceiveStage(step)
+	got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
+		_, err := v.ReceiveStage(step)
+		return SyncedStage{}, err
 	})
 	require.Error(t, err)
 	require.Zero(t, got)
@@ -728,7 +742,7 @@ func checkPrebirthActiveReceive(t *testing.T, ctx context.Context, in ReceivePer
 	}
 	withDone := make(chan receiverOutcome, 1)
 	go func() {
-		got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
+		got, err := in.WithReceiver(ctx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
 			openingCtxCh <- v.receivingOpening.receiveContext
 			go func() {
 				_, err := v.ReceiveStage(blockedStep)
@@ -736,9 +750,9 @@ func checkPrebirthActiveReceive(t *testing.T, ctx context.Context, in ReceivePer
 			}()
 			select {
 			case <-entered:
-				return ReceivedStage{}, callbackErr
+				return SyncedStage{}, callbackErr
 			case <-ctx.Done():
-				return ReceivedStage{}, ctx.Err()
+				return SyncedStage{}, ctx.Err()
 			}
 		})
 		withDone <- receiverOutcome{got: got, err: err}
@@ -821,19 +835,19 @@ func checkActiveReturnReceive(t *testing.T, sendCtx, recvCtx context.Context, st
 	}
 	withDone := make(chan receiverOutcome, 1)
 	go func() {
-		got, err := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
+		got, err := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
 			go func() {
 				_, err := v.ReceiveStage(bound)
 				recvCallDone <- err
 			}()
 			select {
 			case <-entered:
-				return ReceivedStage{}, callbackErr
+				return SyncedStage{}, callbackErr
 			case err := <-recvCallDone:
 				recvCallDone <- err
-				return ReceivedStage{}, errors.New("receive exited before post-birth check")
+				return SyncedStage{}, errors.New("receive exited before post-birth check")
 			case <-recvCtx.Done():
-				return ReceivedStage{}, recvCtx.Err()
+				return SyncedStage{}, recvCtx.Err()
 			}
 		})
 		withDone <- receiverOutcome{got: got, err: err}
@@ -936,8 +950,14 @@ func checkActiveReturnSend(t *testing.T, sendCtx, recvCtx context.Context, store
 	stage.stepDeadline = by
 	recvDone := make(chan error, 1)
 	go func() {
-		_, err := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (ReceivedStage, error) {
-			return v.ReceiveStage(bound)
+		_, err := in.WithReceiver(recvCtx, r, stage.want, stage, func(v StageReceiver) (SyncedStage, error) {
+			got, err := v.ReceiveStage(bound)
+			if err != nil {
+				return SyncedStage{}, err
+			}
+			return got.WithStageSync(stage.want, func(s StageSync) error {
+				return s.CheckStageSync(stage.want)
+			})
 		})
 		recvDone <- err
 	}()

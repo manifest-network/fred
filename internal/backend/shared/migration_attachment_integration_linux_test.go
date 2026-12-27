@@ -90,9 +90,9 @@ func TestIntegration_WorkerStageAttachment(t *testing.T) {
 				f := &checkedStageFixture{want: pin}
 				if scenario == "detached receiver" {
 					stop()
-					out, err := in.WithReceiver(context.WithoutCancel(domain), r, pin, f, func(StageReceiver) (ReceivedStage, error) {
+					out, err := in.WithReceiver(context.WithoutCancel(domain), r, pin, f, func(StageReceiver) (SyncedStage, error) {
 						t.Fatal("used a retired domain")
-						return ReceivedStage{}, nil
+						return SyncedStage{}, nil
 					})
 					require.ErrorIs(t, err, context.Canceled)
 					require.Zero(t, out)
