@@ -3,7 +3,7 @@
 // storage postcheck, cleanup and journal observation can still fail.
 module migrationStorageReturn {
   type Role = Inspect | Prepare | Send | Receive
-  type Phase = Open | Reserved | Running | Returning | Checked | Postcheck | Released | Accepted
+  type Phase = Open | Reserved | Running | Returning | Checked | Postcheck | Released | Confirmed | Accepted | Refused
   type Receipt = Missing | Same | Previous
   type Loss = Live | SessionEnded | CallerEnded | BorrowEnded | OwnerChanged
   type Fault = Normal | CopyAttempt | Inspector | Preparer | Stale | IgnoreStop | Early | FailedStorage | KeepHook
@@ -29,6 +29,8 @@ module migrationStorageReturn {
   val transfer = s.role == Send or s.role == Receive
   val live = s.loss == Live
   val accepted = s.phase == Accepted
+  val confirmed = s.phase == Confirmed or accepted
+  val resolved = s.phase == Refused or accepted
 
   // Copies share the single attempt. Spending it is local, even
   // if the next check finds an expired context before starting.
@@ -62,7 +64,7 @@ module migrationStorageReturn {
            attached: s.attached and fault == KeepHook, stale: s.stale or not(live) or s.stopped },
   }
   action endStep = all {
-    s.role == Receive, s.phase.in(Set(Checked, Postcheck, Released)), not(s.stepEnded),
+    s.role == Receive, s.phase.in(Set(Checked, Postcheck, Released, Confirmed)), not(s.stepEnded),
     s' = { ...s, stepEnded: true, stopped: s.stopped or s.attached },
   }
   // The owner can skip the worker, lose its receipt, or present an
@@ -77,7 +79,10 @@ module migrationStorageReturn {
     s' = { ...s, phase: Released, attested: ok },
   }
   action lose(why: Loss): bool = all {
-    not(accepted), live, why != Live, s' = { ...s, loss: why, lostAt: s.phase },
+    not(resolved), live, why != Live,
+    // The borrow and journal were checked at confirmation. After it
+    // only the original storage caller and domain can stop this return.
+    s.phase != Confirmed or Set(CallerEnded, SessionEnded).contains(why), s' = { ...s, loss: why, lostAt: s.phase },
   }
 
   // Files may already be closed. Keep the original borrow, session
@@ -87,9 +92,17 @@ module migrationStorageReturn {
       or (s.phase.in(Set(Checked, Postcheck)) and fault == Early),
     s.proof == Same or s.proof == allowed,
     live or s.loss == ignored,
-    s' = { ...s, phase: Accepted },
+    s' = { ...s, phase: Confirmed },
   }
-  action accept = confirm(Same, Live, Normal)
+  action attest = confirm(Same, Live, Normal)
+  // Retiring the opening cancels its own work context. That cleanup
+  // cannot cancel the storage owner or the original worker domain.
+  // Recheck both independently after the exclusive borrow has joined.
+  action afterBorrow(ignore: Loss): bool = all {
+    s.phase == Confirmed,
+    s' = { ...s, phase: if (live or s.loss == ignore) Accepted else Refused },
+  }
+  action answer = afterBorrow(Live)
   action step = any {
     reserve(Normal), enter(Normal), stop, workerReturned, finish(Normal), endStep,
     { nondet proof = Set(Missing, Same, Previous).oneOf()
@@ -98,15 +111,15 @@ module migrationStorageReturn {
       release(ok) },
     { nondet why = Set(SessionEnded, CallerEnded, BorrowEnded, OwnerChanged).oneOf()
       lose(why) },
-    accept, s' = s,
+    attest, answer, s' = s,
   }
   val roleBound = s.spent implies transfer
   val unique = not(s.retried)
   val stoppedInTime = not(s.stopped and s.checked)
   val detached = s.checked implies not(s.attached)
-  val original = accepted implies (s.spent and s.checked and s.proof == Same)
-  val storage = accepted implies s.attested
-  val current = accepted implies live
+  val original = confirmed implies (s.spent and s.checked and s.proof == Same)
+  val storage = confirmed implies s.attested
+  val current = (confirmed implies (live or s.lostAt == Confirmed)) and (accepted implies live)
   val freshEffects = not(s.stale)
   val closed = not(s.touchedAfterClose)
   val funded = s.charged
@@ -144,7 +157,10 @@ module migrationStorageReturn {
   action canceled = any { step, confirm(Same, CallerEnded, Normal) }
   action newBorrow = any { step, confirm(Same, BorrowEnded, Normal) }
   action newOwner = any { step, confirm(Same, OwnerChanged, Normal) }
-  val returnedToCaller = s.phase == Released or accepted
+  action lostSender = any { step, all { s.role == Send, afterBorrow(CallerEnded) } }
+  action lostReceiver = any { step, all { s.role == Receive, afterBorrow(CallerEnded) } }
+  action lostDomain = any { step, afterBorrow(SessionEnded) }
+  val returnedToCaller = s.phase == Released or confirmed or resolved
   action useClosedFiles = any { step, all { returnedToCaller, s' = { ...s, touchedAfterClose: true } } }
   action refund = any { step, all { returnedToCaller, s' = { ...s, charged: false } } }
   action acknowledge = any { step, all { accepted, s' = { ...s, peerAck: true } } }
@@ -160,4 +176,9 @@ module migrationStorageReturn {
   val noRevokedCheck = not(revokedAt(Checked))
   val noRevokedReturn = not(revokedAt(Postcheck))
   val noRevokedRelease = not(revokedAt(Released))
+  val noSenderRefusal = not(s.role == Send and s.phase == Refused and s.loss == CallerEnded)
+  val noReceiverRefusal = not(s.role == Receive and s.phase == Refused and s.loss == CallerEnded)
+  val noDomainRefusal = not(s.phase == Refused and s.loss == SessionEnded)
+  temporal completion = (s.phase == Confirmed) leadsTo resolved
+  temporal progress = weakFair(answer, s) implies completion
 }

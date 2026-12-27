@@ -4,9 +4,11 @@ package transfertest
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -53,6 +55,9 @@ type WorkerProbe struct {
 }
 
 func (p WorkerProbe) Populated() (bool, error) {
+	if p.group == "" {
+		return false, os.ErrInvalid
+	}
 	const groupRoot = "/sys/fs/cgroup" // NewRsyncTestGroup returns a relative name.
 	entries, err := os.ReadFile(filepath.Join(groupRoot, p.group, "cgroup.procs"))
 	return len(bytes.TrimSpace(entries)) != 0, err
@@ -60,7 +65,9 @@ func (p WorkerProbe) Populated() (bool, error) {
 
 func (p WorkerProbe) RequireIdle(t *testing.T) {
 	t.Helper()
-	require.NoError(t, p.domain.WithIdle(t.Context(), p.local, p.device, func(worker.Idle) error { return nil }))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, p.domain.WithIdle(ctx, p.local, p.device, func(worker.Idle) error { return nil }))
 }
 
 func (r Runtime) MonitoredWorker(t *testing.T, local migration.Peer, dev uint64) (worker.Domain, worker.Device, WorkerProbe) {
