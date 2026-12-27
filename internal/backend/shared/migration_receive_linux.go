@@ -142,6 +142,11 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 		if err != nil {
 			return err
 		}
+		// Normal storage cleanup can cancel the step after successful
+		// sync. Its earlier deadline still applies after the journal wait.
+		if err := checkAdapterReturn(ctx, issued.receivedUntil); err != nil {
+			return err
+		}
 		result = ComparedStage{localComparison: observed, comparedSetup: r, comparedUntil: issued.receivedUntil}
 		return nil
 	})

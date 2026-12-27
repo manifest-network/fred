@@ -67,7 +67,11 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 
 			// Leave all worker and outer postchecks intact. Observe only
 			// the storage owner's checks inside the live sync window.
+			var delivering atomic.Bool
 			var observing atomic.Int32
+			withinSync := func() bool {
+				return delivering.Load() && observing.Load() == 0
+			}
 			var revoke context.CancelFunc
 			receive := p.preparer.receivePrivate
 			p.preparer.receivePrivate = func(ctx context.Context, d importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
@@ -77,18 +81,36 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 					defer observing.Add(-1)
 					return check(ctx, phase)
 				}
-				if tc.fault == revokeSync {
-					deliver := d.receiveAndSync
-					d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
-						work, cancel := context.WithCancel(bound)
-						defer cancel()
-						revoke = cancel
-						return deliver(work, receiver)
+				deliver := d.receiveAndSync
+				d.receiveAndSync = func(bound context.Context, receiver shared.StageReceiver) (shared.SyncedStage, error) {
+					delivering.Store(true)
+					defer delivering.Store(false)
+					if tc.fault != revokeSync {
+						return deliver(bound, receiver)
 					}
+					work, cancel := context.WithCancel(bound)
+					defer cancel()
+					revoke = cancel
+					return deliver(work, receiver)
 				}
 				return receive(ctx, d, permit)
 			}
 			var times []time.Time
+			// Count checks between refreshes. Both sides of the parent
+			// open and sync must independently observe local authority.
+			var localAt [6]int
+			if tc.fault == noFault {
+				live := p.preparer.importInspection.stillLocal
+				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
+					if withinSync() {
+						if len(times) >= len(localAt) {
+							return errors.New("unexpected extra refresh during sync")
+						}
+						localAt[len(times)]++
+					}
+					return live(ctx)
+				}
+			}
 			var dataTime, markerTime time.Time
 			var step context.Context
 			lost := errors.New("storage lost during private stage sync")
@@ -97,7 +119,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				if err := refresh(ctx); err != nil {
 					return err
 				}
-				if observing.Load() != 0 {
+				if !withinSync() {
 					return nil
 				}
 				info, err := dir.Stat()
@@ -136,7 +158,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 					if err := live(ctx); err != nil {
 						return err
 					}
-					if observing.Load() == 0 && len(times) == stop && broken == nil {
+					if withinSync() && len(times) == stop && broken == nil {
 						broken = marker
 						if stop == 3 {
 							broken = dir
@@ -170,7 +192,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 			if swapParent || tc.fault == revokeSync || tc.fault == loseParentSync {
 				live := p.preparer.importInspection.stillLocal
 				p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
-					if observing.Load() != 0 || len(times) != stop {
+					if !withinSync() || len(times) != stop {
 						return live(ctx)
 					}
 					localChecks++
@@ -216,6 +238,7 @@ func TestIntegration_XFS_PrivateImportSync(t *testing.T) {
 				require.NoError(t, recvErr)
 				require.NotZero(t, got)
 				require.Len(t, times, 5)
+				require.Equal(t, [6]int{1, 3, 3, 4, 4, 2}, localAt)
 			} else {
 				if tc.fault == closePin {
 					require.NotNil(t, broken)
