@@ -11650,7 +11650,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 100
+    "distinct_states": 143
   },
   {
     "model": "migration_dispatch.qnt",
@@ -11727,6 +11727,63 @@
     "step": "step",
     "exhaustive": true,
     "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "timelyUse",
+    "expect_violation": true,
+    "step": "lateReturn",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "noShortWait",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "noSessionWait",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "noRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 143,
+    "sample": false,
+    "temporal": "resolution"
+  },
+  {
+    "model": "migration_dispatch.qnt",
+    "variant": "migrationDispatchDeadline",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false,
+    "temporal": "answered"
   },
   {
     "model": "migration_dispatch.qnt",

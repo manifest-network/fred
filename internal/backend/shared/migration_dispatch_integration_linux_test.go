@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 func TestIntegration_WorkerDispatch(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, fault := range []string{"success", "detached", "longer", "shorter", "skip", "copy", "late-error", "deadline", "closed", "canceled", "delayed-caller"} {
+	for _, fault := range []string{"success", "detached", "longer", "shorter", "skip", "copy", "late-error", "deadline", "teardown-deadline", "closed", "canceled", "delayed-caller"} {
 		t.Run(fault, func(t *testing.T) {
 			p := newAdmissionPair(t)
 			local := p.scope.Source.Intent
@@ -60,6 +61,38 @@ func dispatchStorageContext(work context.Context, fault string) (context.Context
 	return ctx, cancel, by
 }
 
+// Pause only the original caller check after dispatch canceled its
+// work context. The worker and journal checks must already have passed.
+// Do not cancel the caller or rely on delivery of a deadline timer.
+type teardownCaller struct {
+	context.Context
+	wait     atomic.Pointer[dispatchWait]
+	observed atomic.Bool
+}
+
+type dispatchWait struct {
+	done    <-chan struct{}
+	earlier time.Time
+}
+
+func (c *teardownCaller) retain(work context.Context) time.Time {
+	earlier := time.Now().Add(time.Second)
+	c.wait.Store(&dispatchWait{done: work.Done(), earlier: earlier})
+	return earlier
+}
+
+func (c *teardownCaller) Err() error {
+	if w := c.wait.Load(); w != nil {
+		select {
+		case <-w.done:
+			c.observed.Store(true)
+			time.Sleep(time.Until(w.earlier))
+		default:
+		}
+	}
+	return c.Context.Err()
+}
+
 func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault string) {
 	t.Helper()
 	x, y := p.paired(t)
@@ -69,6 +102,10 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	defer stopSend()
 	recvCtx, stopRecv := context.WithCancel(ctx)
 	defer stopRecv()
+	sendReturn, recvReturn := &teardownCaller{Context: sendCtx}, &teardownCaller{Context: recvCtx}
+	if fault == "teardown-deadline" {
+		sendCtx, recvCtx = sendReturn, recvReturn
+	}
 	if fault == "delayed-caller" {
 		// Parent cancellation is visible immediately. Hold back delivery
 		// to both adapter contexts until both dispatches have returned.
@@ -124,6 +161,8 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 			return pub, late
 		case "deadline":
 			pub.publishedUntil = time.Now().Add(-time.Second)
+		case "teardown-deadline":
+			pub.publishedUntil = sendReturn.retain(work)
 		case "closed":
 			if err := waitPeer(sentReady, receivedReady); err != nil {
 				return PublishedSource{}, err
@@ -175,6 +214,8 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 			return got, late
 		case "deadline":
 			got.comparedUntil = time.Now().Add(-time.Second)
+		case "teardown-deadline":
+			got.comparedUntil = recvReturn.retain(work)
 		case "closed":
 			if err := waitPeer(receivedReady, sentReady); err != nil {
 				return ComparedStage{}, err
@@ -205,6 +246,15 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	go func() { done <- x.RunSender(sendCtx, a.group, a.device, send) }()
 	got, recvErr := y.RunReceiver(recvCtx, b.group, b.device, receive)
 	sendErr := <-done
+	if fault == "teardown-deadline" {
+		require.True(t, sendReturn.observed.Load(), "sender returned before checking its original caller")
+		require.True(t, recvReturn.observed.Load(), "receiver returned before checking its original caller")
+		require.NoError(t, sendReturn.Context.Err())
+		require.NoError(t, recvReturn.Context.Err())
+		assert.ErrorIs(t, sendErr, context.DeadlineExceeded)
+		assert.ErrorIs(t, recvErr, context.DeadlineExceeded)
+		assert.Zero(t, got)
+	}
 	require.NoError(t, ctx.Err())
 	if fault == "delayed-caller" {
 		require.ErrorIs(t, sendCtx.Err(), context.Canceled)
