@@ -3,6 +3,7 @@ package worker
 import (
 	"math"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 
@@ -100,6 +101,12 @@ func (t *birthLease) checkCreationLocked(c *loaderCommand, r *readerCommand) err
 	if r != nil {
 		cmd, pidfd = r.readerExec, &r.readerPIDFD
 	}
+	return t.checkSpawnLocked(cmd, pidfd)
+}
+
+// The caller establishes which command this birth issued. Keep the
+// directory and the pidfd destination fixed until the kernel returns.
+func (t *birthLease) checkSpawnLocked(cmd *exec.Cmd, pidfd *int) error {
 	if cmd == nil || cmd.SysProcAttr == nil || cmd.Process != nil || cmd.ProcessState != nil {
 		return ErrDomain
 	}

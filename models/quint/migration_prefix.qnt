@@ -10,7 +10,7 @@ module migrationPrefix {
     prefix: Set[Member], inspected: Set[Member],
     // A delayed response can still arrive after its authority is lost.
     responses: Set[Member], compared: bool, stale: bool,
-    discarded: Set[Member], interrupted: Set[Member],
+    discarded: Set[Member], interrupted: Set[Member], drainedAttempts: Set[Member],
     rebootedAfterOne: bool, rebootedFull: bool, lostSecond: bool,
     lostSynced: bool, retired: bool,
   }
@@ -26,7 +26,7 @@ module migrationPrefix {
   action init = s' = {
     phase: Open, epoch: 0, volume: 0, trees: Set(), exact: Set(),
     synced: Set(), prefix: Set(), inspected: Set(), responses: Set(),
-    compared: false, stale: false, discarded: Set(), interrupted: Set(),
+    compared: false, stale: false, discarded: Set(), interrupted: Set(), drainedAttempts: Set(),
     rebootedAfterOne: false, rebootedFull: false, lostSecond: false,
     lostSynced: false, retired: false,
   }
@@ -47,7 +47,8 @@ module migrationPrefix {
            exact: if (finished) s.exact.union(Set(current)) else s.exact.exclude(Set(current)) },
   }
   action drain = all {
-    s.phase == Writing, s' = { ...s, phase: Dirty },
+    s.phase == Writing,
+    s' = { ...s, phase: Dirty, drainedAttempts: s.drainedAttempts.union(Set(current)) },
   }
   action compare = all {
     s.phase == Dirty, s.exact.contains(current),
@@ -59,11 +60,13 @@ module migrationPrefix {
   }
   // Settle the exact drained attempt and record its durable member together.
   action accept(proof: Member, fault: str): bool = all {
-    s.phase == Dirty, s.compared, s.responses.contains(proof), proof._1 == s.volume,
-    proof == current or fault == "stale",
-    s.synced.contains(current) or fault == "volatile",
+    s.phase == Dirty, s.responses.contains(proof), proof._1 == s.volume,
+    // The faulty path treats a delayed answer as proof of the entire
+    // earlier attempt, even if the retry has only a partial tree.
+    ((proof == current and s.compared and (s.synced.contains(current) or fault == "volatile"))
+      or (fault == "stale" and proof != current)),
     s' = { ...s, phase: Open, prefix: s.prefix.union(Set(current)),
-           stale: proof != current, compared: false },
+           stale: s.stale or proof != current, compared: false },
   }
   action record = accept(current, "exact")
 
@@ -73,6 +76,9 @@ module migrationPrefix {
   action crash(power: bool, invalidate: bool): bool = s' = {
     ...s, phase: if (pending or quarantined) Orphaned else s.phase,
     exact: if (power) s.exact.intersect(s.synced) else s.exact,
+    // A prior observation of an empty group never survives restart
+    // for an unsettled attempt, including a second crash after drain.
+    drainedAttempts: if (pending or quarantined) s.drainedAttempts.exclude(Set(current)) else s.drainedAttempts,
     interrupted: if (pending) s.interrupted.union(Set(current)) else s.interrupted,
     compared: s.compared and not(invalidate),
     // Before seal the inspection is volatile. A sealed set is durable.
@@ -84,14 +90,16 @@ module migrationPrefix {
     lostSynced: s.lostSynced or (pending and current == (2, 2) and s.synced.contains(current)),
   }
   action proveDrain = all {
-    s.phase == Orphaned, s' = { ...s, phase: Drained },
+    s.phase == Orphaned,
+    s' = { ...s, phase: Drained, drainedAttempts: s.drainedAttempts.union(Set(current)) },
   }
-  action discard(removed: bool): bool = all {
-    s.phase == Dirty or s.phase == Drained,
+  action reclaim(removed: bool, bypass: bool): bool = all {
+    s.phase == Dirty or s.phase == Drained or (bypass and s.phase == Orphaned),
     s' = { ...s, phase: Open, discarded: s.discarded.union(Set(current)), compared: false,
            trees: if (removed) s.trees.exclude(Set(current)) else s.trees,
            exact: s.exact.exclude(Set(current)), synced: s.synced.exclude(Set(current)) },
   }
+  action discard(removed: bool): bool = reclaim(removed, false)
   // Reopen only committed members, never a name discovered in a scan.
   action inspect(m: Member): bool = all {
     s.phase == Open, s.prefix.contains(m), s.trees.contains(m),
@@ -132,7 +140,12 @@ module migrationPrefix {
     s.prefix.forall(m => m._1 <= s.prefix.size() and m._2 <= s.epoch),
     (pending or quarantined) implies s.volume == nextVolume,
   }
+  val drainedBeforeReclaim = and {
+    s.discarded.subseteq(s.drainedAttempts),
+    s.phase == Orphaned implies not(s.drainedAttempts.contains(current)),
+  }
   val recoverable = and {
+    drainedBeforeReclaim,
     s.prefix.subseteq(s.exact), s.prefix.subseteq(s.synced), not(s.stale),
     s.prefix.intersect(s.interrupted) == Set(),
     s.compared implies (s.phase == Dirty and s.exact.contains(current)),
@@ -155,7 +168,7 @@ module migrationPrefix {
     s' = { ...s, phase: Open, prefix: s.prefix.union(Set(current)) },
   }
   action trustUnrecorded = any { step, reconstruct }
-  action skipDrain = any { step, all { s.phase == Orphaned, s' = { ...s, phase: Open } } }
+  action skipDrain = any { step, reclaim(true, true) }
   action forgetDirty = any { step, discard(false) }
   action firstOnly = any { step, seal("first") }
   action skipInspection = any { step, seal("skip") }

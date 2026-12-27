@@ -163,6 +163,14 @@ func (p ReceivePermit) WithReceiver(ctx context.Context, r StageReceipt, pin Sta
 	if err != nil {
 		return none, err
 	}
+	// The per-opening context was canceled during retirement. Recheck
+	// both parents and the possibly earlier step deadline after joining.
+	if err := g.checkStorageContext(ctx); err != nil {
+		return none, err
+	}
+	if err := checkReturnDeadline(result.comparedUntil); err != nil {
+		return none, err
+	}
 	return result, nil
 }
 

@@ -398,7 +398,7 @@ func TestIntegration_WorkerRefusedSourceLoan(t *testing.T) {
 	fs := testutil.SetupXFSLoopback(t)
 	scope := sampleTransfer(t)
 	installed := commandRelease(t, stoppedTree)
-	for _, at := range []string{"creation", "submission"} {
+	for _, at := range []string{"creation", "submission", "lease-canceled", "work-canceled", "child-canceled", "wrong-child"} {
 		t.Run(at, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
@@ -406,18 +406,43 @@ func TestIntegration_WorkerRefusedSourceLoan(t *testing.T) {
 			dir := filepath.Join(fs, at)
 			require.NoError(t, os.Mkdir(dir, 0700))
 			f := newLaunchFixture(t, scope, pair, stoppedTree, freshTestStage(t, dir), installed)
-			refuse := 1
-			if at == "submission" {
-				refuse = 2
+			lease, stopLease := context.WithCancel(ctx)
+			defer stopLease()
+			work, stopWork := context.WithCancel(ctx)
+			defer stopWork()
+			guard := &cancelAtBirthObservation{Context: lease, stop: stopLease}
+			loan := &cancelAtBirthObservation{Context: work, stop: stopWork}
+			var process loaderProcess
+			refuse := 2
+			if at == "creation" {
+				refuse = 1
 			}
 			f.custody.atCheck = func(turn int) error {
-				if turn == refuse {
+				if turn != refuse {
+					return nil
+				}
+				switch at {
+				case "creation", "submission":
 					return ErrDomain
+				case "lease-canceled":
+					// At the end of occupiedBirth, after the two binding checks.
+					guard.remaining.Store(3)
+				case "work-canceled":
+					// Pass the post-claim check, then stop after occupiedBirth.
+					loan.remaining.Store(2)
+				case "child-canceled":
+					// exec.CommandContext can kill the child
+					// before the separate lease learns about cancellation.
+					guard.stop = func() {
+						stopWork()
+						require.Eventually(t, func() bool { return !process.liveLoader() }, 2*time.Second, time.Millisecond)
+					}
+					guard.remaining.Store(1)
 				}
 				return nil
 			}
-			require.NoError(t, f.withLaunchSlot(ctx, func(s birthSlot) error {
-				c, err := s.prepareCommand(ctx, installed, stoppedTree, scope, f.tree)
+			require.NoError(t, f.withLaunchSlot(guard, func(s birthSlot) error {
+				c, err := s.prepareCommand(work, installed, stoppedTree, scope, f.tree)
 				require.NoError(t, err)
 				f.plan = c
 				defer c.discardCommand()
@@ -436,8 +461,16 @@ func TestIntegration_WorkerRefusedSourceLoan(t *testing.T) {
 					require.NotNil(t, c.privateCommand.Process)
 					bound, err := w.bindOutput()
 					require.NoError(t, err)
-					got, err := child.lendRoot(ctx, s, bound)
-					require.ErrorIs(t, err, errRootLoan)
+					process = child.exactChild
+					want := errRootLoan
+					if at == "wrong-child" {
+						child.exactChild.loaderPID++
+						want = ErrDomain
+					}
+					got, err := child.lendRoot(loan, s, bound)
+					require.ErrorIs(t, err, want)
+					require.Equal(t, at == "lease-canceled", errors.Is(lease.Err(), context.Canceled))
+					require.Equal(t, at == "work-canceled" || at == "child-canceled", errors.Is(work.Err(), context.Canceled))
 					require.Zero(t, got)
 				}
 				require.Equal(t, refuse, f.custody.checks)
@@ -445,7 +478,7 @@ func TestIntegration_WorkerRefusedSourceLoan(t *testing.T) {
 				return nil
 			}))
 			require.NoError(t, ctx.Err())
-			if at == "submission" {
+			if at != "creation" {
 				f.checkExit(t, false)
 			} else {
 				requireDiscarded(t, f.plan)
