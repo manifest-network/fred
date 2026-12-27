@@ -161,7 +161,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_release](migration_release.qnt) | Rotate the local worker configuration before and after taking a claim. Check one loader, role, runtime and reader revision per attempt. | 30 |
 | [migration_import_return](migration_import_return.qnt) | Follow the receiver and reader through cleanup and storage inspection. Permit an earlier journal change to survive both worker and file inspection. Require the original stage, borrow, session and live claim at the final journal check. | 90 |
 | [migration_opening](migration_opening.qnt) | Both roles can race storage exit or panic with one active call. Seal copies, cancel and join before returning the exclusive borrow. Distinguish a session lost during storage from delivery of cancellation. | 838 |
-| [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Cover spent attempts, revoked launch or return, detachment and cleanup after work. | 1,542 |
+| [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Recheck the storage caller and worker domain after the exclusive borrow ends. | 1,557 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance, journal confirmation and after releasing the worker domain. | 674 / 143 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
 | [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
@@ -385,6 +385,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | Model | Trigger | Required progress | Assumptions |
 | --- | --- | --- | --- |
 | `migration_export_inspection` | Callback returns or unwinds | The owner finishes or refuses the source. | The running copy can finish and the owner can retire the slot under weak fairness. Admitting new copies after return and restoring the slot on their release can starve the owner. |
+| `migrationStorageReturn` | The journal confirms the local storage result | The owner accepts it or refuses it after retiring the opening. | The exclusive borrower returns and the final decision runs under weak fairness. |
 | `migrationDispatchDeadline` | The journal confirms the exact adapter result | Dispatch accepts it or refuses it after the join. | Weak fairness for the final check after worker release. A late timer cannot keep an expired result live. |
 | `migration_adapters` | Caller cancellation or backend shutdown during a live receive | The receiver refuses the result and closes its pins. | Weak fairness for delivery of cancellation and for cleanup. Pending storage and journal calls must eventually return. |
 | `migration_adapter_commit` | Waiting at the journal with the stage pinned | The adapter returns a result or a refusal and releases its pins. | Weak fairness for the writer check, write, detach and answer. Cancellation callbacks can remain pending forever. |
@@ -690,8 +691,11 @@ quint test --backend=rust --main=migrationAdapterCommitTests migration_adapter_c
 
 The [storage return schedules](migration_storage_return_test.qnt)
 pin revocation before, during and after the postcheck. They also try
-copied callbacks from reservation through acceptance, exercise normal step cancellation
-after detachment and distinguish a canceled attempt from a stale effect.
+copied callbacks from reservation through acceptance and exercise
+normal step cancellation after detachment. After journal confirmation,
+losing either the original storage caller or the worker domain forces
+a refusal on return from the exclusive borrow. Separate controls skip
+the caller check on each role and the shared domain check.
 
 ```sh
 quint test --backend=typescript --main=migrationStorageReturnTests migration_storage_return_test.qnt

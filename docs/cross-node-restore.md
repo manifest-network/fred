@@ -2249,14 +2249,19 @@ own. Keep the kernel lock until the borrower exits, even if a storage
 operation does not respond to cancellation. On pool contention, refuse
 a preparation check without waiting or releasing the claim.
 
-Recheck the journal owner, idle group, session and deadlines before
-accepting a result. Check the original caller before the claim and
-before entering storage. After releasing the group, check that caller
-again and compare the current time with the earlier deadline retained
-on the exact result. An otherwise successful send or comparison can
-expire during teardown while the caller is still live. Normal cleanup
-cancels the adapter context, so its cancellation alone cannot decide
-this last check.
+After releasing the exclusive borrow, check the original storage
+caller and worker domain again. Retiring the opening cancels its own
+work context even on success. A detached storage caller can also be
+canceled during that wait. The receiver still enforces the earlier
+step deadline before returning a comparison.
+
+Dispatch checks its original caller before the claim and before
+entering storage. Recheck the journal owner, idle group, session and
+deadlines before accepting a result. After releasing the group, check
+the original caller, the earlier deadline retained on the exact result
+and the same bound session. Session closure during teardown invalidates
+a result even if the caller is still live. This last check does not
+renew the start grant or require the canceled adapter context.
 An adapter error discards even a genuine result. Neither result authorizes activation,
 acknowledges the peer's storage outcome or clears the claim.
 The [dispatch tests](../internal/backend/shared/migration_dispatch_integration_linux_test.go)

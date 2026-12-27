@@ -2394,6 +2394,7 @@ func bypass(v Verifier,a AbortSource) {
 			"PublishedSource{}":               {"SendPermit.WithSender"},
 			"publishedFor":                    {"type PublishedSource", "SendPermit.WithSender", "PairedExport.RunSender"},
 			"publishedUntil":                  {"type PublishedSource", "SendPermit.WithSender", "PairedExport.RunSender"},
+			"checkReturnDeadline":             {"checkReturnDeadline", "checkAdapterReturn", "ReceivePermit.WithReceiver"},
 			"receivedUntil":                   {"type ReceivedStage", "StageReceiver.ReceiveStage", "ReceivePermit.WithReceiver", "ReceivedStage.checkSyncOwner"},
 			"comparedSetup":                   {"type ComparedStage", "ReceivePermit.WithReceiver", "PairedImport.RunReceiver"},
 			"comparedUntil":                   {"type ComparedStage", "ReceivePermit.WithReceiver", "PairedImport.RunReceiver"},
@@ -2746,6 +2747,7 @@ func bypass(store *RetentionStore) {
     _=x.CheckExportRun
     _=x.CheckImportRun
     _=x.checkAdapterReturn
+    _=x.checkReturnDeadline
     _=PublishedSource{}
     _=x.publishedFor
     _=x.publishedUntil

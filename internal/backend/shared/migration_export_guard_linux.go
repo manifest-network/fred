@@ -107,7 +107,12 @@ func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t mig
 	if !entered {
 		return ErrTransferBusy
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Retiring the opening cancels its own work. Only the original
+	// storage caller and domain must remain live across that wait.
+	return g.checkStorageContext(ctx)
 }
 
 // Sending adds a cancelable lifetime for early callback return. Its
