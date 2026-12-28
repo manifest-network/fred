@@ -19,17 +19,21 @@ type importPreparer struct {
 	receivePrivate   func(context.Context, importDelivery, shared.ReceivePermit) (shared.ComparedStage, error)
 }
 
-// Keep both original inodes open across the storage postcheck. Neither
-// the preparation callback nor a detached receipt owns these handles.
-func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstance, permit shared.StagePermit, use func(importDelivery) error) error {
-	if p.preparePrivate == nil || util.IsNilInterface(ctx) || use == nil {
+// Each opening has its own files. Keep both originals until the
+// outer operation returns, even on a failed preparation or a panic.
+func withImportFiles(use func(*importFiles) error) error {
+	files := new(importFiles)
+	defer files.releaseImportFiles()
+	return use(files)
+}
+
+func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles, use func(importDelivery) error) error {
+	if p.preparePrivate == nil || util.IsNilInterface(ctx) || use == nil || !files.unusedImportFiles() {
 		return errImportSetup
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	files := new(importFiles)
-	defer files.releaseImportFiles()
 	stage, err := p.preparePrivate(ctx, selected, permit, files)
 	if err != nil {
 		return err
@@ -40,7 +44,7 @@ func (p importPreparer) prepareStage(ctx context.Context, selected plannedInstan
 	if files.heldDirectory == nil || files.heldMarker == nil {
 		return errImportSetup
 	}
-	// Only this frame holds the pair being closed. The worker
+	// Only the outer storage scope closes the pair. The worker
 	// borrows a check. The adapter alone can receive and sync the stage.
 	view := heldImport{
 		setupFacts: stage,
@@ -140,9 +144,8 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 	}}, nil
 }
 
-// receiverFor selects exactly the signed instance in this local plan.
-// Hold the files continuously from allocation through verification.
-// The caller never receives a path, a mutation function or an open file.
+// receiverFor performs one comparison. Its files are already closed
+// when it returns. Use receiveAndRecord for durable progress.
 func (p importPreparer) receiverFor(plan transferPlan) shared.ReceivePrivate {
 	local := p.importInspection.stillLocal
 	if p.preparePrivate == nil || p.receivePrivate == nil || local == nil {
@@ -152,24 +155,109 @@ func (p importPreparer) receiverFor(plan transferPlan) shared.ReceivePrivate {
 		if util.IsNilInterface(ctx) {
 			return shared.ComparedStage{}, errImportSetup
 		}
-		selected, err := plan.selectInstance(scope)
-		if err != nil {
-			return shared.ComparedStage{}, err
-		}
 		return withAdapterLifetime(ctx, p.importShutdown, local, func(work context.Context) (shared.ComparedStage, error) {
-			var result shared.ComparedStage
-			err := p.prepareStage(work, selected, permit.Preparation(), func(delivery importDelivery) error {
-				if err := local(work); err != nil {
-					return err
-				}
-				if err := checkAdapterLifetime(ctx, p.importShutdown); err != nil {
-					return err
-				}
+			var got shared.ComparedStage
+			err := withImportFiles(func(files *importFiles) error {
 				var err error
-				result, err = p.receivePrivate(work, delivery, permit)
+				got, err = p.pinnedReceiver(ctx, plan, files)(work, scope, permit)
 				return err
 			})
-			return result, err
+			return got, err
 		})
+	}
+}
+
+// plannedReceiver binds one local layout to its assigned receiver.
+// The signed scope must select an exact instance of that layout.
+type plannedReceiver struct {
+	receiverPlan     transferPlan
+	assignedReceiver shared.ImportReceiver
+}
+
+// Keep the shutdown link and both inodes through the separate drain
+// and journal commit. A lost reply after commit requires a fresh lookup.
+func (p importPreparer) receiveAndRecord(ctx context.Context, target plannedReceiver, request shared.RequestImportDrain) error {
+	local := p.importInspection.stillLocal
+	if util.IsNilInterface(ctx) || p.preparePrivate == nil || p.receivePrivate == nil || local == nil {
+		return errImportSetup
+	}
+	if request == nil {
+		return shared.ErrTransferConflict
+	}
+	return withAdapterScope(ctx, p.importShutdown, local, func(work context.Context) error {
+		// A wiring mistake must not spend the only signed attempt.
+		// pinnedReceiver checks again against the actual dispatch.
+		scope, err := target.assignedReceiver.AssignedScope()
+		if err != nil {
+			return err
+		}
+		if _, err := target.receiverPlan.selectInstance(scope); err != nil {
+			return err
+		}
+		return withImportFiles(func(files *importFiles) error {
+			receive := p.pinnedReceiver(ctx, target.receiverPlan, files)
+			return target.assignedReceiver.ReceiveAndRecord(work, receive, func(call context.Context, scope migration.Transfer) (migration.DrainImport, error) {
+				var none migration.DrainImport
+				check := func() error {
+					if err := checkAdapterLifetime(ctx, p.importShutdown); err != nil {
+						return err
+					}
+					if err := local(call); err != nil {
+						return err
+					}
+					return checkAdapterLifetime(ctx, p.importShutdown)
+				}
+				if err := check(); err != nil {
+					return none, err
+				}
+				cmd, err := request(call, scope)
+				if err != nil {
+					return none, err
+				}
+				if err := check(); err != nil {
+					return none, err
+				}
+				return cmd, nil
+			})
+		})
+	})
+}
+
+// Select exactly the signed instance. Storage never lends the path,
+// a mutable file or a caller-selected journal to the dispatcher.
+func (p importPreparer) pinnedReceiver(caller context.Context, plan transferPlan, files *importFiles) shared.ReceivePrivate {
+	return func(ctx context.Context, scope migration.Transfer, permit shared.ReceivePermit) (shared.ComparedStage, error) {
+		var none, result shared.ComparedStage
+		selected, err := plan.selectInstance(scope)
+		if err != nil {
+			return none, err
+		}
+		check := func() error {
+			if err := checkAdapterLifetime(caller, p.importShutdown); err != nil {
+				return err
+			}
+			if err := p.importInspection.stillLocal(ctx); err != nil {
+				return err
+			}
+			return checkAdapterLifetime(caller, p.importShutdown)
+		}
+		if err := checkAdapterLifetime(caller, p.importShutdown); err != nil {
+			return none, err
+		}
+		err = p.prepareStage(ctx, selected, permit.Preparation(), files, func(delivery importDelivery) error {
+			if err := check(); err != nil {
+				return err
+			}
+			var err error
+			result, err = p.receivePrivate(ctx, delivery, permit)
+			return err
+		})
+		if err != nil {
+			return none, err
+		}
+		if err := check(); err != nil {
+			return none, err
+		}
+		return result, nil
 	}
 }

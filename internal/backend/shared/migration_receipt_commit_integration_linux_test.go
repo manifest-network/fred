@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -138,6 +139,18 @@ func (c *heldJournalContext) Err() error {
 	return c.Context.Err()
 }
 
+type journalReleaseDeadline struct {
+	context.Context
+	expired bool
+}
+
+func (c *journalReleaseDeadline) Deadline() (time.Time, bool) {
+	if c.expired {
+		return time.Unix(1, 0), true
+	}
+	return c.Context.Deadline()
+}
+
 func TestIntegration_WorkerJournalRelease(t *testing.T) {
 	p, b, _, receipt, stage := completedPrivateImport(t)
 	s := p.b.store
@@ -186,7 +199,19 @@ func TestIntegration_WorkerJournalRelease(t *testing.T) {
 	require.Equal(t, workerReceived, row.importCheckpoint.Phase)
 	require.Equal(t, []receivedMember{receipt.receiptMember}, row.Received.Members)
 	unchanged := p.unchanged(t)
-	stage.holdReceipt = original
+	by := &journalReleaseDeadline{Context: t.Context()}
+	stage.holdReceipt = func(ctx context.Context) (func(), error) {
+		release, err := original(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return func() { release(); released++; by.expired = true }, nil
+	}
+	require.ErrorIs(t, s.CommitPrivateImport(by, d, stage), context.DeadlineExceeded)
+	require.NoError(t, by.Err())
+	require.Equal(t, 4, released)
+	unchanged()
 	require.NoError(t, s.CommitPrivateImport(t.Context(), d, stage))
+	require.Equal(t, 5, released)
 	unchanged()
 }

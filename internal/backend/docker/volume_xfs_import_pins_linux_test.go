@@ -14,6 +14,12 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared"
 )
 
+func (p importPreparer) prepareOnce(ctx context.Context, selected plannedInstance, permit shared.StagePermit, use func(importDelivery) error) error {
+	return withImportFiles(func(files *importFiles) error {
+		return p.prepareStage(ctx, selected, permit, files, use)
+	})
+}
+
 func TestPrepareStageBorrowLifetime(t *testing.T) {
 	for _, mode := range []string{"success", "partial", "missing marker", "failed postcheck", "canceled", "prepare panic", "callback error", "callback panic"} {
 		t.Run(mode, func(t *testing.T) {
@@ -58,7 +64,7 @@ func TestPrepareStageBorrowLifetime(t *testing.T) {
 			}
 			calls := 0
 			run := func() error {
-				return p.prepareStage(ctx, plannedInstance{}, permit, func(delivery importDelivery) error {
+				return p.prepareOnce(ctx, plannedInstance{}, permit, func(delivery importDelivery) error {
 					h := delivery.deliveryView
 					calls++
 					copyOfLoan = delivery
@@ -310,9 +316,11 @@ func TestImportJournalPinsExcludeClose(t *testing.T) {
 	release, err := files.holdForJournal(func() error { return failure })
 	require.ErrorIs(t, err, failure)
 	require.Nil(t, release)
+	requireJournalUnlocked(t, files)
 	require.PanicsWithValue(t, failure, func() {
 		_, _ = files.holdForJournal(func() error { panic(failure) })
 	})
+	requireJournalUnlocked(t, files)
 	ready := make(chan struct{})
 	closed := make(chan struct{})
 	func() {
@@ -377,4 +385,14 @@ func TestImportJournalReleaseIsScoped(t *testing.T) {
 		t.Fatal("stale release unlocked the next journal holder")
 	}
 	current()
+	requireJournalUnlocked(t, p)
+}
+
+// Called synchronously with no competing pin user. Restore the lock
+// on failure so deferred file cleanup cannot hang the test.
+func requireJournalUnlocked(t *testing.T, p *importFiles) {
+	t.Helper()
+	unlocked := p.pinLock.TryLock()
+	p.pinLock.Unlock()
+	require.True(t, unlocked, "journal inspection leaked its pin lock")
 }

@@ -2291,11 +2291,23 @@ A copied release can end only its own hold, once. Check the caller
 again after release. Cancellation during release withholds the reply
 and preserves the committed member for an exact retry.
 
-The existing one-shot receive adapter closes the originals before the
-outer dispatch returns. Its result cannot be used for commit. A caller
-must keep a separate outer storage scope open through the signed drain
-and transaction. Recovery after restart requires an independent check
-of the recorded member. A journal entry by itself cannot expose data,
+The comparison-only adapter closes the originals before dispatch
+returns. For durable progress, the [XFS storage owner](../internal/backend/docker/storage_mutation_guard_import_linux.go)
+holds them across [ReceiveAndRecord](../internal/backend/shared/migration_receipt_scope_linux.go).
+Before claiming the attempt, check the assigned scope against the
+local plan. Repeat the selection on dispatch. Bind the same paired
+attempt, worker group and device for receive and drain. After dispatch
+releases its worker group, recheck the caller before requesting a
+separately signed drain for the exact transfer.
+No worker, pool, journal or pin lock crosses that request. The storage
+owner keeps both descriptors open and closes them on every exit.
+
+Only a successful drain and fresh inspection of the original pins can
+advance the prefix. Recheck the caller at the outer return as well as
+after journal pin release. An interrupted reply may leave a committed member.
+After the scope closes, recovery requires an independent check of that
+member. Never infer success from a dirty checkpoint, an empty worker
+group or a directory. A journal entry by itself cannot expose data,
 acknowledge the peer or authorize a refund.
 
 The source has two distinct return checks. An inspection leaves the
