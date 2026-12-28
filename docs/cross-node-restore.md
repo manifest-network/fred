@@ -2386,6 +2386,16 @@ describes the journal at the last read and carries no right to adopt
 or release a volume. The [ordered recovery model](../models/quint/migration_recorded_set.qnt)
 exercises these interleavings.
 
+For a [local XFS reader](../internal/backend/docker/volume_xfs_import_recovery_linux.go),
+the storage owner derives the selected instance from the destination
+plan. It keeps the original directory and marker descriptors until the
+worker and journal checks return. The storage inspection observes the
+same mount, allocator entries, project, marker, quota and usage while
+the reader owns the journal. It cannot use a new lookup in place of
+that active claim. After retirement, close the pair before opening
+the next member. Caller cancellation or backend shutdown interrupts
+the check even when propagation to the worker is delayed.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
