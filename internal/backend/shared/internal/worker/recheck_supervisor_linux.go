@@ -42,7 +42,7 @@ func (d Device) CheckReaderPins(dir, marker *os.File, paths volumetree.Bindings,
 func (d Device) anchorRecheck(dir, marker *os.File, paths volumetree.Bindings, rootInode, markerInode uint64) (treeAnchor, error) {
 	root, err := readReference(dir)
 	if err != nil || root.Mode != unix.S_IFDIR|0700 || root.Nlink < 2 || root.Ino != rootInode ||
-		root.Dev == 0 || unix.Major(root.Dev) != d.Major || unix.Minor(root.Dev) != d.Minor ||
+		d.Major == 0 || unix.Major(root.Dev) != d.Major || unix.Minor(root.Dev) != d.Minor ||
 		len(paths.Targets()) == 0 {
 		return treeAnchor{}, errRootLoan
 	}
@@ -60,27 +60,39 @@ func (g localReader) readerLive(ctx context.Context) bool {
 // An omitted check, a reply from a prior callback or an answer for a
 // different claim must fail before the next worker effect. No lease
 // mutex crosses the call into the journal owner.
-func (g localReader) confirmReader(ctx context.Context) bool {
+func (g localReader) confirmReader(ctx context.Context) error {
 	c := &readerCheck{checkingReader: g.activeAttempt}
 	defer c.checkEnded.Store(true)
 	checked, err := g.readerOwner.CheckReaderClaim(ctx, ReaderAttempt{pendingReaderCheck: c})
-	return err == nil && checked.answeredReaderCheck == c
+	if err != nil {
+		return err
+	}
+	if checked.answeredReaderCheck != c {
+		return errRootLoan
+	}
+	return nil
 }
 
-func (g localReader) readerCurrent(ctx context.Context) bool {
-	if !g.readerLive(ctx) || !g.readerProof.readerActive(g.activeAttempt) || !g.confirmReader(ctx) {
-		return false
+func (g localReader) readerCurrent(ctx context.Context) error {
+	if !g.readerLive(ctx) || !g.readerProof.readerActive(g.activeAttempt) {
+		return errRootLoan
+	}
+	if err := g.confirmReader(ctx); err != nil {
+		return err
 	}
 	anchor := g.readerAnchor
 	root, err := readReference(anchor.volume)
 	if err != nil || !sameObservation(anchor.root, root) {
-		return false
+		return errRootLoan
 	}
 	marker, err := readReference(g.readerMarker)
 	if err != nil || !sameObservation(anchor.marker, marker) {
-		return false
+		return errRootLoan
 	}
-	return g.readerProof.readerActive(g.activeAttempt) && g.readerLive(ctx)
+	if !g.readerProof.readerActive(g.activeAttempt) || !g.readerLive(ctx) {
+		return errRootLoan
+	}
+	return nil
 }
 
 func (g localReader) readerCreationLocked(t *birthLease, r *readerCommand) error {
@@ -140,8 +152,11 @@ func (s birthSlot) recheckMember(ctx context.Context, g localReader, group int) 
 	}
 	l := r.readerLoan.pendingLoan
 	got, err := r.readerOutput.collectRecheck(l.loanExpected, r.readerInput)
-	if err != nil || got.recordedDigest != b.activeRecord.TreeSHA256 || !g.readerCurrent(ctx) {
+	if err != nil || got.recordedDigest != b.activeRecord.TreeSHA256 {
 		return errRootLoan
+	}
+	if err := g.readerCurrent(ctx); err != nil {
+		return err
 	}
 	if _, err := l.pinOriginal(); err != nil {
 		return errRootLoan

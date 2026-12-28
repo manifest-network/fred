@@ -105,6 +105,9 @@ func (g workerGuard) claimRecordedReader(ctx context.Context, v RecordedImport) 
 	if err != nil {
 		return none, err
 	}
+	if err := g.checkStorageContext(ctx); err != nil {
+		return none, err
+	}
 	// Obtain the committed checksum. Never predict it from a mutable
 	// projection or continue with a different reader after a lost reply.
 	r, err := s.recordedOwner(ctx, s, t.Source.Intent.Key(), t.DestinationFence)
