@@ -211,6 +211,8 @@ func TestIntegration_XFS_RecordedStage(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEqual(t, record, fresh)
 				require.NoError(t, v.checkRecordedStage(ctx, plan, fresh))
+			case "root-replacement":
+				require.ErrorIs(t, err, shared.ErrTransferConflict)
 			case "quota":
 				require.ErrorIs(t, err, errImportQuota)
 			default:

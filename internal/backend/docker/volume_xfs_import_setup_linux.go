@@ -53,14 +53,11 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 	}
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
-	dir, err := openXFSRootDirectory(root)
+	dir, err := x.openTransferDevice(root, parent)
 	if err != nil {
 		return none, err
 	}
 	defer func() { _ = dir.Close() }()
-	if !x.sameTransferMount(dir) {
-		return none, errImportSetup
-	}
 	device := parent.Identity().Device
 	var stage freshImport
 	receipt, err := permit.WithStage(ctx, store, t, device, func(guard shared.StageGuard) error {

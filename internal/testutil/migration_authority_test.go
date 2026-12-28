@@ -1838,8 +1838,9 @@ func bypass() {
 			"checkAdapterLifetime":  {"checkAdapterLifetime", "withAdapterScope", "adapterWork.Err", "importPreparer.pinnedReceiver", "importPreparer.receiveAndRecord", "importPreparer.withRecordedReader"},
 			"observeImport":         {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
 			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
-			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsVolumeManager.inspectImportObjects", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "storageInspection.syncPinnedImport", "xfsVolumeManager.openRecordedPair", "privateImportSet.checkPrivateOwner", "privateImportSet.excludePrivateMounts"},
+			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.openTransferDevice", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsVolumeManager.inspectImportObjects", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "storageInspection.syncPinnedImport", "xfsVolumeManager.openRecordedPair", "privateImportSet.checkPrivateOwner", "privateImportSet.excludePrivateMounts"},
 			"pinTransferParent":     {"xfsVolumeManager.pinTransferParent", "retainedReservation.measureSource", "privateImportSet.ReservePrivateSet"},
+			"openTransferDevice":    {"xfsVolumeManager.openTransferDevice", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsVolumeManager.inspectImportObjects", "retainedReservation.inspectSourceFiles", "xfsVolumeManager.openRecordedPair"},
 			"pinnedMountID":         {"pinnedMountID", "xfsVolumeManager.sameTransferMount"},
 			"statxMountID":          {"statxMountID", "pinnedMountID", "capabilityMountID"},
 			"statxPathMountID":      {"statxPathMountID", "pathMountID", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace"},
@@ -2173,6 +2174,7 @@ func repriceOnRestart() {
     _=x.ComparedStage
     _=x.observeImport
     _=x.checkHeldImport
+    _=x.openTransferDevice
     _=x.sameTransferMount
     _=x.pinTransferParent
     _=x.pinnedMountID
@@ -2429,7 +2431,6 @@ func repriceOnRestart() {
     _=planTransfer
     _=planMigrationVolumes
     _=sizing.InodesPerSKU
-    _=x.scannedVolumeMount
     _=x.scannedVolumeRoot
     _=x.scannedVolumeMount
     _=scanXFSImports
