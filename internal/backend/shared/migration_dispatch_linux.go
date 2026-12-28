@@ -94,6 +94,7 @@ type PrivateImportReceipt struct {
 	receiptStore   *RetentionStore
 	receiptScope   migration.Transfer
 	receiptDomain  claimedWorkerDomain
+	receiptDevice  worker.Device
 	receiptDurable int
 	receiptMember  receivedMember
 }
@@ -174,7 +175,7 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 				return err
 			}
 			result = PrivateImportReceipt{
-				receiptStore: v.store, receiptScope: t, receiptDomain: domain,
+				receiptStore: v.store, receiptScope: t, receiptDomain: domain, receiptDevice: device,
 				receiptDurable: layout.Durable, receiptMember: member,
 			}
 			return nil
