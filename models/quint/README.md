@@ -178,6 +178,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_creation_read](migration_creation_read.qnt) | Identify the new lease from one registered transaction, its creation event and the exact bytes on the expected chain. | 255 |
+| [migration_pending_read](migration_pending_read.qnt) | Read a terminal source, pending target and timeout at one current height with time left for activation. | 1,708 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
@@ -417,14 +418,45 @@ to bind. This model has no broadcast, placement or cleanup action.
 Separate controls cover zero and multiple creation events, a missing
 UUID and reuse of the source UUID, missing and incorrect manifest
 hashes, and zero and multiple copies of the registered bytes. Each
-mutation can admit only its own faulty case. Cancellation controls also
+mutation can admit only its own faulty case. Eight schedules check
+that the other bad input still fails. Cancellation controls also
 check the classification of a failed RPC. A completed response cannot
 supply evidence to a reader on a later boot.
 
-There are [67 schedules](migration_creation_read_test.qnt), 31 safety
+There are [75 schedules](migration_creation_read_test.qnt), 31 safety
 mutations, ten witnesses and six controls that each remove one fairness
 assumption. TLC visits 255 states for safety and termination and 179 for
 recovery under a stable retry.
+
+### Checking the pending window
+
+The [pending reader](migration_pending_read.qnt) starts with a
+[creation observation](migration_creation_read.qnt) on the same client.
+It checks a terminal source and a clean PENDING target. Each lease and
+the effective timeout must be pinned to the first tip. Require the same
+chain, height, block ID and timestamp at confirmation. A changed tip
+discards the whole read. The trusted node supplies the facts. The model
+abstracts canonical item validation, headers, timestamps, terminal states
+and the individual RPC errors. The three height-pinned reads form one
+step because they have no effects and the caller gets no partial answer.
+
+Use the earlier of the fixed cutoff and creation plus the current
+timeout. Require strictly more time than the positive sum for activation,
+readiness, callback, acknowledgment and safety margin. Count all elapsed
+time from the start, using the later of chain and local time. The
+fixtures use a four-second skew allowance and zero to three seconds of
+elapsed work per attempt. The retry reacquires creation evidence and
+carries elapsed time into the new reading of the local clock. It cannot
+move the original cutoff. The model assumes the clocks do not roll
+back across a reboot. An observation gives no right to launch a worker,
+commit placement, or release a hold.
+
+Two good fixtures use different heights and timeout parameters. The
+[110 schedules](migration_pending_read_test.qnt) include checks that
+one-sided mutations still reject each other’s faults. The 63 TLC cases
+cover safety, 41 mutations, 11 witnesses and ten temporal checks.
+TLC reaches 1,708 states for safety and termination and 1,097 for
+stable retry.
 
 ### Conditional progress
 
@@ -458,6 +490,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_export_drain` | Drain requested, with at most one lost response | Return success or refusal under weak fairness for request, transaction, reply and reopen. | Removing any one obligation permits indefinite stuttering. No fairness on worker exit is assumed. |
 | `migration_export_close` | A close command arrives, or a matching closed owner reopens | A request settles. A fresh command after restart can recover the same stop. | Weak fairness for the write and the answer. Successful replay requires a stable closed owner and a fresh matching command and caller that stay live through the reply. |
 | `migration_creation_read` | One registered lookup, with at most one restart | The call settles. On retry the reader can recover the UUID from complete matching evidence. | Weak fairness for the result, block and reply separately. A successful retry also needs a live caller and the trusted node to return both exact records. |
+| `migration_pending_read` | A bounded read of one lease pair, with one optional retry | Each read settles. A retry can return a new observation while the full budget still fits. | Weak fairness for the initial tip, paired reads, tip confirmation and reply separately. Successful retry also requires a live caller, matching records, a stable tip and enough time. |
 | `migration_recovery_reader` | Reader supervisor lost | The reader hold is eventually retired without restoring a result. | The original group and ledger become available, any pending creation resolves, an orphan exits and reconciliation runs. |
 | `migration_recovery_reader` | Cancellation while the supervisor is live | The hold is eventually retired by the supervisor or by reconciliation after a crash. | The same assumptions as for a lost supervisor, plus a live supervisor eventually attempting retirement when enabled. |
 | `migration_reader_return` | A local reader has received the stage | The supervisor returns a local observation or refuses it. | The child eventually exits and the original supervisor completes its wait, result check, join and return decision under weak fairness. |
