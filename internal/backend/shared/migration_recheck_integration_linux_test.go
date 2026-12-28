@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 )
 
@@ -21,7 +22,7 @@ import (
 func TestIntegration_WorkerRecheckCommittedImport(t *testing.T) {
 	// Each mode owns its import. A modified tree, canceled caller or
 	// unreconciled hold must not mask the outcome of a later case.
-	for _, mode := range []string{"entry", "device", "modified", "success", "creation", "submit", "post-wait", "post-join", "cancel", "accounting", "panic"} {
+	for _, mode := range []string{"entry", "modified", "success", "creation", "submit", "post-wait", "post-join", "cancel", "caller-submit", "domain-submit", "caller-join", "domain-join", "accounting", "panic"} {
 		t.Run(mode, func(t *testing.T) { runCommittedRead(t, mode) })
 	}
 }
@@ -69,10 +70,6 @@ func runCommittedRead(t *testing.T, mode string) {
 		}
 		return err
 	}
-	if mode == "device" {
-		checkReaderDevice(t, layout)
-		return
-	}
 	if mode == "entry" {
 		original := fresh()
 		request := original.ReaderOn(b.group, b.device)
@@ -101,6 +98,8 @@ func runCommittedRead(t *testing.T, mode string) {
 	before := fresh()
 	work, stop := context.WithCancel(ctx)
 	defer stop()
+	domain, stopDomain := context.WithCancel(ctx)
+	defer stopDomain()
 	checks := 0
 	if mode == "modified" {
 		require.NoError(t, os.WriteFile(filepath.Join(root.Name(), "data/file"), []byte("changed"), 0640))
@@ -120,6 +119,15 @@ func runCommittedRead(t *testing.T, mode string) {
 		require.ErrorIs(t, err, ErrTransferBusy)
 		require.ErrorIs(t, s.ReconcileRetainedReader(c, p.reservation, b.group), worker.ErrOccupied)
 		require.Equal(t, charge, p.b.pool.destinations.total)
+		// Lose storage and one independent lifetime on the same callback.
+		if checks == 2 && mode == "caller-submit" || checks == 4 && mode == "caller-join" {
+			stop()
+			return lost
+		}
+		if checks == 2 && mode == "domain-submit" || checks == 4 && mode == "domain-join" {
+			stopDomain()
+			return lost
+		}
 		if checks == 2 {
 			switch mode {
 			case "cancel":
@@ -136,13 +144,21 @@ func runCommittedRead(t *testing.T, mode string) {
 		return nil
 	}
 	run := func() error {
+		if mode == "domain-submit" || mode == "domain-join" {
+			return withinWorkerDomain(domain, b.group, before.recordedScope.Source.Intent.Destination, b.device, func(g workerGuard) error {
+				a, err := g.startRecordedCheck(work, before, inspect)
+				if err != nil {
+					return err
+				}
+				return a.compareRecorded(work, root, marker, layout)
+			})
+		}
 		return compare(work, before.ReaderOn(b.group, b.device), root, marker, layout, inspect)
 	}
 	switch mode {
 	case "success":
 		require.NoError(t, run())
 		require.Equal(t, 4, checks)
-		require.ErrorIs(t, compare(ctx, before.ReaderOn(b.group, b.device), root, marker, layout, unexpected), ErrTransferConflict)
 	default:
 		if mode == "panic" {
 			require.PanicsWithValue(t, "lost before loan", func() { _ = run() })
@@ -150,8 +166,14 @@ func runCommittedRead(t *testing.T, mode string) {
 			fail := run()
 			require.Error(t, fail)
 			switch mode {
-			case "cancel":
+			case "cancel", "caller-submit", "caller-join":
 				require.ErrorIs(t, fail, context.Canceled)
+				require.ErrorIs(t, work.Err(), context.Canceled)
+				require.NoError(t, domain.Err())
+			case "domain-submit", "domain-join":
+				require.ErrorIs(t, fail, context.Canceled)
+				require.NoError(t, work.Err())
+				require.ErrorIs(t, domain.Err(), context.Canceled)
 			case "accounting":
 				require.ErrorIs(t, fail, ErrResourceAccountingIncomplete)
 			case "creation", "submit", "post-wait", "post-join":
@@ -160,7 +182,7 @@ func runCommittedRead(t *testing.T, mode string) {
 				require.ErrorIs(t, fail, ErrTransferConflict)
 			}
 		}
-		want := map[string]int{"creation": 1, "post-wait": 3, "post-join": 4}[mode]
+		want := map[string]int{"creation": 1, "post-wait": 3, "post-join": 4, "caller-join": 4, "domain-join": 4}[mode]
 		if want == 0 {
 			want = 2
 		}
@@ -175,6 +197,7 @@ func runCommittedRead(t *testing.T, mode string) {
 		require.Error(t, s.ReconcileRetainedReader(ctx, p.reservation, other))
 		require.Eventually(t, func() bool { return s.ReconcileRetainedReader(ctx, p.reservation, b.group) == nil }, 2*time.Second, 10*time.Millisecond)
 	}
+	require.ErrorIs(t, compare(ctx, before.ReaderOn(b.group, b.device), root, marker, layout, unexpected), ErrTransferConflict)
 	after := fresh()
 	require.NotEqual(t, before.recordedChecksum, after.recordedChecksum)
 	if mode != "modified" && mode != "success" {
@@ -187,13 +210,14 @@ func runCommittedRead(t *testing.T, mode string) {
 	require.ErrorIs(t, s.AbortDestination(abort), ErrTransferBusy)
 }
 
-// The guest uses tmpfs for its test directory. Even a matching major,
-// minor and inode pair there cannot name an assignable block device.
-// Also exercise the valid branch when the test directory is disk-backed.
-func checkReaderDevice(t *testing.T, layout StageLayout) {
-	t.Helper()
+// Exercise a matching nonzero device number with major zero even on
+// hosts with a disk-backed temporary directory. No import is needed.
+func TestIntegration_WorkerReaderPins(t *testing.T) {
+	paths, err := volumetree.Parse([]string{"/data"})
+	require.NoError(t, err)
 	path := t.TempDir()
-	require.NoError(t, os.Chmod(path, 0700))
+	require.NoError(t, unix.Mount("tmpfs", path, "tmpfs", unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, "mode=0700,size=1m"))
+	defer func() { require.NoError(t, unix.Unmount(path, 0)) }()
 	file := filepath.Join(path, "marker")
 	require.NoError(t, os.WriteFile(file, []byte("1"), 0600))
 	dir, err := os.Open(path)
@@ -205,12 +229,9 @@ func checkReaderDevice(t *testing.T, layout StageLayout) {
 	var root, id unix.Stat_t
 	require.NoError(t, unix.Fstat(int(dir.Fd()), &root))
 	require.NoError(t, unix.Fstat(int(marker.Fd()), &id))
+	require.NotZero(t, root.Dev)
 	require.Equal(t, root.Dev, id.Dev)
 	d := worker.Device{Major: unix.Major(root.Dev), Minor: unix.Minor(root.Dev)}
-	err = d.CheckReaderPins(dir, marker, layout.Bindings, root.Ino, id.Ino)
-	if d.Major == 0 {
-		require.Error(t, err)
-	} else {
-		require.NoError(t, err)
-	}
+	require.Zero(t, d.Major)
+	require.Error(t, d.CheckReaderPins(dir, marker, paths, root.Ino, id.Ino))
 }

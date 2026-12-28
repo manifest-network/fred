@@ -28,9 +28,15 @@ type Target struct {
 	SourceProfilesSHA256   string              `json:"source_profiles_sha256"`
 	DestinationQuoteSHA256 string              `json:"destination_quote_sha256"`
 	PolicyRevision         uint64              `json:"policy_revision"`
+	// LayoutBytes reserves the encoded v2 layout on B before disruption.
+	// Zero preserves earlier transfer-only intents byte for byte.
+	LayoutBytes int `json:"layout_bytes,omitempty"`
 }
 
 func (t Target) Digest() (string, error) {
+	if t.LayoutBytes < 0 || t.LayoutBytes > backend.MaxStoredReleaseHistoryBytes {
+		return "", errors.New("invalid migration layout reservation")
+	}
 	if _, err := backend.ValidateOperationQuantities(t.Items); err != nil {
 		return "", err
 	}

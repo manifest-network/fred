@@ -119,7 +119,8 @@ module migrationCreationReadTests {
   run rejectTwoMatchesTest = start({ ...exact, block: { ...block, copies: 2 } }).then(query).then(fetch)
     .expect(safe and s.phase == Inconsistent)
   run discardCompletedTest = start(exact).then(query).then(fetch).then(answer).then(reboot)
-    .expect(safe and s.phase == Lookup and s.result == 0 and s.checkedBlock == 0 and s.checkedTx == 0)
+    .expect(safe and s.phase == Lookup and s.result == 0 and s.checkedBlock == 0 and
+            s.checkedTx == 0 and s.candidate == 0 and s.boot == 2 and s.reissued)
   run canceledResultOutageTest = start({ ...exact, resultFound: false }).then(cancel).then(query)
     .expect(safe and s.phase == Interrupted)
   run canceledBlockOutageTest = start({ ...exact, blockFound: false }).then(query).then(cancel).then(fetch)
@@ -134,4 +135,22 @@ module migrationCreationReadTests {
     .expect(safe and s.phase == Reported and s.retried and s.result == 2)
   run wrongTxRetryTest = start({ ...exact, tx: { ...tx, hash: 2 } }).then(query).then(reboot).then(query)
     .expect(safe and s.phase == Inconsistent and s.checkedTx == 0)
+
+  // Each one-sided fault must still refuse the other defects.
+  run noEventRejectsTwoEventsTest = start({ ...exact, tx: { ...tx, created: { ...event, events: 2 } } })
+    .then(lookup(TrustNoEvent)).expect(safe and s.phase == Inconsistent)
+  run twoEventsRejectsNoEventTest = start({ ...exact, tx: { ...tx, created: { ...event, events: 0 } } })
+    .then(lookup(TrustTwoEvents)).expect(safe and s.phase == Inconsistent)
+  run emptyUUIDRejectsSameLeaseTest = start({ ...exact, tx: { ...tx, created: { ...event, target: 1 } } })
+    .then(lookup(TrustEmptyTarget)).expect(safe and s.phase == Inconsistent)
+  run sameLeaseRejectsEmptyUUIDTest = start({ ...exact, tx: { ...tx, created: { ...event, target: 0 } } })
+    .then(lookup(TrustSourceLease)).expect(safe and s.phase == Inconsistent)
+  run wrongManifestRejectsMissingManifestTest = start({ ...exact, tx: { ...tx, created: { ...event, manifest: 0 } } })
+    .then(lookup(TrustWrongManifest)).expect(safe and s.phase == Inconsistent)
+  run missingManifestRejectsWrongManifestTest = start({ ...exact, tx: { ...tx, created: { ...event, manifest: 2 } } })
+    .then(lookup(TrustMissingManifest)).expect(safe and s.phase == Inconsistent)
+  run noMatchRejectsTwoMatchesTest = start({ ...exact, block: { ...block, copies: 2 } }).then(query)
+    .then(inspect(TrustNoMatch)).expect(safe and s.phase == Inconsistent)
+  run twoMatchesRejectsNoMatchTest = start({ ...exact, block: { ...block, copies: 0 } }).then(query)
+    .then(inspect(TrustTwoMatches)).expect(safe and s.phase == Inconsistent)
 }
