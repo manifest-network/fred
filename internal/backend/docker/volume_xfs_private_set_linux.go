@@ -231,14 +231,14 @@ func (p *privateImportSet) ComparePrivateMember(ctx context.Context, r shared.Re
 		return none, err
 	}
 	v := p.sealInspection
-	scope, err := v.currentMember(ctx, r.Observation())
+	stage, err := v.selectRecordedStage(ctx, p.sealPlan, r.Observation())
 	if err != nil {
 		return none, err
 	}
-	if scope != p.sealMembers[p.sealCompared].sealInstance.instanceScope {
+	if stage.stagePlan.instanceScope != p.sealMembers[p.sealCompared].sealInstance.instanceScope {
 		return none, shared.ErrTransferConflict
 	}
-	proof, err := v.inspectRecordedStage(ctx, p.sealPlan, r.Observation(), &r)
+	proof, err := stage.inspectRecordedStage(ctx, &r)
 	if err != nil {
 		return none, err
 	}
