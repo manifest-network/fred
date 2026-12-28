@@ -46,7 +46,7 @@ func (s *CloseSettlement) CloseExports(ctx context.Context, pin RetainedSourcePi
 		_, err := store.migrationAuthority.CloseExports(cmd)
 		return err
 	}
-	accepted := false
+	wrote := false
 	err = func() error {
 		unlock := s.lockMigrationSource(pin.sourceClaim.Request.Intent.SourceLease)
 		defer unlock()
@@ -69,12 +69,17 @@ func (s *CloseSettlement) CloseExports(ctx context.Context, pin RetainedSourcePi
 			if err := authorize(); err != nil {
 				return err
 			}
-			accepted = true
 			if stopped == r.exportCheckpoint {
 				return nil
 			}
 			r.exportCheckpoint = stopped
-			return writeMigrationSource(tx.Bucket(migrationSourcesBucket), *r)
+			if err := writeMigrationSource(tx.Bucket(migrationSourcesBucket), *r); err != nil {
+				return err
+			}
+			// The closure can now commit. Refusals above roll back, and a
+			// replay that observed the same stop made no change.
+			wrote = true
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -97,7 +102,7 @@ func (s *CloseSettlement) CloseExports(ctx context.Context, pin RetainedSourcePi
 		err = authorize()
 	}
 	if err != nil {
-		if accepted {
+		if wrote {
 			return none, errors.Join(ErrExportClosureUnknown, err)
 		}
 		return none, err
