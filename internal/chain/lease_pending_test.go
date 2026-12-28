@@ -144,11 +144,13 @@ func TestPendingPairPinnedAndDetached(t *testing.T) {
 			switch state {
 			case billingtypes.LEASE_STATE_REJECTED:
 				f.from.RejectedAt, f.from.ClosedAt = f.from.ClosedAt, nil
+				f.from.RejectionReason = "rejected"
 			case billingtypes.LEASE_STATE_EXPIRED:
 				f.from.ExpiredAt, f.from.ClosedAt = f.from.ClosedAt, nil
 			case billingtypes.LEASE_STATE_CLOSED:
 				ack := f.from.CreatedAt.Add(time.Minute)
 				f.from.AcknowledgedAt = &ack
+				f.from.ClosureReason = "closed"
 			}
 			old, next := copyPendingLease(f.from), copyPendingLease(f.to)
 			closedAt := f.created.block.at.Add(-time.Minute)
@@ -222,6 +224,18 @@ func TestPendingPairInvalidQuery(t *testing.T) {
 	f.refuse(t, metadata.AppendToOutgoingContext(t.Context(), grpctypes.GRPCBlockHeightHeader, "64"), ErrInvalidPendingQuery, 0)
 	type nilCaller struct{ context.Context }
 	f.refuse(t, (*nilCaller)(nil), ErrInvalidPendingQuery, 0)
+	origin := f.created
+	for _, change := range []func(*LeaseCreation){
+		func(o *LeaseCreation) { o.block.at = time.Time{} },
+		func(o *LeaseCreation) { clear(o.block.id[:]) },
+		func(o *LeaseCreation) { o.lease = o.query.SourceLease },
+		func(o *LeaseCreation) { o.lease = "not-a-uuid" },
+		func(o *LeaseCreation) { o.query.ItemCount = 0 },
+	} {
+		f.created = origin
+		change(&f.created)
+		f.refuse(t, t.Context(), ErrInvalidPendingQuery, 0)
+	}
 	f.created = LeaseCreation{}
 	f.refuse(t, t.Context(), ErrInvalidPendingQuery, 0)
 }
@@ -232,16 +246,18 @@ func TestPendingPairCancellationAndRPCFailures(t *testing.T) {
 			f := newPendingFixture(t)
 			f.fail = at
 			f.refuse(t, t.Context(), ErrPendingUnavailable, at)
-			f = newPendingFixture(t)
-			ctx, stop := context.WithCancel(t.Context())
-			defer stop()
-			f.after = func(i int) {
-				if at == i {
-					stop()
+			for _, fail := range []int{0, at} {
+				f = newPendingFixture(t)
+				ctx, stop := context.WithCancel(t.Context())
+				f.after = func(i int) {
+					if at == i {
+						stop()
+					}
 				}
+				f.fail = fail
+				f.refuse(t, creationCaller{ctx}, context.Canceled, at)
+				stop()
 			}
-			f.fail = at
-			f.refuse(t, creationCaller{ctx}, context.Canceled, at)
 		})
 	}
 	f := newPendingFixture(t)
@@ -283,8 +299,13 @@ func TestPendingPairTipContinuity(t *testing.T) {
 		"other-chain":      {func(f *pendingFixture) { f.first.SdkBlock.Header.ChainID += "x" }, 1, ErrPendingMismatch},
 		"old-height":       {func(f *pendingFixture) { f.first.SdkBlock.Header.Height = f.created.BlockHeight() - 1 }, 1, ErrPendingMismatch},
 		"fork-at-creation": {func(f *pendingFixture) { f.first.SdkBlock.Header = f.block.Header }, 1, ErrPendingMismatch},
-		"absent-time":      {func(f *pendingFixture) { f.first.SdkBlock.Header.Time = time.Time{} }, 1, ErrPendingMismatch},
-		"before-birth":     {func(f *pendingFixture) { f.first.SdkBlock.Header.Time = f.block.Header.Time.Add(-time.Nanosecond) }, 1, ErrPendingMismatch},
+		"wrong-time-at-creation": {func(f *pendingFixture) {
+			f.first.SdkBlock.Header = f.block.Header
+			f.first.SdkBlock.Header.Time = f.block.Header.Time.Add(time.Nanosecond)
+			f.first.BlockId = f.id
+		}, 1, ErrPendingMismatch},
+		"absent-time":  {func(f *pendingFixture) { f.first.SdkBlock.Header.Time = time.Time{} }, 1, ErrPendingMismatch},
+		"before-birth": {func(f *pendingFixture) { f.first.SdkBlock.Header.Time = f.block.Header.Time.Add(-time.Nanosecond) }, 1, ErrPendingMismatch},
 		"stale": {func(f *pendingFixture) {
 			f.plan.Margin = time.Second
 			f.first.SdkBlock.Header.Time = f.block.Header.Time
@@ -343,6 +364,19 @@ func TestPendingPairLeaseContradictions(t *testing.T) {
 		})
 	}
 	for name, mutate := range map[string]func(*billingtypes.Lease){
+		"closed-with-rejection": func(l *billingtypes.Lease) { l.RejectionReason = "wrong" },
+		"rejected-with-closure": func(l *billingtypes.Lease) {
+			l.State, l.RejectedAt, l.ClosedAt = billingtypes.LEASE_STATE_REJECTED, l.ClosedAt, nil
+			l.ClosureReason = "wrong"
+		},
+		"expired-with-rejection": func(l *billingtypes.Lease) {
+			l.State, l.ExpiredAt, l.ClosedAt = billingtypes.LEASE_STATE_EXPIRED, l.ClosedAt, nil
+			l.RejectionReason = "wrong"
+		},
+		"expired-with-closure": func(l *billingtypes.Lease) {
+			l.State, l.ExpiredAt, l.ClosedAt = billingtypes.LEASE_STATE_EXPIRED, l.ClosedAt, nil
+			l.ClosureReason = "wrong"
+		},
 		"unconfirmed":         func(l *billingtypes.Lease) { l.ClosedAt = nil },
 		"unsettled":           func(l *billingtypes.Lease) { l.State = billingtypes.LEASE_STATE_PENDING },
 		"contradictory":       func(l *billingtypes.Lease) { l.RejectedAt = l.ClosedAt },
@@ -463,4 +497,46 @@ func TestPendingPairFreezesEachReply(t *testing.T) {
 	require.Equal(t, uint64(2), src.Items[0].Quantity)
 	require.Equal(t, "29", dst.Items[1].LockedPrice.Amount.String())
 	require.Equal(t, f.query.ManifestSHA256[:], dst.MetaHash)
+}
+
+func TestPendingPairTimeoutSource(t *testing.T) {
+	live := t.Context()
+	late := elapsedLeaseRead{live}
+	stopped, stop := context.WithCancel(live)
+	stop()
+	for _, tc := range []struct {
+		caller, work context.Context
+		want         error
+	}{
+		{live, late, ErrPendingUnavailable},
+		{live, stopped, ErrPendingUnavailable},
+		{late, live, context.DeadlineExceeded},
+		{stopped, late, context.Canceled},
+		{late, stopped, context.DeadlineExceeded},
+	} {
+		read := pendingRead{caller: tc.caller, work: tc.work}
+		require.ErrorIs(t, read.checkContext(), tc.want)
+	}
+}
+
+func TestPendingPairIndependentClocks(t *testing.T) {
+	start := time.Unix(100, 0).UTC()
+	const margin = 5 * time.Second
+	p := PendingPair{
+		started: start, block: leaseBlock{at: start},
+		budget: PendingBudget{Margin: margin}, needed: 10 * time.Second,
+	}
+	p.deadline = start.Add(p.needed + 2*time.Second)
+	// A backwards wall step cannot refund time. A forward step within the
+	// skew allowance still consumes the strict deadline.
+	require.NoError(t, p.checkBudget(start.Add(-time.Second), 2*time.Second-time.Nanosecond))
+	require.ErrorIs(t, p.checkBudget(start.Add(-time.Second), 2*time.Second), ErrPendingWindow)
+	require.ErrorIs(t, p.checkBudget(start.Add(2*time.Second), time.Second), ErrPendingWindow)
+	require.ErrorIs(t, p.checkBudget(start, margin+time.Nanosecond), ErrPendingUnavailable)
+	p.deadline = start.Add(time.Minute)
+	for _, direction := range []time.Duration{-1, 1} {
+		p.block.at = start.Add(direction * margin)
+		require.NoError(t, p.checkBudget(start, margin))
+		require.ErrorIs(t, p.checkBudget(start.Add(-direction*time.Nanosecond), time.Second), ErrPendingUnavailable)
+	}
 }

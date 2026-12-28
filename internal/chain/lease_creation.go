@@ -65,7 +65,8 @@ func (o LeaseCreation) BlockHeight() int64 { return o.block.height }
 // Matches checks the exact observation before it can be used for another
 // read. A serialized UUID and height cannot reconstruct this observation.
 func (o LeaseCreation) Matches(c *Client, q LeaseCreationQuery) bool {
-	return c != nil && o.reader == c && o.query == q && o.block.height > 0 && o.lease != ""
+	return c != nil && o.reader == c && o.query == q && q.valid() && o.block.valid() &&
+		canonicalCreationUUID(o.lease) && o.lease != q.SourceLease
 }
 
 func canonicalCreationUUID(s string) bool {
@@ -136,13 +137,17 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 // Check the parent directly as delivery to the derived context can lag.
 // An elapsed deadline invalidates a reply even before its timer fires.
 func checkLeaseRead(caller, work context.Context) error {
-	if err := caller.Err(); err != nil {
+	if err := leaseContextError(caller); err != nil {
 		return err
 	}
-	if err := work.Err(); err != nil {
+	return leaseContextError(work)
+}
+
+func leaseContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if by, ok := work.Deadline(); ok && !time.Now().Before(by) {
+	if by, ok := ctx.Deadline(); ok && !time.Now().Before(by) {
 		return context.DeadlineExceeded
 	}
 	return nil
