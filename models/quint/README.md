@@ -174,6 +174,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_reader_checks](migration_reader_checks.qnt) | Demand a fresh answer to each of the three custody calls. Reject omitted and replayed answers and join a started child on refusal. | 301 |
 | [migration_recorded_set](migration_recorded_set.qnt) | Recheck all committed members in order. Require the same owner, the current pass and exactly two reader transitions per comparison. | 3,412 |
 | [migration_private_seal](migration_private_seal.qnt) | Seal only the freshly compared, excluded set at the current booking. Reconcile an interrupted write without exposing the data or refunding the booking. | 330 |
+| [migration_private_reservation](migration_private_reservation.qnt) | Bracket physical inspection with two launch and journal checks. Require fresh replies from the same reservation attempt and device. | 668 |
 | [migration_handoff_snapshot](migration_handoff_snapshot.qnt) | Preserve the exact layout under one private seal, spend prepaid journal bytes only once and recover a committed layout without A. | 1,284 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
@@ -508,6 +509,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_reader_checks` | One spent reader reservation | Each call completes or refuses and the supervisor joins a started child. | Weak fairness for owner response, callback return, the local check and wait. Dropping any one allows indefinite delay. |
 | `migration_recorded_set` | An ordered pass starts | It reports a local observation or refuses it. | Selection, the bounded reader call, journal inspection and reply each need weak fairness. |
 | `migration_private_seal` | A local seal attempt starts | It reports success, refusal or uncertainty. A recoverable restart under stable conditions succeeds. | Lookup, comparison, admission, commit and readback each require weak fairness. After restart the stronger property also requires successful operations and no interference. |
+| `migration_private_reservation` | A complete private set reaches storage | The check settles. A stable retry can replace a lost first reply. | Weak fairness for each scan, physical inspection, reply and ordered pass. A successful retry also needs the original device, current replies, no new launch debt, a stable journal and a live caller. |
 | `migration_handoff_snapshot` | A snapshot caller begins, or B reopens a recoverable booking with no outstanding accounting hold | An attempt settles. After restart B recovers the exact saved layout, or writes it with fresh input and enough space. | Weak fairness for lookup, write admission, commit and readback. The stronger retry property assumes stable storage and no further interference. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
@@ -955,6 +957,37 @@ progress property has five controls that remove one fairness assumption
 at a time. The [56 schedules](migration_private_seal_test.qnt) cover
 competing claims, a lost storage reservation, interruption on either
 side of commit, ambiguous readback and retry.
+
+The [reservation model](migration_private_reservation.qnt) checks
+the storage assumption in the seal model. A Docker launch with no
+known outcome can still attach either private directory. An unrelated
+directory on the same device stays available. The journal checks both
+sides of physical inspection because its database lock cannot span a
+Docker call. The storage owner must keep the roots excluded through
+the ensuing seal transaction.
+
+Both reads require the expected owner, a settled reader, the exact
+checkpoint, a live caller and neither root at risk from a launch.
+One fault at a time may arrive before the initial scan, between the
+two scans, during the ordered pass or before a retry. A reader can
+finish and advance the checkpoint even when the journal is idle.
+This model assumes the physical checks of inode, mount, pins and
+quota succeed. Those checks are separate from journal freshness.
+
+A reply identifies one attempt, journal revision and device. Losing
+the first reply permits a fresh attempt against the same bytes. The
+ordered pass advances the revision by four. Neither change permits
+reuse of an earlier reply. A refused reply retains the proof actually
+received. Only refusal of a current proof on a different device
+witnesses drift. This model stops at delivery of the second reply.
+The seal model checks the write and recovery.
+
+The [98 schedules](migration_private_reservation_test.qnt) distinguish
+pre-inspection, post-inspection and delivery failures. TLC explores
+668 states for safety and termination and 372 for a stable retry.
+The 39 cases include fifteen safety mutations, eleven reachability
+witnesses and twelve temporal checks. Each progress property has five
+controls that remove one weak fairness assumption at a time.
 
 The [handoff snapshot](migration_handoff_snapshot.qnt) starts at the
 private volume seal. B also needs the ordered layout to recover without

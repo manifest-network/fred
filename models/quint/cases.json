@@ -4771,6 +4771,361 @@
     "sample": false
   },
   {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 668
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "unguarded",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "wrongOwner",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "busy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "advanced",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "canceled",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "staleDebt",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "staleOwner",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "stillBusy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "staleCheckpoint",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "fresh",
+    "expect_violation": true,
+    "step": "late",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "trustNil",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "trustZero",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "trustAttempt",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "trustRevision",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "drift",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noFirstDebt",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noLateDebt",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noPaidNeighbor",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noRetry",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noSecondDevice",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noDrift",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noZero",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noRetryDebt",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noSecondDebt",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noRetryAdvance",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noSecondOwner",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "progress",
+    "sample": false,
+    "distinct_states": 668
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noFirstScan",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noInspection",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noLastScan",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noResponse",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noComparison",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "recovery",
+    "sample": false,
+    "distinct_states": 372
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRecoveryFirstScan",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRecoveryStorage",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRecoveryLastScan",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRecoveryReply",
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRecoveryPass",
+    "sample": false
+  },
+  {
     "model": "migration_handoff_snapshot.qnt",
     "variant": "migrationHandoffSnapshot",
     "invariant": "safe",
