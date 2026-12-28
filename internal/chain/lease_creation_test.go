@@ -124,6 +124,7 @@ func TestLeaseCreationSecondTarget(t *testing.T) {
 }
 
 func TestLeaseCreationRead(t *testing.T) {
+	require.False(t, LeaseCreation{}.Matches(MigrationReader{}, LeaseCreationQuery{}))
 	f := newCreationFixture(t)
 	q := f.query
 	for i := range 2 {
@@ -186,13 +187,21 @@ func TestLeaseCreationRejectsInvalidInput(t *testing.T) {
 	} {
 		f.query = valid
 		invalidate(&f.query)
+		// Match even a malformed network name so the separate issuer
+		// comparison cannot hide a missing query validation check.
+		f.client.signerPool.primary.chainID = f.query.ChainID
 		f.refuses(t, t.Context(), ErrInvalidCreationQuery, 0, 0)
 	}
 	f.query = valid
+	f.client.signerPool.primary.chainID = valid.ChainID
 	type absent struct{ context.Context }
 	f.refuses(t, (*absent)(nil), ErrInvalidCreationQuery, 0, 0)
 	f.refuses(t, nil, ErrInvalidCreationQuery, 0, 0)
-	for _, client := range []*Client{nil, {}, {conn: f.client.conn, txService: (*mockTxService)(nil), signerPool: f.client.signerPool}} {
+	for _, client := range []*Client{
+		nil, {},
+		{txService: f.client.txService, signerPool: f.client.signerPool},
+		{conn: f.client.conn, txService: (*mockTxService)(nil), signerPool: f.client.signerPool},
+	} {
 		f.client = client
 		f.refuses(t, t.Context(), ErrInvalidCreationQuery, 0, 0)
 	}

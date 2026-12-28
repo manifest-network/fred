@@ -199,6 +199,12 @@ func TestPendingPairPinnedAndDetached(t *testing.T) {
 }
 
 func TestPendingPairInvalidQuery(t *testing.T) {
+	t.Run("missing connection on original issuer", func(t *testing.T) {
+		f := newPendingFixture(t)
+		f.client.conn = nil
+		require.True(t, f.created.Matches(f.client.MigrationReader(), f.query))
+		f.refuse(t, t.Context(), ErrInvalidPendingQuery, 0)
+	})
 	f := newPendingFixture(t)
 	var noClient *Client
 	for _, c := range []*Client{noClient, {}, newPendingFixture(t).client} {

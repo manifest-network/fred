@@ -52,7 +52,18 @@ func TestMigrationReaderBindsIssuingClient(t *testing.T) {
 		require.Zero(t, from)
 		require.Zero(t, to)
 	}
-	from, to, err := pair.CheckedLeases(f.client.MigrationReader(), f.created, f.plan)
+	// A second issuer on the same connection can read the exact same
+	// creation. Its own valid origin still cannot unlock this pair.
+	otherOrigin, err := other.LookupLeaseCreation(ctx, f.query)
+	require.NoError(t, err)
+	require.True(t, otherOrigin.Matches(other, f.query))
+	require.Equal(t, f.created.LeaseUUID(), otherOrigin.LeaseUUID())
+	from, to, err := pair.CheckedLeases(other, otherOrigin, f.plan)
+	require.ErrorIs(t, err, ErrInvalidPendingQuery)
+	require.Zero(t, from)
+	require.Zero(t, to)
+
+	from, to, err = pair.CheckedLeases(f.client.MigrationReader(), f.created, f.plan)
 	require.NoError(t, err)
 	require.Equal(t, f.from, from)
 	require.Equal(t, f.to, to)
