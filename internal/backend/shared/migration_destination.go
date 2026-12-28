@@ -175,6 +175,8 @@ func (s *RetentionStore) abortBooking(tx *bolt.Tx, origin destinationOrigin) (*d
 		}
 	case record.Phase == destinationCanceled:
 		return nil, nil
+	case record.Phase == destinationSealed:
+		return nil, ErrTransferBusy
 	case record.Phase == destinationHeld || record.Phase == destinationWaiting || record.Phase == destinationBound:
 		record.Booking = nil
 	default:
@@ -242,7 +244,10 @@ func (s *RetentionStore) ReservedDestination(receipt DestinationReservation) (mi
 	if err != nil {
 		return migration.DestinationRequest{}, DestinationQuote{}, err
 	}
-	if record.Phase != destinationHeld {
+	// A sealed booking remains fully charged. Return its original quote
+	// on replay as for a bound running booking. The transfer owner still
+	// admits only an unsealed prefix.
+	if record.Source == nil {
 		return migration.DestinationRequest{}, DestinationQuote{}, errors.New("expected retained destination reservation")
 	}
 	return migration.DestinationRequest{Source: *record.Source, Target: record.Booking.Target}, record.Booking.Quote, nil

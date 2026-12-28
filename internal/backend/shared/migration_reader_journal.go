@@ -71,13 +71,5 @@ func (r destinationRecord) encodeReaderChange(tx *bolt.Tx, key string, before *d
 	if err != nil || !bytes.Equal(expected, owner) {
 		return nil, errInvalidCheckpoint
 	}
-	body, err := importEpochs.epochBody(key, owner, prior)
-	if err != nil {
-		return nil, err
-	}
-	bucket := tx.Bucket([]byte(importEpochs))
-	if bucket == nil {
-		return nil, errInvalidCheckpoint
-	}
-	return owner, bucket.Put([]byte(key), body)
+	return r.replaceImportOwner(tx, key, owner)
 }
