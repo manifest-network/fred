@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/fsidentity"
 	"github.com/manifest-network/fred/internal/util"
@@ -47,6 +48,17 @@ func (p importPreparer) sealRecordedSet(ctx context.Context, target plannedReade
 		// Classify a missing reply before the lifetime postcheck. Shutdown
 		// cannot turn a possibly committed write into a known refusal.
 		result, err = privateSealReply(p.sealPrivate(work, v, target))
+		// The linked context wakes every wait, including the namespace
+		// gate, root reservations, Docker and the journal. Only the
+		// original owners can distinguish shutdown from caller loss.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if ownerErr := v.stillLocal(work); ownerErr != nil {
+				if errors.Is(err, shared.ErrImportSealUnknown) {
+					return errors.Join(shared.ErrImportSealUnknown, ownerErr)
+				}
+				return ownerErr
+			}
+		}
 		return err
 	})
 	return privateSealReply(result, err)
@@ -113,7 +125,7 @@ func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shar
 		return none, errImportSetup
 	}
 	v := p.sealInspection
-	if v == nil {
+	if v == nil || v.stageManager == nil {
 		return none, errImportSetup
 	}
 	x := v.stageManager
@@ -125,8 +137,11 @@ func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shar
 	if err != nil {
 		return none, err
 	}
+	// Only a successful inspection transfers cleanup to the seal owner.
+	// A panic can unwind with a nil named error.
+	reserved := false
 	defer func() {
-		if err != nil {
+		if !reserved {
 			if closeErr := p.releasePrivateSet(); closeErr != nil {
 				err = errors.Join(err, closeErr)
 			}
@@ -178,7 +193,9 @@ func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shar
 	if err != nil {
 		return none, err
 	}
-	return p.inspectPrivateSet(ctx, inventory)
+	check, err = p.inspectPrivateSet(ctx, inventory)
+	reserved = err == nil
+	return check, err
 }
 
 // The access coordinator intentionally coalesces aliases. A private
@@ -190,14 +207,16 @@ func privateRootIDs(members []privateImportMember) ([]fsidentity.Identity, error
 	}
 	roots := make([]fsidentity.Identity, len(members))
 	names := make(map[string]bool, len(members))
-	seen := make(map[fsidentity.Identity]bool, len(members))
+	device := members[0].sealIdentity.directoryID.Device
+	var inodes volumetree.ProjectInodes
 	for i, m := range members {
 		id := m.sealIdentity
 		name, root := id.directoryName.value(), id.directoryID
-		if name == "" || names[name] || !root.Valid() || root.Device == 0 || seen[root] || id.importMarkerInode == 0 {
+		if name == "" || names[name] || !root.Valid() || device == 0 || root.Device != device ||
+			!inodes.Add(root.Inode, id.importMarkerInode) {
 			return nil, errImportSetup
 		}
-		names[name], seen[root] = true, true
+		names[name] = true
 		roots[i] = root
 	}
 	return roots, nil

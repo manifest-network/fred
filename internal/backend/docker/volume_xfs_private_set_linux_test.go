@@ -2,6 +2,8 @@ package docker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -74,6 +76,45 @@ func TestPrivateSealRequiresBoundOwner(t *testing.T) {
 		return shared.PrivateImportSeal{}, nil
 	}
 	refused(losesReply, ctx, shared.ErrImportSealUnknown)
+	for _, cause := range []string{"caller", "shutdown", "unknown", "wrapped", "own-error"} {
+		t.Run(cause, func(t *testing.T) {
+			shutdown, stop := context.WithCancel(t.Context())
+			defer stop()
+			work, end := context.WithCancel(ctx)
+			defer end()
+			adapter := p
+			adapter.importShutdown = shutdown
+			adapter.sealPrivate = func(linked context.Context, _ *recordedStorage, _ plannedReader) (shared.PrivateImportSeal, error) {
+				var none shared.PrivateImportSeal
+				if cause == "own-error" {
+					return none, context.Canceled
+				}
+				if cause == "caller" {
+					end()
+				}
+				stop()
+				<-linked.Done()
+				if cause == "unknown" {
+					return none, errors.Join(shared.ErrImportSealUnknown, linked.Err())
+				}
+				if cause == "wrapped" {
+					return none, fmt.Errorf("reserve volume: %w", linked.Err())
+				}
+				return none, linked.Err()
+			}
+			got, err := adapter.sealRecordedSet(work, target)
+			require.Zero(t, got)
+			require.Equal(t, cause == "unknown", errors.Is(err, shared.ErrImportSealUnknown))
+			if cause == "caller" || cause == "own-error" {
+				require.ErrorIs(t, err, context.Canceled)
+				require.NotErrorIs(t, err, shared.ErrTransferConflict)
+			} else {
+				require.NoError(t, work.Err())
+				require.ErrorIs(t, err, shared.ErrTransferConflict)
+				require.NotErrorIs(t, err, context.Canceled)
+			}
+		})
+	}
 	calls := 0
 	p.sealPrivate = func(work context.Context, v *recordedStorage, _ plannedReader) (shared.PrivateImportSeal, error) {
 		calls++
@@ -124,6 +165,11 @@ func TestPrivateSealRootIDs(t *testing.T) {
 		func(id *importIdentity) { id.directoryID.Device = 0 },
 		func(id *importIdentity) { id.directoryID.Inode = 0 },
 		func(id *importIdentity) { id.importMarkerInode = 0 },
+		func(id *importIdentity) { id.directoryID.Device++ },
+		func(id *importIdentity) { id.importMarkerInode = id.directoryID.Inode },
+		func(id *importIdentity) { id.importMarkerInode = members[0].sealIdentity.importMarkerInode },
+		func(id *importIdentity) { id.importMarkerInode = members[0].sealIdentity.directoryID.Inode },
+		func(id *importIdentity) { id.directoryID.Inode = members[0].sealIdentity.importMarkerInode },
 	} {
 		broken := slices.Clone(members)
 		bad(&broken[1].sealIdentity)
@@ -146,7 +192,7 @@ func TestPrivateSealReleasesPartialReservation(t *testing.T) {
 		if broken {
 			require.NoError(t, parent.Close())
 		}
-		ids := []fsidentity.Identity{{Device: 2, Inode: 3}}
+		ids := []fsidentity.Identity{{Device: 2, Inode: 4}, {Device: 2, Inode: 3}}
 		roots, err := access.reserve(t.Context(), ids)
 		require.NoError(t, err)
 		released := 0
@@ -154,6 +200,7 @@ func TestPrivateSealReleasesPartialReservation(t *testing.T) {
 			releaseLayout: func() {
 				released++
 				require.True(t, roots.lifetime.released.Load())
+				require.Empty(t, access.active)
 				_, err := parent.Stat()
 				require.ErrorIs(t, err, os.ErrClosed)
 			}}
