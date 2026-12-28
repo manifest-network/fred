@@ -19,6 +19,13 @@ func (p PairedImport) ReceiverOn(d worker.Domain, device worker.Device) ImportRe
 	return ImportReceiver{receivePair: p, receiveGroup: d, receiveDevice: device}
 }
 
+// AssignedScope gives the storage owner a read-only preflight before
+// spending the journal attempt. RunReceiver revalidates the same pair
+// and the storage owner must still check the actual dispatch scope.
+func (r ImportReceiver) AssignedScope() (migration.Transfer, error) {
+	return r.receivePair.Current()
+}
+
 // RequestImportDrain obtains a separately signed command after successful
 // dispatch. It runs outside all worker, pool, journal and file locks.
 type RequestImportDrain func(context.Context, migration.Transfer) (migration.DrainImport, error)
@@ -41,6 +48,9 @@ func (r ImportReceiver) ReceiveAndRecord(ctx context.Context, receive ReceivePri
 	if err != nil {
 		return err
 	}
+	if err := checkClaimContext(ctx); err != nil {
+		return err
+	}
 	cmd, err := request(ctx, receipt.receiptScope)
 	if err != nil {
 		return err
@@ -50,5 +60,8 @@ func (r ImportReceiver) ReceiveAndRecord(ctx context.Context, receive ReceivePri
 	if err != nil {
 		return err
 	}
-	return store.CommitPrivateImport(ctx, drained, stage)
+	if err := store.CommitPrivateImport(ctx, drained, stage); err != nil {
+		return err
+	}
+	return checkClaimContext(ctx)
 }

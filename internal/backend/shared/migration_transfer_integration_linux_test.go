@@ -110,13 +110,13 @@ func TestIntegration_WorkerJournalTransfer(t *testing.T) {
 		"accepted", "grant-expired", "attachment-ended", "source-interrupted", "storage-error", "other-opening",
 		"missing", "caller-ended", "session-ended", "step-canceled", "step-blocked", "step-panic", "step-skipped",
 		"step-prebirth-active", "step-return-blocked", "step-return-active", "sender-return-active",
-		"postcheck-expired", "confirmation-expired",
+		"postcheck-expired", "confirmation-expired", "borrow-step-deadline",
 		"sync-omitted", "sync-rebuilt", "sync-failed", "sync-canceled", "sync-mismatch", "sync-attachment", "sync-work", "sync-confirmation",
 		"sync-closing", "sync-panic", "sync-session", "sync-join", "sync-inflight", "retained-deadline",
 		"first-source-wait", "last-source-wait",
 	} {
 		t.Run(after, func(t *testing.T) {
-			if after == "grant-expired" {
+			if after == "grant-expired" || after == "borrow-step-deadline" {
 				synctest.Test(t, func(t *testing.T) {
 					checkJournalTransfer(t, release, from, to, after)
 				})
@@ -362,7 +362,7 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				})
 				done <- err
 			}()
-			var returnWoke bool
+			var returnWoke, expiredDuringRetirement bool
 			var escaped ReceivedStage
 			var checkJoin func()
 			unexpectedSync := func(StageSync) error { t.Fatal("unexpected repeated sync"); return nil }
@@ -514,6 +514,23 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				switch after {
 				case "storage-error":
 					return synced, postcheck
+				case "borrow-step-deadline":
+					// Normal step cleanup runs on callback return. Wait out the
+					// retained deadline only after the journal has accepted
+					// that receipt, inside retirement of the original borrow.
+					opening := got.receivedOpening
+					stop := opening.stopReceive
+					opening.stopReceive = func() {
+						stop()
+						require.ErrorIs(t, bound.Err(), context.Canceled)
+						require.True(t, time.Now().Before(by))
+						// Advance the test clock without shortening the budget
+						// for the real worker and XFS operations.
+						time.Sleep(time.Until(by))
+						require.False(t, time.Now().Before(by))
+						require.NoError(t, recvCtx.Err())
+						expiredDuringRetirement = true
+					}
 				case "postcheck-expired":
 					synced.syncResult.receivedWork = pastClaimDeadline{synced.syncResult.receivedWork}
 				case "confirmation-expired":
@@ -562,12 +579,20 @@ func checkJournalTransfer(t *testing.T, release transfertest.Runtime, from, to, 
 				require.Zero(t, result)
 				return nil
 			}
-			if after == "postcheck-expired" || after == "confirmation-expired" {
+			if after == "postcheck-expired" || after == "confirmation-expired" || after == "borrow-step-deadline" {
+				require.Equal(t, after == "borrow-step-deadline", expiredDuringRetirement)
 				require.NoError(t, sendErr)
 				require.True(t, sentOK && receivedOK)
 				require.NoError(t, recvCtx.Err())
 				require.ErrorIs(t, recvErr, context.DeadlineExceeded)
 				require.Zero(t, result)
+				_, err = right.checkWorker(local.Destination)
+				require.NoError(t, err)
+				again, err := in.WithReceiver(ctx, r, stage.want, stage, unexpected)
+				require.ErrorIs(t, err, ErrTransferBusy)
+				require.Zero(t, again)
+				require.Equal(t, 3, stage.emptyChecks)
+				require.Equal(t, 4, stage.deliveredChecks)
 				return nil
 			}
 			if after == "step-return-blocked" {

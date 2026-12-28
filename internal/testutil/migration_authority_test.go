@@ -1759,6 +1759,7 @@ func bypass() {
 			"pinnedReceiver":        {"importPreparer.pinnedReceiver", "importPreparer.receiverFor", "importPreparer.receiveAndRecord"},
 			"receiveAndRecord":      {"importPreparer.receiveAndRecord"},
 			"ReceiveAndRecord":      {"importPreparer.receiveAndRecord"},
+			"AssignedScope":         {"importPreparer.receiveAndRecord"},
 			"RequestImportDrain":    {"importPreparer.receiveAndRecord"},
 			"ImportReceiver":        {"type plannedReceiver"},
 			"plannedReceiver":       {"type plannedReceiver", "importPreparer.receiveAndRecord"},
@@ -2019,7 +2020,7 @@ func bypass() {
 			"PrivateImportReceipt":             {},
 			"DrainedImport":                    {},
 			"ValidateTransfer":                 {"planTransfer"},
-			"selectInstance":                   {"transferPlan.selectInstance", "retainedReservation.measureSource", "newExportReader", "importPreparer.pinnedReceiver", "storageInspection.checkRecordedStage"},
+			"selectInstance":                   {"transferPlan.selectInstance", "retainedReservation.measureSource", "newExportReader", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "storageInspection.checkRecordedStage"},
 			"planTransfer":                     {"planTransfer"},
 			"InodesPerSKU":                     {"Config.MigrationSizingResolver", "planMigrationVolumes"},
 			"planMigrationVolumes":             {"planMigrationVolumes", "planTransfer"},
@@ -2199,6 +2200,7 @@ func repriceOnRestart() {
     _=sys.pinnedReceiver
     _=sys.receiveAndRecord
     _=sys.ReceiveAndRecord
+    _=sys.AssignedScope
     _=sys.RequestImportDrain
     _=sys.ImportReceiver
     _=sys.plannedReceiver
@@ -2472,10 +2474,13 @@ func bypass(v Verifier,a AbortSource) {
 			"checkReturnDeadline":             {"checkReturnDeadline", "checkAdapterReturn", "ReceivePermit.WithReceiver"},
 			"receivedUntil":                   {"type ReceivedStage", "StageReceiver.ReceiveStage", "ReceivePermit.WithReceiver", "ReceivedStage.checkSyncOwner"},
 			"HoldDeliveredImport":             {"type stageStorage", "ReceivePermit.WithReceiver"},
+			"AssignedScope":                   {"ImportReceiver.AssignedScope"},
+			"ImportReceiver":                  {"type ImportReceiver", "PairedImport.ReceiverOn", "ImportReceiver.AssignedScope", "ImportReceiver.ReceiveAndRecord"},
+			"RequestImportDrain":              {"type RequestImportDrain", "ImportReceiver.ReceiveAndRecord"},
 			"ImportReceiver{}":                {"PairedImport.ReceiverOn"},
 			"ReceiverOn":                      {"PairedImport.ReceiverOn"},
 			"ReceiveAndRecord":                {"ImportReceiver.ReceiveAndRecord"},
-			"receivePair":                     {"type ImportReceiver", "PairedImport.ReceiverOn", "ImportReceiver.ReceiveAndRecord"},
+			"receivePair":                     {"type ImportReceiver", "PairedImport.ReceiverOn", "ImportReceiver.AssignedScope", "ImportReceiver.ReceiveAndRecord"},
 			"receiveGroup":                    {"type ImportReceiver", "PairedImport.ReceiverOn", "ImportReceiver.ReceiveAndRecord"},
 			"receiveDevice":                   {"type ImportReceiver", "PairedImport.ReceiverOn", "ImportReceiver.ReceiveAndRecord"},
 			"CommitPrivateImport":             {"RetentionStore.CommitPrivateImport", "ImportReceiver.ReceiveAndRecord"},
@@ -2872,6 +2877,9 @@ func bypass(store *RetentionStore) {
     _=x.publishedUntil
     _=x.receivedUntil
     _=x.HoldDeliveredImport
+    _=x.AssignedScope
+    _=RequestImportDrain
+    _=ImportReceiver
     _=ImportReceiver{}
     _=x.ReceiverOn
     _=x.ReceiveAndRecord

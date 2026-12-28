@@ -22,17 +22,24 @@ func (s *RetentionStore) CommitPrivateImport(ctx context.Context, d DrainedImpor
 		c.comparedLayout.ProjectID != v.receiptMember.ProjectID || c.comparedLayout.Durable != v.receiptDurable {
 		return ErrTransferConflict
 	}
-	release, err := c.holdReceipt(ctx)
-	if release != nil {
-		defer release()
-	}
-	if err != nil {
+	if err := func() error {
+		release, err := c.holdReceipt(ctx)
+		if release != nil {
+			defer release()
+		}
+		if err != nil {
+			return err
+		}
+		if release == nil {
+			return ErrTransferConflict
+		}
+		return s.recordPrivateImport(inspectedImport{inspectedDrain: d, inspectionContext: ctx})
+	}(); err != nil {
 		return err
 	}
-	if release == nil {
-		return ErrTransferConflict
-	}
-	return s.recordPrivateImport(inspectedImport{inspectedDrain: d, inspectionContext: ctx})
+	// A caller can lose the acknowledgment during storage teardown.
+	// The committed row remains available to an exact, fresh retry.
+	return checkClaimContext(ctx)
 }
 
 // An inspectedImport lives inside the storage owner's pin bracket. Only
