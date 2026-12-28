@@ -96,7 +96,7 @@ func (r *destinationRecord) recordMember(v PrivateImportReceipt) (*destinationRe
 	}
 	t, err := r.describedImport(e.Volume, e.Epoch)
 	if err != nil || t != v.receiptScope || v.receiptMember.Epoch != e.Epoch ||
-		!validImportProject(v.receiptMember.ProjectID) {
+		(e.Phase != workerReceived && e.Phase != workerDirty) || !validImportProject(v.receiptMember.ProjectID) {
 		return nil, ErrTransferConflict
 	}
 	if err := v.receiptDomain.requireDomain(e.DomainSHA256, nil); err != nil {
@@ -106,17 +106,13 @@ func (r *destinationRecord) recordMember(v PrivateImportReceipt) (*destinationRe
 	if p != nil && p.Durable != v.receiptDurable {
 		return nil, ErrTransferConflict
 	}
-	switch e.Phase {
-	case workerReceived:
+	if e.Phase == workerReceived {
 		if p == nil || len(p.Members) != t.Volume || p.Members[t.Volume-1] != v.receiptMember {
 			return nil, ErrTransferConflict
 		}
 		return nil, nil
-	case workerDirty:
-		if !r.nextInstance(t.Volume) {
-			return nil, ErrTransferConflict
-		}
-	default:
+	}
+	if !r.nextInstance(t.Volume) {
 		return nil, ErrTransferConflict
 	}
 	if p == nil {

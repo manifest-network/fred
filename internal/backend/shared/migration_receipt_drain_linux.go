@@ -59,34 +59,41 @@ func (s *RetentionStore) DrainPrivateImport(ctx context.Context, r PrivateImport
 			if err != nil {
 				return nil, err
 			}
-			if err := record.checkImportInstance(t); err != nil {
-				return nil, err
-			}
 			e := record.importCheckpoint
-			if err := r.receiptDomain.requireDomain(e.DomainSHA256, nil); err != nil {
-				return nil, err
-			}
-			switch e.Phase {
-			case workerClaimed:
-				// drainImport verifies vacancy and the durable stamp together.
-			case workerDirty:
-				// Plain reconciliation is idempotent here. A new evidence
-				// value also requires a fresh check on this locked group.
-				if err := r.receiptDomain.requireDomain(g.checkWorker(local)); err != nil {
-					return nil, err
-				}
-			default:
+			// A stale receipt can name the same worker group as its
+			// successor. Reject it before consulting the live domain.
+			if (e.Phase != workerClaimed && e.Phase != workerDirty) || !record.nextInstance(t.Volume) {
 				return nil, ErrTransferConflict
 			}
-			changed, err := s.drainImport(record, cmd, g)
+			current, err := record.describedImport(e.Volume, e.Epoch)
 			if err != nil {
 				return nil, err
 			}
-			// The transaction and kernel checks can outlast the grant.
+			if current != t {
+				return nil, ErrTransferConflict
+			}
+			if err := r.receiptDomain.requireDomain(e.DomainSHA256, nil); err != nil {
+				return nil, err
+			}
 			if err := authorize(); err != nil {
 				return nil, err
 			}
-			return changed, nil
+			if e.Phase == workerDirty {
+				// Plain reconciliation is idempotent here. A new evidence
+				// value also requires a fresh check on this locked group.
+				err = r.receiptDomain.requireDomain(g.checkWorker(local))
+			}
+			var changed *destinationRecord
+			if err == nil {
+				// For a claim, drainImport checks vacancy and the stamp.
+				changed, err = s.drainImport(record, cmd, g)
+			}
+			// The kernel check may itself have failed because the caller
+			// expired. Preserve that error instead of reporting a busy group.
+			if lifetimeErr := authorize(); lifetimeErr != nil {
+				return nil, lifetimeErr
+			}
+			return changed, err
 		})
 	})
 	if err != nil {
