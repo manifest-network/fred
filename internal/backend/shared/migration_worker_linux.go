@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 
 	bolt "go.etcd.io/bbolt"
@@ -95,6 +96,7 @@ type exportLaunch struct {
 	transfer        migration.Transfer
 }
 type importLaunch struct {
+	earlierMembers   *receivedPrefix
 	layoutLimit      int
 	preparationSpent *atomic.Bool
 	pullingPair      PairedImport
@@ -157,6 +159,7 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 	s := v.store
 	var claim worker.LaunchClaim
 	var limit int
+	var earlier *receivedPrefix
 	err = s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
 		r, err := s.importOwner(tx, s, scope.Source.Intent.Key(), scope.DestinationFence)
 		if err != nil {
@@ -173,7 +176,12 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 				return nil, ErrTransferConflict
 			}
 		} else {
-			limit = r.Received.Durable
+			// Keep a detached prefix for both pinning and final comparison.
+			// Subsequent owner reads must match every prior member.
+			previous := *r.Received
+			previous.Members = slices.Clone(r.Received.Members)
+			earlier = &previous
+			limit = previous.Durable
 		}
 		var stamp string
 		claim, stamp, err = g.idleGroup.ReserveLaunch(scope.Source.Intent.Destination, g.volumeDevice)
@@ -195,6 +203,6 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 	}
 	return importLaunch{
 		preparationSpent: new(atomic.Bool), pullingPair: p, launchGuard: g,
-		executionClaim: claim, transfer: scope, layoutLimit: limit,
+		executionClaim: claim, transfer: scope, layoutLimit: limit, earlierMembers: earlier,
 	}, nil
 }

@@ -38,6 +38,7 @@ func bypass(){
 	{
 		dir: "internal/backend/shared/internal/worker",
 		allowed: map[string][]string{
+			"CapturedInodes":       {"StageRoot.CapturedInodes"},
 			"ReaderClaim{}":        {"Idle.ReserveRecheck"},
 			"CheckedReaderClaim{}": {"ReaderClaim.CheckReaderAttempt"},
 			"readerCheck{}":        {"localReader.confirmReader"},
@@ -165,10 +166,10 @@ func bypass(){
 			"CheckSendingAttempt":       {"LaunchClaim.CheckSendingAttempt"},
 			"CheckBorrow":               {"LaunchClaim.CheckBorrow", "LaunchClaim.SendExport", "LaunchClaim.ReceiveImport"},
 			"StageRoot{}":               {"CaptureStage"},
-			"stagedPins":                {"type StageRoot", "CaptureStage", "StageRoot.PhaseAt", "LaunchClaim.importDomain", "LaunchClaim.ReceiveImport", "comparedImport.checkComparedStage"},
+			"stagedPins":                {"type StageRoot", "CaptureStage", "StageRoot.PhaseAt", "LaunchClaim.importDomain", "LaunchClaim.ReceiveImport", "comparedImport.checkComparedStage", "StageRoot.CapturedInodes"},
 			"pinnedStage{}":             {"CaptureStage"},
 			"pinnedScope":               {"type pinnedStage", "CaptureStage", "StageRoot.PhaseAt", "LaunchClaim.importDomain", "LaunchClaim.ReceiveImport"},
-			"initialTree":               {"type pinnedStage", "CaptureStage", "StageRoot.PhaseAt", "comparedImport.checkComparedStage", "pinnedStage.stageHandles", "LaunchClaim.ReceiveImport"},
+			"initialTree":               {"type pinnedStage", "CaptureStage", "StageRoot.PhaseAt", "comparedImport.checkComparedStage", "pinnedStage.stageHandles", "LaunchClaim.ReceiveImport", "StageRoot.CapturedInodes"},
 			"markerReference":           {"type pinnedStage", "CaptureStage", "pinnedStage.stageHandles"},
 			"readReference":             {"readReference", "CaptureStage", "pinnedStage.stageHandles", "CaptureSource", "pinnedSource.checkSourceHandles", "Domain.BindRelease", "localReader.readerCurrent", "Device.anchorRecheck"},
 			"CaptureStage":              {"CaptureStage"},
@@ -813,6 +814,7 @@ func bypass(){
     _=publishedExport{exportCommand:nil,exportNotice:y,exportCaller:nil,exportUntil:y}
     _=sys.CheckBorrow
     _=StageRoot{}
+    _=sys.CapturedInodes
     _=x.stagedPins
     _=pinnedStage{}
     _=x.pinnedScope
@@ -2592,6 +2594,10 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
+			"CapturedInodes":     {"StageGuard.PinStage"},
+			"earlierMembers":     {"type importLaunch", "workerGuard.claimImport", "importLaunch.checkStageBorrow", "preparedImport.withImportOwner", "StageGuard.PinStage", "PairedImport.RunReceiver"},
+			"sameMembers":        {"RetentionStore.importClaimAt", "receivedPrefix.sameMembers"},
+			"distinctStage":      {"receivedPrefix.distinctStage", "StageGuard.PinStage", "PairedImport.RunReceiver"},
 			"destinationFrozen":  {"declaration destinationFrozen", "destinationRecord.hasPrivateSeal", "destinationRecord.validate", "destinationRecord.encodeSnapshot", "destinationRecord.encodeImportEpoch", "RetentionStore.BindRunningDestination", "RetentionStore.SaveImportSnapshot", "RetentionStore.ReadImportSnapshot"},
 			"hasPrivateSeal":     {"destinationRecord.active", "destinationRecord.validate", "destinationRecord.decodeImportEpoch", "destinationRecord.bindingCohort", "destinationRecord.recordedAt", "destinationRecord.completeReaderSet", "destinationRecord.privateSeal", "destinationRecord.encodeImportEpoch", "destinationRecord.hasPrivateSeal", "RetentionStore.abortBooking"},
 			"FrozenLayout":       {"type destinationRecord", "destinationRecord.validate", "destinationRecord.encodeImportEpoch", "destinationRecord.growth", "destinationRecord.validateSnapshot", "destinationRecord.encodeSnapshot", "RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot"},
@@ -2746,7 +2752,7 @@ func bypass(v Verifier,a AbortSource) {
 			"CheckRecordedStage":              {"RetentionStore.CheckRecordedStage"},
 			"RecordedStageFacts{}":            {"RetentionStore.CheckRecordedStage", "PrivateInventory.PrivateMember"},
 			"readerHold":                      {"type readerHold", "type epochCheckpoint", "type pendingReader", "readerHold.valid", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.writeEpoch", "epochJournal.reconcileWorker", "destinationRecord.encodeImportEpoch", "destinationRecord.validReaderRevision", "destinationRecord.recordMember", "destinationRecord.readerAt", "workerGuard.readerGroup", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "workerGuard.checkReaderStamp"},
-			"ReaderRevision":                  {"type receivedPrefix", "destinationRecord.preserveReceived", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.compareRecordedSet", "destinationRecord.completeReaderSet", "destinationRecord.validatedSealOrigin", "sealTransition.matchesPass", "destinationRecord.startReaderSet"},
+			"ReaderRevision":                  {"type receivedPrefix", "destinationRecord.preserveReceived", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.compareRecordedSet", "destinationRecord.completeReaderSet", "destinationRecord.validatedSealOrigin", "sealTransition.matchesPass", "receivedPrefix.sameMembers", "destinationRecord.startReaderSet"},
 			"Reading":                         {"type epochCheckpoint", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.writeEpoch", "epochJournal.reconcileWorker", "destinationRecord.encodeImportEpoch", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.recordMember", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
 			"DeviceMajor":                     {"type readerHold", "readerHold.valid", "workerGuard.readerGroup", "RetentionStore.reconcileReader"},
 			"DeviceMinor":                     {"type readerHold", "workerGuard.readerGroup", "RetentionStore.reconcileReader"},
@@ -2969,9 +2975,9 @@ func bypass(v Verifier,a AbortSource) {
 			"WithExclusive":                   {"StagePermit.WithStage", "ExportPermit.borrowSource", "ReceivePermit.WithReceiver", "activeReader.compareRecorded"},
 			"matchesStage":                    {"importLaunch.matchesStage", "StagePermit.WithStage", "StageGuard.Check"},
 			"WithStage":                       {"StagePermit.WithStage"},
-			"receivedPrefix":                  {"type destinationRecord", "type receivedPrefix", "receivedPrefix.encodedSize", "destinationRecord.recordMember"},
+			"receivedPrefix":                  {"type destinationRecord", "type receivedPrefix", "receivedPrefix.encodedSize", "destinationRecord.recordMember", "receivedPrefix.sameMembers", "receivedPrefix.distinctStage", "workerGuard.claimImport", "RetentionStore.importClaimAt", "type importLaunch"},
 			"receivedMember":                  {"type receivedPrefix", "type receivedMember", "type PrivateImportReceipt", "PairedImport.RunReceiver", "type RecordedImport"},
-			"Received":                        {"type destinationRecord", "destinationRecord.growth", "destinationRecord.nextInstance", "destinationRecord.validateReceived", "destinationRecord.preserveReceived", "workerGuard.claimImport", "destinationRecord.recordMember", "destinationRecord.recordedAt", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.compareRecordedSet", "destinationRecord.completeReaderSet", "destinationRecord.completeImportPrefix", "destinationRecord.validatedSealOrigin", "sealTransition.matchesPass", "RetentionStore.privateInventory", "destinationRecord.startReaderSet", "destinationRecord.validateSnapshot"},
+			"Received":                        {"type destinationRecord", "destinationRecord.growth", "destinationRecord.nextInstance", "destinationRecord.validateReceived", "destinationRecord.preserveReceived", "workerGuard.claimImport", "destinationRecord.recordMember", "destinationRecord.recordedAt", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.compareRecordedSet", "destinationRecord.completeReaderSet", "destinationRecord.completeImportPrefix", "destinationRecord.validatedSealOrigin", "sealTransition.matchesPass", "RetentionStore.privateInventory", "destinationRecord.validateSnapshot", "RetentionStore.importClaimAt", "destinationRecord.startReaderSet"},
 			"workerReceived":                  {"declaration workerReceived", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "destinationRecord.preserveReceived", "destinationRecord.validateReceived", "destinationRecord.recordMember", "epochCheckpoint.workerSettled", "destinationRecord.completeImportPrefix"},
 			"workerCleared":                   {"declaration workerCleared", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.workerSettled"},
 			"destinationCleared":              {"declaration destinationCleared", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
@@ -3261,6 +3267,10 @@ func bypass(store *RetentionStore) {
     _=x.setupLayout
     _=x.comparedLayout
     _=x.layoutLimit
+    _=x.earlierMembers
+    _=x.CapturedInodes
+    _=x.sameMembers
+    _=x.distinctStage
     _=x.coversInstance
     _=x.CheckRecordedStage
     _=RecordedStageFacts{}

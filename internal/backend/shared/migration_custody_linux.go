@@ -36,7 +36,7 @@ func (d claimedWorkerDomain) requireDomain(stamp string, err error) error {
 
 // Caller holds the pool mutex. Reconcile the charged ledger, exact
 // booking and next instance for both stage setup and worker effects.
-func (s *RetentionStore) importClaimAt(tx *bolt.Tx, t migration.Transfer) (claimedWorkerDomain, error) {
+func (s *RetentionStore) importClaimAt(tx *bolt.Tx, t migration.Transfer, previous *receivedPrefix) (claimedWorkerDomain, error) {
 	var none claimedWorkerDomain
 	r, err := s.importOwner(tx, s, t.Source.Intent.Key(), t.DestinationFence)
 	if err != nil {
@@ -44,6 +44,9 @@ func (s *RetentionStore) importClaimAt(tx *bolt.Tx, t migration.Transfer) (claim
 	}
 	if err := r.checkImportInstance(t); err != nil {
 		return none, err
+	}
+	if !previous.sameMembers(r.Received) {
+		return none, ErrTransferConflict
 	}
 	return r.importCheckpoint.requireWorkerClaim(t)
 }
@@ -180,7 +183,7 @@ func (i preparedImport) withImportOwner(link stream.ReceiverLink, t migration.Tr
 	}
 	defer pool.mu.Unlock()
 	return s.view(func(tx *bolt.Tx) error {
-		domain, err := s.importClaimAt(tx, t)
+		domain, err := s.importClaimAt(tx, t, l.earlierMembers)
 		if err != nil {
 			return err
 		}
