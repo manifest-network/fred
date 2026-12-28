@@ -3,10 +3,10 @@
 // committed by the layout digest. A manifest digest alone cannot do that.
 // Keep the transfer seal, ownership decision and snapshot distinct.
 module migrationHandoffSnapshot {
-  type Phase = Lookup | Ready | Writing | Readback | Reported | Refused | Unknown | Absent
+  type Phase = Lookup | Ready | Writing | Readback | Reported | Refused | Unknown | ReadFailed | Absent
   type Layout = { manifest: int, profiles: int, order: int, images: int }
   type Origin = { store: int, fence: int, checkpoint: int }
-  type Reply = Exact | Unreadable | Missing | Altered
+  type Reply = Exact | Unreadable | Missing | Altered | OwnerLost | Shutdown
   type Input = Fit | Spare | Legacy | TooLarge | Unsealed | Foreign | WrongFence | Stale
     | Payload | Profile | Reordered | TagMoved
   type Change = Stable | Canceled | Blocked | Competitor | Mutated | Replaced
@@ -58,7 +58,7 @@ module migrationHandoffSnapshot {
     start(i)
   }
   val durable = s.saved != none
-  val terminal = Set(Reported, Refused, Unknown, Absent).contains(s.phase)
+  val terminal = Set(Reported, Refused, Unknown, ReadFailed, Absent).contains(s.phase)
   val used = if (durable) encoded else 0
   val ticketMatches = and {
     s.ticket == s.local, s.local.store == (if (s.reopened) 3 else 1),
@@ -132,14 +132,22 @@ module migrationHandoffSnapshot {
     Set(Writing, Readback).contains(s.phase), not(s.stopped),
     s' = { ...s, stopped: true },
   }
+  // Losing the owner after a good journal read can still suppress the
+  // reply. Only a call that changed the seal can have lost its write.
+  // A read error never certifies absence, even on a pure replay.
+  action rejectReply(r: Reply, changed: bool): bool = all {
+    s.phase == Readback,
+    s' = { ...s, phase: if (changed) Unknown else ReadFailed, reply: r },
+  }
   action read(r: Reply, ignore: bool, wrongDigest: bool): bool = all {
     s.phase == Readback,
-    s' = if ((r == Exact and not(s.stopped) and not(s.blocked) and s.saved == expected) or ignore)
-      { ...s, phase: Reported, reply: r, digest: if (wrongDigest) 2 else s.saved.manifest }
-      else { ...s, phase: Unknown, reply: r },
+    Set(OwnerLost, Shutdown).contains(r) implies s.supplied,
+    if ((r == Exact and not(s.stopped) and not(s.blocked) and s.saved == expected) or ignore)
+      s' = { ...s, phase: Reported, reply: r, digest: if (wrongDigest) 2 else s.saved.manifest }
+    else rejectReply(r, s.local != s.ticket),
   }
   action confirm = {
-    nondet r = Set(Exact, Unreadable, Missing, Altered).oneOf()
+    nondet r = Set(Exact, Unreadable, Missing, Altered, OwnerLost, Shutdown).oneOf()
     read(r, false, false)
   }
   // A store accounting exclusion can also arrive after commit. A
@@ -202,8 +210,16 @@ module migrationHandoffSnapshot {
     s.reply == Exact, durable, not(s.stopped), not(s.blocked), s.digest == expected.manifest,
   }
   val missing = s.phase == Absent implies (not(durable) and s.reopened and not(s.supplied) and exact)
+  // Independent of the seal comparison. Only the invocation that
+  // captured a fresh layout can pass through writing. Reopening clears
+  // that input, even if the caller supplies identical bytes again.
+  val classified = and {
+    s.phase == Unknown implies (s.supplied and not(s.found) and s.frozen == expected),
+    s.phase == ReadFailed implies (s.found and durable and s.frozen == none and ticketMatches),
+    Set(OwnerLost, Shutdown).contains(s.reply) implies s.supplied,
+  }
   val privateSet = s.charged and s.hidden
-  val safe = and { scope, serialized, recovered, protected, once, prepaid, honest, missing, privateSet }
+  val safe = and { scope, serialized, recovered, protected, once, prepaid, honest, missing, classified, privateSet }
 
   // Each fault bypasses one comparison or substitutes one observation.
   action legacy = any { step, open(Legacy) }
@@ -239,6 +255,11 @@ module migrationHandoffSnapshot {
   action late = any { step, all { s.stopped, read(Exact, true, false) } }
   action early = any { step, all { s.phase == Writing, s' = { ...s, phase: Reported } } }
   action falseAbsence = any { step, all { s.phase == Lookup, durable, s' = { ...s, phase: Absent } } }
+  action blameReplay = any { step, all { s.supplied, s.found, rejectReply(OwnerLost, true) } }
+  action blameRead = any { step, all { not(s.supplied), rejectReply(Unreadable, true) } }
+  action denyWrite = any { step, all { not(s.found), rejectReply(Shutdown, false) } }
+  action ignoreOwnerLoss = any { step, read(OwnerLost, true, false) }
+  action ignoreShutdown = any { step, read(Shutdown, true, false) }
   action refund = any { step, all { durable, s' = { ...s, charged: false } } }
   action publish = any { step, all { durable, s' = { ...s, hidden: false } } }
 
@@ -248,6 +269,13 @@ module migrationHandoffSnapshot {
   val noStale = not(s.found and not(ticketMatches) and s.phase == Refused)
   val noMismatch = not(s.found and not(replay) and s.phase == Refused)
   val noReplaced = not(s.change == Replaced and not(durable) and s.phase == Refused)
+  val noFailedReplay = not(s.phase == ReadFailed and s.supplied and s.reply == OwnerLost)
+  val noLostWrite = not(s.phase == Unknown and durable and s.reply == OwnerLost)
+  val noFailedRead = not(s.phase == ReadFailed and not(s.supplied) and s.reply == Unreadable)
+  val noStoppedReplay = not(s.phase == ReadFailed and s.supplied and s.stopped and s.reply == Exact)
+  val noClosedReplay = not(s.phase == ReadFailed and s.reply == Shutdown)
+  val noClosedWrite = not(s.phase == Unknown and s.reply == Shutdown)
+  val noRetryWriteLoss = not(s.phase == Unknown and durable and s.reopened and s.interrupted and s.reply == Exact and s.stopped)
   val noReplayed = not(s.found and s.supplied and s.phase == Reported)
   val noFit = not(s.phase == Reported and s.input == Fit and s.other == 2 and not(s.reopened))
   val noSpare = not(s.phase == Reported and s.input == Spare and s.reserved == 1 and s.other == 1)
