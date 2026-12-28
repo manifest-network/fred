@@ -1,0 +1,278 @@
+//go:build integration && amd64
+
+package docker
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+
+	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
+)
+
+// A real, recorded pair spans a destination restart. The only fake
+// writer observations are at the Docker API boundary.
+func TestIntegration_XFS_PrivateSeal(t *testing.T) {
+	rig := newTransferRig(t)
+	for _, tc := range []struct {
+		name         string
+		oldMB, newMB int64
+	}{{"upgrade", 4, 32}, {"downgrade", 32, 4}, {"late-launch", 4, 32}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := rig.prepare(t, tc.oldMB, tc.newMB)
+			charged := p.destination.pool.Stats()
+			p.recordVolume(t)
+			p.drainClaimedSender(t)
+			firstRoot, firstID := p.stage(t)
+			next := p.scope
+			next.Volume++
+			next.Epoch++
+			q := rig.secondMember(t, p, next)
+			q.recordVolume(t)
+			q.drainClaimedSender(t)
+			secondRoot, _ := q.stage(t)
+			later := next
+			if tc.name == "downgrade" {
+				later.Epoch++
+				q.retireUnusedMember(t, later)
+			}
+			q.destination, q.booking = q.reopenDestination(t, tc.oldMB, tc.newMB)
+			b := q.destination.backend
+			s := b.retentionStore
+			x := importTestManager(t, rig.to, q.staging.dataPath)
+			b.volumes = projectVolumeRead(x)
+			require.Len(t, x.importNames, 2)
+			require.Empty(t, x.liveImports)
+			group, dev, probe := rig.release.MonitoredWorker(t, next.Source.Intent.Destination, x.scannedVolumeRoot.Device)
+			owner, err := newImportPreparer(storageMutationOperations{backend: b, volumes: x})
+			require.NoError(t, err)
+			fresh := func(n int) plannedReader {
+				m, err := s.RecordedRetainedImport(p.ctx, q.booking, n)
+				require.NoError(t, err)
+				return plannedReader{readerPlan: p.destPlan, assignedReader: m.ReaderOn(group, dev)}
+			}
+			private := func(t *testing.T) {
+				t.Helper()
+				probe.RequireIdle(t)
+				b.volumeAccess.mu.Lock()
+				roots, leases := len(b.volumeAccess.active), len(b.volumeAccess.scopes)
+				b.volumeAccess.mu.Unlock()
+				require.Zero(t, roots)
+				require.Zero(t, leases)
+				require.True(t, b.volumeAccess.namespaceGate().TryAcquire(volumeNamespaceExclusive))
+				b.volumeAccess.namespaceGate().Release(volumeNamespaceExclusive)
+				require.Equal(t, charged, q.destination.pool.Stats())
+				visible, err := x.ListForProof(p.ctx)
+				require.NoError(t, err)
+				require.Empty(t, visible)
+				checkRetainedTree(t, firstRoot)
+				p.checkRetained(t, true)
+			}
+			denied := func(t *testing.T, value shared.PrivateImportSeal, err error) {
+				t.Helper()
+				require.Error(t, err)
+				require.Zero(t, value)
+				require.NotErrorIs(t, err, shared.ErrImportSealUnknown)
+				got, readErr := s.RetainedImportSeal(p.ctx, q.booking)
+				require.ErrorIs(t, readErr, shared.ErrImportNotSealed)
+				require.Zero(t, got)
+				private(t)
+			}
+			if tc.name == "late-launch" {
+				journal, err := shared.NewVolumeLaunchJournal(b.callbackStore)
+				require.NoError(t, err)
+				operations, err := shared.NewOperationSettlement(b.callbackStore, b.releaseStore)
+				require.NoError(t, err)
+				launch := volumeDispatchForJournal(t, b.callbackStore, operations)
+				id, err := fsidentity.InspectDirectory(secondRoot)
+				require.NoError(t, err)
+				listed := 0
+				b.docker = &mockDockerClient{ListVolumeWritersFn: func(context.Context) ([]ContainerInfo, error) {
+					listed++
+					launch.execute(t, func(_ context.Context, q *quiescedVolumes) error {
+						_, err := journal.Begin(q.mutations.volumeLaunchOrigin(), []fsidentity.Identity{id})
+						return err
+					})
+					return nil, nil
+				}}
+				owner.importInspection.readMember = func(context.Context, shared.RecordedReader, *os.File, *os.File, shared.StageLayout, func(context.Context) error) (shared.RecordedComparison, error) {
+					t.Fatal("reader started under unresolved launch debt")
+					return shared.RecordedComparison{}, nil
+				}
+				for range 2 {
+					got, err := owner.sealRecordedSet(p.ctx, fresh(1))
+					require.ErrorIs(t, err, shared.ErrTransferBusy)
+					denied(t, got, err)
+					require.Equal(t, 1, listed)
+				}
+				count, err := journal.PendingCount()
+				require.NoError(t, err)
+				require.Equal(t, 1, count)
+				return
+			}
+			for _, mode := range []string{"wrong-first", "wrong-plan", "writer", "read-only-parent", "list-failure", "mount-before", "owner-before", "owner-after", "first-quota", "first-marker", "mount-after", "lost-reply", "late-caller", "late-shutdown"} {
+				t.Run(mode, func(t *testing.T) {
+					start := fresh(1)
+					if mode == "wrong-first" {
+						start = fresh(2)
+					}
+					if mode == "wrong-plan" {
+						start.readerPlan = transferPlan{}
+					}
+					attempt := owner
+					ctx, cancel := context.WithCancel(p.ctx)
+					defer cancel()
+					shutdown, stop := context.WithCancel(t.Context())
+					defer stop()
+					attempt.importShutdown = shutdown
+					calls, lists := 0, 0
+					var restore func()
+					defer func() {
+						if restore != nil {
+							restore()
+						}
+					}()
+					bind := func() {
+						require.NoError(t, unix.Mount(x.dataPath, x.dataPath, "", unix.MS_BIND, ""))
+						restore = func() { require.NoError(t, unix.Unmount(x.dataPath, 0)) }
+					}
+					if mode == "mount-before" {
+						bind()
+					}
+					b.docker = &mockDockerClient{ListVolumeWritersFn: func(context.Context) ([]ContainerInfo, error) {
+						lists++
+						b.volumeAccess.mu.Lock()
+						count := len(b.volumeAccess.active)
+						b.volumeAccess.mu.Unlock()
+						require.Equal(t, 2, count)
+						require.False(t, b.volumeAccess.namespaceGate().TryAcquire(volumeNamespaceExclusive))
+						if lists == 1 {
+							switch mode {
+							case "writer", "read-only-parent":
+								m := ContainerMount{Type: "bind", Source: secondRoot}
+								if mode == "read-only-parent" {
+									m.Source = x.dataPath
+									m.ReadOnly = true
+								}
+								return []ContainerInfo{{ContainerID: "other", Mounts: []ContainerMount{m}}}, nil
+							case "owner-before":
+								later.Epoch++
+								q.retireUnusedMember(t, later)
+							case "list-failure":
+								return nil, errors.New("private Docker error")
+							}
+						} else {
+							require.Equal(t, 2, calls)
+							switch mode {
+							case "owner-after":
+								later.Epoch++
+								q.retireUnusedMember(t, later)
+							case "first-quota":
+								require.NoError(t, lowerTransferQuota(p.ctx, firstID, int(tc.newMB)-1, rig.to))
+								restore = func() { require.NoError(t, lowerTransferQuota(p.ctx, firstID, int(tc.newMB), rig.to)) }
+							case "first-marker":
+								path := filepath.Join(firstRoot, projectIDFile)
+								require.NoError(t, os.Chmod(path, 0644))
+								restore = func() { require.NoError(t, os.Chmod(path, 0600)) }
+							case "mount-after":
+								bind()
+							case "late-caller":
+								cancel()
+							case "late-shutdown":
+								stop()
+							}
+						}
+						return nil, nil
+					}}
+					attempt.importInspection.readMember = func(c context.Context, r shared.RecordedReader, d, m *os.File, l shared.StageLayout, inspect func(context.Context) error) (shared.RecordedComparison, error) {
+						calls++
+						got, err := owner.importInspection.readMember(c, r, d, m, l, inspect)
+						require.NoError(t, err)
+						if mode == "lost-reply" {
+							return shared.RecordedComparison{}, nil
+						}
+						return got, nil
+					}
+					got, err := attempt.sealRecordedSet(ctx, start)
+					if restore != nil {
+						restore()
+						restore = nil
+					}
+					denied(t, got, err)
+					if mode == "owner-before" || mode == "owner-after" {
+						require.ErrorIs(t, err, shared.ErrTransferConflict)
+					}
+					require.NotContains(t, err.Error(), x.dataPath)
+					require.NotContains(t, err.Error(), "private Docker error")
+					switch mode {
+					case "wrong-first", "wrong-plan", "mount-before":
+						require.Zero(t, lists)
+						require.Zero(t, calls)
+					case "owner-before", "writer", "read-only-parent", "list-failure":
+						require.Equal(t, 1, lists)
+						require.Zero(t, calls)
+					case "lost-reply":
+						require.Equal(t, 1, lists)
+						require.Equal(t, 1, calls)
+					default:
+						require.Equal(t, 2, lists)
+						require.Equal(t, 2, calls)
+					}
+				})
+			}
+			listed := 0
+			b.docker = &mockDockerClient{ListVolumeWritersFn: func(context.Context) ([]ContainerInfo, error) { listed++; return nil, nil }}
+			start := fresh(1)
+			work, cancel := context.WithCancel(p.ctx)
+			defer cancel()
+			final := owner
+			if tc.name == "downgrade" {
+				// Lose the response after readback and storage release.
+				final.sealPrivate = func(c context.Context, v storageInspection, target plannedReader) (shared.PrivateImportSeal, error) {
+					got, err := owner.sealPrivate(c, v, target)
+					require.NoError(t, err)
+					cancel()
+					return got, nil
+				}
+			}
+			got, err := final.sealRecordedSet(work, start)
+			if tc.name == "downgrade" {
+				require.ErrorIs(t, err, shared.ErrImportSealUnknown)
+				require.ErrorIs(t, err, context.Canceled)
+				require.Zero(t, got)
+			} else {
+				require.NoError(t, err)
+				require.NotZero(t, got)
+			}
+			read, err := s.RetainedImportSeal(p.ctx, q.booking)
+			require.NoError(t, err)
+			require.NotZero(t, read)
+			if tc.name == "upgrade" {
+				require.Equal(t, got, read)
+			}
+			again, err := owner.sealRecordedSet(p.ctx, start)
+			require.ErrorIs(t, err, shared.ErrTransferConflict)
+			require.Zero(t, again)
+			require.Equal(t, 2, listed)
+			private(t)
+			reopened, booking := q.reopenDestination(t, tc.oldMB, tc.newMB)
+			recovered := reopened.backend.retentionStore
+			_, err = recovered.RetainedImportSeal(p.ctx, q.booking)
+			require.ErrorIs(t, err, shared.ErrTransferConflict)
+			confirmed, err := recovered.RetainedImportSeal(p.ctx, booking)
+			require.NoError(t, err)
+			require.NotZero(t, confirmed)
+			require.Equal(t, charged, reopened.pool.Stats())
+			_, err = recovered.RecordedRetainedImport(p.ctx, booking, 1)
+			require.ErrorIs(t, err, shared.ErrTransferConflict)
+			require.NoError(t, recovered.Healthy())
+			p.checkRetained(t, true)
+		})
+	}
+}

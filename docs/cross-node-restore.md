@@ -2417,6 +2417,16 @@ admission from the outcome of the write and the caller's reply.
 The seal records a private checkpoint. Both sides remain protected.
 It grants no permission to launch, expose, discard or release storage.
 
+The [XFS owner](../internal/backend/docker/volume_xfs_private_set_linux.go)
+pins the startup mount and holds the layout gate. It reserves every
+recorded root on that device in physical order before opening the
+first directory. It checks for unsettled launches and the exact
+journal revision before and after listing Docker mounts. Even a
+read-only exposure blocks the seal. Reopen and inspect each private
+directory and marker under these reservations, one pair at a time.
+After the last reader finishes, repeat the checks against the new
+journal revision and revisit every project, quota and marker.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
