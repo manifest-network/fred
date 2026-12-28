@@ -8,23 +8,34 @@ module migrationExportClose {
   type Request = Local | Foreign | StaleSource | StaleDestination | ChangedLayout
     | ChangedGeneration | ChangedVolume | ChangedEpoch | WrongRole
   type Status = Live | Expired | Canceled
+  type Stamp = NoStamp | FirstGroup | SecondGroup
+  type Denial = NoDenial | NoRow | Running | Undrained | Unspent | Superseded | Overtaken | AbortedFirst | Other
   type Fault = Sound | IgnoreScope | IgnoreIssuer | IgnoreRole | IgnoreExpiry
     | IgnoreCaller | SkipDrain | SkipRevoke | AfterAbort | ChangeDomain | StaleEpoch
+    | SkipFirst | SkipOccupied | DropDomain | AddDomain
     | LostWrite | Recommit | ReturnExpired | ReturnCanceled | ReplyWithoutCheck
   type State = {
     phase: Phase, row: Row, scope: Scope, command: Scope, status: Status,
-    occupied: bool, stamped: bool, reboot: bool, checked: bool,
+    // issued is launch history for this epoch, independent of the
+    // journal's stamp. Closing and rebooting cannot change that history.
+    occupied: bool, issued: Stamp, stamp: Stamp, reboot: bool, checked: bool,
+    replay: bool, denial: Denial,
     closedAt: int, commits: int, acknowledged: int, kept: bool, valid: bool,
   }
   var s: State
   pure val first = { generation: 1, source: 1, destination: 1, layout: 1, volume: 1, epoch: 1 }
   pure val second = { ...first, epoch: 2 }
+  // Callers may start from an already drained launch. This initial
+  // state is also reachable by claim, exit and drain. Revoking an
+  // unused admission instead leaves the stamp absent.
   action start(r: Row): bool = s' = {
     phase: Waiting, row: r, scope: first, command: first, status: Live,
-    occupied: r == Claimed, stamped: r == Claimed, reboot: false, checked: false,
+    occupied: r == Claimed, reboot: false, checked: false, replay: false, denial: NoDenial,
+    issued: if (r == Claimed or r == Drained) FirstGroup else NoStamp,
+    stamp: if (r == Claimed or r == Drained) FirstGroup else NoStamp,
     closedAt: 0, commits: 0, acknowledged: 0, kept: true, valid: true,
   }
-  action init = any { start(Missing), start(Unused), start(Admitted), start(Claimed) }
+  action init = any { start(Missing), start(Unused), start(Admitted), start(Claimed), start(Drained) }
 
   val terminal = Set(Reported, Refused, Unknown).contains(s.phase)
   val settled = Set(Unused, Drained).contains(s.row)
@@ -34,8 +45,10 @@ module migrationExportClose {
   // An admission races revocation under the epoch owner. Killing a
   // process or observing an empty group never revokes its launch ticket.
   action retire = all { s.row == Missing, s' = { ...s, row: Unused } }
+  val launchGroup = if (s.scope == first) FirstGroup else SecondGroup
   action launch = all {
-    s.row == Admitted, s' = { ...s, row: Claimed, occupied: true, stamped: true },
+    s.row == Admitted,
+    s' = { ...s, row: Claimed, occupied: true, issued: launchGroup, stamp: launchGroup },
   }
   action exit = all { s.occupied, s' = { ...s, occupied: false } }
   action drain = all {
@@ -44,14 +57,14 @@ module migrationExportClose {
   }
   action nextEpoch(r: Row, force: bool): bool = all {
     s.scope == first, settled or (force and frozen),
-    s' = { ...s, scope: second, row: r, stamped: false },
+    s' = { ...s, scope: second, row: r, stamp: NoStamp, issued: NoStamp },
   }
   action advance = any { nextEpoch(Admitted, false), nextEpoch(Unused, false) }
   // Abort drops the checkpoint, leaves a terminal owner and keeps A
   // protected. It can win after the transaction releases its lock.
   action abort = all {
     settled or frozen,
-    s' = { ...s, row: Aborted, stamped: false },
+    s' = { ...s, row: Aborted, stamp: NoStamp },
   }
   action lose(kind: Status): bool = all {
     not(terminal), s.status == Live, s' = { ...s, status: kind },
@@ -66,6 +79,25 @@ module migrationExportClose {
     | _ => t
   }
 
+  // Record the refusal at the locked read. A later exit, launch or
+  // owner change must not satisfy a witness about an earlier decision.
+  val refusal =
+    if (s.status != Live) Other
+    else if (s.row == Missing) NoRow
+    else if (s.row == Aborted and not(ended)) AbortedFirst
+    else if (not(same) and frozen) Overtaken
+    else if (not(same)) Superseded
+    else if (s.row == Claimed) (if (s.occupied) Running else Undrained)
+    else if (s.row == Admitted) Unspent
+    else Other
+
+  pure def persisted(original: Stamp, f: Fault): Stamp =
+    if (f == DropDomain) NoStamp
+    else if (f == AddDomain and original == NoStamp) FirstGroup
+    else if (f == ChangeDomain and original != NoStamp)
+      (if (original == FirstGroup) SecondGroup else FirstGroup)
+    else original
+
   // The exact signed command names the last local epoch, including
   // a final unused retirement. The transaction rechecks the owner.
   action write(r: Request, f: Fault): bool = {
@@ -75,6 +107,8 @@ module migrationExportClose {
     val matches = (ticket == s.scope or f == IgnoreScope or (f == StaleEpoch and not(same)))
     val allowed = or {
       settled, frozen,
+      s.row == Missing and f == SkipFirst,
+      s.row == Claimed and s.occupied and f == SkipOccupied,
       s.row == Claimed and not(s.occupied) and f == SkipDrain,
       s.row == Admitted and f == SkipRevoke,
       s.row == Aborted and f == AfterAbort,
@@ -83,12 +117,11 @@ module migrationExportClose {
     val admitted = { ...s, phase: Answering, checked: true, valid: s.valid and legitimate }
     all {
       s.phase == Waiting,
-      s' = if (not(live and permitted and matches and allowed)) { ...s, phase: Refused }
+      s' = if (not(live and permitted and matches and allowed)) { ...s, phase: Refused, denial: refusal }
            else if (f == LostWrite) admitted
            else if (frozen and f != Recommit) admitted
            else { ...admitted, row: Closed, commits: s.commits + 1, closedAt: s.scope.epoch,
-                  valid: admitted.valid and not(f == ChangeDomain and s.stamped),
-                  stamped: s.stamped and f != ChangeDomain },
+                  stamp: persisted(s.stamp, f) },
     }
   }
   action transact = write(Local, Sound)
@@ -103,27 +136,31 @@ module migrationExportClose {
   action answer = respond(Sound)
   // At most one process restart. Recover the same request with a new
   // live command, never a cached local pin. Row and stamp are durable.
-  action restart(forget: bool): bool = all {
+  action restart(forget: bool, f: Fault): bool = all {
     not(s.reboot), not(terminal) or s.phase == Unknown,
     s' = { ...s, phase: Waiting, reboot: true, status: Live, checked: false,
+           replay: frozen and same, stamp: persisted(s.stamp, f),
            row: if (forget and frozen) Drained else s.row },
   }
-  action crash = restart(false)
+  action crash = restart(false, Sound)
   action uncertain = all { s.phase == Waiting, same, settled, s.status == Live, s' = { ...s, phase: Unknown } }
-  action competing = all {
-    settled, s' = { ...s, row: Closed, commits: s.commits + 1, closedAt: s.scope.epoch },
+  action peer(f: Fault): bool = all {
+    settled, s' = { ...s, row: Closed, commits: s.commits + 1,
+                    closedAt: s.scope.epoch, stamp: persisted(s.stamp, f) },
   }
+  action competing = peer(Sound)
   action step = any {
     retire, launch, exit, drain, advance, abort, crash, uncertain, competing, lose(Expired), lose(Canceled),
     transact, answer, s' = s,
   }
   val scoped = s.valid
+  val preserved = s.stamp == (if (s.row == Aborted) NoStamp else s.issued)
   val stopped = ended implies (s.scope.epoch == s.closedAt and not(s.occupied) and (frozen or s.row == Aborted))
   val once = s.commits <= 1
   val durable = s.checked implies ended
   val honest = s.phase == Reported implies (s.checked and s.status == Live and s.acknowledged == s.closedAt)
   val protected = s.kept and (s.row == Aborted implies not(s.occupied))
-  val safe = and { scoped, stopped, once, durable, honest, protected }
+  val safe = and { scoped, preserved, stopped, once, durable, honest, protected }
 
   // Each fault can augment the real protocol at any reachable state.
   action wrongIssuer = any { step, write(Foreign, IgnoreIssuer) }
@@ -139,39 +176,48 @@ module migrationExportClose {
   action empty = any { step, write(Local, SkipDrain) }
   action unspent = any { step, write(Local, SkipRevoke) }
   action ownerGone = any { step, write(Local, AfterAbort) }
+  action beforeFirst = any { step, write(Local, SkipFirst) }
+  action occupiedClaim = any { step, write(Local, SkipOccupied) }
   action wrongStamp = any { step, write(Local, ChangeDomain) }
+  action missingStamp = any { step, write(Local, DropDomain) }
+  action fabricatedStamp = any { step, write(Local, AddDomain) }
+  action revokedStamp = any { step, all { s.row == Drained, write(Local, AddDomain) } }
+  action peerStamp = any { step, peer(ChangeDomain) }
+  action rebootStamp = any { step, all { frozen, restart(false, DropDomain) } }
   action late = any { step, write(Local, StaleEpoch) }
   action lost = any { step, write(Local, LostWrite) }
   action double = any { step, write(Local, Recommit) }
   action ignoreLateCancel = any { step, respond(ReturnCanceled) }
   action ignoreLateExpiry = any { step, respond(ReturnExpired) }
   action early = any { step, respond(ReplyWithoutCheck) }
-  action forgot = any { step, restart(true) }
+  action forgot = any { step, restart(true, Sound) }
   action admitAfter = any { step, nextEpoch(Admitted, true) }
   action retireAfter = any { step, nextEpoch(Unused, true) }
   action copiedLaunch = any { step, all { frozen, s' = { ...s, occupied: true } } }
   action release = any { step, all { frozen, s' = { ...s, kept: false, row: Aborted } } }
 
   // Reachability witnesses run against the unmodified protocol.
-  val neverBeforeFirst = not(s.phase == Refused and s.row == Missing)
-  val neverRetired = not(s.phase == Reported and frozen and not(s.stamped))
-  val neverRevoked = not(s.row == Drained and not(s.stamped))
-  val neverOccupied = not(s.phase == Refused and s.occupied)
-  val neverEmptyClaim = not(s.phase == Refused and s.row == Claimed and not(s.occupied))
-  val neverDrained = not(s.phase == Reported and frozen and s.stamped)
-  val neverStale = not(s.phase == Refused and not(same) and s.row == Unused)
+  val neverBeforeFirst = not(s.phase == Refused and s.status == Live and s.denial == NoRow)
+  val neverRetired = not(s.phase == Reported and frozen and s.stamp == NoStamp)
+  val neverRevoked = not(s.row == Drained and s.stamp == NoStamp)
+  val neverOccupied = not(s.phase == Refused and s.status == Live and s.denial == Running)
+  val neverEmptyClaim = not(s.phase == Refused and s.status == Live and s.denial == Undrained)
+  val neverDrained = not(s.phase == Reported and frozen and s.stamp == FirstGroup)
+  val neverStale = not(s.phase == Refused and s.status == Live and s.denial == Superseded and s.row == Unused)
   val neverPeer = not(s.phase == Waiting and frozen and not(s.reboot))
-  val neverOvertaken = not(s.phase == Refused and not(same) and frozen)
+  val neverOvertaken = not(s.phase == Refused and s.status == Live and s.denial == Overtaken)
   val neverCommittedAbort = not(s.phase == Reported and s.row == Aborted)
-  val neverAbortFirst = not(s.row == Aborted and s.phase == Refused and not(ended))
+  val neverAbortFirst = not(s.phase == Refused and s.status == Live and s.denial == AbortedFirst)
   val neverLate = not(s.phase == Unknown and ended and s.status == Canceled)
   val neverExpired = not(s.phase == Unknown and ended and s.status == Expired)
   val neverAmbiguous = not(s.phase == Unknown and not(ended))
-  val neverReplay = not(s.reboot and s.phase == Reported and frozen and s.stamped)
+  val neverReplay = not(s.reboot and s.replay and s.phase == Reported and frozen and s.stamp == FirstGroup)
 
   // One restart can discard a reply. A fair scheduler settles each
   // attempt, possibly by refusing it. Successful replay assumes a
-  // stable, matching closed owner and a renewed command after restart.
+  // stable, matching closed owner and a renewed command and caller
+  // that stay live through the reply. The general step allows either
+  // lifetime to end during retry and guarantees only a terminal result.
   action recover = any {
     all { not(s.reboot), step },
     all { s.reboot, any { transact, answer, s' = s } },

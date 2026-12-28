@@ -31,8 +31,22 @@ module migrationExportCloseTests {
     .then(write(Local, SkipRevoke)).expect(not(scoped))
   run ownerGoneTest = unused.then(abort)
     .then(write(Local, AfterAbort)).expect(not(scoped))
+  run beforeFirstTest = start(Missing)
+    .then(write(Local, SkipFirst)).expect(not(scoped))
+  run occupiedClaimTest = claimed
+    .then(write(Local, SkipOccupied)).expect(not(scoped))
   run wrongStampTest = drained
-    .then(write(Local, ChangeDomain)).expect(not(scoped))
+    .then(write(Local, ChangeDomain)).expect(not(preserved))
+  run missingStampTest = drained
+    .then(write(Local, DropDomain)).expect(not(preserved))
+  run fabricatedStampTest = unused
+    .then(write(Local, AddDomain)).expect(not(preserved))
+  run revokedStampTest = admission.then(drain)
+    .then(all { s.row == Drained, write(Local, AddDomain) }).expect(not(preserved))
+  run peerStampTest = drained
+    .then(peer(ChangeDomain)).expect(not(preserved))
+  run rebootStampTest = drained.then(transact)
+    .then(all { frozen, restart(false, DropDomain) }).expect(not(preserved))
   run lateTest = unused.then(nextEpoch(Unused, false))
     .then(write(Local, StaleEpoch)).expect(not(scoped))
   run lostTest = unused
@@ -46,7 +60,7 @@ module migrationExportCloseTests {
   run earlyTest = unused
     .then(respond(ReplyWithoutCheck)).expect(not(honest))
   run forgotTest = committed
-    .then(restart(true)).expect(not(stopped))
+    .then(restart(true, Sound)).expect(not(stopped))
   run admitAfterTest = committed
     .then(nextEpoch(Admitted, true)).expect(not(stopped))
   run retireAfterTest = committed
@@ -102,12 +116,25 @@ module migrationExportCloseTests {
   run replayWitnessTest = drained.then(transact).then(crash).then(transact).then(answer)
     .expect(safe and not(neverReplay))
 
+  run peerReplayTest = unused.then(competing).then(transact).then(answer)
+    .expect(safe and s.phase == Reported and s.commits == 1 and s.stamp == NoStamp)
+  run stampReplayTest = drained.then(competing).then(crash).then(transact).then(answer)
+    .expect(safe and s.replay and s.phase == Reported and s.commits == 1 and s.stamp == FirstGroup)
+  run freshAfterRebootTest = drained.then(crash).then(transact).then(answer)
+    .expect(safe and s.phase == Reported and not(s.replay) and neverReplay)
+  run retryExpiredTest = committed.then(crash).then(lose(Expired)).then(transact)
+    .expect(safe and s.replay and frozen and s.phase == Refused)
+  run retryCanceledTest = committed.then(crash).then(transact).then(lose(Canceled)).then(answer)
+    .expect(safe and s.replay and frozen and s.phase == Unknown)
+  run secondStampTest = drained.then(nextEpoch(Admitted, false)).then(launch).then(exit).then(drain)
+    .then(competing).then(crash).then(transact)
+    .expect(safe and s.stamp == SecondGroup and s.phase == Refused and not(s.replay))
   run lostReplyTest = committed.then(lose(Canceled)).then(answer).then(crash).then(transact).then(answer)
     .expect(safe and frozen and s.phase == Reported and s.commits == 1)
   run absentWriteTest = unused.then(uncertain).then(crash).then(transact).then(answer)
     .expect(safe and frozen and s.phase == Reported and s.commits == 1)
   run revokedAdmissionTest = admission.then(drain).then(transact).then(answer)
-    .expect(safe and frozen and s.phase == Reported and not(s.stamped))
+    .expect(safe and frozen and s.phase == Reported and s.stamp == NoStamp)
   run retiredAfterRaceTest = start(Missing).then(retire).then(transact).then(answer)
     .expect(safe and frozen and s.phase == Reported)
   run abortWhileDownTest = committed.then(crash).then(abort).then(transact)

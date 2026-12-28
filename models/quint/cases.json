@@ -11252,7 +11252,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 322
+    "distinct_states": 580
   },
   {
     "model": "migration_export_close.qnt",
@@ -11371,7 +11371,67 @@
     "variant": "migrationExportClose",
     "invariant": "scoped",
     "expect_violation": true,
+    "step": "beforeFirst",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_close.qnt",
+    "variant": "migrationExportClose",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "occupiedClaim",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_close.qnt",
+    "variant": "migrationExportClose",
+    "invariant": "preserved",
+    "expect_violation": true,
     "step": "wrongStamp",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_close.qnt",
+    "variant": "migrationExportClose",
+    "invariant": "preserved",
+    "expect_violation": true,
+    "step": "missingStamp",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_close.qnt",
+    "variant": "migrationExportClose",
+    "invariant": "preserved",
+    "expect_violation": true,
+    "step": "fabricatedStamp",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_export_close.qnt",
+    "variant": "migrationExportClose",
+    "invariant": "preserved",
+    "expect_violation": true,
+    "step": "revokedStamp",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_close.qnt",
+    "variant": "migrationExportClose",
+    "invariant": "preserved",
+    "expect_violation": true,
+    "step": "peerStamp",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_export_close.qnt",
+    "variant": "migrationExportClose",
+    "invariant": "preserved",
+    "expect_violation": true,
+    "step": "rebootStamp",
     "exhaustive": true,
     "sample": false
   },
@@ -11616,7 +11676,7 @@
     "exhaustive": true,
     "sample": false,
     "temporal": "progress",
-    "distinct_states": 322
+    "distinct_states": 580
   },
   {
     "model": "migration_export_close.qnt",
@@ -11647,7 +11707,7 @@
     "exhaustive": true,
     "sample": false,
     "temporal": "recovery",
-    "distinct_states": 202
+    "distinct_states": 320
   },
   {
     "model": "migration_export_close.qnt",
