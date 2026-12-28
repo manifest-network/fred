@@ -42,7 +42,7 @@ type pendingFixture struct {
 func newPendingFixture(t *testing.T) *pendingFixture {
 	t.Helper()
 	f := &pendingFixture{creationFixture: newCreationFixture(t)}
-	o, err := f.client.LookupLeaseCreation(t.Context(), f.query)
+	o, err := f.client.MigrationReader().LookupLeaseCreation(t.Context(), f.query)
 	require.NoError(t, err)
 	f.created = o
 	now := time.Now().UTC()
@@ -130,7 +130,7 @@ func newPendingFixture(t *testing.T) *pendingFixture {
 
 func (f *pendingFixture) refuse(t *testing.T, ctx context.Context, want error, calls int) {
 	t.Helper()
-	got, err := f.client.ObservePendingPair(ctx, f.created, f.plan)
+	got, err := f.client.MigrationReader().ObservePendingPair(ctx, f.created, f.plan)
 	require.ErrorIs(t, err, want)
 	require.NotContains(t, err.Error(), "private upstream")
 	require.Zero(t, got)
@@ -156,7 +156,7 @@ func TestPendingPairPinnedAndDetached(t *testing.T) {
 			old, next := copyPendingLease(f.from), copyPendingLease(f.to)
 			closedAt := f.created.block.at.Add(-time.Minute)
 			wantEnd := f.created.block.at.Add(time.Minute)
-			pair, err := f.client.ObservePendingPair(t.Context(), f.created, f.plan)
+			pair, err := f.client.MigrationReader().ObservePendingPair(t.Context(), f.created, f.plan)
 			require.NoError(t, err)
 			require.Equal(t, 5, f.calls)
 			require.Equal(t, int64(64), pair.BlockHeight())
@@ -179,7 +179,7 @@ func TestPendingPairPinnedAndDetached(t *testing.T) {
 			mutate(f.from, f.to)
 			f.first.BlockId.Hash[0] ^= 1
 			for range 2 {
-				a, b, err := pair.CheckedLeases(f.client, f.created, f.plan)
+				a, b, err := pair.CheckedLeases(f.client.MigrationReader(), f.created, f.plan)
 				require.NoError(t, err)
 				require.Equal(t, old, a)
 				require.Equal(t, next, b)
@@ -199,10 +199,16 @@ func TestPendingPairPinnedAndDetached(t *testing.T) {
 }
 
 func TestPendingPairInvalidQuery(t *testing.T) {
+	t.Run("missing connection on original issuer", func(t *testing.T) {
+		f := newPendingFixture(t)
+		f.client.conn = nil
+		require.True(t, f.created.Matches(f.client.MigrationReader(), f.query))
+		f.refuse(t, t.Context(), ErrInvalidPendingQuery, 0)
+	})
 	f := newPendingFixture(t)
 	var noClient *Client
 	for _, c := range []*Client{noClient, {}, newPendingFixture(t).client} {
-		got, err := c.ObservePendingPair(t.Context(), f.created, f.plan)
+		got, err := c.MigrationReader().ObservePendingPair(t.Context(), f.created, f.plan)
 		require.ErrorIs(t, err, ErrInvalidPendingQuery)
 		require.Zero(t, got)
 	}
@@ -338,7 +344,7 @@ func TestPendingPairTipContinuity(t *testing.T) {
 		f := newPendingFixture(t)
 		f.first.SdkBlock, f.first.BlockId = f.block, f.id
 		f.last = f.first
-		pair, err := f.client.ObservePendingPair(t.Context(), f.created, f.plan)
+		pair, err := f.client.MigrationReader().ObservePendingPair(t.Context(), f.created, f.plan)
 		require.NoError(t, err)
 		require.Equal(t, f.created.BlockHeight(), pair.BlockHeight())
 	})
@@ -436,12 +442,12 @@ func TestPendingPairLeaseContradictions(t *testing.T) {
 func TestPendingPairWindowAndReuse(t *testing.T) {
 	f := newPendingFixture(t)
 	f.plan.Cutoff = f.first.SdkBlock.Header.Time.Add(40 * time.Second)
-	pair, err := f.client.ObservePendingPair(t.Context(), f.created, f.plan)
+	pair, err := f.client.MigrationReader().ObservePendingPair(t.Context(), f.created, f.plan)
 	require.NoError(t, err)
 	require.Equal(t, f.plan.Cutoff, pair.Deadline())
 	for _, change := range []func(*PendingPair){
 		func(p *PendingPair) { *p = PendingPair{} },
-		func(p *PendingPair) { p.origin.reader = newPendingFixture(t).client },
+		func(p *PendingPair) { p.origin.reader = newPendingFixture(t).client.MigrationReader() },
 		func(p *PendingPair) { p.origin.query.TxSHA256[0] ^= 1 },
 		func(p *PendingPair) { p.origin.block.id[0] ^= 1 },
 		func(p *PendingPair) { p.budget.Cutoff = p.budget.Cutoff.Add(time.Nanosecond) },
@@ -449,14 +455,14 @@ func TestPendingPairWindowAndReuse(t *testing.T) {
 	} {
 		altered := pair
 		change(&altered)
-		a, b, err := altered.CheckedLeases(f.client, f.created, f.plan)
+		a, b, err := altered.CheckedLeases(f.client.MigrationReader(), f.created, f.plan)
 		require.ErrorIs(t, err, ErrInvalidPendingQuery)
 		require.Zero(t, a)
 		require.Zero(t, b)
 	}
 	old := pair
 	old.started = time.Now().Add(-2 * old.budget.Margin)
-	a, b, err := old.CheckedLeases(f.client, f.created, f.plan)
+	a, b, err := old.CheckedLeases(f.client.MigrationReader(), f.created, f.plan)
 	require.ErrorIs(t, err, ErrPendingUnavailable)
 	require.Zero(t, a)
 	require.Zero(t, b)
@@ -487,7 +493,7 @@ func TestPendingPairCannotMixHeightsOnRetry(t *testing.T) {
 	f.first.SdkBlock.Header.Height++
 	f.params.PendingTimeout = billingtypes.MaxPendingTimeout
 	f.calls = 0
-	p, err := f.client.ObservePendingPair(t.Context(), f.created, f.plan)
+	p, err := f.client.MigrationReader().ObservePendingPair(t.Context(), f.created, f.plan)
 	require.NoError(t, err)
 	require.Equal(t, 5, f.calls)
 	require.Equal(t, int64(65), p.BlockHeight())
@@ -508,9 +514,9 @@ func TestPendingPairFreezesEachReply(t *testing.T) {
 			clear(f.to.MetaHash)
 		}
 	}
-	got, err := f.client.ObservePendingPair(t.Context(), f.created, f.plan)
+	got, err := f.client.MigrationReader().ObservePendingPair(t.Context(), f.created, f.plan)
 	require.NoError(t, err)
-	src, dst, err := got.CheckedLeases(f.client, f.created, f.plan)
+	src, dst, err := got.CheckedLeases(f.client.MigrationReader(), f.created, f.plan)
 	require.NoError(t, err)
 	require.False(t, src.ClosedAt.IsZero())
 	require.Equal(t, uint64(2), src.Items[0].Quantity)
