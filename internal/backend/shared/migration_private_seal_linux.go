@@ -21,8 +21,8 @@ var (
 // The owner keeps the private namespace excluded until SealRecordedSet
 // returns. Only the reader supervisor can issue a RecordedComparison.
 type PrivateSetStorage interface {
-	ReservePrivateSet(context.Context, PrivateInventory) error
-	CheckPrivateSet(context.Context, PrivateInventory) error
+	ReservePrivateSet(context.Context, PrivateInventory) (PrivateReservationCheck, error)
+	CheckPrivateSet(context.Context, PrivateInventory) (PrivateReservationCheck, error)
 	ComparePrivateMember(context.Context, RecordedReader) (RecordedComparison, error)
 }
 
@@ -35,7 +35,7 @@ func (s *RetentionStore) privateInventory(ctx context.Context, first RecordedImp
 	if err != nil {
 		return PrivateInventory{}, err
 	}
-	if _, err := row.completeReaderSet(); err != nil {
+	if _, err := row.startReaderSet(); err != nil {
 		return PrivateInventory{}, err
 	}
 	members := make([]RecordedImport, len(row.Received.Members))
@@ -51,7 +51,7 @@ func (s *RetentionStore) privateInventory(ctx context.Context, first RecordedImp
 	if err := checkClaimContext(ctx); err != nil {
 		return PrivateInventory{}, err
 	}
-	return PrivateInventory{inventoryMembers: members, inventoryCheckpoint: first.recordedChecksum}, nil
+	return PrivateInventory{inventoryPrefix: &privatePrefix{inventoryMembers: members}, inventoryCheckpoint: first.recordedChecksum}, nil
 }
 
 // SealRecordedSet never accepts a saved pass. Perform an entire new
@@ -71,8 +71,12 @@ func (s *RetentionStore) SealRecordedSet(ctx context.Context, first RecordedRead
 	if err != nil {
 		return none, err
 	}
-	if err := storage.ReservePrivateSet(ctx, inventory); err != nil {
+	reserved, err := storage.ReservePrivateSet(ctx, inventory)
+	if err != nil {
 		return none, err
+	}
+	if reserved.checkedInventory != inventory || reserved.checkedDevice == 0 {
+		return none, ErrTransferConflict
 	}
 	pass, err := s.compareRecordedSet(ctx, first, storage.ComparePrivateMember)
 	if err != nil {
@@ -81,8 +85,12 @@ func (s *RetentionStore) SealRecordedSet(ctx context.Context, first RecordedRead
 	// The fresh ordered pass advanced the reader revision. Bind the
 	// second inspection to that exact successor and the original roots.
 	inventory.inventoryCheckpoint = pass.priorCheckpoint
-	if err := storage.CheckPrivateSet(ctx, inventory); err != nil {
+	checked, err := storage.CheckPrivateSet(ctx, inventory)
+	if err != nil {
 		return none, err
+	}
+	if checked.checkedInventory != inventory || checked.checkedDevice != reserved.checkedDevice {
+		return none, ErrTransferConflict
 	}
 	key, fence := v.recordedScope.Source.Intent.Key(), v.recordedScope.DestinationFence
 	var expected string

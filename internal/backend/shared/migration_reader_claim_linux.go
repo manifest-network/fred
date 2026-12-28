@@ -35,8 +35,39 @@ func (r destinationRecord) readerAt(s *RetentionStore) (pendingReader, error) {
 		pendingRevision: r.Received.ReaderRevision, pendingChecksum: r.importCheckpoint.Checksum}, nil
 }
 
-func (g workerGuard) readerGroup(t migration.Transfer) (readerHold, error) {
+// Check cancellation before waiting for the store. A zero guard still
+// has to distinguish a stale observation from a missing worker. Only
+// readerGroup may confirm the live borrow inside the transaction.
+func (g workerGuard) checkReaderEntry(ctx context.Context) error {
+	if g.domainContext == nil {
+		return checkClaimContext(ctx)
+	}
+	return g.checkStorageContext(ctx)
+}
+
+// A refused wait can race cancellation just like a successful one.
+// Check the original caller and domain before returning either outcome.
+// A missing guard may still report a stale request, never success.
+func (g workerGuard) finishReaderWait(ctx context.Context, result error) error {
+	if result == nil {
+		return g.checkStorageContext(ctx)
+	}
+	if stopped := g.checkReaderEntry(ctx); stopped != nil {
+		return stopped
+	}
+	return result
+}
+
+func (g workerGuard) readerGroup(ctx context.Context, t migration.Transfer) (readerHold, error) {
+	if g.domainContext == nil {
+		return readerHold{}, ErrTransferBusy
+	}
 	stamp, err := g.checkWorker(t.Source.Intent.Destination)
+	// Even a successful kernel check can race cancellation of either
+	// parent. Check both immediately before publishing the transition.
+	if stopped := g.checkStorageContext(ctx); stopped != nil {
+		return readerHold{}, stopped
+	}
 	if err != nil {
 		return readerHold{}, ErrTransferBusy
 	}
@@ -51,7 +82,7 @@ func (g workerGuard) readerGroup(t migration.Transfer) (readerHold, error) {
 // can leave the reader recorded even if creation was never attempted.
 func (g workerGuard) claimRecordedReader(ctx context.Context, v RecordedImport) (pendingReader, error) {
 	var none pendingReader
-	if err := checkClaimContext(ctx); err != nil {
+	if err := g.checkReaderEntry(ctx); err != nil {
 		return none, err
 	}
 	s, t := v.recordedStore, v.recordedScope
@@ -75,11 +106,8 @@ func (g workerGuard) claimRecordedReader(ctx context.Context, v RecordedImport) 
 		if current != v || r.Received.ReaderRevision >= math.MaxUint64-1 {
 			return nil, ErrTransferConflict
 		}
-		hold, err = g.readerGroup(t)
+		hold, err = g.readerGroup(ctx, t)
 		if err != nil {
-			return nil, err
-		}
-		if err := checkClaimContext(ctx); err != nil {
 			return nil, err
 		}
 		revision = r.Received.ReaderRevision + 1
@@ -87,21 +115,21 @@ func (g workerGuard) claimRecordedReader(ctx context.Context, v RecordedImport) 
 		r.importCheckpoint.Reading = hold
 		return r, nil
 	})
-	if err != nil {
+	if err := g.finishReaderWait(ctx, err); err != nil {
 		return none, err
 	}
 	// Obtain the committed checksum. Never predict it from a mutable
 	// projection or continue with a different reader after a lost reply.
 	r, err := s.recordedOwner(ctx, s, t.Source.Intent.Key(), t.DestinationFence)
 	if err != nil {
-		return none, err
+		return none, g.finishReaderWait(ctx, err)
 	}
 	pending, err := r.readerAt(s)
-	if err != nil {
-		return none, err
+	if err == nil && (pending.pendingHold != hold || pending.pendingScope != t || pending.pendingRevision != revision) {
+		err = ErrTransferConflict
 	}
-	if pending.pendingHold != hold || pending.pendingScope != t || pending.pendingRevision != revision {
-		return none, ErrTransferConflict
+	if err := g.finishReaderWait(ctx, err); err != nil {
+		return none, err
 	}
 	return pending, nil
 }
@@ -110,7 +138,7 @@ func (g workerGuard) claimRecordedReader(ctx context.Context, v RecordedImport) 
 // boot, device or group cannot retire the old reader. Clearing the hold
 // preserves the charged prefix and never records a successful comparison.
 func (g workerGuard) retireRecordedReader(ctx context.Context, p pendingReader) error {
-	if err := checkClaimContext(ctx); err != nil {
+	if err := g.checkReaderEntry(ctx); err != nil {
 		return err
 	}
 	s, t := p.pendingStore, p.pendingScope
@@ -132,21 +160,18 @@ func (g workerGuard) retireRecordedReader(ctx context.Context, p pendingReader) 
 		if current != p {
 			return nil, ErrTransferConflict
 		}
-		h, err := g.readerGroup(t)
-		if err != nil || h != p.pendingHold {
-			return nil, ErrTransferBusy
-		}
-		if err := checkClaimContext(ctx); err != nil {
+		h, err := g.readerGroup(ctx, t)
+		if err != nil {
 			return nil, err
+		}
+		if h != p.pendingHold {
+			return nil, ErrTransferBusy
 		}
 		r.Received.ReaderRevision++
 		r.importCheckpoint.Reading = readerHold{}
 		return r, nil
 	})
-	if err != nil {
-		return err
-	}
-	return checkClaimContext(ctx)
+	return g.finishReaderWait(ctx, err)
 }
 
 // ReconcileRetainedReader settles an interrupted local recheck for the

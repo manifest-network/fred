@@ -86,7 +86,10 @@ func planMigrationVolumes(
 	if err := itemsShapeMatch(source.Items, items); err != nil {
 		return none, empty, fmt.Errorf("%w: %w", backend.ErrValidation, err)
 	}
-	oldProfiles, err := retainedResourceProfiles(source)
+	// Use one frozen copy for both the fit decision and the v2 commitment.
+	// Only the value copy of the source is rebound here.
+	var err error
+	source.ResourceProfiles, err = retainedResourceProfiles(source)
 	if err != nil {
 		return none, empty, fmt.Errorf("%w: %w", backend.ErrInvalidState, err)
 	}
@@ -132,7 +135,7 @@ func planMigrationVolumes(
 		}
 		paths := image.Volumes()
 		bindings = append(bindings, shared.LayoutImage{ID: image.ID(), Paths: paths})
-		old, ok := shared.LookupSKUResourceSnapshot(oldProfiles, item.SKU)
+		old, ok := shared.LookupSKUResourceSnapshot(source.ResourceProfiles, item.SKU)
 		if !ok {
 			return none, empty, fmt.Errorf("%w: missing source profile for service %q", backend.ErrInvalidState, svc)
 		}

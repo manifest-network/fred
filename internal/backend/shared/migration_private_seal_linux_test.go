@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
+	"github.com/manifest-network/fred/internal/fsidentity"
 )
 
 // Exercise the journal protocol independently of the real isolated reader.
@@ -21,9 +23,9 @@ type testSealStorage struct {
 	interfere         func() error
 }
 
-func (p *testSealStorage) ReservePrivateSet(ctx context.Context, inventory PrivateInventory) error {
+func (p *testSealStorage) ReservePrivateSet(ctx context.Context, inventory PrivateInventory) (PrivateReservationCheck, error) {
 	p.t.Helper()
-	members := inventory.inventoryMembers
+	members := inventory.inventoryPrefix.inventoryMembers
 	require.NotEmpty(p.t, members)
 	require.Equal(p.t, members[0].recordedChecksum, inventory.inventoryCheckpoint)
 	require.Equal(p.t, len(members), inventory.PrivateCount())
@@ -43,21 +45,46 @@ func (p *testSealStorage) ReservePrivateSet(ctx context.Context, inventory Priva
 		require.Equal(p.t, i+1, scope.Volume)
 		require.Equal(p.t, len(members), member.recordedDurable)
 	}
-	p.checked++
-	return nil
+	return p.inspect(ctx, inventory)
 }
 
-func (p *testSealStorage) CheckPrivateSet(_ context.Context, inventory PrivateInventory) error {
+func (p *testSealStorage) CheckPrivateSet(ctx context.Context, inventory PrivateInventory) (PrivateReservationCheck, error) {
 	p.t.Helper()
 	require.Equal(p.t, p.compared, inventory.PrivateCount())
-	require.NotEqual(p.t, inventory.inventoryMembers[0].recordedChecksum, inventory.inventoryCheckpoint)
+	require.NotEqual(p.t, inventory.inventoryPrefix.inventoryMembers[0].recordedChecksum, inventory.inventoryCheckpoint)
 	owner, _ := p.f.readerState(p.t)
 	require.Equal(p.t, owner.importCheckpoint.Checksum, inventory.inventoryCheckpoint)
-	p.checked++
-	if p.checked == 2 && p.interfere != nil {
-		return p.interfere()
+	check, err := p.inspect(ctx, inventory)
+	if err == nil && p.interfere != nil {
+		if err := p.interfere(); err != nil {
+			return PrivateReservationCheck{}, err
+		}
 	}
-	return nil
+	return check, err
+}
+
+func (p *testSealStorage) inspect(ctx context.Context, inventory PrivateInventory) (PrivateReservationCheck, error) {
+	p.t.Helper()
+	p.checked++
+	return p.f.sealSettlement(p.t).CheckPrivateReservations(ctx, inventory, privateRootsForTest(p.t, inventory), func() error { return nil })
+}
+
+func (f *receivedFixture) sealSettlement(t *testing.T) *CloseSettlement {
+	t.Helper()
+	stores := f.b.stores
+	stores.retentions = f.b.store
+	return newCloseSettlementForTest(t, stores)
+}
+
+func privateRootsForTest(t *testing.T, inventory PrivateInventory) []fsidentity.Identity {
+	t.Helper()
+	roots := make([]fsidentity.Identity, inventory.PrivateCount())
+	for i := range roots {
+		_, member, err := inventory.PrivateMember(i + 1)
+		require.NoError(t, err)
+		roots[i] = fsidentity.Identity{Device: 8, Inode: member.RootInode}
+	}
+	return roots
 }
 
 func (p *testSealStorage) ComparePrivateMember(_ context.Context, member RecordedReader) (RecordedComparison, error) {
@@ -112,6 +139,9 @@ func TestPrivateSealRetainedRestart(t *testing.T) {
 			read, err := store.RetainedImportSeal(ctx, f.receipt)
 			require.NoError(t, err)
 			require.Equal(t, seal, read)
+			other := BoundDestination{boundReservation: RunningDestinationReservation{issuer: store, liveBookingKey: seal.sealKey, liveBookingFence: seal.sealFence}}
+			_, err = store.BoundImportSeal(ctx, other)
+			require.ErrorIs(t, err, ErrTransferConflict)
 			f.expectRefusal(t, func() error {
 				again, err := store.SealRecordedSet(ctx, start, p)
 				require.Zero(t, again)
@@ -148,11 +178,24 @@ func TestPrivateSealRetainedRestart(t *testing.T) {
 }
 
 func TestPrivateSealBoundRestart(t *testing.T) {
+	t.Run("received", func(t *testing.T) { checkBoundSealRestart(t, false) })
+	t.Run("retired", func(t *testing.T) { checkBoundSealRestart(t, true) })
+}
+
+func checkBoundSealRestart(t *testing.T, retired bool) {
+	t.Helper()
 	f, request, bound := newDirtyBoundFixture(t)
 	require.NoError(t, f.edit(func(r *destinationRecord) { f.appendReceived(r); r.Received.Durable = 1 }))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	s := f.b.store
+	if retired {
+		f.scope.Epoch++
+		require.NoError(t, s.RetireBoundImport(bound, f.b.retire(t, f.scope)))
+	}
+	original, quote, err := s.ReservedRunningDestination(bound.boundReservation)
+	require.NoError(t, err)
+	require.Equal(t, request, original)
 	item, err := s.RecordedBoundImport(ctx, bound, 1)
 	require.NoError(t, err)
 	p := &testSealStorage{t: t, f: f}
@@ -163,6 +206,8 @@ func TestPrivateSealBoundRestart(t *testing.T) {
 	// A live-origin record must not be read as a retained booking.
 	_, _, err = s.ReservedDestination(DestinationReservation{issuer: s, bookingKey: seal.sealKey, bookingFence: seal.sealFence})
 	require.Error(t, err)
+	_, err = s.RetainedImportSeal(ctx, DestinationReservation{issuer: s, bookingKey: seal.sealKey, bookingFence: seal.sealFence})
+	require.ErrorIs(t, err, ErrTransferConflict)
 	recovered, err := s.BoundImportSeal(ctx, bound)
 	require.NoError(t, err)
 	require.Equal(t, seal, recovered)
@@ -187,9 +232,68 @@ func TestPrivateSealBoundRestart(t *testing.T) {
 	require.ErrorIs(t, err, ErrTransferConflict)
 	_, err = s.RecordedBoundImport(ctx, current, 1)
 	require.ErrorIs(t, err, ErrTransferConflict)
+	replay, pricing, err := s.ReservedRunningDestination(waiting)
+	require.NoError(t, err)
+	require.Equal(t, original, replay)
+	require.Equal(t, quote, pricing)
+	f.scope.Epoch++
+	f.expectRefusal(t, func() error {
+		err := s.RetireBoundImport(current, f.b.retire(t, f.scope))
+		require.ErrorIs(t, err, ErrTransferConflict)
+		return err
+	})
+	peers := transfertest.Link(t, f.scope.Source.Intent, f.a.stores.retentions.migrationAuthority, s.migrationAuthority)
+	_, in := peers.Connect(t, t.Context(), f.a.export(t, f.scope), f.b.receive(t, f.scope))
+	f.expectRefusal(t, func() error {
+		_, err := s.AdmitBoundImport(current, in)
+		require.ErrorIs(t, err, ErrTransferConflict)
+		return err
+	})
 	f.expectRefusal(t, func() error { return s.AbortRunningDestination(abort) })
 	require.Equal(t, cost, f.b.pool.destinations.total)
 	require.NoError(t, s.Healthy())
+}
+
+func TestPrivateSealRejectsInconsistentReopen(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*destinationRecord)
+	}{
+		{"short-pass", func(r *destinationRecord) { r.Received.ReaderRevision -= 2 }},
+		{"partial", func(r *destinationRecord) { r.Received.Members = r.Received.Members[:1] }},
+		{"active-reader", changeReaderForTest},
+		{"origin-missing", func(r *destinationRecord) { r.Source = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := recordedPair(t)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			_, err := f.b.store.SealRecordedSet(ctx, f.lookupReader(t, 1), &testSealStorage{t: t, f: f})
+			require.NoError(t, err)
+			err = f.invalidReaderRestart(t, func(r *destinationRecord) {
+				require.Equal(t, destinationSealed, r.Phase)
+				tc.change(r)
+			})
+			if tc.name == "origin-missing" {
+				require.ErrorContains(t, err, "expected one migration destination origin")
+			} else {
+				require.ErrorIs(t, err, errInvalidCheckpoint)
+			}
+		})
+	}
+}
+
+func TestPrivateSealRejectsLostBinding(t *testing.T) {
+	f, _, bound := newDirtyBoundFixture(t)
+	require.NoError(t, f.edit(func(r *destinationRecord) { f.appendReceived(r); r.Received.Durable = 1 }))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	item, err := f.b.store.RecordedBoundImport(ctx, bound, 1)
+	require.NoError(t, err)
+	_, err = f.b.store.SealRecordedSet(ctx, item.ReaderOn(worker.Domain{}, worker.Device{}), &testSealStorage{t: t, f: f})
+	require.NoError(t, err)
+	err = f.invalidReaderRestart(t, func(r *destinationRecord) { r.Booking.Stopped = nil })
+	require.ErrorContains(t, err, "destination has no stopped binding")
 }
 
 func TestPrivateSealRefusesChangedOwner(t *testing.T) {

@@ -136,18 +136,30 @@ func (s *CloseSettlement) currentExportLocked(pin RetainedSourcePin, target migr
 // counts must survive a tier change even if the two orders differ.
 func checkTransferTarget(i migration.Intent, row RetentionEntry, target migration.Target) error {
 	hash, err := target.Digest()
-	if err != nil || hash != i.IntentSHA256 || len(row.Items) != len(target.Items) {
+	if err != nil || hash != i.IntentSHA256 {
 		return ErrTransferConflict
 	}
 	profiles, err := json.Marshal(row.ResourceProfiles)
 	if err != nil || len(row.ResourceProfiles) == 0 || sourceDigest(profiles) != target.SourceProfilesSHA256 {
 		return ErrTransferConflict
 	}
-	shape := make(map[string]int, len(target.Items))
-	for _, item := range target.Items {
+	return checkTransferShape(row.Items, target.Items)
+}
+
+// Service order and tiers may differ, but every positive instance count
+// has to match exactly. Consuming a name also rejects repeated services.
+func checkTransferShape(source, target []backend.LeaseItem) error {
+	if len(source) != len(target) {
+		return ErrTransferConflict
+	}
+	if _, err := backend.ValidateOperationQuantities(target); err != nil {
+		return ErrTransferConflict
+	}
+	shape := make(map[string]int, len(target))
+	for _, item := range target {
 		shape[item.ServiceName] = item.Quantity
 	}
-	for _, item := range row.Items {
+	for _, item := range source {
 		if item.Quantity <= 0 || shape[item.ServiceName] != item.Quantity {
 			return ErrTransferConflict
 		}

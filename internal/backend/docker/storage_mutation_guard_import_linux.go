@@ -15,7 +15,7 @@ import (
 // permit. There is no caller-selected path, project, size or operation.
 type importPreparer struct {
 	persistLayout    func(context.Context, shared.PrivateImportSeal, shared.TransferLayout) (shared.ImportSnapshot, error)
-	sealPrivate      func(context.Context, storageInspection, plannedReader) (shared.PrivateImportSeal, error)
+	sealPrivate      func(context.Context, *recordedStorage, plannedReader) (shared.PrivateImportSeal, error)
 	importShutdown   context.Context
 	importInspection storageInspection
 	preparePrivate   func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
@@ -87,20 +87,8 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}
 		return nil
 	}}
-	importInspection.currentMember = func(ctx context.Context, v shared.RecordedImport) (migration.Transfer, error) {
-		scope, err := store.CheckRecordedImport(ctx, v)
-		if err != nil {
-			return migration.Transfer{}, err
-		}
-		dst := scope.Source.Intent.Destination
-		if dst.Backend != storage.BackendName() || dst.StorageID != storage.ID().String() {
-			return migration.Transfer{}, shared.ErrTransferConflict
-		}
-		return scope, nil
-	}
-	importInspection.compareMember = store.CheckRecordedStage
-	importInspection.readMember = store.RecheckRecordedImport
-	importInspection.readSet = store.RecheckRecordedSet
+	importInspection.stageJournal = store
+	importInspection.stagePeer = migration.Peer{Backend: storage.BackendName(), StorageID: storage.ID().String()}
 	// The delivery changes an existing private stage. Give it its
 	// own authority check and postcheck, separate from allocation.
 	receive := func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
@@ -135,15 +123,15 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 	// The reservation and its release belong to this storage owner.
 	// The caller selects neither the journal nor the physical roots.
 	closeOwner := b.closeSettlement
-	seal := func(ctx context.Context, v storageInspection, target plannedReader) (result shared.PrivateImportSeal, err error) {
-		if v.stageManager != x || closeOwner == nil || b.closeSettlement != closeOwner || util.IsNilInterface(b.docker) {
+	seal := func(ctx context.Context, v *recordedStorage, target plannedReader) (result shared.PrivateImportSeal, err error) {
+		if v == nil || v.stageManager != x || closeOwner == nil || b.closeSettlement != closeOwner || util.IsNilInterface(b.docker) {
 			return result, errImportSetup
 		}
 		held := &privateImportSet{sealInspection: v, sealPlan: target.readerPlan,
 			sealAccess: &b.volumeAccess, sealSettlement: closeOwner, sealWriters: b.docker.ListVolumeWriters}
 		defer func() {
 			if closeErr := held.releasePrivateSet(); closeErr != nil {
-				err = errors.Join(err, closeErr)
+				result, err = privateSealReply(result, errors.Join(err, closeErr))
 			}
 		}()
 		return store.SealRecordedSet(ctx, target.assignedReader, held)
