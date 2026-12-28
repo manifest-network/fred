@@ -170,7 +170,15 @@ func TestMigrationItemBindings(t *testing.T) {
 			f.record(t)
 		},
 		"duplicate-source": func(t *testing.T, f *migrationItemFixture) { f.from.Items[0].ServiceName = "db"; f.record(t) },
-		"mixed-legacy":     func(t *testing.T, f *migrationItemFixture) { f.from.Items[0].ServiceName = ""; f.record(t) },
+		"two-unnamed": func(t *testing.T, f *migrationItemFixture) {
+			f.from.Items[0].ServiceName, f.from.Items[1].ServiceName = "", ""
+			f.record(t)
+		},
+		"unnamed-target": func(_ *testing.T, f *migrationItemFixture) {
+			f.to.Items[0].ServiceName = ""
+			f.plan.Target.Items[0].ServiceName = ""
+		},
+		"mixed-legacy": func(t *testing.T, f *migrationItemFixture) { f.from.Items[0].ServiceName = ""; f.record(t) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := itemFixture(t)
@@ -206,6 +214,11 @@ func TestMigrationItemLegacySource(t *testing.T) {
 	require.NoError(t, f.check())
 	require.Equal(t, original, f.plan.Original)
 	require.Empty(t, f.from.Items[0].ServiceName)
+	f.to.Items[0].ServiceName = "web"
+	f.record(t)
+	require.ErrorIs(t, f.check(), ErrMigrationItems)
+	f.to.Items[0].ServiceName = "app"
+	f.record(t)
 	f.from.Items[0].ServiceName = "app"
 	require.ErrorIs(t, f.check(), ErrMigrationItems)
 }

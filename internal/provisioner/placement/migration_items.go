@@ -48,7 +48,7 @@ func (p *BillingPolicy) CheckMigrationItems(plan MigrationItems, source, target 
 	}
 	// Normalize only the detached copy, after exact comparison. The original
 	// single-service request can have no name on chain and "app" on disk.
-	if backend.NormalizeProvisionRequest(&backend.ProvisionRequest{Items: old}) != nil ||
+	if backend.NormalizeServiceNames(old) != nil ||
 		!migration.SameServiceInstances(old, next) {
 		return ErrMigrationItems
 	}

@@ -170,29 +170,40 @@ const defaultServiceName = "app"
 // entry of Provision/Update, before any docker work or pool allocation,
 // so the rest of the path operates on uniformly stack-shaped state.
 func NormalizeProvisionRequest(req *ProvisionRequest) error {
-	if req == nil || len(req.Items) == 0 {
-		return fmt.Errorf("%w: provision request has no items", ErrValidation)
+	if req == nil {
+		return NormalizeServiceNames(nil)
 	}
-	named, unnamed := 0, 0
-	for _, item := range req.Items {
+	return NormalizeServiceNames(req.Items)
+}
+
+// NormalizeServiceNames applies the same service naming rules in place
+// to a lease item list. Only a single unnamed service receives a name.
+// Pass a detached copy when the original wire values must be preserved.
+func NormalizeServiceNames(items []LeaseItem) error {
+	switch len(items) {
+	case 0:
+		return fmt.Errorf("%w: provision request has no items", ErrValidation)
+	case 1:
+		if items[0].ServiceName == "" {
+			items[0].ServiceName = defaultServiceName
+		}
+		return nil
+	}
+	unnamed := 0
+	for _, item := range items {
 		if item.ServiceName == "" {
 			unnamed++
-		} else {
-			named++
 		}
 	}
-	if named > 0 && unnamed > 0 {
-		return fmt.Errorf("%w: mixed service_name presence across items (got %d named, %d unnamed)",
-			ErrInvalidManifest, named, unnamed)
+	if unnamed == 0 {
+		return nil
 	}
-	if unnamed > 1 {
+	if unnamed == len(items) {
 		return fmt.Errorf("%w: legacy single-service form requires exactly 1 item; got %d",
 			ErrInvalidManifest, unnamed)
 	}
-	if unnamed == 1 {
-		req.Items[0].ServiceName = defaultServiceName
-	}
-	return nil
+	return fmt.Errorf("%w: mixed service_name presence across items (got %d named, %d unnamed)",
+		ErrInvalidManifest, len(items)-unnamed, unnamed)
 }
 
 // ProvisionRequest contains the data needed to provision a resource.

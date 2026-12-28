@@ -321,7 +321,7 @@ func validateRetentionSourceAuthorityForBinding(entry *RetentionEntry) error {
 		return errors.New("retention generation cannot be negative")
 	}
 	items := slices.Clone(entry.Items)
-	if err := backend.NormalizeProvisionRequest(&backend.ProvisionRequest{Items: items}); err != nil {
+	if err := backend.NormalizeServiceNames(items); err != nil {
 		return fmt.Errorf("retention source items: %w", err)
 	}
 	if _, err := backend.ValidateOperationQuantities(items); err != nil {

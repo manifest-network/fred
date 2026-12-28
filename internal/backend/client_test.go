@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2596,14 +2597,23 @@ func TestRecordMetrics_NilCollectors(t *testing.T) {
 	})
 }
 
-// --- Boundary-normalization contract (Task 1, plan §Task 1.2) ---
-//
-// These tests lock the contract for NormalizeProvisionRequest, the entry-point
-// helper that converts legacy single-item-without-service_name requests into
-// the stack-shaped form expected by every downstream code path.
-//
-// Will compile/pass only after Task 3 adds NormalizeProvisionRequest; until
-// then they are the RED that proves the contract.
+func TestNormalizeServiceNames(t *testing.T) {
+	legacy := LeaseItem{SKU: "small", Quantity: 2, CustomDomain: "app.example"}
+	want := legacy
+	want.ServiceName = "app"
+	items := []LeaseItem{legacy}
+	require.NoError(t, NormalizeServiceNames(items))
+	require.Equal(t, []LeaseItem{want}, items)
+	require.NoError(t, NormalizeServiceNames(items))
+	require.Equal(t, []LeaseItem{want}, items)
+	for _, invalid := range [][]LeaseItem{{legacy, legacy}, {legacy, want}, {want, legacy}} {
+		before := slices.Clone(invalid)
+		require.ErrorIs(t, NormalizeServiceNames(invalid), ErrInvalidManifest)
+		require.Equal(t, before, invalid)
+	}
+	require.ErrorIs(t, NormalizeServiceNames(nil), ErrValidation)
+	require.ErrorIs(t, NormalizeProvisionRequest(nil), ErrValidation)
+}
 
 func TestNormalizeProvisionRequest_AutoTagsSingleUnnamedItem(t *testing.T) {
 	req := ProvisionRequest{

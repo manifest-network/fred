@@ -1126,7 +1126,7 @@ func managedVolumeEvidenceAuthorityForLease(
 		return managedVolumeEvidenceAuthority{}, fmt.Errorf("lease UUID %q is not canonical", leaseUUID)
 	}
 	normalized := slices.Clone(items)
-	if err := backend.NormalizeProvisionRequest(&backend.ProvisionRequest{Items: normalized}); err != nil {
+	if err := backend.NormalizeServiceNames(normalized); err != nil {
 		return managedVolumeEvidenceAuthority{}, err
 	}
 	if _, err := backend.ValidateOperationQuantities(normalized); err != nil {

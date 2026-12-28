@@ -248,7 +248,7 @@ func (b *Backend) computeCustomDomainOverrides(prov *provision, items []backend.
 // names, which is no worse than the pre-fix exact-string match.
 func normalizedServiceKeys(items []backend.LeaseItem) []string {
 	cp := append([]backend.LeaseItem(nil), items...)
-	_ = backend.NormalizeProvisionRequest(&backend.ProvisionRequest{Items: cp})
+	_ = backend.NormalizeServiceNames(cp)
 	keys := make([]string, len(cp))
 	for i := range cp {
 		keys[i] = cp[i].ServiceName
