@@ -62,11 +62,11 @@ func (g workerGuard) startRecordedCheck(ctx context.Context, v RecordedImport, i
 		return none, ErrTransferConflict
 	}
 	claim, stamp, err := g.idleGroup.ReserveRecheck(record, g.volumeDevice)
+	if stopped := g.checkStorageContext(ctx); stopped != nil {
+		return none, stopped
+	}
 	if err != nil || stamp != p.pendingHold.GroupSHA256 {
 		return none, ErrTransferBusy
-	}
-	if err := g.checkStorageContext(ctx); err != nil {
-		return none, err
 	}
 	return activeReader{assignment: g, committedReader: p, localClaim: claim, localRecord: record, inspectRecorded: inspect}, nil
 }
