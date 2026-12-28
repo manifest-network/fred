@@ -2456,6 +2456,13 @@ volume name or callback is part of this encoding. An ordinary transfer
 plan keeps only the digest and the locally derived volume mapping.
 Neither description permits storage access or activation.
 
+Validate the canonical ordered container paths of every image on
+admission and recovery, including services without durable storage.
+Only paths mapped to retained volumes need the additional XFS rules
+for project markers and component lengths. Recover the committed order
+exactly. A duplicate or overlapping declaration cannot be repaired by
+sorting the stored description.
+
 The [private seal](../internal/backend/shared/migration_private_seal_linux.go)
 requires a new ordered comparison while the storage owner holds the
 entire destination set. A completed comparison from a previous call

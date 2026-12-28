@@ -84,7 +84,8 @@ func (s *RetentionStore) SaveImportSnapshot(ctx context.Context, seal PrivateImp
 		return none, ErrTransferConflict
 	}
 	digest := sourceDigest(body)
-	expected := seal
+	// Only the transaction can select the checkpoint for readback.
+	var expected PrivateImportSeal
 	admitted := false
 	err = s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
 		if s.destinationConfig.Pool.accountingBlockedLocked() {
@@ -100,6 +101,7 @@ func (s *RetentionStore) SaveImportSnapshot(ctx context.Context, seal PrivateImp
 			return nil, ErrTransferConflict
 		}
 		if r.Phase == destinationFrozen {
+			expected = current
 			return nil, checkClaimContext(ctx)
 		}
 		if r.Phase != destinationSealed {
@@ -124,6 +126,7 @@ func (s *RetentionStore) SaveImportSnapshot(ctx context.Context, seal PrivateImp
 		if err := checkClaimContext(ctx); err != nil {
 			return nil, err
 		}
+		expected = current
 		expected.sealCheckpoint = checkpoint
 		admitted = true
 		return r, nil

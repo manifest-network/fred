@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 )
 
@@ -74,7 +75,7 @@ func (l transferLayoutV2) completeDescription() bool {
 		return false
 	}
 	for _, image := range l.Images {
-		if image.ID == "" {
+		if image.ID == "" || !volumetree.ValidImageTargets(image.Paths) {
 			return false
 		}
 	}

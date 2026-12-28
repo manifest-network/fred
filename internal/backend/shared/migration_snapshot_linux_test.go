@@ -320,18 +320,32 @@ func TestImportSnapshotRefusesUnpaidBytes(t *testing.T) {
 }
 
 func TestImportSnapshotRefusesMatchingInvalidLayout(t *testing.T) {
-	for _, running := range []bool{false, true} {
-		// The canonical bytes fit and match the exact digest on every
-		// member. An invalid volume declaration still cannot be frozen.
-		f := sealSnapshotWith(t, running, 0, func(l *transferLayoutV2) {
-			l.Images[1].Paths = []string{"/"}
-			require.True(t, l.completeDescription())
-			require.False(t, l.matchesMembers(2))
-		})
-		before, _ := f.readerState(t)
-		require.Equal(t, sourceDigest([]byte(f.layout.layoutBody)), before.Booking.ImportSet.LayoutSHA256)
-		require.GreaterOrEqual(t, before.Booking.Target.LayoutBytes, f.layout.EncodedBytes())
-		f.requireSnapshotRefused(t)
+	// Both bodies are canonical, fit the booking and match every member.
+	// A root path fails image admission. The XFS marker passes that check
+	// but cannot be bound under a durable volume.
+	for _, origin := range []struct {
+		name    string
+		running bool
+	}{{"retained", false}, {"bound", true}} {
+		for _, tc := range []struct {
+			name, path string
+			imageOK    bool
+		}{
+			{"image-root", "/", false},
+			{"project-marker", "/.fred-project-id", true},
+		} {
+			t.Run(origin.name+"/"+tc.name, func(t *testing.T) {
+				f := sealSnapshotWith(t, origin.running, max(0, len(tc.path)-len("/data")), func(l *transferLayoutV2) {
+					l.Images[1].Paths = []string{tc.path}
+					require.Equal(t, tc.imageOK, l.completeDescription())
+					require.False(t, l.matchesMembers(2))
+				})
+				before, _ := f.readerState(t)
+				require.Equal(t, sourceDigest([]byte(f.layout.layoutBody)), before.Booking.ImportSet.LayoutSHA256)
+				require.GreaterOrEqual(t, before.Booking.Target.LayoutBytes, f.layout.EncodedBytes())
+				f.requireSnapshotRefused(t)
+			})
+		}
 	}
 }
 
@@ -362,28 +376,53 @@ func (f *snapshotFixture) requireSnapshotRefused(t *testing.T) {
 }
 
 func TestImportSnapshotReplayCancellation(t *testing.T) {
-	for _, running := range []bool{false, true} {
-		f := sealedSnapshotFixture(t, running, 0)
-		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
-		defer stop()
-		s := f.b.store
-		first, err := s.SaveImportSnapshot(ctx, f.seal, f.layout)
-		require.NoError(t, err)
-		for at := 1; at <= 5; at++ {
-			base, cancel := context.WithCancel(ctx)
-			trip := &receiptDeadline{Context: base, cancel: cancel, remaining: at}
-			f.expectRefusal(t, func() error {
-				got, err := s.SaveImportSnapshot(trip, first.snapshotSeal, f.layout)
-				require.Zero(t, got)
-				require.ErrorIs(t, err, context.Canceled)
-				require.NotErrorIs(t, err, ErrImportSnapshotUnknown)
-				return err
-			})
-			cancel()
-		}
-		observed, err := s.ReadImportSnapshot(ctx, first.snapshotSeal)
-		require.NoError(t, err)
-		require.Equal(t, first, observed)
+	for _, tc := range []struct {
+		name    string
+		running bool
+	}{{"retained", false}, {"bound", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			running := tc.running
+			f := sealedSnapshotFixture(t, running, 0)
+			ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+			defer stop()
+			s := f.b.store
+			first, err := s.SaveImportSnapshot(ctx, f.seal, f.layout)
+			require.NoError(t, err)
+			for at := 1; at <= 5; at++ {
+				base, cancel := context.WithCancel(ctx)
+				trip := &receiptDeadline{Context: base, cancel: cancel, remaining: at}
+				f.expectRefusal(t, func() error {
+					got, err := s.SaveImportSnapshot(trip, first.snapshotSeal, f.layout)
+					require.Zero(t, got)
+					require.ErrorIs(t, err, context.Canceled)
+					require.NotErrorIs(t, err, ErrImportSnapshotUnknown)
+					return err
+				})
+				cancel()
+			}
+			observed, err := s.ReadImportSnapshot(ctx, first.snapshotSeal)
+			require.NoError(t, err)
+			require.Equal(t, first, observed)
+
+			// The third check runs after the transaction has returned and
+			// before opening readback. Never close a store under the pool lock.
+			closed := false
+			trip := &receiptDeadline{Context: ctx, remaining: 3, cancel: func() {
+				require.True(t, f.b.pool.mu.TryLock())
+				f.b.pool.mu.Unlock()
+				require.NoError(t, s.Close())
+				closed = true
+			}}
+			got, err := s.SaveImportSnapshot(trip, first.snapshotSeal, f.layout)
+			require.True(t, closed)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, ErrImportSnapshotUnknown)
+			require.Zero(t, got)
+			current := f.recoverSeal(t)
+			after, err := f.b.store.ReadImportSnapshot(ctx, current)
+			require.NoError(t, err)
+			require.Equal(t, first.ManifestSHA256(), after.ManifestSHA256())
+		})
 	}
 }
 
@@ -547,4 +586,52 @@ func TestImportSnapshotNeedsReconciledAccounting(t *testing.T) {
 	read, err := f.b.store.ReadImportSnapshot(ctx, saved.snapshotSeal)
 	require.NoError(t, err)
 	require.Equal(t, saved, read)
+}
+
+// Image admission also applies to services with no durable member. The
+// extra XFS restrictions only apply to names stored below a managed root.
+func TestImportSnapshotDisklessImagePaths(t *testing.T) {
+	f := sealedSnapshotFixture(t, false, 0)
+	var layout transferLayoutV2
+	require.NoError(t, json.Unmarshal([]byte(f.layout.layoutBody), &layout))
+	layout.Source[0].SKU = "scratch"
+	scratch := layout.Old[0]
+	scratch.SKU, scratch.DiskMB, scratch.ScratchDiskMB = "scratch", 0, 256
+	layout.Old = append(layout.Old, scratch)
+	row := RetentionEntry{
+		OriginalLeaseUUID: layout.Lease, Tenant: layout.Tenant, ProviderUUID: layout.Provider,
+		Partition: layout.Partition, Generation: layout.Generation, StackManifest: layout.Manifest,
+		Items: layout.Source, ResourceProfiles: layout.Old,
+	}
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		valid bool
+	}{
+		{"empty", nil, true},
+		{"image-only", []string{"/.fred-project-id", "/cache"}, true},
+		{"long-component", []string{"/" + strings.Repeat("a", 256)}, true},
+		{"mask-root", []string{"/"}, false},
+		{"managed-root", []string{"/_wp/log"}, false},
+		{"unrelated-order", []string{"/var", "/cache"}, false},
+		{"overlap", []string{"/data", "/data-other", "/data/log"}, false},
+		{"duplicate", []string{"/var", "/var"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			layout.Images[0].Paths = tc.paths
+			got, err := DescribeTransferLayout(row, layout.Images, layout.Target, layout.New)
+			if !tc.valid {
+				require.ErrorIs(t, err, ErrTransferConflict)
+				require.Zero(t, got)
+				require.False(t, layout.matchesMembers(2))
+				return
+			}
+			require.NoError(t, err)
+			body, err := json.Marshal(layout)
+			require.NoError(t, err)
+			require.Equal(t, string(body), got.layoutBody)
+			require.True(t, layout.matchesMembers(2))
+			require.False(t, layout.matchesMembers(3))
+		})
+	}
 }
