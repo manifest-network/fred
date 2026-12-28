@@ -30,6 +30,13 @@ func (v ImportSnapshot) ManifestSHA256() string {
 	return v.snapshotManifest
 }
 
+// ReplaysSeal identifies an unchanged checkpoint after a successful
+// save. It only compares these two observations. It cannot certify that
+// the seal is still current, even on the same store.
+func (v ImportSnapshot) ReplaysSeal(seal PrivateImportSeal) bool {
+	return v.ManifestSHA256() != "" && v.snapshotSeal == seal
+}
+
 // ReadImportSnapshot needs a current local seal. A retained or bound
 // booking can recover that seal without contacting the source. A stale
 // checkpoint cannot establish either absence or successful storage.

@@ -43,9 +43,17 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		oldMB, newMB int64
-	}{{"upgrade", 4, 32}, {"downgrade", 32, 4}, {"late-launch", 4, 32}} {
+		loss         snapshotLoss
+	}{
+		{"upgrade", 4, 32, snapshotOK},
+		{"downgrade", 32, 4, snapshotCallerLost},
+		{"owner-return", 4, 32, snapshotOwnerLost},
+		{"shutdown-return", 32, 4, snapshotShutdown},
+		{"late-launch", 4, 32, snapshotOK},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := rig.prepare(t, tc.oldMB, tc.newMB)
+			p := rig.prepareWithLayout(t, tc.oldMB, tc.newMB, 1<<20)
+			require.Positive(t, p.destLayout.EncodedBytes())
 			charged := p.destination.pool.Stats()
 			p.recordVolume(t)
 			p.drainClaimedSender(t)
@@ -368,6 +376,8 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			require.Zero(t, again)
 			require.Equal(t, 2, listed)
 			private(t)
+			want := p.checkSnapshot(t, owner, q, read, tc.loss)
+			private(t)
 			reopened, booking := q.reopenDestination(t, tc.oldMB, tc.newMB)
 			recovered := reopened.backend.retentionStore
 			_, err = recovered.RetainedImportSeal(p.ctx, q.booking)
@@ -375,6 +385,9 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			confirmed, err := recovered.RetainedImportSeal(p.ctx, booking)
 			require.NoError(t, err)
 			require.NotZero(t, confirmed)
+			snapshot, err := recovered.ReadImportSnapshot(p.ctx, confirmed)
+			require.NoError(t, err)
+			require.Equal(t, want, snapshot.ManifestSHA256())
 			require.Equal(t, charged, reopened.pool.Stats())
 			_, err = recovered.RecordedRetainedImport(p.ctx, booking, 1)
 			require.ErrorIs(t, err, shared.ErrTransferConflict)

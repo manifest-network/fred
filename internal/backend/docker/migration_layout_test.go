@@ -92,13 +92,19 @@ func TestMigrationLayoutFitsDeclaredBytes(t *testing.T) {
 		source := f.sourceID
 		source.Intent.IntentSHA256, err = target.Digest()
 		require.NoError(t, err)
-		plan, err := planTransfer(source, f.source, f.images, target, f.booked)
+		plan, snapshot, err := planTransfer(source, f.source, f.images, target, f.booked)
 		if limit == size-1 {
 			require.ErrorIs(t, err, shared.ErrTransferConflict)
 			require.Zero(t, plan)
+			require.Zero(t, snapshot)
 		} else {
 			require.NoError(t, err)
 			require.Equal(t, description.Digest(), plan.plannedLayout.layoutDigest)
+			if limit == 0 {
+				require.Zero(t, snapshot)
+			} else {
+				require.Equal(t, description, snapshot)
+			}
 		}
 	}
 }

@@ -48,12 +48,12 @@ func planWithFitCase(t *testing.T, f fitCase) plannedCase {
 	bindBackendToRetentionFixtureStore(t, b, store)
 	q := shared.DestinationQuote{Sizing: f.sizing(), PolicyRevision: 9, TransferDiskMB: 64, TransferInodes: 100}
 	destination := migration.Peer{Backend: "other", StorageID: uuid.NewString()}
-	plan, _, _ := pinTestPlan(t, b, f, destination, q, verifier, secret)
+	plan, _, _ := pinTestPlan(t, b, f, destination, q, verifier, secret, 0)
 	return plan
 }
 
 func pinTestPlan(t *testing.T, b *Backend, f fitCase, destination migration.Peer, q shared.DestinationQuote,
-	verifier migration.Verifier, secret string) (plannedCase, shared.RetainedSourcePin, migration.DestinationRequest) {
+	verifier migration.Verifier, secret string, layoutBytes int) (plannedCase, shared.RetainedSourcePin, migration.DestinationRequest) {
 	t.Helper()
 	store := b.retentionStore
 	f.source.CreatedAt = time.Now()
@@ -63,7 +63,7 @@ func pinTestPlan(t *testing.T, b *Backend, f fitCase, destination migration.Peer
 	hash := sha256.Sum256(old)
 	quoteHash, err := q.Digest()
 	require.NoError(t, err)
-	target := migration.Target{Items: f.target, DestinationQuoteSHA256: quoteHash, SourceProfilesSHA256: hex.EncodeToString(hash[:]), PolicyRevision: q.PolicyRevision}
+	target := migration.Target{LayoutBytes: layoutBytes, Items: f.target, DestinationQuoteSHA256: quoteHash, SourceProfilesSHA256: hex.EncodeToString(hash[:]), PolicyRevision: q.PolicyRevision}
 	revision, err := target.Digest()
 	require.NoError(t, err)
 	id, err := migration.ParseID(uuid.NewString())
@@ -91,7 +91,8 @@ func pinTestPlan(t *testing.T, b *Backend, f fitCase, destination migration.Peer
 }
 
 func (f plannedCase) layout() (transferPlan, error) {
-	return planTransfer(f.sourceID, f.source, f.images, f.destination, f.booked)
+	plan, _, err := planTransfer(f.sourceID, f.source, f.images, f.destination, f.booked)
+	return plan, err
 }
 
 func (f plannedCase) scope(t *testing.T) migration.Transfer {

@@ -2543,6 +2543,12 @@ A is gone. The snapshot grants no permission to create or bind a lease,
 activate, release or delete anything. The placement decision, both
 participants' promises and custody still require separate evidence.
 
+A reply can also be lost after journal readback, during the last check
+of the caller or the storage owner. The adapter compares the returned
+seal with the one it presented. If the checkpoint changed, reconcile
+the possible write. An unchanged checkpoint identifies a read-only
+replay. Both failures withhold the result and leave the set private.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
