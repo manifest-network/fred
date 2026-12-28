@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -37,9 +38,16 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 	old, err := owner.saveRecordedLayout(p.ctx, read, shared.TransferLayout{})
 	require.ErrorIs(t, err, shared.ErrTransferConflict)
 	require.Zero(t, old)
-	other := migrationFitCase(t)
-	other.source.Tenant = "another-tenant"
-	_, wrong, err := planMigrationVolumes(other.source, other.images, other.target, other.sizing())
+	require.NotErrorIs(t, err, shared.ErrImportSnapshotUnknown)
+	request, quote, err := q.destination.backend.retentionStore.ReservedDestination(q.booking)
+	require.NoError(t, err)
+	images := migrationFitCase(t).images
+	_, identical, err := planMigrationVolumes(retained, images, request.Target.Items, quote.Sizing)
+	require.NoError(t, err)
+	require.Equal(t, p.destLayout.Digest(), identical.Digest())
+	other := retained
+	other.Tenant = "another-tenant"
+	_, wrong, err := planMigrationVolumes(other, images, request.Target.Items, quote.Sizing)
 	require.NoError(t, err)
 	require.Positive(t, wrong.EncodedBytes())
 	require.NotEqual(t, p.destLayout.Digest(), wrong.Digest())
@@ -68,6 +76,7 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 	failed, err := owner.saveRecordedLayout(stopped, read, p.destLayout)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, failed)
+	require.NotErrorIs(t, err, shared.ErrImportSnapshotUnknown)
 	saved, err := p.firstSnapshot(t, owner, read, loss)
 	if loss != snapshotOK {
 		require.ErrorIs(t, err, shared.ErrImportSnapshotUnknown)
@@ -84,6 +93,7 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 	stale, err := owner.saveRecordedLayout(p.ctx, read, p.destLayout)
 	require.ErrorIs(t, err, shared.ErrTransferConflict)
 	require.Zero(t, stale)
+	require.NotErrorIs(t, err, shared.ErrImportSnapshotUnknown)
 
 	store := q.destination.backend.retentionStore
 	current, err := store.RetainedImportSeal(p.ctx, q.booking)
@@ -97,9 +107,13 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 		{"identity-after", true},
 		{"shutdown-before", false},
 		{"shutdown-after", true},
+		{"caller-after", true},
+		{"shutdown-during-refresh", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := owner
+			caller, cancel := context.WithCancel(p.ctx)
+			defer cancel()
 			shutdown, stopBackend := context.WithCancel(p.ctx)
 			defer stopBackend()
 			probe.importShutdown = shutdown
@@ -108,6 +122,18 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 			}
 			called := 0
 			probe.importInspection.refreshBackend = func(ctx context.Context) error {
+				if tc.name == "shutdown-during-refresh" && called > 0 {
+					// Wait on Done without polling Err. A synchronous check
+					// would hide a detached cancellation link.
+					stopBackend()
+					select {
+					case <-ctx.Done():
+						require.NoError(t, caller.Err())
+						return ctx.Err()
+					case <-time.After(2 * time.Second):
+						t.Fatal("shutdown did not wake the final snapshot refresh")
+					}
+				}
 				if tc.name == "identity-before" || (tc.name == "identity-after" && called > 0) {
 					return shared.ErrTransferConflict
 				}
@@ -119,13 +145,21 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 				require.NoError(t, err)
 				require.Equal(t, want, saved.ManifestSHA256())
 				require.True(t, saved.ReplaysSeal(v))
-				if tc.name == "shutdown-after" {
+				switch tc.name {
+				case "shutdown-after":
 					stopBackend()
+				case "caller-after":
+					cancel()
 				}
 				return saved, nil
 			}
-			result, err := probe.saveRecordedLayout(p.ctx, current, p.destLayout)
-			require.ErrorIs(t, err, shared.ErrTransferConflict)
+			result, err := probe.saveRecordedLayout(caller, current, p.destLayout)
+			if tc.name == "caller-after" {
+				require.ErrorIs(t, err, context.Canceled)
+				require.NotErrorIs(t, err, shared.ErrTransferConflict)
+			} else {
+				require.ErrorIs(t, err, shared.ErrTransferConflict)
+			}
 			require.Zero(t, result)
 			// This call had no write to lose, even if the last guard failed.
 			require.NotErrorIs(t, err, shared.ErrImportSnapshotUnknown)

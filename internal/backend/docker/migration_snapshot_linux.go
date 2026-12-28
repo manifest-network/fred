@@ -20,19 +20,39 @@ func (p importPreparer) saveRecordedLayout(ctx context.Context, seal shared.Priv
 	if _, ok := ctx.Deadline(); !ok {
 		return none, shared.ErrTransferConflict
 	}
-	check := func(work context.Context) error {
-		if err := v.stillLocal(work); err != nil {
+	// Only the in-memory ownership check belongs after detachment.
+	// Both daemon refreshes may wait on work.Done(). Keep the shutdown
+	// link live through those waits and sample the original owners even
+	// when their cancellation callbacks have not run yet.
+	err := withAdapterScope(ctx, p.importShutdown, v.stillLocal, func(work context.Context) error {
+		check := func(guard func(context.Context) error) error {
+			if err := checkAdapterLifetime(ctx, p.importShutdown); err != nil {
+				return err
+			}
+			err := guard(work)
+			if ended := checkAdapterLifetime(ctx, p.importShutdown); ended != nil {
+				return errors.Join(ended, err)
+			}
 			return err
 		}
-		if err := v.refreshBackend(work); err != nil {
+		if err := check(v.refreshBackend); err != nil {
 			return err
 		}
-		return v.stillLocal(work)
-	}
-	err := withAdapterScope(ctx, p.importShutdown, check, func(work context.Context) error {
+		if err := check(v.stillLocal); err != nil {
+			return err
+		}
 		var err error
 		result, err = p.persistLayout(work, seal, layout)
-		return err
+		if err != nil {
+			return err
+		}
+		if result.ManifestSHA256() == "" {
+			return shared.ErrImportSnapshotUnknown
+		}
+		if err := check(v.stillLocal); err != nil {
+			return err
+		}
+		return check(v.refreshBackend)
 	})
 	if err != nil {
 		// A successful write changes the checkpoint. If the last owner
@@ -42,9 +62,6 @@ func (p importPreparer) saveRecordedLayout(ctx context.Context, seal shared.Priv
 			return none, errors.Join(shared.ErrImportSnapshotUnknown, err)
 		}
 		return none, err
-	}
-	if result == none {
-		return none, shared.ErrImportSnapshotUnknown
 	}
 	return result, nil
 }

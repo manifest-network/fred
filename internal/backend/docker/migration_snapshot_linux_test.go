@@ -25,10 +25,11 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 		{"missing-owner", errImportSetup, 0},
 		{"missing-refresh", errImportSetup, 0},
 		{"lost-between-checks", shared.ErrTransferConflict, 0},
+		{"shutdown-in-refresh", shared.ErrTransferConflict, 0},
 		{"journal-refusal", shared.ErrTransferConflict, 1},
 		{"journal-unknown", shared.ErrImportSnapshotUnknown, 1},
 		{"lost-and-stopped", shared.ErrImportSnapshotUnknown, 1},
-		{"owner-after", shared.ErrTransferConflict, 1},
+		{"empty-before-owner-loss", shared.ErrImportSnapshotUnknown, 1},
 		{"empty-reply", shared.ErrImportSnapshotUnknown, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -42,12 +43,18 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 				importInspection: storageInspection{
 					stillLocal: func(context.Context) error {
 						checks++
-						if (test.name == "lost-between-checks" && checks == 2) || (test.name == "owner-after" && checks == 3) {
+						if (test.name == "lost-between-checks" && checks == 2) || (test.name == "empty-before-owner-loss" && checks == 3) {
 							return shared.ErrTransferConflict
 						}
 						return nil
 					},
-					refreshBackend: func(ctx context.Context) error { return ctx.Err() },
+					refreshBackend: func(ctx context.Context) error {
+						if test.name == "shutdown-in-refresh" {
+							halt()
+							return context.Canceled
+						}
+						return ctx.Err()
+					},
 				},
 				persistLayout: func(work context.Context, _ shared.PrivateImportSeal, _ shared.TransferLayout) (shared.ImportSnapshot, error) {
 					writes++
@@ -56,7 +63,7 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 					case "lost-and-stopped":
 						halt()
 						return shared.ImportSnapshot{}, errors.Join(shared.ErrImportSnapshotUnknown, context.Canceled)
-					case "empty-reply", "owner-after":
+					case "empty-reply", "empty-before-owner-loss":
 						return shared.ImportSnapshot{}, nil
 					}
 					return shared.ImportSnapshot{}, test.want
@@ -82,16 +89,24 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 			observed, err := p.saveRecordedLayout(caller, shared.PrivateImportSeal{}, shared.TransferLayout{})
 			require.ErrorIs(t, err, test.want)
 			require.Zero(t, observed)
+			if test.want != shared.ErrImportSnapshotUnknown {
+				require.NotErrorIs(t, err, shared.ErrImportSnapshotUnknown)
+			}
 			require.Equal(t, test.writes, writes)
 			switch test.name {
+			case "shutdown-in-refresh":
+				require.NoError(t, caller.Err())
+				require.ErrorIs(t, err, context.Canceled)
+				require.Equal(t, 1, checks)
 			case "lost-between-checks":
 				require.Equal(t, 2, checks)
 			case "lost-and-stopped":
 				require.Equal(t, 2, checks)
 				require.ErrorIs(t, err, context.Canceled)
 				require.NotErrorIs(t, err, shared.ErrTransferConflict)
-			case "owner-after":
-				require.Equal(t, 3, checks)
+			case "empty-before-owner-loss":
+				require.Equal(t, 2, checks)
+				require.NotErrorIs(t, err, shared.ErrTransferConflict)
 			}
 		})
 	}
