@@ -49,6 +49,7 @@ type epochCheckpoint struct {
 	Epoch        uint64      `json:"epoch"`
 	Volume       int         `json:"volume"`
 	Checksum     string      `json:"checksum"`
+	Reading      readerHold  `json:"reading,omitzero"`
 }
 
 func transferSet(scope migration.Transfer) (string, error) {
@@ -144,26 +145,36 @@ func (j epochJournal) readEpoch(tx *bolt.Tx, key string, owner []byte, marked bo
 
 const epochSlot = maxAuthoritativeInspectionBytes / maxAuthoritativeInspectionRows
 
-func (j epochJournal) writeEpoch(tx *bolt.Tx, key string, owner []byte, e epochCheckpoint) error {
+func (j epochJournal) epochBody(key string, owner []byte, e epochCheckpoint) ([]byte, error) {
 	if !j.validWorker(e) {
-		return errInvalidCheckpoint
+		return nil, errInvalidCheckpoint
 	}
-	previous := e
 	checksum, err := j.checksum(owner, e)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	e.Checksum = checksum
 	body, err := json.Marshal(e)
 	if err != nil || len(key)+len(body) > epochSlot {
+		return nil, errInvalidCheckpoint
+	}
+	return body, nil
+}
+
+func (j epochJournal) writeEpoch(tx *bolt.Tx, key string, owner []byte, e epochCheckpoint) error {
+	if e.Reading != (readerHold{}) {
 		return errInvalidCheckpoint
+	}
+	body, err := j.epochBody(key, owner, e)
+	if err != nil {
+		return err
 	}
 	bucket, err := tx.CreateBucketIfNotExists([]byte(j))
 	if err != nil {
 		return err
 	}
 	if e.Phase != workerAdmitted && e.Phase != workerUnused {
-		if err := j.requirePreviousWorker(previous, bucket.Get([]byte(key))); err != nil {
+		if err := j.requirePreviousWorker(e, bucket.Get([]byte(key))); err != nil {
 			return err
 		}
 		return bucket.Put([]byte(key), body)
@@ -327,7 +338,17 @@ func (r migrationSourceRecord) encodeExportEpoch(tx *bolt.Tx, key string) ([]byt
 }
 
 func (r destinationRecord) encodeImportEpoch(tx *bolt.Tx, key string) ([]byte, error) {
+	before, _, err := readDestination(tx, key)
+	if err != nil {
+		return nil, err
+	}
 	e := r.importCheckpoint
+	if e.Reading != (readerHold{}) || (before != nil && before.importCheckpoint.Reading != (readerHold{})) {
+		return r.encodeReaderChange(tx, key, before)
+	}
+	if err := r.preserveReceived(before); err != nil {
+		return nil, err
+	}
 	if e.Epoch == 0 {
 		return json.Marshal(r)
 	}

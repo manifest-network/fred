@@ -19,6 +19,9 @@ const (
 )
 
 func (j epochJournal) validWorker(e epochCheckpoint) bool {
+	if e.Reading != (readerHold{}) && (j != importEpochs || !e.workerSettled() || !e.Reading.valid()) {
+		return false
+	}
 	switch e.Phase {
 	case workerAdmitted, workerUnused:
 		return e.DomainSHA256 == ""
@@ -122,6 +125,9 @@ func (j epochJournal) afterWorker(e epochCheckpoint, stamp string) (epochCheckpo
 }
 
 func (j epochJournal) reconcileWorker(e epochCheckpoint, scope migration.Transfer, guard workerGuard) (epochCheckpoint, error) {
+	if e.Reading != (readerHold{}) {
+		return epochCheckpoint{}, ErrTransferBusy
+	}
 	set, err := transferSet(scope)
 	if err != nil || e.SetSHA256 != set || e.Volume != scope.Volume || e.Epoch != scope.Epoch || !j.validWorker(e) {
 		return epochCheckpoint{}, ErrTransferConflict

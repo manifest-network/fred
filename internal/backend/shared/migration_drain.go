@@ -16,6 +16,10 @@ const (
 )
 
 func (e epochCheckpoint) epochSettled() bool {
+	return e.Reading == (readerHold{}) && e.workerSettled()
+}
+
+func (e epochCheckpoint) workerSettled() bool {
 	return e.Phase == workerUnused || e.Phase == workerDrained || e.Phase == workerReceived || e.Phase == workerCleared
 }
 

@@ -22,30 +22,46 @@ type RecordedImport struct {
 // RecordedRetainedImport describes a committed member of a retained booking.
 func (s *RetentionStore) RecordedRetainedImport(ctx context.Context, receipt DestinationReservation, ordinal int) (RecordedImport, error) {
 	var none RecordedImport
-	r, err := s.recordedOwner(ctx, receipt.issuer, receipt.bookingKey, receipt.bookingFence)
+	r, err := s.retainedRecordedOwner(ctx, receipt)
 	if err != nil {
 		return none, err
 	}
-	if r.Phase != destinationHeld {
-		return none, ErrTransferConflict
-	}
 	return r.recordedAt(s, ordinal)
+}
+
+func (s *RetentionStore) retainedRecordedOwner(ctx context.Context, receipt DestinationReservation) (*destinationRecord, error) {
+	r, err := s.recordedOwner(ctx, receipt.issuer, receipt.bookingKey, receipt.bookingFence)
+	if err != nil {
+		return nil, err
+	}
+	if r.Phase != destinationHeld {
+		return nil, ErrTransferConflict
+	}
+	return r, nil
 }
 
 // RecordedBoundImport requires the exact stopped cohort. A capacity
 // reservation alone cannot select an instance for recovery.
 func (s *RetentionStore) RecordedBoundImport(ctx context.Context, receipt BoundDestination, ordinal int) (RecordedImport, error) {
 	var none RecordedImport
-	b := receipt.boundReservation
-	r, err := s.recordedOwner(ctx, b.issuer, b.liveBookingKey, b.liveBookingFence)
+	r, err := s.boundRecordedOwner(ctx, receipt)
 	if err != nil {
 		return none, err
 	}
+	return r.recordedAt(s, ordinal)
+}
+
+func (s *RetentionStore) boundRecordedOwner(ctx context.Context, receipt BoundDestination) (*destinationRecord, error) {
+	b := receipt.boundReservation
+	r, err := s.recordedOwner(ctx, b.issuer, b.liveBookingKey, b.liveBookingFence)
+	if err != nil {
+		return nil, err
+	}
 	stop, err := r.stopped()
 	if err != nil || stop != receipt.boundCohort {
-		return none, ErrTransferConflict
+		return nil, ErrTransferConflict
 	}
-	return r.recordedAt(s, ordinal)
+	return r, nil
 }
 
 // CheckRecordedImport returns the original scope only while the journal

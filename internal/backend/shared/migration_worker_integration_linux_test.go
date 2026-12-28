@@ -15,6 +15,14 @@ import (
 
 // Borrow a freshly opened domain for every operation, including after
 // reopening the owner. No test hooks in claim or drain, no live tenant.
+func liveWorkerPolicy(t *testing.T) worker.Policy {
+	t.Helper()
+	group := testutil.ConfigureWorkerGroup(t)
+	return worker.Policy{Group: group.Name, Device: worker.Device{Major: group.Major, Minor: group.Minor},
+		MilliCPU: 250, MemoryBytes: 128 << 20, Tasks: 12,
+		ReadBytesPerSecond: 500, WriteBytesPerSecond: 400, ReadIOPS: 300, WriteIOPS: 200}
+}
+
 func liveWorker(t *testing.T, local migration.Peer) func(func(workerGuard) error) error {
 	t.Helper()
 	return liveWorkerContext(t, t.Context(), local)
@@ -22,10 +30,7 @@ func liveWorker(t *testing.T, local migration.Peer) func(func(workerGuard) error
 
 func liveWorkerContext(t *testing.T, ctx context.Context, local migration.Peer) func(func(workerGuard) error) error {
 	t.Helper()
-	group := testutil.ConfigureWorkerGroup(t)
-	policy := worker.Policy{Group: group.Name, Device: worker.Device{Major: group.Major, Minor: group.Minor},
-		MilliCPU: 250, MemoryBytes: 128 << 20, Tasks: 12,
-		ReadBytesPerSecond: 500, WriteBytesPerSecond: 400, ReadIOPS: 300, WriteIOPS: 200}
+	policy := liveWorkerPolicy(t)
 	return func(fn func(workerGuard) error) error {
 		t.Helper()
 		d, err := worker.Open(local, policy)

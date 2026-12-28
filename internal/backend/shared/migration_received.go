@@ -5,8 +5,6 @@ import (
 	"math"
 	"slices"
 
-	bolt "go.etcd.io/bbolt"
-
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/migration"
 )
@@ -25,8 +23,9 @@ const (
 // the frozen set and its own epoch. These observations are not evidence
 // of current physical ownership and cannot authorize an effect.
 type receivedPrefix struct {
-	Durable int              `json:"durable"`
-	Members []receivedMember `json:"members"`
+	Durable        int              `json:"durable"`
+	Members        []receivedMember `json:"members"`
+	ReaderRevision uint64           `json:"reader_revision,omitempty"`
 }
 
 type receivedMember struct {
@@ -78,6 +77,9 @@ func (r *destinationRecord) checkImportInstance(scope migration.Transfer) error 
 
 func (r *destinationRecord) validateReceived() error {
 	p, e := r.Received, r.importCheckpoint
+	if !r.validReaderRevision() {
+		return errInvalidCheckpoint
+	}
 	if p != nil {
 		if r.Booking == nil || r.Booking.ImportSet == nil || e.Epoch == 0 {
 			return errInvalidCheckpoint
@@ -117,17 +119,13 @@ func (r *destinationRecord) validateReceived() error {
 // cancellation can never shrink or rewrite a verified prefix. A new
 // entry requires the exact dirty predecessor. writeEpoch separately
 // compares every field of that predecessor, including its checksum.
-func (r destinationRecord) preserveReceived(tx *bolt.Tx, key string) error {
-	before, _, err := readDestination(tx, key)
-	if err != nil {
-		return err
-	}
+func (r destinationRecord) preserveReceived(before *destinationRecord) error {
 	after := r.Received
 	if before == nil || before.Received == nil {
 		if after == nil {
 			return nil
 		}
-		if before == nil || len(after.Members) != 1 {
+		if before == nil || len(after.Members) != 1 || after.ReaderRevision != 0 {
 			return errInvalidCheckpoint
 		}
 	} else {
@@ -136,7 +134,7 @@ func (r destinationRecord) preserveReceived(tx *bolt.Tx, key string) error {
 			return ErrTransferBusy
 		}
 		n := len(prior.Members)
-		if prior.Durable != after.Durable || len(after.Members) < n || !slices.Equal(prior.Members, after.Members[:n]) {
+		if prior.ReaderRevision != after.ReaderRevision || prior.Durable != after.Durable || len(after.Members) < n || !slices.Equal(prior.Members, after.Members[:n]) {
 			return errInvalidCheckpoint
 		}
 		if len(after.Members) == n {

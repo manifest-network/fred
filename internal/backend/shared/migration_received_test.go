@@ -239,7 +239,7 @@ func TestTransferReceivedPrefixPrepaidSizes(t *testing.T) {
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(body)+1, importMemberAllowance)
 	for _, n := range []int{1, 2, backend.MaxOperationQuantity} {
-		p := &receivedPrefix{Durable: n, Members: make([]receivedMember, n)}
+		p := &receivedPrefix{Durable: n, Members: make([]receivedMember, n), ReaderRevision: math.MaxUint64 - 1}
 		for i := range p.Members {
 			p.Members[i] = m
 		}
