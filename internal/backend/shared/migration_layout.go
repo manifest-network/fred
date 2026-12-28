@@ -46,16 +46,44 @@ func (TransferLayout) MarshalJSON() ([]byte, error) {
 // DescribeTransferLayout takes the images in source service order.
 // A zero result cannot match any valid transfer commitment.
 func DescribeTransferLayout(source RetentionEntry, images []LayoutImage, target []backend.LeaseItem, sizing DestinationSizing) (TransferLayout, error) {
-	body, err := json.Marshal(transferLayoutV2{
+	layout := transferLayoutV2{
 		Version: 2, Lease: source.OriginalLeaseUUID, Tenant: source.Tenant,
 		Provider: source.ProviderUUID, Partition: source.Partition, Generation: source.Generation,
 		Manifest: source.StackManifest, Images: images, Source: source.Items, Target: target,
 		Old: source.ResourceProfiles, New: sizing,
-	})
+	}
+	if !layout.completeDescription() {
+		return TransferLayout{}, ErrTransferConflict
+	}
+	body, err := json.Marshal(layout)
 	if err != nil {
 		return TransferLayout{}, err
 	}
 	return TransferLayout{layoutBody: string(body)}, nil
+}
+
+// Validate the shape of the persisted description independently of the
+// Docker fit decision. Only a journal owner can bind it to a booking.
+func (l transferLayoutV2) completeDescription() bool {
+	if l.Version != 2 || !backend.IsCanonicalLeaseUUID(l.Lease) || !backend.IsCanonicalLeaseUUID(l.Provider) ||
+		l.Tenant == "" || l.Generation < 0 || len(l.Source) == 0 || len(l.Source) != len(l.Images) ||
+		checkTransferShape(l.Source, l.Target) != nil || len(l.New.Profiles) != len(l.New.InodesPerSKU) ||
+		l.Manifest == nil || l.Manifest.ValidateStored() != nil ||
+		manifest.ValidateStackAgainstItems(l.Manifest, l.Source) != nil || manifest.ValidateStackAgainstItems(l.Manifest, l.Target) != nil ||
+		ValidateSKUResourceSnapshot(l.Source, l.Old) != nil || ValidateSKUResourceSnapshot(l.Target, l.New.Profiles) != nil {
+		return false
+	}
+	for _, image := range l.Images {
+		if image.ID == "" {
+			return false
+		}
+	}
+	for _, limit := range l.New.InodesPerSKU {
+		if limit <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (l TransferLayout) Digest() [sha256.Size]byte {

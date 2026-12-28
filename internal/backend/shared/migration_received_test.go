@@ -26,9 +26,18 @@ type receivedFixture struct {
 
 func newReceivedFixture(t *testing.T) *receivedFixture {
 	t.Helper()
+	return receivedWithLayout(t, 0)
+}
+
+func receivedWithLayout(t *testing.T, layoutBytes int) *receivedFixture {
+	t.Helper()
 	a := newRunningFixture(t, oneRunningSlot())
 	b := newDestinationFixture(t, testDestinationConfig())
 	r := b.request(t)
+	r.Target.LayoutBytes = layoutBytes
+	digest, err := r.Target.Digest()
+	require.NoError(t, err)
+	r.Source.Intent.IntentSHA256 = digest
 	r.Source.Intent.Source.StorageID = a.stores.storage.ID().String()
 	hold, _ := b.commands(t, r)
 	receipt, err := b.store.ReserveDestination(hold)
