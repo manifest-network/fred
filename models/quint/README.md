@@ -175,7 +175,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_recorded_set](migration_recorded_set.qnt) | Recheck all committed members in order. Require the same owner, the current pass and exactly two reader transitions per comparison. | 3,412 |
 | [migration_private_seal](migration_private_seal.qnt) | Seal only the freshly compared, excluded set at the current booking. Reconcile an interrupted write without exposing the data or refunding the booking. | 330 |
 | [migration_private_reservation](migration_private_reservation.qnt) | Bracket physical inspection with two launch and journal checks. Require fresh replies from the same reservation attempt and device. | 668 |
-| [migration_handoff_snapshot](migration_handoff_snapshot.qnt) | Preserve the exact layout under one private seal, spend prepaid journal bytes only once and recover a committed layout without A. | 1,284 |
+| [migration_handoff_snapshot](migration_handoff_snapshot.qnt) | Preserve the exact layout under one private seal, spend prepaid journal bytes only once and recover a committed layout without A. | 1,540 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_creation_read](migration_creation_read.qnt) | Identify the new lease from one registered transaction, its creation event and the exact bytes on the expected chain. | 255 |
@@ -1004,8 +1004,13 @@ verified layout commitment. The returned digest covers the retained
 manifest alone. It may differ from the original upload after an update.
 A crash can interrupt either side of the transaction. A fresh local read
 can distinguish a missing snapshot from a durable one. An unavailable
-or conflicting answer after admission leaves the result unknown. Both
-copies stay charged and private throughout. No step binds a lease,
+or conflicting answer after a seal change leaves the write outcome
+unknown. The same failure on a read or an unchanged-seal replay yields a
+read error. Neither error establishes absence. Losing ownership or
+observing shutdown after reading the journal also suppresses a successful
+reply. Independent checks track which call froze a fresh layout so a
+mutation that blames a replay for a lost write fails even if the durable
+bytes match. Both copies stay charged and private throughout. No step binds a lease,
 transfers custody, releases storage or launches a workload.
 
 An accounting hold prevents both writes and reads. On restart the model
@@ -1014,12 +1019,14 @@ An outstanding hold can force a refusal even if a write committed before
 the crash. Restart changes the local issuer. Cached observations and
 replays with a different layout cannot stand in for a fresh matching seal.
 
-TLC visits 1,284 states for safety and conditional termination, and 564
-for successful recovery with at most one restart. Each temporal property
-has four controls that omit one fairness assumption at a time. The
-[72 schedules](migration_handoff_snapshot_test.qnt) cover both commit
+TLC visits 1,540 states for safety and conditional termination, and 628
+for successful recovery with at most one restart. The 75 cases include
+ten temporal checks. Each temporal property has four controls that omit
+one fairness assumption at a time. The
+[86 schedules](migration_handoff_snapshot_test.qnt) cover both commit
 outcomes, accounting holds, caller mutation, competing owners, stale
-replays, readback faults and recovery without a source.
+replays, readback faults, owner loss, shutdown, and recovery without a
+source.
 
 The [reader return model](migration_reader_return.qnt) follows the
 original owner from a submitted root through the final decision. A
