@@ -168,6 +168,32 @@ historical inclusion only. The placement owner must still obtain fresh
 lease and timing evidence before binding. No endpoint invokes this
 reader or authorizes a broadcast.
 
+The internal [pending reader](../internal/chain/lease_pending.go)
+uses the creation block ID and time to check the target. It reads the
+trusted tip, queries the current pending timeout and both leases at that
+height, and confirms the same chain, height, block ID and time at the
+end. Every billing reply needs exactly one matching height header.
+Missing or inconsistent evidence requires a complete new read. No caller
+can select a historical height. An oversized block or an unavailable
+index can prevent progress without releasing either hold.
+
+Require the original tenant and provider, a terminal source by creation,
+and an unacknowledged PENDING target with the exact creation timestamp,
+manifest hash and item count. Freeze each ordered item, price and
+timestamp before issuing the next query. The returned copies are for
+comparison. Placement still has to validate exact items against the
+sealed plan, enforce billing policy and check exclusion under its own
+claims before any effect.
+
+The deadline is the earlier of the operation cutoff and creation time
+plus the timeout observed at the pinned height. The owner must keep
+that earlier bound on retry. Reject an unknown or excessive clock skew,
+a stale observation or a budget that only just fits. Start at the later
+of local time and chain time, deduct the entire elapsed read, and
+reserve positive times for activation, readiness, callback,
+acknowledgment and a safety margin. Neither a successful read nor a
+timeout authorizes a lease mutation or a change of ownership.
+
 An abort can win while the transaction is in flight. Return the source to
 protected recovery and drain B independently. Keep tracking creation until
 the integrator durably rules out submission, the exact transaction has

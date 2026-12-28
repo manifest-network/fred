@@ -52,7 +52,7 @@ type LeaseCreationQuery struct {
 type LeaseCreation struct {
 	reader *Client
 	query  LeaseCreationQuery
-	height int64
+	block  leaseBlock
 	lease  string
 }
 
@@ -60,12 +60,12 @@ type LeaseCreation struct {
 func (o LeaseCreation) LeaseUUID() string { return o.lease }
 
 // BlockHeight identifies the block containing the registered bytes.
-func (o LeaseCreation) BlockHeight() int64 { return o.height }
+func (o LeaseCreation) BlockHeight() int64 { return o.block.height }
 
 // Matches checks the exact observation before it can be used for another
 // read. A serialized UUID and height cannot reconstruct this observation.
 func (o LeaseCreation) Matches(c *Client, q LeaseCreationQuery) bool {
-	return c != nil && o.reader == c && o.query == q && o.height > 0 && o.lease != ""
+	return c != nil && o.reader == c && o.query == q && o.block.height > 0 && o.lease != ""
 }
 
 func canonicalCreationUUID(s string) bool {
@@ -92,13 +92,13 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 	}
 	work, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := checkCreationRead(ctx, work); err != nil {
+	if err := checkLeaseRead(ctx, work); err != nil {
 		return none, err
 	}
 	start := time.Now()
 	result, err := c.txService.GetTx(work, &tx.GetTxRequest{Hash: strings.ToUpper(hex.EncodeToString(q.TxSHA256[:]))})
 	recordQueryMetrics("lease_creation_result", start)
-	if stopped := checkCreationRead(ctx, work); stopped != nil {
+	if stopped := checkLeaseRead(ctx, work); stopped != nil {
 		return none, stopped
 	}
 	if err != nil || result == nil || result.TxResponse == nil {
@@ -106,34 +106,36 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 	}
 	response := result.TxResponse
 	lease, ok := q.createdLease(response)
+	if err := checkLeaseRead(ctx, work); err != nil {
+		return none, err
+	}
 	if !ok {
 		return none, ErrCreationMismatch
 	}
 	height := response.Height
-	if err := checkCreationRead(ctx, work); err != nil {
-		return none, err
-	}
 	start = time.Now()
 	block, err := cmtservice.NewServiceClient(c.conn).GetBlockByHeight(work, &cmtservice.GetBlockByHeightRequest{Height: height})
 	recordQueryMetrics("lease_creation_block", start)
-	if stopped := checkCreationRead(ctx, work); stopped != nil {
+	if stopped := checkLeaseRead(ctx, work); stopped != nil {
 		return none, stopped
 	}
-	if err != nil || block == nil || block.SdkBlock == nil {
+	if err != nil || block == nil || block.SdkBlock == nil || block.BlockId == nil {
 		return none, ErrCreationUnavailable
 	}
-	if !q.includesTransaction(block.SdkBlock, height) {
-		return none, ErrCreationMismatch
-	}
-	if err := checkCreationRead(ctx, work); err != nil {
+	included, ok := observedBlock(block.SdkBlock, block.BlockId, q.ChainID)
+	matched := ok && q.includesTransaction(block.SdkBlock, height)
+	if err := checkLeaseRead(ctx, work); err != nil {
 		return none, err
 	}
-	return LeaseCreation{reader: c, query: q, height: height, lease: lease}, nil
+	if !matched {
+		return none, ErrCreationMismatch
+	}
+	return LeaseCreation{reader: c, query: q, block: included, lease: lease}, nil
 }
 
 // Check the parent directly as delivery to the derived context can lag.
 // An elapsed deadline invalidates a reply even before its timer fires.
-func checkCreationRead(caller, work context.Context) error {
+func checkLeaseRead(caller, work context.Context) error {
 	if err := caller.Err(); err != nil {
 		return err
 	}
@@ -180,18 +182,21 @@ func (q LeaseCreationQuery) createdLease(r *sdk.TxResponse) (string, bool) {
 		}
 	}
 	lease := attrs[billingtypes.AttributeKeyLeaseUUID]
-	return lease, canonicalCreationUUID(lease) && lease != q.SourceLease &&
-		attrs[billingtypes.AttributeKeyTenant] == q.Tenant &&
-		attrs[billingtypes.AttributeKeyProviderUUID] == q.ProviderUUID &&
-		attrs[billingtypes.AttributeKeyMetaHash] == hex.EncodeToString(q.ManifestSHA256[:]) &&
-		attrs[billingtypes.AttributeKeyItemCount] == strconv.Itoa(q.ItemCount)
+	if !canonicalCreationUUID(lease) || lease == q.SourceLease ||
+		attrs[billingtypes.AttributeKeyTenant] != q.Tenant ||
+		attrs[billingtypes.AttributeKeyProviderUUID] != q.ProviderUUID ||
+		attrs[billingtypes.AttributeKeyMetaHash] != hex.EncodeToString(q.ManifestSHA256[:]) ||
+		attrs[billingtypes.AttributeKeyItemCount] != strconv.Itoa(q.ItemCount) {
+		return "", false
+	}
+	return lease, true
 }
 
 // The decoded transaction is not the original serialization. Match the
 // registered CometBFT hash against exactly one raw transaction in the
 // block at the result height. The configured node supplies both reads.
 func (q LeaseCreationQuery) includesTransaction(block *cmtservice.Block, height int64) bool {
-	if block.Header.Height != height || block.Header.ChainID != q.ChainID {
+	if block.Header.Height != height {
 		return false
 	}
 	seen := false
