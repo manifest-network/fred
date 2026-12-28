@@ -16,6 +16,26 @@ import (
 	"github.com/manifest-network/fred/internal/fsidentity"
 )
 
+// Stop at the real second physical reservation. The first root is
+// already held and the higher-numbered root is held by another user.
+type stopOnSealWait struct {
+	context.Context
+	access  *volumeAccessCoordinator
+	blocked fsidentity.Identity
+	stop    context.CancelFunc
+}
+
+func (c stopOnSealWait) Done() <-chan struct{} {
+	c.access.mu.Lock()
+	entry := c.access.active[c.blocked]
+	waiting := len(c.access.active) == 2 && entry != nil && entry.users == 2
+	c.access.mu.Unlock()
+	if waiting {
+		c.stop()
+	}
+	return c.Context.Done()
+}
+
 // A real, recorded pair spans a destination restart. The only fake
 // writer observations are at the Docker API boundary.
 func TestIntegration_XFS_PrivateSeal(t *testing.T) {
@@ -116,6 +136,64 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 				require.Equal(t, 1, count)
 				return
 			}
+			t.Run("interrupted-reservation", func(t *testing.T) {
+				one, err := fsidentity.InspectDirectory(firstRoot)
+				require.NoError(t, err)
+				two, err := fsidentity.InspectDirectory(secondRoot)
+				require.NoError(t, err)
+				if one.Inode > two.Inode {
+					one, two = two, one
+				}
+				require.Equal(t, one.Device, two.Device)
+				require.Less(t, one.Inode, two.Inode)
+				blocker, err := b.volumeAccess.reserve(p.ctx, []fsidentity.Identity{two})
+				require.NoError(t, err)
+				defer blocker.release()
+				shutdown, stop := context.WithCancel(t.Context())
+				defer stop()
+				attempt := owner
+				attempt.importShutdown = shutdown
+				attempt.sealPrivate = func(c context.Context, v *recordedStorage, target plannedReader) (shared.PrivateImportSeal, error) {
+					return owner.sealPrivate(stopOnSealWait{c, &b.volumeAccess, two, stop}, v, target)
+				}
+				got, err := attempt.sealRecordedSet(p.ctx, fresh(1))
+				require.ErrorIs(t, shutdown.Err(), context.Canceled)
+				require.NoError(t, p.ctx.Err())
+				require.ErrorIs(t, err, shared.ErrTransferConflict)
+				require.NotErrorIs(t, err, context.Canceled)
+				require.False(t, blocker.lifetime.released.Load())
+				blocker.release()
+				denied(t, got, err)
+			})
+			t.Run("panic-during-inspection", func(t *testing.T) {
+				// Exercise the reservation itself without the adapter's
+				// outer cleanup. No handle may escape this unwind.
+				start := fresh(1)
+				fault := errors.New("interrupted writer inventory")
+				require.NoError(t, owner.withRecordedReader(p.ctx, func(c context.Context, v *recordedStorage) error {
+					held := &privateImportSet{sealInspection: v, sealPlan: start.readerPlan,
+						sealAccess: &b.volumeAccess, sealSettlement: b.closeSettlement}
+					defer func() { require.NoError(t, held.releasePrivateSet()) }()
+					var parent *os.File
+					var roots *reservedVolumeSet
+					held.sealWriters = func(context.Context) ([]ContainerInfo, error) {
+						parent, roots = held.sealParent, held.sealRoots
+						panic(fault)
+					}
+					require.PanicsWithValue(t, fault, func() {
+						_, _ = s.SealRecordedSet(c, start.assignedReader, held)
+					})
+					require.NotNil(t, parent)
+					require.NotNil(t, roots)
+					require.Len(t, roots.ids, 2)
+					require.True(t, roots.lifetime.released.Load())
+					_, err := parent.Stat()
+					require.ErrorIs(t, err, os.ErrClosed)
+					require.Zero(t, *held)
+					return nil
+				}))
+				private(t)
+			})
 			for _, mode := range []string{"wrong-first", "wrong-plan", "writer", "read-only-parent", "read-only-alias", "list-failure", "list-shutdown", "mount-before", "owner-before", "owner-after", "first-quota", "first-marker", "mount-after", "lost-reply", "late-caller", "late-shutdown"} {
 				t.Run(mode, func(t *testing.T) {
 					start := fresh(1)
@@ -153,6 +231,10 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 						require.False(t, (retainedWriterRoot{retainedPath: secondRoot, canonicalPath: secondRoot}).writerOverlaps(alias))
 						require.NoError(t, unix.Mount(secondRoot, alias, "", unix.MS_BIND, ""))
 						restore = func() { require.NoError(t, unix.Unmount(alias, 0)) }
+						require.NoError(t, unix.Mount("", alias, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY, ""))
+						var mounted unix.Statfs_t
+						require.NoError(t, unix.Statfs(alias, &mounted))
+						require.NotZero(t, mounted.Flags&unix.ST_RDONLY)
 					}
 					b.docker = &mockDockerClient{ListVolumeWritersFn: func(context.Context) ([]ContainerInfo, error) {
 						lists++

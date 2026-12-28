@@ -57,6 +57,15 @@ func TestPrivateReservationsRequireExactRoots(t *testing.T) {
 		func(m *RecordedImport) { m.recordedDurable++ },
 		func(m *RecordedImport) { m.recordedChecksum = "" },
 		func(m *RecordedImport) { m.recordedMember.RootInode = roots[0].Inode },
+		func(m *RecordedImport) { m.recordedMember.MarkerInode = 0 },
+		func(m *RecordedImport) { m.recordedMember.MarkerInode = m.recordedMember.RootInode },
+		func(m *RecordedImport) { m.recordedMember.MarkerInode = roots[0].Inode },
+		func(m *RecordedImport) {
+			m.recordedMember.MarkerInode = v.inventoryPrefix.inventoryMembers[0].recordedMember.MarkerInode
+		},
+		func(m *RecordedImport) {
+			m.recordedMember.RootInode = v.inventoryPrefix.inventoryMembers[0].recordedMember.MarkerInode
+		},
 	} {
 		bad := f.privateInventoryForTest(t)
 		change(&bad.inventoryPrefix.inventoryMembers[1])

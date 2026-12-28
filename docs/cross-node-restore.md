@@ -2478,8 +2478,10 @@ The seal records a private checkpoint. Both sides remain protected.
 It grants no permission to launch, expose, discard or release storage.
 
 The [XFS owner](../internal/backend/docker/volume_xfs_private_set_linux.go)
-pins the startup mount and holds the layout gate. It reserves every
-recorded root on that device in physical order before opening the
+pins the startup mount and holds the layout gate. Journal validation,
+root selection and the reservation check reject any repeated inode
+across root and marker roles. The owner verifies a single device before
+waiting for roots. It reserves every recorded root on that device in physical order before opening the
 first directory. The journal checks for unsettled launches and a
 matching revision before and after each storage inspection. Even a
 read-only alias of a private root blocks the seal. Reopen and inspect
@@ -2489,7 +2491,9 @@ revision and revisit every project, quota and marker.
 
 Both replies must identify the same reservation attempt and device.
 A retry must obtain new evidence even if the journal bytes are unchanged.
-A failed reservation releases partial holds. If a seal may have committed
+A failed reservation releases partial holds even if inspection panics.
+A canceled wait checks the caller and shutdown independently. A live
+caller receives a conflict on shutdown. If a seal may have committed
 before a release error or a lost reply, recover its status from the
 journal before deciding what to do next.
 
