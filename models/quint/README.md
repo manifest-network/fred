@@ -177,7 +177,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_handoff_snapshot](migration_handoff_snapshot.qnt) | Preserve the exact layout under one private seal, spend prepaid journal bytes only once and recover a committed layout without A. | 1,284 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
-| [migration_creation_read](migration_creation_read.qnt) | Identify the new lease from one registered transaction, its creation event and the exact bytes on the expected chain. | 235 |
+| [migration_creation_read](migration_creation_read.qnt) | Identify the new lease from one registered transaction, its creation event and the exact bytes on the expected chain. | 255 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
@@ -408,14 +408,22 @@ The model assumes a trusted node and abstracts byte equality under the
 registered hash. Two matching fixtures vary the height and created UUID.
 Each bad fixture changes one fact at a time. Missing RPC evidence and a
 contradictory response are distinct failures. Neither changes the durable
-registration. Restart discards all partial observations and the reader
-checks the original caller through the reply. The observation does not
+registration. Restart discards both partial and completed observations.
+The new client must read both records again. The reader checks the
+original caller at each RPC and through the reply. The observation does not
 establish current lease state, time remaining, exact items or permission
 to bind. This model has no broadcast, placement or cleanup action.
 
-There are [59 schedules](migration_creation_read_test.qnt), 28 safety
-mutations, eight witnesses and six controls that each remove one fairness
-assumption. TLC visits 235 states for safety and termination and 171 for
+Separate controls cover zero and multiple creation events, a missing
+UUID and reuse of the source UUID, missing and incorrect manifest
+hashes, and zero and multiple copies of the registered bytes. Each
+mutation can admit only its own faulty case. Cancellation controls also
+check the classification of a failed RPC. A completed response cannot
+supply evidence to a reader on a later boot.
+
+There are [67 schedules](migration_creation_read_test.qnt), 31 safety
+mutations, ten witnesses and six controls that each remove one fairness
+assumption. TLC visits 255 states for safety and termination and 179 for
 recovery under a stable retry.
 
 ### Conditional progress

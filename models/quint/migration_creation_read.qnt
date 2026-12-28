@@ -9,13 +9,14 @@ module migrationCreationRead {
   type Transaction = { hash: int, height: int, success: bool, created: Event }
   type Block = { chain: int, height: int, raw: int, copies: int }
   type Evidence = { tx: Transaction, block: Block, resultFound: bool, blockFound: bool }
-  type Fault = Sound | TrustHash | TrustHeight | TrustCode | TrustEvents | TrustKeys
-    | TrustTarget | TrustTenant | TrustProvider | TrustManifest | TrustItems
+  type Fault = Sound | TrustHash | TrustHeight | TrustCode | TrustNoEvent | TrustTwoEvents | TrustKeys
+    | TrustEmptyTarget | TrustSourceLease | TrustTenant | TrustProvider | TrustWrongManifest | TrustMissingManifest | TrustItems
     | MissingIsMismatch | MismatchIsMissing | IgnoreChain
-    | TrustBlock | TrustBytes | TrustCopies | UseHint | SkipLifetime | ReturnEarly
+    | TrustBlock | TrustBytes | TrustNoMatch | TrustTwoMatches | UseHint
+    | SkipLifetime | SkipResultLifetime | SkipBlockLifetime | ReturnEarly
   type State = {
     phase: Phase, facts: Evidence, live: bool, boot: int, checkedTx: int,
-    checkedBlock: int, candidate: int, result: int, registration: int, retried: bool,
+    checkedBlock: int, candidate: int, result: int, registration: int, retried: bool, reissued: bool,
   }
   var s: State
   // IDs stand for equality classes. Target 1 is the source, 0 is absent
@@ -30,7 +31,7 @@ module migrationCreationRead {
                         block: { ...block, height: 7 } }
   action start(facts: Evidence): bool = s' = {
     phase: Lookup, facts: facts, live: true, boot: 1, checkedTx: 0, checkedBlock: 0,
-    candidate: 0, result: 0, registration: 1, retried: false,
+    candidate: 0, result: 0, registration: 1, retried: false, reissued: false,
   }
   val terminal = Set(Reported, Unavailable, Inconsistent, Interrupted).contains(s.phase)
   action cancel = all { s.live, not(terminal), s' = { ...s, live: false } }
@@ -44,17 +45,18 @@ module migrationCreationRead {
       t.hash == s.registration or f == TrustHash,
       t.height > 0 or f == TrustHeight,
       t.success or f == TrustCode,
-      a.events == 1 or f == TrustEvents,
+      (a.events >= 1 or f == TrustNoEvent) and (a.events <= 1 or f == TrustTwoEvents),
       a.unique or f == TrustKeys,
-      (a.target != 0 and a.target != 1) or f == TrustTarget,
+      (a.target != 0 or f == TrustEmptyTarget) and (a.target != 1 or f == TrustSourceLease),
       a.tenant == event.tenant or f == TrustTenant,
       a.provider == event.provider or f == TrustProvider,
-      a.manifest == event.manifest or f == TrustManifest,
+      a.manifest == event.manifest or (a.manifest == 0 and f == TrustMissingManifest)
+        or (a.manifest != 0 and f == TrustWrongManifest),
       a.items == event.items or f == TrustItems,
     }
     all {
       s.phase == Lookup,
-      s' = if (not(s.live)) { ...s, phase: Interrupted }
+      s' = if (not(s.live) and f != SkipResultLifetime) { ...s, phase: Interrupted }
            else if (not(s.facts.resultFound)) { ...s, phase: unavailable(f) }
            else if (not(confirmed)) { ...s, phase: mismatch(f) }
            else { ...s, phase: Inspect, checkedTx: s.boot,
@@ -67,11 +69,11 @@ module migrationCreationRead {
       b.chain == 1 or f == IgnoreChain,
       b.height == s.facts.tx.height or f == TrustBlock,
       b.raw == s.registration or f == TrustBytes,
-      b.copies == 1 or f == TrustCopies,
+      (b.copies >= 1 or f == TrustNoMatch) and (b.copies <= 1 or f == TrustTwoMatches),
     }
     all {
       s.phase == Inspect,
-      s' = if (not(s.live)) { ...s, phase: Interrupted }
+      s' = if (not(s.live) and f != SkipBlockLifetime) { ...s, phase: Interrupted }
            else if (not(s.facts.blockFound)) { ...s, phase: unavailable(f) }
            else if (not(matches)) { ...s, phase: mismatch(f) }
            else { ...s, phase: Reply, checkedBlock: s.boot },
@@ -84,12 +86,15 @@ module migrationCreationRead {
   }
 
   // The second lookup can retrieve the original result after an
-  // unavailable response. It can never change the registered bytes.
+  // unavailable response. A completed observation also belongs to
+  // the old client. Restart must read both records again, even when
+  // their contents match. The registered bytes cannot change.
   action restart(cached: bool, replace: bool): bool = all {
-    s.boot == 1, s.phase != Reported,
+    s.boot == 1,
     s' = if (cached) { ...s, boot: 2, live: true }
          else { ...s, boot: 2, live: true, phase: Lookup, checkedTx: 0, checkedBlock: 0,
-                retried: s.phase == Unavailable, candidate: 0, registration: if (replace) 2 else s.registration,
+                retried: s.phase == Unavailable, reissued: s.phase == Reported,
+                candidate: 0, result: 0, registration: if (replace) 2 else s.registration,
                 facts: { ...s.facts, resultFound: true, blockFound: true } },
   }
   action query = lookup(Sound)
@@ -152,21 +157,24 @@ module migrationCreationRead {
   action wrongHash = any { step, lookup(TrustHash) }
   action badHeight = any { step, lookup(TrustHeight) }
   action failedTx = any { step, lookup(TrustCode) }
-  action noEvent = any { step, lookup(TrustEvents) }
-  action twoEvents = any { step, lookup(TrustEvents) }
+  action noEvent = any { step, lookup(TrustNoEvent) }
+  action twoEvents = any { step, lookup(TrustTwoEvents) }
   action duplicateAttribute = any { step, lookup(TrustKeys) }
-  action emptyUUID = any { step, lookup(TrustTarget) }
-  action sameLease = any { step, lookup(TrustTarget) }
+  action emptyUUID = any { step, lookup(TrustEmptyTarget) }
+  action sameLease = any { step, lookup(TrustSourceLease) }
   action wrongTenant = any { step, lookup(TrustTenant) }
   action wrongProvider = any { step, lookup(TrustProvider) }
-  action wrongManifest = any { step, lookup(TrustManifest) }
-  action missingManifest = any { step, lookup(TrustManifest) }
+  action wrongManifest = any { step, lookup(TrustWrongManifest) }
+  action missingManifest = any { step, lookup(TrustMissingManifest) }
   action wrongCount = any { step, lookup(TrustItems) }
   action otherChain = any { step, inspect(IgnoreChain) }
   action otherBlock = any { step, inspect(TrustBlock) }
   action differentBytes = any { step, inspect(TrustBytes) }
-  action noMatch = any { step, inspect(TrustCopies) }
-  action twoMatches = any { step, inspect(TrustCopies) }
+  action noMatch = any { step, inspect(TrustNoMatch) }
+  action twoMatches = any { step, inspect(TrustTwoMatches) }
+  action lateResult = any { step, lookup(SkipResultLifetime) }
+  action lateBlock = any { step, inspect(SkipBlockLifetime) }
+  action reuseCompleted = any { step, all { s.phase == Reported, restart(true, false) } }
   action resultOutageAsConflict = any { step, lookup(MissingIsMismatch) }
   action blockOutageAsConflict = any { step, inspect(MissingIsMismatch) }
   action eventConflictAsOutage = any { step, lookup(MismatchIsMissing) }
@@ -179,6 +187,8 @@ module migrationCreationRead {
   action replaceRegistration = any { step, restart(false, true) }
 
   // Reachable histories of the unmodified reader.
+  val noBlockMismatch = not(s.phase == Inconsistent and s.checkedTx == s.boot and s.facts.block.raw != 1)
+  val noRenewal = not(s.phase == Reported and s.boot == 2 and s.reissued and s.result == 4)
   val noResultOutage = not(s.phase == Unavailable and not(s.facts.resultFound))
   val noBlockOutage = not(s.phase == Unavailable and s.checkedTx == 1)
   val noCanceledRead = not(s.phase == Interrupted and s.checkedTx == s.boot and s.checkedBlock == 0)

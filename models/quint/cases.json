@@ -5850,7 +5850,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 235
+    "distinct_states": 255
   },
   {
     "model": "migration_creation_read.qnt",
@@ -6014,6 +6014,30 @@
     "variant": "migrationCreationRead",
     "invariant": "classified",
     "expect_violation": true,
+    "step": "lateResult",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_creation_read.qnt",
+    "variant": "migrationCreationRead",
+    "invariant": "classified",
+    "expect_violation": true,
+    "step": "lateBlock",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_creation_read.qnt",
+    "variant": "migrationCreationRead",
+    "invariant": "honest",
+    "expect_violation": true,
+    "step": "reuseCompleted",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_creation_read.qnt",
+    "variant": "migrationCreationRead",
+    "invariant": "classified",
+    "expect_violation": true,
     "step": "resultOutageAsConflict",
     "exhaustive": true
   },
@@ -6096,6 +6120,24 @@
   {
     "model": "migration_creation_read.qnt",
     "variant": "migrationCreationRead",
+    "invariant": "noBlockMismatch",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_creation_read.qnt",
+    "variant": "migrationCreationRead",
+    "invariant": "noRenewal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_creation_read.qnt",
+    "variant": "migrationCreationRead",
     "invariant": "noResultOutage",
     "expect_violation": true,
     "step": "step",
@@ -6174,7 +6216,7 @@
     "exhaustive": true,
     "sample": false,
     "temporal": "progress",
-    "distinct_states": 235
+    "distinct_states": 255
   },
   {
     "model": "migration_creation_read.qnt",
@@ -6215,7 +6257,7 @@
     "exhaustive": true,
     "sample": false,
     "temporal": "recovery",
-    "distinct_states": 171
+    "distinct_states": 179
   },
   {
     "model": "migration_creation_read.qnt",
