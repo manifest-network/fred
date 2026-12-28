@@ -22,7 +22,7 @@ import (
 
 // A real dispatch, two signed journals and two separately bounded groups.
 // The project and sync checks here are fixtures. XFS covers them separately.
-func completedPrivateImport(t *testing.T) (admissionPair, journalWorker, worker.Domain, PrivateImportReceipt) {
+func completedPrivateImport(t *testing.T) (admissionPair, journalWorker, worker.Domain, PrivateImportReceipt, ComparedStage) {
 	t.Helper()
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
@@ -34,11 +34,12 @@ func completedPrivateImport(t *testing.T) (admissionPair, journalWorker, worker.
 	require.NoError(t, os.WriteFile(filepath.Join(a.root.Name(), "data", "file"), []byte("initial"), 0640))
 	other, device := release.OpenWorker(t, b.local, b.dev)
 	require.Equal(t, b.device, device)
-	return p, b, other, p.checkDispatch(t, a, b, "success")
+	receipt, stage := p.checkDispatch(t, a, b, "success")
+	return p, b, other, receipt, stage
 }
 
 func TestIntegration_WorkerPrivateDrain(t *testing.T) {
-	p, b, replacement, evidence := completedPrivateImport(t)
+	p, b, replacement, evidence, _ := completedPrivateImport(t)
 	s, ctx := p.b.store, t.Context()
 	cmd := p.b.drain(t, p.scope)
 	require.Equal(t, b.device, evidence.receiptDevice)

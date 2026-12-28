@@ -34,6 +34,13 @@ func (f *checkedStageFixture) CheckDeliveredImport(_ context.Context, pin StageP
 	return f.stop
 }
 
+func (f *checkedStageFixture) HoldDeliveredImport(ctx context.Context, pin StagePin) (func(), error) {
+	if err := f.CheckDeliveredImport(ctx, pin); err != nil {
+		return nil, err
+	}
+	return func() {}, nil
+}
+
 func TestZeroStageCannotReachStorage(t *testing.T) {
 	var guard StageGuard
 	zero, err := guard.PinStage(nil, migration.Transfer{}, 0, nil, nil, StageLayout{})

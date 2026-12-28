@@ -5,7 +5,36 @@ import (
 	"math"
 
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 )
+
+// CommitPrivateImport joins a separately signed drain to the original
+// comparison. Only the storage owner captured at receipt time can lend
+// the pins. Acquire them before entering the journal, release them on
+// every return and repeat the entire inspection on an exact replay.
+func (s *RetentionStore) CommitPrivateImport(ctx context.Context, d DrainedImport, c ComparedStage) error {
+	if err := checkClaimContext(ctx); err != nil {
+		return err
+	}
+	v := d.drainedReceipt
+	if s == nil || v.receiptStore != s || c.holdReceipt == nil ||
+		v.receiptComparison == (worker.Comparison{}) || c.localComparison != v.receiptComparison ||
+		c.comparedLayout.ProjectID != v.receiptMember.ProjectID || c.comparedLayout.Durable != v.receiptDurable {
+		return ErrTransferConflict
+	}
+	release, err := c.holdReceipt(ctx)
+	if release != nil {
+		defer release()
+	}
+	if err != nil {
+		return err
+	}
+	if release == nil {
+		return ErrTransferConflict
+	}
+	return s.recordPrivateImport(inspectedImport{inspectedDrain: d, inspectionContext: ctx})
+}
 
 // An inspectedImport lives inside the storage owner's pin bracket. Only
 // that owner can establish that the same private allocation is still

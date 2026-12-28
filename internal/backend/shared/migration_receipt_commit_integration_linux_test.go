@@ -3,26 +3,105 @@
 package shared
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// The dispatch, comparison and signed drain are real. This test supplies
-// the storage inspection fixture directly at the private journal boundary.
-// The Docker owner must perform the inspection on its original files.
+// Real dispatch and signed drain. Only the owner that inspected the
+// stage during dispatch may lend its pins across the transaction.
 func TestIntegration_WorkerReceiptJournal(t *testing.T) {
-	p, b, _, evidence := completedPrivateImport(t)
+	p, b, _, evidence, stage := completedPrivateImport(t)
 	s := p.b.store
 	charge := p.b.pool.destinations.total
 	source := p.signer().stoppedBytes(t)
 	src := epochRows(t, p.a.stores.retentions, exportEpochs)
 	d, err := s.DrainPrivateImport(t.Context(), evidence, b.group, p.b.drain(t, p.scope))
 	require.NoError(t, err)
-	i := inspectedImport{inspectedDrain: d, inspectionContext: t.Context()}
-	require.NoError(t, s.recordPrivateImport(i))
+	before := p.unchanged(t)
+	var held, released int
+	original := stage.holdReceipt
+	stage.holdReceipt = func(ctx context.Context) (func(), error) {
+		release, err := original(ctx)
+		if err != nil {
+			return nil, err
+		}
+		held++
+		return func() {
+			released++
+			release()
+		}, nil
+	}
+	other, _, _, _, foreign := completedPrivateImport(t)
+	foreign.holdReceipt = func(context.Context) (func(), error) {
+		t.Fatal("foreign comparison reached storage")
+		return nil, nil
+	}
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), d, foreign), ErrTransferConflict)
+	require.ErrorIs(t, other.b.store.CommitPrivateImport(t.Context(), d, stage), ErrTransferConflict)
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), DrainedImport{}, stage), ErrTransferConflict)
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), d, ComparedStage{}), ErrTransferConflict)
+	require.ErrorIs(t, s.CommitPrivateImport(pastClaimDeadline{t.Context()}, d, stage), context.DeadlineExceeded)
+	mismatch := stage
+	mismatch.comparedLayout.ProjectID++
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), d, mismatch), ErrTransferConflict)
+	mismatch = stage
+	mismatch.comparedLayout.Durable++
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), d, mismatch), ErrTransferConflict)
+	require.Zero(t, held)
+
+	// Cancellation after inspection must release the hold and leave
+	// the predecessor intact for another caller.
+	canceled, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	interrupted := stage
+	interrupted.holdReceipt = func(ctx context.Context) (func(), error) {
+		release, err := stage.holdReceipt(ctx)
+		cancel()
+		return release, err
+	}
+	require.ErrorIs(t, s.CommitPrivateImport(canceled, d, interrupted), context.Canceled)
+	require.Equal(t, 1, held)
+	require.Equal(t, held, released)
+	before()
+	bad := stage
+	bad.holdReceipt = func(context.Context) (func(), error) { return nil, nil }
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), d, bad), ErrTransferConflict)
+	lost := errors.New("inspection lost")
+	bad.holdReceipt = func(context.Context) (func(), error) { return nil, lost }
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), d, bad), lost)
+	before()
+	hold := p.b.pool.HoldUnaccountedFootprint()
+	err = s.CommitPrivateImport(t.Context(), d, stage)
+	hold.Release()
+	require.ErrorIs(t, err, ErrResourceAccountingIncomplete)
+	require.Equal(t, 2, held)
+	require.Equal(t, held, released)
+	before()
+	first := stage
+	first.holdReceipt = func(ctx context.Context) (func(), error) {
+		release, err := stage.holdReceipt(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			defer release()
+			// The pin must survive the actual bbolt commit.
+			row, err := s.heldDestination(s, p.scope.Source.Intent.Key(), p.scope.DestinationFence)
+			require.NoError(t, err)
+			require.Equal(t, workerReceived, row.importCheckpoint.Phase)
+		}, nil
+	}
+	require.NoError(t, s.CommitPrivateImport(t.Context(), d, first))
+	require.Equal(t, 3, held)
+	require.Equal(t, held, released)
 	unchanged := p.unchanged(t)
-	require.NoError(t, s.recordPrivateImport(i))
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), d, bad), lost)
+	require.NoError(t, s.CommitPrivateImport(t.Context(), d, stage))
+	require.Equal(t, 4, held)
+	require.Equal(t, held, released)
 	got, err := s.DrainPrivateImport(t.Context(), evidence, b.group, p.b.drain(t, p.scope))
 	require.ErrorIs(t, err, ErrTransferConflict)
 	require.Zero(t, got)
@@ -34,7 +113,8 @@ func TestIntegration_WorkerReceiptJournal(t *testing.T) {
 
 	p = p.reopen(t)
 	s = p.b.store
-	require.ErrorIs(t, s.recordPrivateImport(i), ErrTransferConflict)
+	require.ErrorIs(t, s.CommitPrivateImport(t.Context(), d, stage), ErrTransferConflict)
+	require.Equal(t, 4, held)
 	r, err := s.heldDestination(s, p.scope.Source.Intent.Key(), p.scope.DestinationFence)
 	require.NoError(t, err)
 	require.Equal(t, workerReceived, r.importCheckpoint.Phase)

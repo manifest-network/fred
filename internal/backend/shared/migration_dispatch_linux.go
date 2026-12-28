@@ -97,6 +97,8 @@ type PrivateImportReceipt struct {
 	receiptDevice  worker.Device
 	receiptDurable int
 	receiptMember  receivedMember
+	// Opaque identity of the worker observation, without open handles.
+	receiptComparison worker.Comparison
 }
 
 // RunReceiver accepts only a comparison from the preparation issued
@@ -177,6 +179,7 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 			result = PrivateImportReceipt{
 				receiptStore: v.store, receiptScope: t, receiptDomain: domain, receiptDevice: device,
 				receiptDurable: layout.Durable, receiptMember: member,
+				receiptComparison: got.localComparison,
 			}
 			return nil
 		})

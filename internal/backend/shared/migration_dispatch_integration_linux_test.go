@@ -114,7 +114,7 @@ func retireDispatch(fault string, stop, caller, domain context.CancelFunc, retir
 	}
 }
 
-func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault string) PrivateImportReceipt {
+func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault string) (PrivateImportReceipt, ComparedStage) {
 	t.Helper()
 	x, y := p.paired(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -140,6 +140,7 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	var left, right int
 	var sent, received bool
 	var observed worker.TreeFacts
+	var stageResult ComparedStage
 	var stoppedSender, stoppedReceiver atomic.Bool
 	borrowLoss := fault == "borrow-canceled" || fault == "borrow-domain"
 	checkBorrowLoss := func(adapter, work context.Context, err error) {
@@ -262,6 +263,7 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 		if err != nil {
 			return ComparedStage{}, err
 		}
+		stageResult = got
 		observed, err = got.localComparison.Facts(scope)
 		require.NoError(t, err)
 		received = true
@@ -401,5 +403,5 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 	require.Equal(t, 1, left)
 	require.Equal(t, 1, right)
 	unchanged()
-	return got
+	return got, stageResult
 }
