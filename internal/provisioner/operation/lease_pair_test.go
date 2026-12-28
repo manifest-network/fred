@@ -155,7 +155,7 @@ func TestLeasePairOpposingClaims(t *testing.T) {
 }
 
 func TestLeasePairOwnsEveryPreparationStep(t *testing.T) {
-	for _, at := range []string{"initiate", "join", "bind", "begin", "return"} {
+	for _, at := range []string{"initiate", "join", "bind", "begin", "return", "refused"} {
 		t.Run(at, func(t *testing.T) {
 			a, foreign := pairAuthority(t), pairAuthority(t)
 			request := pairRequest(t, "a")
@@ -173,30 +173,46 @@ func TestLeasePairOwnsEveryPreparationStep(t *testing.T) {
 			started := a.TryInitiateRestoreClaimed(pair, request)
 			require.True(t, started.Started())
 			i := started.Capability()
-			require.True(t, a.HoldsRestorePair(i, "b", "a"))
-			require.False(t, a.HoldsRestorePair(i, "a", "b"))
-			require.False(t, a.HoldsRestorePair(i, "c", "a"))
-			require.False(t, foreign.HoldsRestorePair(i, "b", "a"))
+			_, bypass := a.JoinDispatch(i)
+			require.False(t, bypass)
+			admission, ok := a.TakeRestoreAdmission(i)
+			require.True(t, ok)
+			require.Equal(t, i.ID(), admission.ID())
+			_, replay := a.TakeRestoreAdmission(i)
+			require.False(t, replay)
+			require.Equal(t, InitiationInvalid, a.AbortInitiation(i))
+			require.True(t, a.HoldsRestorePair(admission, "b", "a"))
+			require.False(t, a.HoldsRestorePair(admission, "a", "b"))
+			require.False(t, a.HoldsRestorePair(admission, "c", "a"))
+			require.False(t, foreign.HoldsRestorePair(admission, "b", "a"))
+			require.False(t, foreign.AbortRestoreAdmission(admission))
+			_, ok = foreign.JoinRestoreAdmission(admission, "b", "a")
+			require.False(t, ok)
+			_, ok = a.JoinRestoreAdmission(admission, "a", "b")
+			require.False(t, ok)
 			require.Equal(t, TrackBusy, a.TryInitiateRestoreClaimed(pair, request).Outcome())
 			if at == "join" {
 				require.True(t, a.ReleaseLeasePair(pair))
-				_, ok := a.JoinDispatch(i)
+				_, ok := a.JoinRestoreAdmission(admission, "b", "a")
 				require.False(t, ok)
-				require.Equal(t, InitiationAborted, a.AbortInitiation(i))
+				require.True(t, a.AbortRestoreAdmission(admission))
+				require.False(t, a.AbortRestoreAdmission(admission))
 				return
 			}
-			d, ok := a.JoinDispatch(i)
+			d, ok := a.JoinRestoreAdmission(admission, "b", "a")
 			require.True(t, ok)
+			_, replay = a.JoinRestoreAdmission(admission, "b", "a")
+			require.False(t, replay)
+			require.False(t, a.AbortRestoreAdmission(admission))
 			if at != "bind" {
 				require.True(t, a.BindDispatchBackend(d, "backend-a"))
 			}
-			if at == "return" {
+			if at == "return" || at == "refused" {
 				require.True(t, a.BeginDispatchCall(d))
 			}
-			// HoldsRestorePair is only meaningful before binding.
-			require.Equal(t, at == "bind", a.HoldsRestorePair(i, "b", "a"))
+			require.False(t, a.HoldsRestorePair(admission, "b", "a"))
 			require.True(t, a.ReleaseLeasePair(pair))
-			require.False(t, a.HoldsRestorePair(i, "b", "a"))
+			require.False(t, a.HoldsRestorePair(admission, "b", "a"))
 			// The source can have a new owner while the target remains tracked.
 			source := a.TryClaimLeaseNow("b")
 			require.True(t, source.Acquired())

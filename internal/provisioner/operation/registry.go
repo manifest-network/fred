@@ -455,14 +455,24 @@ func (registry *Registry) installRecordLocked(
 	registry.notifyCountLocked()
 }
 
+// exactPreparationLocked checks cleanup ownership even when a lease
+// claim has been lost. Forward progress also requires preparingLocked.
+func (registry *Registry) exactPreparationLocked(initiation Initiation) (trackedOperation, bool) {
+	tracked, ok := registry.operations.Get(initiation.token.leaseUUID)
+	if !ok || tracked.initiation != initiation || tracked.token != initiation.token ||
+		tracked.record.Phase != PhasePreparing || tracked.claim.Valid() || tracked.terminalFinished {
+		return trackedOperation{}, false
+	}
+	return tracked, true
+}
+
 // preparingLocked is the common gate for joining a dispatch, binding its
 // backend and crossing the call boundary. A restore must still hold the
 // same two claims at every step. Cleanup and completion of a started call
 // have their own rules and remain possible after a release.
 func (registry *Registry) preparingLocked(initiation Initiation) (trackedOperation, bool) {
-	tracked, ok := registry.operations.Get(initiation.token.leaseUUID)
-	if !ok || tracked.initiation != initiation || tracked.token != initiation.token ||
-		tracked.record.Phase != PhasePreparing || tracked.claim.Valid() || tracked.terminalFinished {
+	tracked, ok := registry.exactPreparationLocked(initiation)
+	if !ok {
 		return trackedOperation{}, false
 	}
 	pair := initiation.restore

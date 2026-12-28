@@ -59,7 +59,7 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 			store.Lookup(source).RecordRevision(), reconciliationSweepLease, initiation.ID(),
 			testBackendRequestSnapshot(t), testCallbackPair(initiation.ID()))
 		require.NoError(t, claimErr)
-		dispatch, dispatchErr := coordinator.joinRestoreDispatch(initiation, claim)
+		dispatch, dispatchErr := coordinator.joinRestoreDispatch(takeRestoreAdmission(t, coordinator, initiation), claim)
 		require.NoError(t, dispatchErr)
 		bound, boundOK := coordinator.bindRestoreBackend(dispatch)
 		require.True(t, boundOK)

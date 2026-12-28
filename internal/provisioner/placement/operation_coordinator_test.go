@@ -185,6 +185,13 @@ func newProvisionDispatchFixture(t *testing.T, leaseUUID string) provisionDispat
 	}
 }
 
+func takeRestoreAdmission(t *testing.T, c *OperationCoordinator, i operation.Initiation) operation.RestoreAdmission {
+	t.Helper()
+	a, ok := c.operations.TakeRestoreAdmission(i)
+	require.True(t, ok)
+	return a
+}
+
 func newRestoreDispatchFixture(t *testing.T, sourceLeaseUUID, targetLeaseUUID string) restoreDispatchFixture {
 	t.Helper()
 	store := newTestStore(t)
@@ -209,7 +216,7 @@ func newRestoreDispatchFixture(t *testing.T, sourceLeaseUUID, targetLeaseUUID st
 		testCallbackPair(initiation.ID()),
 	)
 	require.NoError(t, err)
-	dispatch, err := coordinator.joinRestoreDispatch(initiation, claim)
+	dispatch, err := coordinator.joinRestoreDispatch(takeRestoreAdmission(t, coordinator, initiation), claim)
 	require.NoError(t, err)
 	bound, boundOK := coordinator.bindRestoreBackend(dispatch)
 	require.True(t, boundOK)
@@ -315,7 +322,7 @@ func TestJoinRestoreDispatchReleasesSourceWhenInventoryInvalidatesTarget(t *test
 		},
 	})
 
-	dispatch, err := coordinator.joinRestoreDispatch(initiation, claim)
+	dispatch, err := coordinator.joinRestoreDispatch(takeRestoreAdmission(t, coordinator, initiation), claim)
 	require.ErrorIs(t, err, ErrOperationSettlementGenerationUnavailable)
 	assert.False(t, dispatch.Valid())
 	assert.False(t, coordinator.operations.Contains(targetLeaseUUID),
@@ -1529,7 +1536,7 @@ func TestRestoreDispatchRequiresExactSourceLeaseClaim(t *testing.T) {
 				claim, err := store.beginAuthorizedRestore(store.CurrentAdmissionBaseline(), before.RecordRevision(),
 					"target", i.ID(), request, callbacks)
 				require.NoError(t, err)
-				d, err := coordinator.joinRestoreDispatch(i, claim)
+				d, err := coordinator.joinRestoreDispatch(takeRestoreAdmission(t, coordinator, i), claim)
 				require.ErrorIs(t, err, ErrOperationSettlementGenerationUnavailable)
 				require.False(t, d.Valid())
 				require.Empty(t, store.Lookup("target").Attempt)
@@ -1573,7 +1580,7 @@ func TestRestoreDispatchLosingPairBeforeCall(t *testing.T) {
 				claim, err := store.beginReservedRestore(baseline, source, "target", i.ID(), request, callbacks)
 				require.NoError(t, err)
 				require.True(t, a.ReleaseLeasePair(pair))
-				d, err := coordinator.joinRestoreDispatch(i, claim)
+				d, err := coordinator.joinRestoreDispatch(takeRestoreAdmission(t, coordinator, i), claim)
 				require.Error(t, err)
 				require.False(t, d.Valid())
 			case "bind", "call":
@@ -1630,4 +1637,177 @@ func TestRestoreDispatchReleasesOnlyPendingSourceOnRefusal(t *testing.T) {
 	require.ErrorIs(t, err, ErrRestoreSourceClaimed)
 	refuse(current)
 	require.NotContains(t, store.restoreClaims, "source")
+}
+
+func TestRestoreAdmissionCannotRetireProvision(t *testing.T) {
+	for _, phase := range []string{"preparing", "calling"} {
+		t.Run(phase, func(t *testing.T) {
+			store := newRestoreTestStore(t)
+			c, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
+			require.NoError(t, err)
+			a := c.operations
+			lease := a.TryClaimLeaseNow("target")
+			require.True(t, lease.Acquired())
+			defer func() { require.True(t, a.ReleaseLease(lease.Claim())) }()
+			i := a.TryInitiateProvisionClaimed(lease.Claim(), testProvisionInitiation(t, "target", "tenant-test", "backend-a")).Capability()
+			d, ok := a.JoinDispatch(i)
+			require.True(t, ok)
+			if phase == "calling" {
+				require.True(t, a.BeginDispatchCall(d))
+			}
+			before, ok := a.Lookup("target")
+			require.True(t, ok)
+			source, err := store.reserveRestoreSource("source")
+			require.NoError(t, err)
+			dispatch, _, err := c.admitRestoreDispatch(i, store.CurrentAdmissionBaseline(), source, "target",
+				testBackendRequestSnapshot(t), testCallbackPair(i.ID()))
+			require.Error(t, err)
+			require.False(t, dispatch.Valid())
+			after, ok := a.Lookup("target")
+			require.True(t, ok, "restore refusal removed another kind of operation")
+			require.Equal(t, before, after)
+			require.Same(t, source, store.restoreClaims["source"])
+			store.releaseRestoreSource(source)
+			require.Equal(t, operation.InitiationAborted, a.AbortDispatch(d))
+		})
+	}
+}
+
+func pendingRestoreAdmission(t *testing.T) (*OperationCoordinator, operation.Initiation, *restoreSourceReservation) {
+	t.Helper()
+	store := newRestoreTestStore(t)
+	c, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
+	require.NoError(t, err)
+	pair, status := c.operations.TryClaimLeasePairNow("source", "target")
+	require.Equal(t, operation.LeasePairAcquired, status)
+	t.Cleanup(func() { require.True(t, c.operations.ReleaseLeasePair(pair)) })
+	source, err := store.reserveRestoreSource("source")
+	require.NoError(t, err)
+	i := c.operations.TryInitiateRestoreClaimed(pair, testRestoreInitiation(t, "target", "tenant-test")).Capability()
+	require.True(t, i.Valid())
+	return c, i, source
+}
+
+func TestRestoreAdmissionReplayBetweenSteps(t *testing.T) {
+	c, i, source := pendingRestoreAdmission(t)
+	baseline := c.store.CurrentAdmissionBaseline()
+	request, callbacks := testBackendRequestSnapshot(t), testCallbackPair(i.ID())
+	admission := takeRestoreAdmission(t, c, i)
+	replay, _, err := c.admitRestoreDispatch(i, baseline, source, "target", request, callbacks)
+	require.ErrorIs(t, err, ErrOperationSettlementGenerationUnavailable)
+	require.False(t, replay.Valid())
+	require.Same(t, source, c.store.restoreClaims["source"])
+	require.Equal(t, StateAbsent, c.store.Lookup("target").State())
+
+	claim, err := c.store.beginReservedRestore(baseline, source, "target", admission.ID(), request, callbacks)
+	require.NoError(t, err)
+	dispatch, err := c.joinRestoreDispatch(admission, claim)
+	require.NoError(t, err)
+	replay, err = c.joinRestoreDispatch(admission, claim)
+	require.ErrorIs(t, err, ErrOperationSettlementGenerationUnavailable)
+	require.False(t, replay.Valid())
+	require.Equal(t, claim, c.store.restoreClaims["source"])
+	_, ok := c.bindRestoreBackend(dispatch)
+	require.True(t, ok)
+	result := c.abortRestoreDispatch(dispatch)
+	require.NoError(t, result.Err())
+	require.Equal(t, DispatchApplied, result.Disposition())
+	require.False(t, c.operations.Contains("target"))
+	require.NotContains(t, c.store.restoreClaims, "source")
+}
+
+func TestRestoreAdmissionOnlyOneWinner(t *testing.T) {
+	c, i, source := pendingRestoreAdmission(t)
+	baseline := c.store.CurrentAdmissionBaseline()
+	request, callbacks := testBackendRequestSnapshot(t), testCallbackPair(i.ID())
+	type result struct {
+		dispatch RestoreDispatch
+		name     string
+		err      error
+	}
+	const contenders = 32
+	results := make(chan result, contenders)
+	start := make(chan struct{})
+	for range contenders {
+		go func() {
+			<-start
+			d, name, err := c.admitRestoreDispatch(i, baseline, source, "target", request, callbacks)
+			results <- result{d, name, err}
+		}()
+	}
+	close(start)
+	var winner RestoreDispatch
+	for range contenders {
+		r := <-results
+		if r.err != nil {
+			require.ErrorIs(t, r.err, ErrOperationSettlementGenerationUnavailable)
+			require.Empty(t, r.name)
+			require.False(t, r.dispatch.Valid())
+			continue
+		}
+		require.False(t, winner.Valid())
+		require.True(t, r.dispatch.Valid())
+		require.Equal(t, source.backendName, r.name)
+		winner = r.dispatch
+	}
+	require.True(t, winner.Valid())
+	require.Equal(t, winner.restore, c.store.restoreClaims["source"])
+	bound, ok := c.bindRestoreBackend(winner)
+	require.True(t, ok)
+	call, ok := c.beginRestoreCall(bound)
+	require.True(t, ok)
+	completion := c.completeRestore(call, refusedRestoreOutcomeForTest(t))
+	require.NoError(t, completion.Err())
+	require.Equal(t, DispatchApplied, completion.Disposition())
+	require.False(t, c.operations.Contains("target"))
+	require.NotContains(t, c.store.restoreClaims, "source")
+	require.Equal(t, StateAbsent, c.store.Lookup("target").State())
+}
+
+func TestRestoreAdmissionReplayPreservesJoinedDispatch(t *testing.T) {
+	for _, phase := range []string{"joined", "bound", "calling"} {
+		t.Run(phase, func(t *testing.T) {
+			c, i, source := pendingRestoreAdmission(t)
+			store, a := c.store, c.operations
+			admit := func() (RestoreDispatch, string, error) {
+				return c.admitRestoreDispatch(i, store.CurrentAdmissionBaseline(), source, "target",
+					testBackendRequestSnapshot(t), testCallbackPair(i.ID()))
+			}
+			d, _, err := admit()
+			require.NoError(t, err)
+			var bound restoreBoundDispatch
+			var call restoreCall
+			if phase != "joined" {
+				var ok bool
+				bound, ok = c.bindRestoreBackend(d)
+				require.True(t, ok)
+				if phase == "calling" {
+					call, ok = c.beginRestoreCall(bound)
+					require.True(t, ok)
+				}
+			}
+			before, ok := a.Lookup("target")
+			require.True(t, ok)
+			target := store.Lookup("target")
+			again, backendName, err := admit()
+			require.Error(t, err)
+			require.Empty(t, backendName)
+			require.False(t, again.Valid())
+			require.Equal(t, d.restore, store.restoreClaims["source"])
+			require.Equal(t, target, store.Lookup("target"))
+			after, ok := a.Lookup("target")
+			require.True(t, ok, "a replay removed the original dispatch")
+			require.Equal(t, before, after)
+			var result DispatchResult
+			if phase == "calling" {
+				result = c.completeRestore(call, refusedRestoreOutcomeForTest(t))
+			} else {
+				result = c.abortRestoreDispatch(d)
+			}
+			require.NoError(t, result.Err())
+			require.Equal(t, DispatchApplied, result.Disposition())
+			require.False(t, a.Contains("target"))
+			require.NotContains(t, store.restoreClaims, "source")
+		})
+	}
 }

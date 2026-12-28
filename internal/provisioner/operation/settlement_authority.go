@@ -155,12 +155,12 @@ func (dispatch DispatchOperation) Metadata() SettlementMetadata {
 	return dispatch.metadata
 }
 
-// JoinDispatch converts a live preparing Initiation into the Registry half of
-// a joined dispatch. The raw Initiation is deliberately not exposed again.
+// JoinDispatch joins a preparing provision. A restore must consume
+// its initiation with TakeRestoreAdmission before it can be joined.
 func (authority SettlementAuthority) JoinDispatch(
 	initiation Initiation,
 ) (DispatchOperation, bool) {
-	if !authority.valid() || !initiation.Valid() ||
+	if !authority.valid() || !initiation.Valid() || initiation.restore != nil ||
 		initiation.token.registry != authority.registry.identity {
 		return DispatchOperation{}, false
 	}

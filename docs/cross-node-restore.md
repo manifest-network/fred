@@ -241,7 +241,11 @@ does not close a lease by inference from matching items or a shared tenant.
    both inventory revisions untouched and reports the first busy UUID in
    lexical order. The issued pair keeps the roles distinct. Admission,
    dispatch join, backend binding and call entry require the same live pair.
-   Releasing it cannot prevent cleanup or settlement of an existing call.
+   Before recording the attempt, the registry exchanges the initiation
+   for one admission ticket. Joining consumes that ticket and passes
+   cleanup to the dispatch. Neither a copied ticket nor an unrelated
+   operation can retire the winner. Releasing the pair cannot prevent
+   cleanup or settlement of an existing call.
    This exclusion lasts only within one process.
 
    For cross-node restore, hold both lifecycle claims while verifying the

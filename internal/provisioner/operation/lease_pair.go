@@ -73,18 +73,91 @@ func (authority SettlementAuthority) ReleaseLeasePair(pair LeasePair) bool {
 	return true
 }
 
-// HoldsRestorePair checks that a preparing restore still belongs to
-// this exact source and target before placement joins its own records.
-func (authority SettlementAuthority) HoldsRestorePair(initiation Initiation, source, target string) bool {
-	if !authority.valid() || !initiation.Valid() || initiation.token.registry != authority.registry.identity ||
-		initiation.restore == nil || initiation.restore.source.leaseUUID != source || initiation.token.leaseUUID != target {
+// RestoreAdmission owns the unbound operation while placement checks the
+// source and records the target. Its holder can join or refuse, never call.
+type RestoreAdmission struct {
+	initiation Initiation
+}
+
+func (admission RestoreAdmission) ID() OperationID { return admission.initiation.ID() }
+
+// moveRestoreLocked exchanges one preparing ticket for its successor.
+// The pointer to the immutable pair identifies the issuance, independently
+// of the two lease nonces. Copies of the previous ticket lose all rights
+// to join or cancel. The operation, claims and inventory are unchanged.
+func (r *Registry) moveRestoreLocked(tracked trackedOperation) Initiation {
+	pair := *tracked.initiation.restore
+	next := newInitiation(tracked.token, &pair)
+	tracked.initiation = next
+	r.operations.Put(tracked.token.leaseUUID, tracked)
+	return next
+}
+
+// TakeRestoreAdmission consumes the original ticket before placement
+// touches either record. Ownership of cleanup survives losing the pair.
+// HoldsRestorePair must still succeed before admission and again at join.
+func (authority SettlementAuthority) TakeRestoreAdmission(i Initiation) (RestoreAdmission, bool) {
+	if !authority.valid() || !i.Valid() || i.restore == nil || i.token.registry != authority.registry.identity {
+		return RestoreAdmission{}, false
+	}
+	r := authority.registry
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tracked, ok := r.exactPreparationLocked(i)
+	if !ok || tracked.record.Kind != KindRestore || tracked.record.Backend != "" {
+		return RestoreAdmission{}, false
+	}
+	return RestoreAdmission{initiation: r.moveRestoreLocked(tracked)}, true
+}
+
+// AbortRestoreAdmission returns true only to the caller retiring a
+// current preparation. An already-finished operation confers no rights
+// over a placement claim.
+func (authority SettlementAuthority) AbortRestoreAdmission(admission RestoreAdmission) bool {
+	return authority.valid() && admission.initiation.restore != nil &&
+		authority.registry.abortInitiation(admission.initiation) == InitiationAborted
+}
+
+func (admission RestoreAdmission) matches(a SettlementAuthority, source, target string) bool {
+	i := admission.initiation
+	return a.valid() && i.Valid() && i.token.registry == a.registry.identity &&
+		i.restore != nil && i.restore.source.leaseUUID == source && i.token.leaseUUID == target
+}
+
+// HoldsRestorePair checks the exact pending admission and both leases.
+func (authority SettlementAuthority) HoldsRestorePair(admission RestoreAdmission, source, target string) bool {
+	if !admission.matches(authority, source, target) {
 		return false
 	}
 	r := authority.registry
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	tracked, ok := r.preparingLocked(initiation)
+	tracked, ok := r.preparingLocked(admission.initiation)
 	return ok && tracked.record.Backend == ""
+}
+
+// JoinRestoreAdmission consumes the placement ticket only after checking
+// both ownership roles against the durable claim. A failed join leaves
+// cleanup with the current admission holder.
+func (authority SettlementAuthority) JoinRestoreAdmission(
+	admission RestoreAdmission, source, target string,
+) (DispatchOperation, bool) {
+	if !admission.matches(authority, source, target) {
+		return DispatchOperation{}, false
+	}
+	r := authority.registry
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tracked, ok := r.preparingLocked(admission.initiation)
+	if !ok || tracked.record.Backend != "" {
+		return DispatchOperation{}, false
+	}
+	metadata := newSettlementMetadata(tracked.record)
+	if !metadata.Valid() {
+		return DispatchOperation{}, false
+	}
+	return DispatchOperation{issuer: authority.marker, registry: r,
+		initiation: r.moveRestoreLocked(tracked), metadata: metadata}, true
 }
 
 func (r *Registry) tryInitiateRestoreClaimed(pair LeasePair, spec operationSpec) InitiationResult {
