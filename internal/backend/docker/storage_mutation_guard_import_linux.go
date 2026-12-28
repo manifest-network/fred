@@ -14,6 +14,7 @@ import (
 // and XFS manager. A caller supplies the selected instance and single-use
 // permit. There is no caller-selected path, project, size or operation.
 type importPreparer struct {
+	persistLayout    func(context.Context, shared.PrivateImportSeal, shared.TransferLayout) (shared.ImportSnapshot, error)
 	sealPrivate      func(context.Context, storageInspection, plannedReader) (shared.PrivateImportSeal, error)
 	importShutdown   context.Context
 	importInspection storageInspection
@@ -147,7 +148,7 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		}()
 		return store.SealRecordedSet(ctx, target.assignedReader, held)
 	}
-	return importPreparer{sealPrivate: seal, importShutdown: b.stopCtx, importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
+	return importPreparer{persistLayout: store.SaveImportSnapshot, sealPrivate: seal, importShutdown: b.stopCtx, importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 		var none, stage freshImport
 		destination := selected.instanceScope.Source.Intent.Destination
 		if selected.instanceScope.Validate() != nil || destination.Backend != storage.BackendName() ||

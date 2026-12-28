@@ -1748,17 +1748,19 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
-			"SaveImportSnapshot": {},
+			"saveRecordedLayout": {"importPreparer.saveRecordedLayout"},
+			"persistLayout":      {"type importPreparer", "newImportPreparer", "importPreparer.saveRecordedLayout"},
+			"SaveImportSnapshot": {"newImportPreparer"},
 			"ReadImportSnapshot": {},
-			"ImportSnapshot":     {},
+			"ImportSnapshot":     {"type importPreparer", "importPreparer.saveRecordedLayout"},
 
 			"DescribeTransferLayout": {"planMigrationVolumes"},
 			"LayoutImage":            {"planMigrationVolumes"},
-			"TransferLayout":         {"planMigrationVolumes"},
+			"TransferLayout":         {"planMigrationVolumes", "planTransfer", "type importPreparer", "importPreparer.saveRecordedLayout"},
 			"EncodedBytes":           {"planTransfer"},
 
 			"SealRecordedSet":          {"newImportPreparer"},
-			"PrivateImportSeal":        {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet"},
+			"PrivateImportSeal":        {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet", "importPreparer.saveRecordedLayout"},
 			"PrivateSetStorage":        {},
 			"PrivateInventory":         {"privateImportSet.ReservePrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
 			"CheckPrivateReservations": {"privateImportSet.excludePrivateMounts"},
@@ -1840,9 +1842,9 @@ func bypass() {
 			"ReceivedStage":       {},
 			"ComparedStage":       {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.pinnedReceiver", "withAdapterLifetime"},
 
-			"importShutdown":        {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader"},
+			"importShutdown":        {"type importPreparer", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "importPreparer.saveRecordedLayout"},
 			"withAdapterLifetime":   {"withAdapterLifetime", "newExportReader", "importPreparer.receiverFor"},
-			"withAdapterScope":      {"withAdapterScope", "withAdapterLifetime", "importPreparer.receiveAndRecord", "importPreparer.withRecordedReader"},
+			"withAdapterScope":      {"withAdapterScope", "withAdapterLifetime", "importPreparer.receiveAndRecord", "importPreparer.withRecordedReader", "importPreparer.saveRecordedLayout"},
 			"adapterWork":           {"type adapterWork", "withAdapterScope", "adapterWork.Err"},
 			"checkAdapterLifetime":  {"checkAdapterLifetime", "withAdapterScope", "adapterWork.Err", "importPreparer.pinnedReceiver", "importPreparer.receiveAndRecord", "importPreparer.withRecordedReader"},
 			"observeImport":         {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
@@ -1945,14 +1947,14 @@ func bypass() {
 			"pinLock":               {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "importFiles.holdForJournal"},
 			"pinsReturned":          {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "importFiles.holdForJournal"},
 			"whilePinned":           {"importFiles.whilePinned", "storageInspection.checkHeldImport", "storageInspection.syncPinnedImport", "storageInspection.receiveImport"},
-			"refreshBackend":        {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner"},
+			"refreshBackend":        {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "importPreparer.saveRecordedLayout"},
 			"StagePin":              {"type freshImport", "heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage", "heldImport.HoldDeliveredImport"},
 			"PinStage":              {"xfsVolumeManager.prepareImport"},
 			"stageBinding":          {"type freshImport", "xfsVolumeManager.prepareImport", "heldImport.inspectStorage", "newImportPreparer", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "heldImport.HoldDeliveredImport"},
-			"importInspection":      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader"},
+			"importInspection":      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "importPreparer.saveRecordedLayout"},
 			"storageInspection{}":   {"newImportPreparer"},
 			"stageManager":          {"type storageInspection", "newImportPreparer", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "privateImportSet.excludePrivateMounts", "privateImportSet.inspectPrivateSet"},
-			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "storageInspection.inspectRecordedStage", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner"},
+			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "storageInspection.inspectRecordedStage", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "importPreparer.saveRecordedLayout"},
 			"CheckEmptyImport":      {"heldImport.CheckEmptyImport"},
 			"CheckDeliveredImport":  {"heldImport.CheckDeliveredImport", "newImportPreparer"},
 			"inspectStorage":        {"heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
@@ -1977,7 +1979,7 @@ func bypass() {
 			"StageReceipt":        {"type freshImport"},
 			"setupReceipt":        {"type freshImport", "xfsVolumeManager.prepareImport", "newImportPreparer"},
 
-			"importPreparer":         {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.recheckRecordedStage", "importPreparer.withRecordedReader", "importPreparer.recheckRecordedSet", "importPreparer.sealRecordedSet"},
+			"importPreparer":         {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.recheckRecordedStage", "importPreparer.withRecordedReader", "importPreparer.recheckRecordedSet", "importPreparer.sealRecordedSet", "importPreparer.saveRecordedLayout"},
 			"importPreparer{}":       {"newImportPreparer"},
 			"preparePrivate":         {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord"},
 			"prepareStage":           {"importPreparer.prepareStage", "importPreparer.pinnedReceiver"},
@@ -2149,6 +2151,8 @@ func repriceOnRestart() {
     _=x.LayoutImage
     _=x.TransferLayout
     _=x.EncodedBytes
+    _=x.saveRecordedLayout
+    _=x.persistLayout
     _=x.SaveImportSnapshot
     _=x.ReadImportSnapshot
     _=x.ImportSnapshot

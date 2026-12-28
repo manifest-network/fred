@@ -133,6 +133,7 @@ func newTransferRig(t *testing.T) transferRig {
 }
 
 type transferTrial struct {
+	destLayout                 shared.TransferLayout
 	sourcePin                  shared.RetainedSourcePin
 	bookedTarget               migration.Target
 	drainSender                func(migration.DrainExport) error
@@ -170,6 +171,11 @@ func (p transferTrial) unchanged(t *testing.T) {
 // both worker launches, mTLS and comparison use the production owners.
 func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	t.Helper()
+	return rig.prepareWithLayout(t, oldMB, newMB, 0)
+}
+
+func (rig transferRig) prepareWithLayout(t *testing.T, oldMB, newMB int64, layoutBytes int) transferTrial {
+	t.Helper()
 	f := migrationFitCase(t)
 	f.source.ResourceProfiles[0].DiskMB = oldMB
 	f.profiles[0].DiskMB = newMB
@@ -179,7 +185,7 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	target := migration.Peer{Backend: b.backend.storageAuthority.BackendName(), StorageID: b.backend.StorageIdentity().String()}
 	quote, err := b.backend.retentionStore.QuoteDestination(f.target)
 	require.NoError(t, err)
-	planned, pin, request := pinTestPlan(t, a.backend, f, target, quote, a.verifier, a.key)
+	planned, pin, request := pinTestPlan(t, a.backend, f, target, quote, a.verifier, a.key, layoutBytes)
 	cmd, err := b.verifier.VerifyReserve(b.signed(t, migration.ReservePath, request))
 	require.NoError(t, err)
 	booking, err := b.backend.retentionStore.ReserveDestination(cmd)
@@ -189,7 +195,7 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	require.False(t, charged.AccountingHeld)
 	sourcePlan, err := planned.layout()
 	require.NoError(t, err)
-	destPlan, err := planTransfer(planned.sourceID, planned.source, planned.images, request.Target, quote)
+	destPlan, description, err := planTransfer(planned.sourceID, planned.source, planned.images, request.Target, quote)
 	require.NoError(t, err)
 	scope := migration.Transfer{Source: planned.sourceID, DestinationFence: booking.Fence(),
 		LayoutSHA256: hex.EncodeToString(sourcePlan.plannedLayout.layoutDigest[:]), Volume: 1, Epoch: 1}
@@ -252,7 +258,7 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 			return err
 		},
 		ctx: ctx, scope: scope, source: a, retained: x, staging: y, names: names,
-		destination: b, selected: selected, destPlan: destPlan, preparer: write,
+		destination: b, selected: selected, destPlan: destPlan, destLayout: description, preparer: write,
 		reader: read, sourcePlan: sourcePlan, receiver: right.ReceiverOn(receiver, devB), booking: booking,
 		runExport: func(send shared.SendRetained) error { return left.RunSender(sendCtx, sender, devA, send) },
 		runReceiver: func(receive shared.ReceivePrivate) (shared.PrivateImportReceipt, error) {
