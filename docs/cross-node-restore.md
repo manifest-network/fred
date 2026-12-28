@@ -2374,7 +2374,10 @@ group with no peer connection. It checks the recorded tree digest,
 then leaves the group empty. Verify that result on both sides of the
 last storage inspection. Retire only the matching claim and check the
 result again before releasing the worker domain. A failed comparison
-can leave a pending claim for reconciliation.
+can leave a pending claim for reconciliation. When a wait fails, check
+the caller and the worker domain before returning a journal or storage
+error. Cancellation on either lifetime takes precedence, even after
+the child has exited. A canceled reply cannot settle a recorded hold.
 
 The [ordered check](../internal/backend/shared/migration_recorded_set_linux.go)
 starts at volume one of a complete prefix. Each reader must answer its

@@ -2582,7 +2582,7 @@ func bypass(v Verifier,a AbortSource) {
 			"readerObservation":     {"type RecordedReader", "RecordedImport.ReaderOn", "RecordedReader.Observation", "RetentionStore.RecheckRecordedImport", "RetentionStore.compareRecordedSet", "RetentionStore.SealRecordedSet"},
 			"recheckGroup":          {"type RecordedReader", "RecordedImport.ReaderOn", "RetentionStore.RecheckRecordedImport"},
 			"recheckDevice":         {"type RecordedReader", "RecordedImport.ReaderOn", "RetentionStore.RecheckRecordedImport"},
-			"assignment":            {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.currentReader", "activeReader.compareRecorded", "activeReader.CheckReaderClaim", "activeReader.verifyLocalMatch"},
+			"assignment":            {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.currentReader", "activeReader.inspectReader", "activeReader.compareRecorded", "activeReader.CheckReaderClaim", "activeReader.verifyLocalMatch"},
 			"committedReader":       {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.currentReader", "activeReader.compareRecorded", "activeReader.CheckReaderClaim", "activeReader.verifyLocalMatch"},
 			"localClaim":            {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.CheckReaderClaim", "activeReader.compareRecorded", "activeReader.verifyLocalMatch"},
 			"localRecord":           {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.CheckReaderClaim", "activeReader.currentReader", "activeReader.verifyLocalMatch"},
@@ -2625,7 +2625,7 @@ func bypass(v Verifier,a AbortSource) {
 			"workerLifetime{}":                {"withinWorkerDomain"},
 			"checkStorageWork":                {"workerGuard.checkStorageWork", "sourceOpening.checkSourceContext", "attachedImport.checkAttachment", "importLaunch.attachStorage"},
 			"domainContext":                   {"type workerGuard", "withinWorkerDomain", "workerGuard.storageWork", "workerGuard.checkStorageContext", "workerGuard.checkReaderEntry", "workerGuard.readerGroup"},
-			"checkStorageContext":             {"workerGuard.checkStorageContext", "workerGuard.storageWork", "StagePermit.WithStage", "importLaunch.checkStageBorrow", "ExportPermit.borrowSource", "workerGuard.checkStorageWork", "ReceivePermit.WithReceiver", "activeReader.compareRecorded", "activeReader.currentReader", "activeReader.verifyLocalMatch", "workerGuard.startRecordedCheck", "workerGuard.checkReaderEntry", "workerGuard.readerGroup", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "workerGuard.checkReaderStamp"},
+			"checkStorageContext":             {"workerGuard.checkStorageContext", "workerGuard.storageWork", "StagePermit.WithStage", "importLaunch.checkStageBorrow", "ExportPermit.borrowSource", "workerGuard.checkStorageWork", "ReceivePermit.WithReceiver", "activeReader.compareRecorded", "activeReader.currentReader", "activeReader.verifyLocalMatch", "workerGuard.startRecordedCheck", "workerGuard.checkReaderEntry", "workerGuard.readerGroup", "workerGuard.finishReaderWait", "workerGuard.checkReaderStamp"},
 			"storageWork":                     {"workerGuard.storageWork", "SendPermit.WithSender", "ReceivePermit.WithReceiver"},
 			"ReconcileExportWorker":           {"CloseSettlement.ReconcileExportWorker"},
 			"drainExport":                     {"workerGuard.drainExport", "CloseSettlement.DrainExport", "CloseSettlement.ReconcileExportWorker"},
@@ -2681,7 +2681,8 @@ func bypass(v Verifier,a AbortSource) {
 			"pendingRevision":                 {"type pendingReader", "destinationRecord.readerAt", "workerGuard.claimRecordedReader"},
 			"pendingChecksum":                 {"type pendingReader", "destinationRecord.readerAt", "workerGuard.startRecordedCheck"},
 			"readerAt":                        {"destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.reconcileReader", "activeReader.currentReader"},
-			"checkReaderEntry":                {"workerGuard.checkReaderEntry", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"checkReaderEntry":                {"workerGuard.checkReaderEntry", "workerGuard.finishReaderWait", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"finishReaderWait":                {"workerGuard.finishReaderWait", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "activeReader.currentReader", "activeReader.inspectReader"},
 			"readerGroup":                     {"workerGuard.readerGroup", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
 			"claimRecordedReader":             {"workerGuard.claimRecordedReader", "workerGuard.startRecordedCheck"},
 			"retireRecordedReader":            {"workerGuard.retireRecordedReader", "RetentionStore.reconcileReader", "activeReader.compareRecorded"},
@@ -3174,6 +3175,7 @@ func bypass(store *RetentionStore) {
     _=x.pendingChecksum
     _=x.readerAt
     _=x.checkReaderEntry
+    _=x.finishReaderWait
     _=x.readerGroup
     _=x.claimRecordedReader
     _=x.retireRecordedReader

@@ -94,11 +94,11 @@ func (a activeReader) currentReader(ctx context.Context) error {
 	}
 	row, err := s.recordedOwner(ctx, s, t.Source.Intent.Key(), t.DestinationFence)
 	if err != nil {
-		return err
+		return a.assignment.finishReaderWait(ctx, err)
 	}
 	now, err := row.readerAt(s)
 	if err != nil || now != p {
-		return ErrTransferConflict
+		return a.assignment.finishReaderWait(ctx, ErrTransferConflict)
 	}
 	return a.assignment.checkStorageContext(ctx)
 }
@@ -114,7 +114,7 @@ func (a activeReader) inspectReader(ctx context.Context) error {
 		return err
 	}
 	if err := a.inspectRecorded(ctx); err != nil {
-		return err
+		return a.assignment.finishReaderWait(ctx, err)
 	}
 	return a.currentReader(ctx)
 }
