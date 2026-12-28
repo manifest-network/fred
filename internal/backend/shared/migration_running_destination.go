@@ -90,8 +90,8 @@ func (s *RetentionStore) BindRunningDestination(receipt RunningDestinationReserv
 			}
 			record.Phase = destinationBound
 			return record, nil
-		case destinationBound:
-			observed, err := record.stopped()
+		case destinationBound, destinationSealed:
+			observed, err := record.bindingCohort()
 			if err != nil || observed != stop {
 				return nil, errors.New("destination already bound to another stopped cohort")
 			}
@@ -112,11 +112,20 @@ func (s *RetentionStore) DestinationBinding(receipt BoundDestination) (migration
 	if err != nil {
 		return migration.StoppedSource{}, err
 	}
-	stop, err := record.stopped()
+	stop, err := record.bindingCohort()
 	if err != nil || stop != receipt.boundCohort {
 		return migration.StoppedSource{}, errors.New("stale destination binding")
 	}
 	return stop, nil
+}
+
+// A lost reply can require a new binding receipt even after the private
+// set was sealed. Read the frozen cohort without reopening worker access.
+func (r destinationRecord) bindingCohort() (migration.StoppedSource, error) {
+	if r.Phase == destinationSealed {
+		r.Phase = destinationBound
+	}
+	return r.stopped()
 }
 
 // A stopped binding permits no staging writes. Cancellation is still a

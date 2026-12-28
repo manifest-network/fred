@@ -26,8 +26,7 @@ func (r destinationRecord) completeReaderSet() (string, error) {
 		return "", ErrTransferBusy
 	}
 	p := r.Received
-	if p == nil || p.Durable <= 0 || len(p.Members) != p.Durable ||
-		(r.importCheckpoint.Phase != workerReceived && r.importCheckpoint.Phase != workerUnused) || !r.validReaderRevision() {
+	if r.Phase == destinationSealed || !r.completeImportPrefix() {
 		return "", ErrTransferConflict
 	}
 	prefix := *p
@@ -47,66 +46,75 @@ func (r destinationRecord) completeReaderSet() (string, error) {
 // after the storage callback returns.
 func (s *RetentionStore) RecheckRecordedSet(ctx context.Context, first RecordedReader,
 	read func(context.Context, RecordedReader) (RecordedComparison, error)) error {
+	_, err := s.compareRecordedSet(ctx, first, read)
+	return err
+}
+
+func (s *RetentionStore) compareRecordedSet(ctx context.Context, first RecordedReader,
+	read func(context.Context, RecordedReader) (RecordedComparison, error)) (sealTransition, error) {
 	if err := checkClaimContext(ctx); err != nil {
-		return err
+		return sealTransition{}, err
 	}
 	v := first.readerObservation
 	scope := v.recordedScope
 	if _, ok := ctx.Deadline(); !ok || s == nil || s != v.recordedStore || read == nil ||
 		scope.Volume != 1 || scope.Validate() != nil || first.recordedSequence != nil {
-		return ErrTransferConflict
+		return sealTransition{}, ErrTransferConflict
 	}
 	load := func() (*destinationRecord, error) {
 		return s.recordedOwner(ctx, s, scope.Source.Intent.Key(), scope.DestinationFence)
 	}
 	row, err := load()
 	if err != nil {
-		return err
+		return sealTransition{}, err
 	}
 	owner, err := row.completeReaderSet()
 	if err != nil {
-		return err
+		return sealTransition{}, err
 	}
 	count := len(row.Received.Members)
 	initial := row.Received.ReaderRevision
 	if initial > math.MaxUint64-2*uint64(count) {
-		return ErrTransferConflict
+		return sealTransition{}, ErrTransferConflict
 	}
 	sequence := &readerSequence{sequenceOwner: owner, sequenceRevision: initial}
 	for i := 1; i <= count; i++ {
 		member, err := row.recordedAt(s, i)
 		if err != nil {
-			return err
+			return sealTransition{}, err
 		}
 		if i == 1 && member != v {
-			return ErrTransferConflict
+			return sealTransition{}, ErrTransferConflict
 		}
 		request := first
 		request.readerObservation = member
 		request.recordedSequence = sequence
 		if err := checkClaimContext(ctx); err != nil {
-			return err
+			return sealTransition{}, err
 		}
 		answer, err := read(ctx, request)
 		if err != nil {
-			return err
+			return sealTransition{}, err
 		}
 		if answer.comparedReading != request {
-			return ErrTransferConflict
+			return sealTransition{}, ErrTransferConflict
 		}
 		// No pool mutex, database transaction or worker lease spans the
 		// storage call. Both the owner and its exact successor matter.
 		row, err = load()
 		if err != nil {
-			return err
+			return sealTransition{}, err
 		}
 		actual, err := row.completeReaderSet()
 		if err != nil {
-			return err
+			return sealTransition{}, err
 		}
 		if actual != sequence.sequenceOwner || row.Received.ReaderRevision != sequence.sequenceRevision+2*uint64(i) {
-			return ErrTransferConflict
+			return sealTransition{}, ErrTransferConflict
 		}
 	}
-	return checkClaimContext(ctx)
+	if err := checkClaimContext(ctx); err != nil {
+		return sealTransition{}, err
+	}
+	return sealTransition{priorCheckpoint: row.importCheckpoint.Checksum, startRevision: initial}, nil
 }

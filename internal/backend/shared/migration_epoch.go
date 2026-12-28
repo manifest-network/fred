@@ -291,10 +291,14 @@ func (r *migrationSourceRecord) decodeExportEpoch(tx *bolt.Tx, key string, raw [
 
 func (r *destinationRecord) decodeImportEpoch(tx *bolt.Tx, key string, raw []byte) error {
 	marked := r.Phase == destinationPulling || r.Phase == destinationDrained || r.Phase == destinationWorking || r.Phase == destinationDirty ||
-		r.Phase == destinationReceived || r.Phase == destinationCleared
+		r.Phase == destinationReceived || r.Phase == destinationCleared || r.Phase == destinationSealed
 	e, err := importEpochs.readEpoch(tx, key, raw, marked)
 	if err != nil {
 		return err
+	}
+	if r.Phase == destinationSealed {
+		r.importCheckpoint = e
+		return nil
 	}
 	if marked {
 		if r.Phase != e.importMarker() {
@@ -341,6 +345,15 @@ func (r destinationRecord) encodeImportEpoch(tx *bolt.Tx, key string) ([]byte, e
 	before, _, err := readDestination(tx, key)
 	if err != nil {
 		return nil, err
+	}
+	if before != nil && before.Phase == destinationSealed {
+		return nil, ErrTransferBusy
+	}
+	if r.Phase == destinationSealed {
+		return r.encodePrivateSeal(tx, key, before)
+	}
+	if r.sealing != (sealTransition{}) {
+		return nil, errInvalidCheckpoint
 	}
 	e := r.importCheckpoint
 	if e.Reading != (readerHold{}) || (before != nil && before.importCheckpoint.Reading != (readerHold{})) {

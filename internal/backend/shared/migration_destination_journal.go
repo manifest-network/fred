@@ -56,6 +56,7 @@ func (o destinationOrigin) matches(other destinationOrigin) bool {
 // needs no additional inspection space or new replay slot.
 type destinationRecord struct {
 	importCheckpoint epochCheckpoint
+	sealing          sealTransition
 	destinationOrigin
 	Fence    uint64              `json:"fence"`
 	Phase    destinationPhase    `json:"phase"`
@@ -98,7 +99,7 @@ func (r destinationRecord) stopped() (migration.StoppedSource, error) {
 }
 
 func (r destinationRecord) active() bool {
-	return r.Phase == destinationHeld || r.Phase == destinationWaiting || r.Phase == destinationBound
+	return r.Phase == destinationHeld || r.Phase == destinationWaiting || r.Phase == destinationBound || r.Phase == destinationSealed
 }
 
 func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge, error) {
@@ -121,6 +122,12 @@ func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge,
 	}
 	if r.Booking == nil {
 		return none, errors.New("missing destination booking")
+	}
+	if r.Phase == destinationSealed {
+		r.Phase, err = r.validatedSealOrigin()
+		if err != nil {
+			return none, err
+		}
 	}
 	target := r.Booking.Target
 	switch {

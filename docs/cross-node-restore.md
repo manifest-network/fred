@@ -2381,6 +2381,27 @@ that active claim. After retirement, close the pair before opening
 the next member. Caller cancellation or backend shutdown interrupts
 the check even when propagation to the worker is delayed.
 
+The [private seal](../internal/backend/shared/migration_private_seal_linux.go)
+requires a new ordered comparison while the storage owner holds the
+entire destination set. A completed comparison from a previous call
+cannot seal a booking. Start at volume one with a bounded caller and
+a current receipt for the complete, settled prefix.
+
+The [journal transition](../internal/backend/shared/migration_private_seal.go)
+checks the exact predecessor and the two reader revisions spent per
+member. It replaces only the four-byte booking phase and its matching
+owner checksum in one transaction. The complete prefix, transfer epoch,
+worker state and charge stay in place. Keep the physical reservations
+until the store returns. A failed reply after admission can leave a
+durable seal. Reopen the store and recover a fresh retained booking or
+the exact bound cohort before reading it again. An unreadable result
+cannot authorize another write or a refund.
+
+The [seal model](../models/quint/migration_private_seal.qnt) separates
+admission from the outcome of the write and the caller's reply.
+The seal records a private checkpoint. Both sides remain protected.
+It grants no permission to launch, expose, discard or release storage.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
