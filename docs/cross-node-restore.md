@@ -2351,6 +2351,26 @@ observation reconstructed after a restart cannot launch a worker or
 recover its result. Clearing the hold preserves the charge and still
 requires an independent physical check and comparison.
 
+The [local comparison](../internal/backend/shared/migration_recheck_linux.go)
+starts from a fresh member observation and a bounded caller. Match the
+member's directory and marker to the worker device before spending a
+reader revision. The one-use reader runs in the assigned destination
+group with no peer connection. It checks the recorded tree digest,
+then leaves the group empty. Verify that result on both sides of the
+last storage inspection. Retire only the matching claim and check the
+result again before releasing the worker domain. A failed comparison
+can leave a pending claim for reconciliation.
+
+The [ordered check](../internal/backend/shared/migration_recorded_set_linux.go)
+starts at volume one of a complete prefix. Each reader must answer its
+own request in the current invocation. The next journal read must see
+the identical owner with exactly one claim and retirement per checked
+member. A competing retirement, a changed volume or even a second
+completed reader invalidates the pass. A retry starts over. Success
+describes the journal at the last read and carries no right to adopt
+or release a volume. The [ordered recovery model](../models/quint/migration_recorded_set.qnt)
+exercises these interleavings.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
