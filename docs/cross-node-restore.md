@@ -153,6 +153,21 @@ Ambiguous or unavailable evidence keeps the operation pending. Bind the
 observed UUID once, including on the cancellation path for
 reconciliation only. Creating a new target cannot reset an expired deadline.
 
+The internal [creation reader](../internal/chain/lease_creation.go) makes
+two bounded reads from the same trusted node. It matches the transaction
+result and its single creation event, then checks the raw bytes in the
+block at that height on the expected chain. The event must name a fresh
+UUID, the tenant, the provider, the number of ordered items and the exact
+sealed manifest hash. The decoded message, a websocket event and the
+caller's target UUID cannot supply this evidence. Missing or pruned data
+keeps the same transaction unresolved. A conflicting response also
+withholds the observation. Neither outcome permits another creation.
+
+The returned identity belongs to this client and query. It records
+historical inclusion only. The placement owner must still obtain fresh
+lease and timing evidence before binding. No endpoint invokes this
+reader or authorizes a broadcast.
+
 An abort can win while the transaction is in flight. Return the source to
 protected recovery and drain B independently. Keep tracking creation until
 the integrator durably rules out submission, the exact transaction has
