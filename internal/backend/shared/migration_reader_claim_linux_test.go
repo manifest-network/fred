@@ -75,7 +75,9 @@ func (f *receivedFixture) rewriteReaderForTest(t *testing.T, change func(*destin
 		}
 		change(r)
 		e := r.importCheckpoint
-		r.Phase = e.importMarker()
+		if r.Phase != destinationSealed {
+			r.Phase = e.importMarker()
+		}
 		raw, err := json.Marshal(r)
 		if err != nil {
 			return err
@@ -134,19 +136,25 @@ func TestReceiptReaderRejectsInconsistentReopen(t *testing.T) {
 			f := newReceivedFixture(t)
 			f.dirty(t)
 			f.submit(t)
-			b := f.b
-			before := b.pool.Stats()
-			f.rewriteReaderForTest(t, tt.change)
-			require.Error(t, b.store.Healthy())
-			require.Equal(t, before, b.pool.Stats())
-			authority := b.store.migrationAuthority
-			require.NoError(t, b.store.Close())
-			cfg := testDestinationConfig()
-			empty := cfg.Pool.Stats()
-			got, err := OpenIdentityBoundRetentionStore(RetentionStoreConfig{DBPath: b.stores.retentionPath, MigrationAuthority: authority, Destination: cfg}, b.stores.storage, b.stores.gate)
-			require.ErrorIs(t, err, errInvalidCheckpoint)
-			require.Nil(t, got)
-			require.Equal(t, empty, cfg.Pool.Stats())
+			require.ErrorIs(t, f.invalidReaderRestart(t, tt.change), errInvalidCheckpoint)
 		})
 	}
+}
+
+func (f *receivedFixture) invalidReaderRestart(t *testing.T, change func(*destinationRecord)) error {
+	t.Helper()
+	b := f.b
+	before := b.pool.Stats()
+	f.rewriteReaderForTest(t, change)
+	require.Error(t, b.store.Healthy())
+	require.Equal(t, before, b.pool.Stats())
+	authority := b.store.migrationAuthority
+	require.NoError(t, b.store.Close())
+	cfg := testDestinationConfig()
+	empty := cfg.Pool.Stats()
+	got, err := OpenIdentityBoundRetentionStore(RetentionStoreConfig{DBPath: b.stores.retentionPath, MigrationAuthority: authority, Destination: cfg}, b.stores.storage, b.stores.gate)
+	require.Error(t, err)
+	require.Nil(t, got)
+	require.Equal(t, empty, cfg.Pool.Stats())
+	return err
 }

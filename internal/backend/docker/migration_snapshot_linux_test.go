@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 		{"lost-between-checks", shared.ErrTransferConflict, 0},
 		{"journal-refusal", shared.ErrTransferConflict, 1},
 		{"journal-unknown", shared.ErrImportSnapshotUnknown, 1},
+		{"lost-and-stopped", shared.ErrImportSnapshotUnknown, 1},
+		{"owner-after", shared.ErrTransferConflict, 1},
 		{"empty-reply", shared.ErrImportSnapshotUnknown, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -39,7 +42,7 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 				importInspection: storageInspection{
 					stillLocal: func(context.Context) error {
 						checks++
-						if test.name == "lost-between-checks" && checks == 2 {
+						if (test.name == "lost-between-checks" && checks == 2) || (test.name == "owner-after" && checks == 3) {
 							return shared.ErrTransferConflict
 						}
 						return nil
@@ -49,7 +52,11 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 				persistLayout: func(work context.Context, _ shared.PrivateImportSeal, _ shared.TransferLayout) (shared.ImportSnapshot, error) {
 					writes++
 					require.NoError(t, work.Err())
-					if test.name == "empty-reply" {
+					switch test.name {
+					case "lost-and-stopped":
+						halt()
+						return shared.ImportSnapshot{}, errors.Join(shared.ErrImportSnapshotUnknown, context.Canceled)
+					case "empty-reply", "owner-after":
 						return shared.ImportSnapshot{}, nil
 					}
 					return shared.ImportSnapshot{}, test.want
@@ -76,8 +83,15 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 			require.ErrorIs(t, err, test.want)
 			require.Zero(t, observed)
 			require.Equal(t, test.writes, writes)
-			if test.name == "lost-between-checks" {
+			switch test.name {
+			case "lost-between-checks":
 				require.Equal(t, 2, checks)
+			case "lost-and-stopped":
+				require.Equal(t, 2, checks)
+				require.ErrorIs(t, err, context.Canceled)
+				require.NotErrorIs(t, err, shared.ErrTransferConflict)
+			case "owner-after":
+				require.Equal(t, 3, checks)
 			}
 		})
 	}

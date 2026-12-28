@@ -3,10 +3,12 @@
 package transfertest
 
 import (
-	"bytes"
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,19 +56,61 @@ type WorkerProbe struct {
 	device worker.Device
 }
 
+func (p WorkerProbe) controls() fs.FS {
+	// NewRsyncTestGroup returns a relative name.
+	if !fs.ValidPath(p.group) || p.group == "." {
+		return nil
+	}
+	const groupRoot = "/sys/fs/cgroup"
+	return os.DirFS(filepath.Join(groupRoot, p.group))
+}
+
 func (p WorkerProbe) Populated() (bool, error) {
-	if p.group == "" {
+	return hasWorkerTasks(p.controls())
+}
+
+func hasWorkerTasks(dir fs.FS) (bool, error) {
+	if dir == nil {
 		return false, os.ErrInvalid
 	}
-	const groupRoot = "/sys/fs/cgroup" // NewRsyncTestGroup returns a relative name.
-	entries, err := os.ReadFile(filepath.Join(groupRoot, p.group, "cgroup.procs"))
-	return len(bytes.TrimSpace(entries)) != 0, err
+	entries, err := fs.ReadFile(dir, "cgroup.procs")
+	return strings.TrimSpace(string(entries)) != "", err
+}
+
+// A killed child can be reaped before cgroup.events reflects its exit.
+// Refuse a live process immediately, including during that short lag.
+// WithIdle still checks the original lock, identity and controls once.
+func waitWorkerExit(ctx context.Context, dir fs.FS) error {
+	for {
+		active, err := hasWorkerTasks(dir)
+		if err != nil {
+			return err
+		}
+		if active {
+			return worker.ErrOccupied
+		}
+		events, err := fs.ReadFile(dir, "cgroup.events")
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(strings.Split(string(events), "\n"), "populated 1") {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func (p WorkerProbe) RequireIdle(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	settle, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	require.NoError(t, waitWorkerExit(settle, p.controls()))
 	require.NoError(t, p.domain.WithIdle(ctx, p.local, p.device, func(worker.Idle) error { return nil }))
 }
 

@@ -83,32 +83,92 @@ func (x *xfsVolumeManager) sameTransferMount(first *os.File, rest ...*os.File) b
 	return pathMountID(x.dataPath) == id
 }
 
-// Keep the XFS parent mount alive across multi-volume measurement.
-// Close the temporary root capabilities once the directory pin is verified.
-func (x *xfsVolumeManager) pinTransferParent() (*os.File, error) {
+// transferParent owns one synchronous lookup. Keep the rooted lookup,
+// independent identity witness and directory pin together until all
+// checks finish or the directory pin is handed to a longer-lived owner.
+type transferParent struct {
+	transferManager *xfsVolumeManager
+	transferRoot    *os.Root
+	transferWitness *fsidentity.Directory
+	transferDevice  *os.File
+}
+
+func (x *xfsVolumeManager) openTransferParent() (opened *transferParent, err error) {
 	if x == nil || x.VerifyIdentityRoot() != nil {
-		return nil, errExportStorage
+		return nil, errImportSetup
 	}
 	root, parent, err := openXFSRootCapabilities(x.dataPath)
 	if err != nil {
-		return nil, errExportStorage
+		return nil, err
 	}
-	defer func() { _ = root.Close() }()
-	defer func() { _ = parent.Close() }()
+	p := &transferParent{transferManager: x, transferRoot: root, transferWitness: parent}
+	defer func() {
+		if opened == nil {
+			p.closeTransferParent()
+		}
+	}()
+	p.transferDevice, err = x.openTransferDevice(root, parent)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *transferParent) closeTransferParent() {
+	if p.transferDevice != nil {
+		_ = p.transferDevice.Close()
+	}
+	_ = p.transferRoot.Close()
+	_ = p.transferWitness.Close()
+}
+
+// Check both opens against the allocator. A detached bind can preserve
+// the inode, and a different directory can be on the very same mount.
+func (x *xfsVolumeManager) openTransferDevice(root *os.Root, parent *fsidentity.Directory) (*os.File, error) {
+	if x == nil || root == nil || parent == nil {
+		return nil, errImportSetup
+	}
 	x.mu.Lock()
 	scanned := x.scannedVolumeRoot.Equal(parent.Identity()) && x.scannedVolumeMount != 0
 	x.mu.Unlock()
 	if !scanned || parent.VerifyPath() != nil {
-		return nil, errExportStorage
+		return nil, errImportSetup
 	}
-	device, err := openXFSRootDirectory(root)
+	witness, err := parent.OpenSelf()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = witness.Close() }()
+	dir, err := openXFSRootDirectory(root)
+	if err != nil {
+		return nil, err
+	}
+	var st unix.Stat_t
+	id := parent.Identity()
+	if unix.Fstat(int(dir.Fd()), &st) != nil || st.Dev != id.Device || st.Ino != id.Inode ||
+		!x.sameTransferMount(dir, witness) || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
+		_ = dir.Close()
+		return nil, errImportSetup
+	}
+	return dir, nil
+}
+
+// Opening the directory proves the original pair. Waits and storage
+// callbacks can still change which directory or mount the path selects.
+func (p *transferParent) currentTransferParent(extra ...*os.File) bool {
+	return p != nil && p.transferRoot != nil && p.transferWitness != nil && p.transferManager != nil &&
+		p.transferManager.sameTransferMount(p.transferDevice, extra...) &&
+		p.transferWitness.VerifyPath() == nil && p.transferManager.VerifyIdentityRoot() == nil
+}
+
+func (x *xfsVolumeManager) pinTransferParent() (*os.File, error) {
+	p, err := x.openTransferParent()
 	if err != nil {
 		return nil, errExportStorage
 	}
-	if !x.sameTransferMount(device) || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
-		_ = device.Close()
-		return nil, errExportStorage
-	}
+	defer p.closeTransferParent()
+	device := p.transferDevice
+	p.transferDevice = nil
 	return device, nil
 }
 
