@@ -62,7 +62,7 @@ func TestImageTargets(t *testing.T) {
 
 func TestImageTargetBoundaries(t *testing.T) {
 	for _, good := range [][]string{
-		{}, {"/data", "/data-other"}, {"/_wp2", "/proc2", "/run/sub", "/tmp/sub"},
+		nil, {"/data", "/data-other"}, {"/_wp2", "/proc2", "/run/sub", "/tmp/sub"},
 		{"/.fred-project-id/sub"}, {"/" + strings.Repeat("a/", (MaxPathBytes-2)/2) + "b"},
 	} {
 		require.True(t, ValidImageTargets(good))
@@ -72,7 +72,7 @@ func TestImageTargetBoundaries(t *testing.T) {
 		}
 		got, err := ImageTargets(raw)
 		require.NoError(t, err)
-		require.ElementsMatch(t, good, got)
+		require.Equal(t, good, got)
 	}
 }
 

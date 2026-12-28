@@ -80,14 +80,29 @@ func sealedSnapshotFixture(t *testing.T, running bool, spare int) *snapshotFixtu
 
 type snapshotVariant struct {
 	// Change the source before computing its profile and layout commitments.
-	diskless *LayoutImage
+	diskless   *LayoutImage
+	promoteApp bool
 	// Corrupt only the booked layout while preserving valid source facts.
 	alter func(*transferLayoutV2)
 }
 
 func sealSnapshotWith(t *testing.T, running bool, spare int, variant snapshotVariant) *snapshotFixture {
 	t.Helper()
-	a, b := newRunningFixture(t, oneRunningSlot()), newDestinationFixture(t, testDestinationConfig())
+	cfg := testDestinationConfig()
+	if variant.promoteApp {
+		resolve := cfg.Resolve
+		cfg.Resolve = func(items []backend.LeaseItem) (DestinationSizing, error) {
+			sizing, err := resolve(items)
+			if err != nil {
+				return DestinationSizing{}, err
+			}
+			app := &sizing.Profiles[1]
+			app.DiskMB, app.ScratchDiskMB = app.ScratchDiskMB, 0
+			return sizing, nil
+		}
+		cfg.RecoveryDiskMB += 64
+	}
+	a, b := newRunningFixture(t, oneRunningSlot()), newDestinationFixture(t, cfg)
 	f := &snapshotFixture{receivedFixture: &receivedFixture{a: a, b: b}}
 	id := a.stores.storage.ID().String()
 	var err error
@@ -440,11 +455,16 @@ func TestImportSnapshotReplayCancellation(t *testing.T) {
 }
 
 func TestImportSnapshotFirstWriteClosedReadback(t *testing.T) {
-	for _, running := range []bool{false, true} {
-		f := sealedSnapshotFixture(t, running, 0)
-		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
-		f.checkClosedReadback(t, ctx, f.seal, false)
-		stop()
+	for _, origin := range []struct {
+		name    string
+		running bool
+	}{{"retained", false}, {"bound", true}} {
+		t.Run(origin.name, func(t *testing.T) {
+			f := sealedSnapshotFixture(t, origin.running, 0)
+			ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+			defer stop()
+			f.checkClosedReadback(t, ctx, f.seal, false)
+		})
 	}
 }
 
@@ -621,7 +641,8 @@ func TestImportSnapshotDisklessDamage(t *testing.T) {
 	f.rejectSnapshotDamage(t, true, func(r *destinationRecord) {
 		paths := r.FrozenLayout.Images[0].Paths
 		require.Equal(t, "/tmp/log", paths[2])
-		paths[2] = "/_wp/log"
+		paths[1], paths[2] = "/_wp/log", paths[1]
+		require.True(t, slices.IsSorted(paths))
 		require.False(t, r.FrozenLayout.completeDescription())
 	})
 }
@@ -700,5 +721,76 @@ func TestImportSnapshotDisklessImagePaths(t *testing.T) {
 			require.True(t, layout.matchesMembers(2))
 			require.False(t, layout.matchesMembers(3))
 		})
+	}
+}
+
+// The destination orders db first. Its app service gains a durable disk
+// without adding a retained source volume or changing the sealed prefix.
+func TestImportSnapshotScratchToDurable(t *testing.T) {
+	for _, origin := range []struct {
+		name    string
+		running bool
+	}{{"retained", false}, {"bound", true}} {
+		for _, tc := range []struct {
+			name, path string
+			valid      bool
+		}{
+			{"bindable", "/var/app", true},
+			{"marker", "/.fred-project-id", false},
+			{"long", "/" + strings.Repeat("a", 256), false},
+		} {
+			t.Run(origin.name+"/"+tc.name, func(t *testing.T) {
+				// Seal a canonical layout with the tested path. Even a peer
+				// that skips the encoder must not get invalid paths frozen.
+				variant := snapshotVariant{
+					promoteApp: true,
+					diskless:   &LayoutImage{ID: "app-image", Paths: []string{"/var/app"}},
+					alter: func(l *transferLayoutV2) {
+						require.Equal(t, "app", l.Source[0].ServiceName)
+						require.Equal(t, "app", l.Target[1].ServiceName)
+						old, ok := LookupSKUResourceSnapshotRow(l.Old, l.Source[0].SKU)
+						require.True(t, ok)
+						require.Zero(t, old.DiskMB)
+						next, ok := LookupSKUResourceSnapshotRow(l.New.Profiles, l.Target[1].SKU)
+						require.True(t, ok)
+						require.Positive(t, next.DiskMB)
+						l.Images[0].Paths = []string{tc.path}
+						require.True(t, l.completeDescription())
+					},
+				}
+				f := sealSnapshotWith(t, origin.running, max(0, len(tc.path)-len("/var/app")), variant)
+				var l transferLayoutV2
+				require.NoError(t, json.Unmarshal([]byte(f.layout.layoutBody), &l))
+				row := RetentionEntry{
+					OriginalLeaseUUID: l.Lease, Tenant: l.Tenant, ProviderUUID: l.Provider,
+					Partition: l.Partition, Generation: l.Generation, StackManifest: l.Manifest,
+					Items: l.Source, ResourceProfiles: l.Old,
+				}
+				before, _ := f.readerState(t)
+				require.Equal(t, 2, before.Received.Durable)
+				require.Equal(t, sourceDigest([]byte(f.layout.layoutBody)), before.Booking.ImportSet.LayoutSHA256)
+				require.GreaterOrEqual(t, before.Booking.Target.LayoutBytes, f.layout.EncodedBytes())
+				got, err := DescribeTransferLayout(row, l.Images, l.Target, l.New)
+				if !tc.valid {
+					f.requireSnapshotRefused(t)
+					require.ErrorIs(t, err, ErrTransferConflict)
+					require.Zero(t, got)
+					require.False(t, l.matchesMembers(2))
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, f.layout, got)
+				require.True(t, l.matchesMembers(2))
+				require.False(t, l.matchesMembers(3))
+				ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+				defer stop()
+				saved, err := f.b.store.SaveImportSnapshot(ctx, f.seal, f.layout)
+				require.NoError(t, err)
+				seal := f.recoverSeal(t)
+				read, err := f.b.store.ReadImportSnapshot(ctx, seal)
+				require.NoError(t, err)
+				require.Equal(t, saved.ManifestSHA256(), read.ManifestSHA256())
+			})
+		}
 	}
 }
