@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
@@ -13,6 +14,7 @@ import (
 // and XFS manager. A caller supplies the selected instance and single-use
 // permit. There is no caller-selected path, project, size or operation.
 type importPreparer struct {
+	sealPrivate      func(context.Context, storageInspection, plannedReader) (shared.PrivateImportSeal, error)
 	importShutdown   context.Context
 	importInspection storageInspection
 	preparePrivate   func(context.Context, plannedInstance, shared.StagePermit, *importFiles) (freshImport, error)
@@ -96,6 +98,8 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		return scope, nil
 	}
 	importInspection.compareMember = store.CheckRecordedStage
+	importInspection.readMember = store.RecheckRecordedImport
+	importInspection.readSet = store.RecheckRecordedSet
 	// The delivery changes an existing private stage. Give it its
 	// own authority check and postcheck, separate from allocation.
 	receive := func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
@@ -127,7 +131,23 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 			return got, nil
 		})
 	}
-	return importPreparer{importShutdown: b.stopCtx, importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
+	// The reservation and its release belong to this storage owner.
+	// The caller selects neither the journal nor the physical roots.
+	closeOwner := b.closeSettlement
+	seal := func(ctx context.Context, v storageInspection, target plannedReader) (result shared.PrivateImportSeal, err error) {
+		if v.stageManager != x || closeOwner == nil || b.closeSettlement != closeOwner || util.IsNilInterface(b.docker) {
+			return result, errImportSetup
+		}
+		held := &privateImportSet{sealInspection: v, sealPlan: target.readerPlan,
+			sealAccess: &b.volumeAccess, sealSettlement: closeOwner, sealWriters: b.docker.ListVolumeWriters}
+		defer func() {
+			if closeErr := held.releasePrivateSet(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}()
+		return store.SealRecordedSet(ctx, target.assignedReader, held)
+	}
+	return importPreparer{sealPrivate: seal, importShutdown: b.stopCtx, importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 		var none, stage freshImport
 		destination := selected.instanceScope.Source.Intent.Destination
 		if selected.instanceScope.Validate() != nil || destination.Backend != storage.BackendName() ||

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -18,15 +19,15 @@ import (
 	"github.com/manifest-network/fred/internal/migration"
 )
 
-// Use the actual transfer, signed drain and journal commit. Reconstruct
-// the allocator from disk, with no live opening or setup receipt.
-func (p transferTrial) restartImport(t *testing.T, mount string) (storageInspection, shared.RecordedImport) {
+func (p transferTrial) recordVolume(t *testing.T) {
 	t.Helper()
 	b := p.destination
-	s := b.backend.retentionStore
 	target := plannedReceiver{receiverPlan: p.destPlan, assignedReceiver: p.receiver}
 	done := make(chan error, 1)
-	go func() { done <- p.runSender() }()
+	var send sync.WaitGroup
+	send.Go(func() { done <- p.runSender() })
+	defer send.Wait()
+	defer p.cancelSender()
 	err := p.preparer.receiveAndRecord(p.ctx, target, func(ctx context.Context, scope migration.Transfer) (migration.DrainImport, error) {
 		if err := ctx.Err(); err != nil {
 			return migration.DrainImport{}, err
@@ -36,6 +37,15 @@ func (p transferTrial) restartImport(t *testing.T, mount string) (storageInspect
 	})
 	require.NoError(t, <-done, "receive failed with %v", err)
 	require.NoError(t, err)
+}
+
+// Use the actual transfer, signed drain and journal commit. Reconstruct
+// the allocator from disk, with no live opening or setup receipt.
+func (p transferTrial) restartImport(t *testing.T, mount string) (storageInspection, shared.RecordedImport) {
+	t.Helper()
+	b := p.destination
+	s := b.backend.retentionStore
+	p.recordVolume(t)
 	p.checkReceiptProgress(t, true)
 	record, err := s.RecordedRetainedImport(p.ctx, p.booking, 1)
 	require.NoError(t, err)

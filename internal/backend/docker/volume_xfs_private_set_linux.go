@@ -1,0 +1,295 @@
+package docker
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
+	"github.com/manifest-network/fred/internal/util"
+)
+
+// Keep the selected volume and its expected physical identity together.
+type privateImportMember struct {
+	sealInstance plannedInstance
+	sealIdentity importIdentity
+}
+
+// The complete prefix excludes another writer through the import
+// journal. Keep the startup layout gate, original XFS mount and every
+// physical reservation until the journal owner returns. Unrelated
+// launches can still reserve their own volumes. Only one private pair
+// needs to be open at a time, including during the final inspection.
+type privateImportSet struct {
+	sealInspection storageInspection
+	sealPlan       transferPlan
+	sealAccess     *volumeAccessCoordinator
+	sealSettlement *shared.CloseSettlement
+	sealWriters    func(context.Context) ([]ContainerInfo, error)
+
+	releaseLayout func()
+	sealParent    *os.File
+	sealRoots     *reservedVolumeSet
+	sealMembers   []privateImportMember
+	sealCompared  int
+}
+
+func (p importPreparer) sealRecordedSet(ctx context.Context, target plannedReader) (shared.PrivateImportSeal, error) {
+	var none, result shared.PrivateImportSeal
+	if p.sealPrivate == nil {
+		return none, errImportSetup
+	}
+	err := p.withRecordedReader(ctx, func(work context.Context, v storageInspection) error {
+		var err error
+		result, err = p.sealPrivate(work, v, target)
+		return err
+	})
+	if err != nil {
+		// Shutdown or storage cancellation can also win after the
+		// store returned success and the original pins were released.
+		if result != none {
+			return none, errors.Join(shared.ErrImportSealUnknown, err)
+		}
+		return none, err
+	}
+	if result == none {
+		return none, shared.ErrImportSealUnknown
+	}
+	return result, nil
+}
+
+func (p *privateImportSet) releasePrivateSet() error {
+	if p.releaseLayout != nil {
+		defer p.releaseLayout()
+	}
+	p.sealRoots.release()
+	if p.sealParent != nil {
+		if err := p.sealParent.Close(); err != nil {
+			return errImportSetup
+		}
+	}
+	return nil
+}
+
+func (p *privateImportSet) checkPrivateOwner(ctx context.Context) error {
+	v := p.sealInspection
+	if err := v.stillLocal(ctx); err != nil {
+		return err
+	}
+	if err := v.refreshBackend(ctx); err != nil {
+		return err
+	}
+	if !v.stageManager.sameTransferMount(p.sealParent) {
+		return errImportSetup
+	}
+	return v.stillLocal(ctx)
+}
+
+// Reserve the original journal inodes on the startup-scanned device
+// before opening any private pair. Only a fresh inspection under those
+// reservations can confirm that the current names still match.
+func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shared.PrivateInventory) error {
+	count := inventory.PrivateCount()
+	if p == nil || util.IsNilInterface(ctx) || count == 0 || p.sealAccess == nil || p.sealWriters == nil ||
+		p.sealSettlement == nil || p.releaseLayout != nil {
+		return errImportSetup
+	}
+	v := p.sealInspection
+	x := v.stageManager
+	if x == nil || v.stillLocal == nil || v.refreshBackend == nil || v.currentMember == nil || v.compareMember == nil {
+		return errImportSetup
+	}
+	if err := v.stillLocal(ctx); err != nil {
+		return err
+	}
+	var err error
+	// The private names are outside every managed lease namespace.
+	p.releaseLayout, err = p.sealAccess.retainNamespace(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := v.refreshBackend(ctx); err != nil {
+		return err
+	}
+	if err := v.stillLocal(ctx); err != nil {
+		return err
+	}
+	p.sealParent, err = x.pinTransferParent()
+	if err != nil {
+		return errImportSetup
+	}
+	x.mu.Lock()
+	data := x.scannedVolumeRoot
+	x.mu.Unlock()
+	if !data.Valid() || data.Device == 0 {
+		return errImportSetup
+	}
+	roots := make([]fsidentity.Identity, count)
+	p.sealMembers = make([]privateImportMember, count)
+	for i := range count {
+		if err := v.stillLocal(ctx); err != nil {
+			return err
+		}
+		scope, facts, err := inventory.PrivateMember(i + 1)
+		if err != nil {
+			return err
+		}
+		selected, err := p.sealPlan.selectInstance(scope)
+		if err != nil || scope.Volume != i+1 || selected.durableCount != count || facts.Durable != count {
+			return shared.ErrTransferConflict
+		}
+		name, err := x.recordedImportName(selected)
+		if err != nil || name.importID != facts.ProjectID {
+			return errImportSetup
+		}
+		roots[i] = fsidentity.Identity{Device: data.Device, Inode: facts.RootInode}
+		p.sealMembers[i] = privateImportMember{
+			sealInstance: selected,
+			sealIdentity: importIdentity{directoryName: name, directoryID: roots[i], importMarkerInode: facts.MarkerInode},
+		}
+	}
+	p.sealRoots, err = p.sealAccess.reserve(ctx, roots)
+	if err != nil {
+		return err
+	}
+	return p.inspectPrivateSet(ctx, inventory)
+}
+
+func (p *privateImportSet) ComparePrivateMember(ctx context.Context, r shared.RecordedReader) (shared.RecordedComparison, error) {
+	var none shared.RecordedComparison
+	if !p.hasPrivateSet() || p.sealCompared >= len(p.sealMembers) || util.IsNilInterface(ctx) {
+		return none, errImportSetup
+	}
+	if err := p.checkPrivateOwner(ctx); err != nil {
+		return none, err
+	}
+	v := p.sealInspection
+	scope, err := v.currentMember(ctx, r.Observation())
+	if err != nil {
+		return none, err
+	}
+	if scope != p.sealMembers[p.sealCompared].sealInstance.instanceScope {
+		return none, shared.ErrTransferConflict
+	}
+	proof, err := v.inspectRecordedStage(ctx, p.sealPlan, r.Observation(), &r)
+	if err != nil {
+		return none, err
+	}
+	if err := p.checkPrivateOwner(ctx); err != nil {
+		return none, err
+	}
+	p.sealCompared++
+	return proof, nil
+}
+
+func (p *privateImportSet) hasPrivateSet() bool {
+	return p != nil && p.sealAccess != nil && p.releaseLayout != nil && p.sealParent != nil &&
+		p.sealRoots != nil && p.sealRoots.owner == p.sealAccess && p.sealRoots.lifetime != nil && !p.sealRoots.lifetime.released.Load() &&
+		len(p.sealMembers) > 0 && len(p.sealMembers) == len(p.sealRoots.ids)
+}
+
+func (p *privateImportSet) CheckPrivateSet(ctx context.Context, inventory shared.PrivateInventory) error {
+	if !p.hasPrivateSet() || p.sealCompared != len(p.sealMembers) {
+		return errImportSetup
+	}
+	return p.inspectPrivateSet(ctx, inventory)
+}
+
+func (p *privateImportSet) inspectPrivateSet(ctx context.Context, inventory shared.PrivateInventory) error {
+	if !p.hasPrivateSet() || util.IsNilInterface(ctx) || len(p.sealMembers) != inventory.PrivateCount() {
+		return errImportSetup
+	}
+	if err := p.checkPrivateOwner(ctx); err != nil {
+		return err
+	}
+	if err := p.excludePrivateMounts(ctx, inventory); err != nil {
+		return err
+	}
+	// Revisit every earlier quota and marker after the last reader.
+	// Only a bounded worker may walk below these private directories.
+	x := p.sealInspection.stageManager
+	for _, member := range p.sealMembers {
+		selected := member.sealInstance
+		if err := p.checkPrivateOwner(ctx); err != nil {
+			return err
+		}
+		if err := withImportFiles(func(files *importFiles) error {
+			id, err := x.openRecordedPair(ctx, selected, files)
+			if err != nil {
+				return err
+			}
+			if id != member.sealIdentity || p.sealRoots.entries[id.directoryID] == nil {
+				return errImportSetup
+			}
+			return x.inspectImportObjects(ctx, selected, id, files, importDelivered)
+		}); err != nil {
+			return err
+		}
+	}
+	return p.checkPrivateOwner(ctx)
+}
+
+// A Docker request accepted before reservation can arrive after a
+// complete listing. Check unsettled launches on both sides. Private
+// roots have no canonical alias. Even a read-only exposure is forbidden.
+func (p *privateImportSet) excludePrivateMounts(ctx context.Context, inventory shared.PrivateInventory) error {
+	x := p.sealInspection.stageManager
+	x.mu.Lock()
+	data, mount := x.scannedVolumeRoot, x.scannedVolumeMount
+	x.mu.Unlock()
+	if !data.Valid() || mount == 0 || !x.sameTransferMount(p.sealParent) {
+		return errImportSetup
+	}
+	roots := make([]fsidentity.Identity, len(p.sealMembers))
+	w := writerInventory{rootsByName: make(map[string]retainedWriterRoot, len(roots)), lease: p.sealMembers[0].sealInstance.instanceScope.Source.Intent.SourceLease, dataDevice: data.Device, dataMount: mount}
+	for i, member := range p.sealMembers {
+		id := member.sealIdentity
+		if p.sealRoots.entries[id.directoryID] == nil || id.directoryID.Device != data.Device {
+			return errImportSetup
+		}
+		roots[i] = id.directoryID
+		name := id.directoryName.value()
+		path := filepath.Join(x.dataPath, name)
+		w.rootsByName[name] = retainedWriterRoot{retainedPath: path, canonicalPath: path, physicalRoot: id.directoryID}
+	}
+	if len(w.rootsByName) != len(roots) {
+		return errImportSetup
+	}
+	if err := p.sealSettlement.CheckPrivateReservations(ctx, inventory, roots); err != nil {
+		return err
+	}
+	writers, err := p.sealWriters(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errImportSetup
+	}
+	if err := p.checkPrivateOwner(ctx); err != nil {
+		return err
+	}
+	// Do not change the listing owned by the Docker client. Refuse
+	// direct paths before looking up even one tenant-controlled leaf.
+	all := slices.Clone(writers)
+	for i, written := range writers {
+		all[i].Mounts = slices.Clone(written.Mounts)
+		for j, m := range written.Mounts {
+			if m.Type == "tmpfs" {
+				continue
+			}
+			for _, root := range w.rootsByName {
+				if root.writerOverlaps(m.Source) {
+					return errImportSetup
+				}
+			}
+			all[i].Mounts[j].ReadOnly = false
+		}
+	}
+	if err := w.checkWriters(ctx, all); err != nil {
+		return err
+	}
+	return p.sealSettlement.CheckPrivateReservations(ctx, inventory, roots)
+}

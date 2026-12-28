@@ -153,6 +153,21 @@ Ambiguous or unavailable evidence keeps the operation pending. Bind the
 observed UUID once, including on the cancellation path for
 reconciliation only. Creating a new target cannot reset an expired deadline.
 
+The internal [creation reader](../internal/chain/lease_creation.go) makes
+two bounded reads from the same trusted node. It matches the transaction
+result and its single creation event, then checks the raw bytes in the
+block at that height on the expected chain. The event must name a fresh
+UUID, the tenant, the provider, the number of ordered items and the exact
+sealed manifest hash. The decoded message, a websocket event and the
+caller's target UUID cannot supply this evidence. Missing or pruned data
+keeps the same transaction unresolved. A conflicting response also
+withholds the observation. Neither outcome permits another creation.
+
+The returned identity belongs to this client and query. It records
+historical inclusion only. The placement owner must still obtain fresh
+lease and timing evidence before binding. No endpoint invokes this
+reader or authorizes a broadcast.
+
 An abort can win while the transaction is in flight. Return the source to
 protected recovery and drain B independently. Keep tracking creation until
 the integrator durably rules out submission, the exact transaction has
@@ -2370,6 +2385,47 @@ completed reader invalidates the pass. A retry starts over. Success
 describes the journal at the last read and carries no right to adopt
 or release a volume. The [ordered recovery model](../models/quint/migration_recorded_set.qnt)
 exercises these interleavings.
+
+For a [local XFS reader](../internal/backend/docker/volume_xfs_import_recovery_linux.go),
+the storage owner derives the selected instance from the destination
+plan. It keeps the original directory and marker descriptors until the
+worker and journal checks return. The storage inspection observes the
+same mount, allocator entries, project, marker, quota and usage while
+the reader owns the journal. It cannot use a new lookup in place of
+that active claim. After retirement, close the pair before opening
+the next member. Caller cancellation or backend shutdown interrupts
+the check even when propagation to the worker is delayed.
+
+The [private seal](../internal/backend/shared/migration_private_seal_linux.go)
+requires a new ordered comparison while the storage owner holds the
+entire destination set. A completed comparison from a previous call
+cannot seal a booking. Start at volume one with a bounded caller and
+a current receipt for the complete, settled prefix.
+
+The [journal transition](../internal/backend/shared/migration_private_seal.go)
+checks the exact predecessor and the two reader revisions spent per
+member. It replaces only the four-byte booking phase and its matching
+owner checksum in one transaction. The complete prefix, transfer epoch,
+worker state and charge stay in place. Keep the physical reservations
+until the store returns. A failed reply after admission can leave a
+durable seal. Reopen the store and recover a fresh retained booking or
+the exact bound cohort before reading it again. An unreadable result
+cannot authorize another write or a refund.
+
+The [seal model](../models/quint/migration_private_seal.qnt) separates
+admission from the outcome of the write and the caller's reply.
+The seal records a private checkpoint. Both sides remain protected.
+It grants no permission to launch, expose, discard or release storage.
+
+The [XFS owner](../internal/backend/docker/volume_xfs_private_set_linux.go)
+pins the startup mount and holds the layout gate. It reserves every
+recorded root on that device in physical order before opening the
+first directory. It checks for unsettled launches and the exact
+journal revision before and after listing Docker mounts. Even a
+read-only exposure blocks the seal. Reopen and inspect each private
+directory and marker under these reservations, one pair at a time.
+After the last reader finishes, repeat the checks against the new
+journal revision and revisit every project, quota and marker.
 
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes

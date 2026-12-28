@@ -26,13 +26,20 @@ import (
 )
 
 type transferHost struct {
-	backend   *Backend
-	authority migration.Authority
-	verifier  migration.Verifier
-	key       string
+	journalPath string
+	pool        *shared.ResourcePool
+	backend     *Backend
+	authority   migration.Authority
+	verifier    migration.Verifier
+	key         string
 }
 
 func localTransferHost(t *testing.T, name string, cfg shared.DestinationConfig) transferHost {
+	t.Helper()
+	return openTransferHost(t, name, filepath.Join(t.TempDir(), "retention.db"), cfg)
+}
+
+func openTransferHost(t *testing.T, name, path string, cfg shared.DestinationConfig) transferHost {
 	t.Helper()
 	secret := "test-only-local-transfer-journal-" + name
 	keys, err := hmacauth.NewVerifyKeys(secret, "")
@@ -41,13 +48,13 @@ func localTransferHost(t *testing.T, name string, cfg shared.DestinationConfig) 
 	require.NoError(t, err)
 	b, _ := newBackendWithRetention(t)
 	store, err := namedRetentionFixture(t, name, shared.RetentionStoreConfig{
-		DBPath:             filepath.Join(t.TempDir(), "retention.db"),
+		DBPath:             path,
 		MigrationAuthority: authority, Destination: cfg,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	bindBackendToRetentionFixtureStore(t, b, store)
-	return transferHost{backend: b, authority: authority, verifier: verifier, key: secret}
+	return transferHost{backend: b, authority: authority, verifier: verifier, key: secret, journalPath: path, pool: cfg.Pool}
 }
 
 func (h transferHost) signed(t *testing.T, action string, msg any) (*http.Request, []byte) {
@@ -76,9 +83,13 @@ func pairTransferHosts(t *testing.T, ctx context.Context, a, b transferHost, sco
 	pin shared.RetainedSourcePin, target migration.Target, booking shared.DestinationReservation) (shared.PairedExport, shared.PairedImport, func() error) {
 	t.Helper()
 	peers := transfertest.Link(t, scope.Source.Intent, a.authority, b.authority)
-	// A peer with valid grants still cannot skip the first instance.
+	// A peer with valid grants cannot skip or repeat an instance.
 	skipped := scope
-	skipped.Volume = 2
+	if scope.Volume == 1 {
+		skipped.Volume = 2
+	} else {
+		skipped.Volume = 1
+	}
 	wrongSend, err := a.verifier.VerifyExport(a.signed(t, migration.ExportPath, skipped))
 	require.NoError(t, err)
 	wrongReceive, err := b.verifier.VerifyImport(b.signed(t, migration.ImportPath, skipped))
@@ -122,6 +133,9 @@ func newTransferRig(t *testing.T) transferRig {
 }
 
 type transferTrial struct {
+	sourcePin                  shared.RetainedSourcePin
+	bookedTarget               migration.Target
+	drainSender                func(migration.DrainExport) error
 	senderProbe, receiverProbe transfertest.WorkerProbe
 	checkReceiverSpent         func(*testing.T) error
 	checkSenderSpent           func(*testing.T) error
@@ -211,6 +225,10 @@ func (rig transferRig) prepare(t *testing.T, oldMB, newMB int64) transferTrial {
 	retained, err := a.backend.retentionStore.PinnedSource(pin)
 	require.NoError(t, err)
 	return transferTrial{
+		sourcePin: pin, bookedTarget: request.Target,
+		drainSender: func(cmd migration.DrainExport) error {
+			return a.backend.closeSettlement.ReconcileExportWorker(ctx, pin, request.Target, cmd, sender, devA)
+		},
 		senderProbe: sourceProbe, receiverProbe: destProbe, cancelTransfer: cancel,
 		closeExport: closeExport, cancelSender: cancelSender,
 		checkSenderSpent: func(t *testing.T) error {
