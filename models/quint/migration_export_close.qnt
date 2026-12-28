@@ -3,6 +3,9 @@
 // It proves nothing about arrival on B, the placement decision or custody.
 module migrationExportClose {
   type Phase = Waiting | Answering | Reported | Refused | Unknown
+  // Effect belongs to this invocation. A peer may have changed the
+  // durable owner before or after the local transaction.
+  type Effect = Untouched | RolledBack | Observed | Staged
   type Row = Missing | Unused | Admitted | Claimed | Drained | Closed | Aborted
   type Scope = { generation: int, source: int, destination: int, layout: int, volume: int, epoch: int }
   type Request = Local | Foreign | StaleSource | StaleDestination | ChangedLayout
@@ -13,13 +16,14 @@ module migrationExportClose {
   type Fault = Sound | IgnoreScope | IgnoreIssuer | IgnoreRole | IgnoreExpiry
     | IgnoreCaller | SkipDrain | SkipRevoke | AfterAbort | ChangeDomain | StaleEpoch
     | SkipFirst | SkipOccupied | DropDomain | AddDomain
+    | BlameReplay | BlameRollback | HideWrite
     | LostWrite | Recommit | ReturnExpired | ReturnCanceled | ReplyWithoutCheck
   type State = {
     phase: Phase, row: Row, scope: Scope, command: Scope, status: Status,
     // issued is launch history for this epoch, independent of the
     // journal's stamp. Closing and rebooting cannot change that history.
     occupied: bool, issued: Stamp, stamp: Stamp, reboot: bool, checked: bool,
-    replay: bool, denial: Denial,
+    replay: bool, denial: Denial, effect: Effect,
     closedAt: int, commits: int, acknowledged: int, kept: bool, valid: bool,
   }
   var s: State
@@ -30,7 +34,7 @@ module migrationExportClose {
   // unused admission instead leaves the stamp absent.
   action start(r: Row): bool = s' = {
     phase: Waiting, row: r, scope: first, command: first, status: Live,
-    occupied: r == Claimed, reboot: false, checked: false, replay: false, denial: NoDenial,
+    occupied: r == Claimed, reboot: false, checked: false, replay: false, denial: NoDenial, effect: Untouched,
     issued: if (r == Claimed or r == Drained) FirstGroup else NoStamp,
     stamp: if (r == Claimed or r == Drained) FirstGroup else NoStamp,
     closedAt: 0, commits: 0, acknowledged: 0, kept: true, valid: true,
@@ -114,23 +118,35 @@ module migrationExportClose {
       s.row == Aborted and f == AfterAbort,
     }
     val legitimate = r == Local and same and s.status == Live and (settled or frozen)
-    val admitted = { ...s, phase: Answering, checked: true, valid: s.valid and legitimate }
+    val admitted = { ...s, phase: Answering, checked: true, effect: Staged, valid: s.valid and legitimate }
     all {
       s.phase == Waiting,
       s' = if (not(live and permitted and matches and allowed)) { ...s, phase: Refused, denial: refusal }
            else if (f == LostWrite) admitted
-           else if (frozen and f != Recommit) admitted
+           else if (frozen and f != Recommit) { ...admitted, effect: Observed }
            else { ...admitted, row: Closed, commits: s.commits + 1, closedAt: s.scope.epoch,
                   stamp: persisted(s.stamp, f) },
     }
   }
   action transact = write(Local, Sound)
+  // A failed journal helper rolls back. A failed readback after the
+  // transaction must preserve uncertainty only for our own staged write.
+  action rollback(f: Fault): bool = all {
+    s.phase == Waiting, same, settled, s.status == Live,
+    s' = { ...s, phase: if (f == BlameRollback) Unknown else Refused, effect: RolledBack },
+  }
+  pure def failed(e: Effect, f: Fault): Phase =
+    if ((e == Staged and f != HideWrite) or (e == Observed and f == BlameReplay)) Unknown
+    else Refused
+  action readbackFailure = all {
+    s.phase == Answering, s.status == Live, s' = { ...s, phase: failed(s.effect, Sound) },
+  }
   // A later abort need not prevent the historical reply. No reply
   // itself can perform work or reactivate an earlier checkpoint.
   action respond(f: Fault): bool = all {
     s.phase == Answering or (s.phase == Waiting and f == ReplyWithoutCheck),
     s' = if ((s.status == Expired and f != ReturnExpired) or (s.status == Canceled and f != ReturnCanceled))
-           { ...s, phase: Unknown }
+           { ...s, phase: failed(s.effect, f) }
          else { ...s, phase: Reported, acknowledged: s.command.epoch },
   }
   action answer = respond(Sound)
@@ -139,11 +155,11 @@ module migrationExportClose {
   action restart(forget: bool, f: Fault): bool = all {
     not(s.reboot), not(terminal) or s.phase == Unknown,
     s' = { ...s, phase: Waiting, reboot: true, status: Live, checked: false,
-           replay: frozen and same, stamp: persisted(s.stamp, f),
+           replay: frozen and same, effect: Untouched, stamp: persisted(s.stamp, f),
            row: if (forget and frozen) Drained else s.row },
   }
   action crash = restart(false, Sound)
-  action uncertain = all { s.phase == Waiting, same, settled, s.status == Live, s' = { ...s, phase: Unknown } }
+  action uncertain = all { s.phase == Waiting, same, settled, s.status == Live, s' = { ...s, phase: Unknown, effect: Staged } }
   action peer(f: Fault): bool = all {
     settled, s' = { ...s, row: Closed, commits: s.commits + 1,
                     closedAt: s.scope.epoch, stamp: persisted(s.stamp, f) },
@@ -151,7 +167,7 @@ module migrationExportClose {
   action competing = peer(Sound)
   action step = any {
     retire, launch, exit, drain, advance, abort, crash, uncertain, competing, lose(Expired), lose(Canceled),
-    transact, answer, s' = s,
+    rollback(Sound), readbackFailure, transact, answer, s' = s,
   }
   val scoped = s.valid
   val preserved = s.stamp == (if (s.row == Aborted) NoStamp else s.issued)
@@ -160,9 +176,16 @@ module migrationExportClose {
   val durable = s.checked implies ended
   val honest = s.phase == Reported implies (s.checked and s.status == Live and s.acknowledged == s.closedAt)
   val protected = s.kept and (s.row == Aborted implies not(s.occupied))
-  val safe = and { scoped, preserved, stopped, once, durable, honest, protected }
+  val classified = and {
+    s.phase == Unknown implies s.effect == Staged,
+    s.phase == Refused implies s.effect != Staged,
+  }
+  val safe = and { classified, scoped, preserved, stopped, once, durable, honest, protected }
 
   // Each fault can augment the real protocol at any reachable state.
+  action uncertainReplay = any { step, respond(BlameReplay) }
+  action uncertainRollback = any { step, rollback(BlameRollback) }
+  action deniedWrite = any { step, respond(HideWrite) }
   action wrongIssuer = any { step, write(Foreign, IgnoreIssuer) }
   action wrongRole = any { step, write(WrongRole, IgnoreRole) }
   action generation = any { step, write(ChangedGeneration, IgnoreScope) }
@@ -197,6 +220,10 @@ module migrationExportClose {
   action release = any { step, all { frozen, s' = { ...s, kept: false, row: Aborted } } }
 
   // Reachability witnesses run against the unmodified protocol.
+  val neverReplayLost = not(s.phase == Refused and s.effect == Observed and s.status == Canceled)
+  val neverRolledBack = not(s.phase == Refused and s.effect == RolledBack and not(ended))
+  val neverPeerAfterRollback = not(s.phase == Refused and s.effect == RolledBack and frozen)
+  val neverReadFailure = not(s.phase == Unknown and s.effect == Staged and s.checked and s.status == Live)
   val neverBeforeFirst = not(s.phase == Refused and s.status == Live and s.denial == NoRow)
   val neverRetired = not(s.phase == Reported and frozen and s.stamp == NoStamp)
   val neverRevoked = not(s.row == Drained and s.stamp == NoStamp)
@@ -216,7 +243,7 @@ module migrationExportClose {
   // One restart can discard a reply. A fair scheduler settles each
   // attempt, possibly by refusing it. Successful replay assumes a
   // stable, matching closed owner and a renewed command and caller
-  // that stay live through the reply. The general step allows either
+  // that stay live through a successful readback and the reply. The general step allows either
   // lifetime to end during retry and guarantees only a terminal result.
   action recover = any {
     all { not(s.reboot), step },
