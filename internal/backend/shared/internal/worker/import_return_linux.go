@@ -182,7 +182,7 @@ func (v LaunchClaim) importDomain(x Exclusive, proof ImportReturn, stage StageRo
 		util.IsNilInterface(r.importCaller) || r.importCaller.Err() != nil || !time.Now().Before(r.importUntil) {
 		return "", none, ErrDomain
 	}
-	if err := l.ctx.Err(); err != nil {
+	if err := leaseContextError(l.ctx); err != nil {
 		return "", none, err
 	}
 	return stamp, r.importComparison, nil

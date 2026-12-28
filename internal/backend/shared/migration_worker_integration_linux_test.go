@@ -3,6 +3,7 @@
 package shared
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,12 +25,17 @@ func liveWorkerPolicy(t *testing.T) worker.Policy {
 
 func liveWorker(t *testing.T, local migration.Peer) func(func(workerGuard) error) error {
 	t.Helper()
+	return liveWorkerContext(t, t.Context(), local)
+}
+
+func liveWorkerContext(t *testing.T, ctx context.Context, local migration.Peer) func(func(workerGuard) error) error {
+	t.Helper()
 	policy := liveWorkerPolicy(t)
 	return func(fn func(workerGuard) error) error {
 		t.Helper()
 		d, err := worker.Open(local, policy)
 		require.NoError(t, err)
-		return withinWorkerDomain(t.Context(), d, local, policy.Device, fn)
+		return withinWorkerDomain(ctx, d, local, policy.Device, fn)
 	}
 }
 
