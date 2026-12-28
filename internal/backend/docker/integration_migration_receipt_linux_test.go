@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -69,6 +71,7 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			ctx, cancel := context.WithCancel(p.ctx)
 			defer cancel()
 			caller := ctx
+			originalShutdown := p.preparer.importShutdown
 			shutdown, stop := context.WithCancel(t.Context())
 			defer stop()
 			switch tc.name {
@@ -205,9 +208,105 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			release, err := saved.HoldDeliveredImport(p.ctx, saved.setupFacts.stageBinding)
 			require.ErrorIs(t, err, errImportSetup)
 			require.Nil(t, release)
-			require.Error(t, p.preparer.receiveAndRecord(p.ctx, target, request))
+			// Use the live backend context for replay. A stopped adapter
+			// would refuse even an unspent attempt.
+			p.preparer.importShutdown = originalShutdown
+			require.NoError(t, p.ctx.Err())
+			replay := p.checkReceiverSpent(t)
+			require.ErrorIs(t, p.preparer.receiveAndRecord(p.ctx, target, request), replay)
 			require.Equal(t, 1, requests)
 			p.checkReceiptProgress(t, tc.advanced)
+			p.unchanged(t)
+		})
+	}
+}
+
+// Simulate expiry becoming visible before the timer delivers Done.
+// The storage owner triggers it only after both original files close.
+type receiptExpiry struct {
+	context.Context
+	elapsed atomic.Bool
+}
+
+func (c *receiptExpiry) Deadline() (time.Time, bool) {
+	if c.elapsed.Load() {
+		return time.Unix(1, 0), true
+	}
+	return c.Context.Deadline()
+}
+
+func TestIntegration_XFS_ReceiptReplyAfterClose(t *testing.T) {
+	rig := newTransferRig(t)
+	for _, fault := range []string{"caller-deadline", "shutdown-deadline", "lost-storage"} {
+		t.Run(fault, func(t *testing.T) {
+			p := rig.prepare(t, 32, 4)
+			original := p.preparer
+			caller := &receiptExpiry{Context: p.ctx}
+			shutdown := &receiptExpiry{Context: t.Context()}
+			p.preparer.importShutdown = shutdown
+			var dir, marker *os.File
+			p.preparer.preparePrivate = func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
+				stage, err := original.preparePrivate(ctx, selected, permit, files)
+				if err == nil {
+					dir, marker = files.heldDirectory, files.heldMarker
+				}
+				return stage, err
+			}
+			lost := errors.New("storage ownership lost after close")
+			var closedChecks int
+			p.preparer.importInspection.stillLocal = func(ctx context.Context) error {
+				if err := original.importInspection.stillLocal(ctx); err != nil {
+					return err
+				}
+				if dir == nil {
+					return nil
+				}
+				_, err := dir.Stat()
+				if err == nil {
+					return nil
+				}
+				require.ErrorIs(t, err, os.ErrClosed)
+				_, err = marker.Stat()
+				require.ErrorIs(t, err, os.ErrClosed)
+				closedChecks++
+				switch fault {
+				case "caller-deadline":
+					caller.elapsed.Store(true)
+				case "shutdown-deadline":
+					shutdown.elapsed.Store(true)
+				case "lost-storage":
+					return lost
+				}
+				return nil
+			}
+			target := plannedReceiver{receiverPlan: p.destPlan, assignedReceiver: p.receiver}
+			requests := 0
+			request := func(ctx context.Context, scope migration.Transfer) (migration.DrainImport, error) {
+				requests++
+				require.NoError(t, ctx.Err())
+				require.Equal(t, p.scope, scope)
+				b := p.destination
+				return b.verifier.VerifyDrainImport(b.signed(t, migration.DrainImportPath, scope))
+			}
+			done := make(chan error, 1)
+			go func() { done <- p.runSender() }()
+			err := p.preparer.receiveAndRecord(caller, target, request)
+			require.NoError(t, <-done)
+			require.Equal(t, 1, closedChecks)
+			require.NoError(t, caller.Err())
+			require.NoError(t, shutdown.Err())
+			switch fault {
+			case "caller-deadline":
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case "shutdown-deadline":
+				require.ErrorIs(t, err, shared.ErrTransferConflict)
+			case "lost-storage":
+				require.ErrorIs(t, err, lost)
+			}
+			p.checkReceiptProgress(t, true)
+			replay := p.checkReceiverSpent(t)
+			require.ErrorIs(t, original.receiveAndRecord(p.ctx, target, request), replay)
+			require.Equal(t, 1, requests)
 			p.unchanged(t)
 		})
 	}
