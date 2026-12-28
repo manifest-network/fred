@@ -11,6 +11,7 @@ import (
 	"time"
 
 	abci "github.com/cometbft/cometbft/abci/types"
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/tx"
@@ -31,10 +32,12 @@ type creationFixture struct {
 	lookups, reads          int
 	resultErr, blockErr     error
 	afterResult, afterBlock func()
+	id                      *cmtproto.BlockID
+	extraRead               func(context.Context, string, any, any, ...grpc.CallOption) error
 }
 
 // Exercise the actual generated clients. The unary interceptor satisfies
-// every RPC locally and fails on any third method, including broadcast.
+// every RPC locally. Only the pair tests accept additional read methods.
 func newCreationFixture(t *testing.T) *creationFixture {
 	t.Helper()
 	raw := []byte{0x0a, 0x00, 0x12, 0x00, 0x1a, 0x02, 0x91, 0xfa}
@@ -56,10 +59,12 @@ func newCreationFixture(t *testing.T) *creationFixture {
 			{Key: billingtypes.AttributeKeyCreatedBy, Value: "delegate"},
 		}},
 	}}
-	f.block = &cmtservice.Block{Header: cmtservice.Header{Height: f.result.Height, ChainID: q.ChainID}}
+	hash := sha256.Sum256([]byte("creation block"))
+	f.id = &cmtproto.BlockID{Hash: hash[:]}
+	f.block = &cmtservice.Block{Header: cmtservice.Header{Height: f.result.Height, ChainID: q.ChainID, Time: time.Now().Add(-8 * time.Second).UTC()}}
 	f.block.Data.Txs = [][]byte{[]byte("another"), raw, []byte("last")}
 	var deadline time.Time
-	intercept := func(ctx context.Context, method string, req, reply any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+	intercept := func(ctx context.Context, method string, req, reply any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		by, ok := ctx.Deadline()
 		require.True(t, ok)
 		require.LessOrEqual(t, time.Until(by), 5*time.Second)
@@ -78,11 +83,15 @@ func newCreationFixture(t *testing.T) *creationFixture {
 			require.Equal(t, deadline, by)
 			require.Equal(t, f.result.Height, req.(*cmtservice.GetBlockByHeightRequest).Height)
 			reply.(*cmtservice.GetBlockByHeightResponse).SdkBlock = f.block
+			reply.(*cmtservice.GetBlockByHeightResponse).BlockId = f.id
 			if f.afterBlock != nil {
 				f.afterBlock()
 			}
 			return f.blockErr
 		default:
+			if f.extraRead != nil {
+				return f.extraRead(ctx, method, req, reply, opts...)
+			}
 			t.Fatalf("unexpected RPC %s", method)
 			return nil
 		}
@@ -151,6 +160,7 @@ func (f *creationFixture) refuses(t *testing.T, ctx context.Context, want error,
 	t.Helper()
 	got, err := f.client.LookupLeaseCreation(ctx, f.query)
 	require.ErrorIs(t, err, want)
+	require.Equal(t, want.Error(), err.Error())
 	require.Zero(t, got)
 	require.Equal(t, lookups, f.lookups)
 	require.Equal(t, reads, f.reads)
@@ -161,6 +171,7 @@ func TestLeaseCreationRejectsInvalidInput(t *testing.T) {
 	valid := f.query
 	for _, invalidate := range []func(*LeaseCreationQuery){
 		func(q *LeaseCreationQuery) { q.ChainID = "" },
+		func(q *LeaseCreationQuery) { q.ChainID = "\xff" },
 		func(q *LeaseCreationQuery) { q.ChainID = " network" },
 		func(q *LeaseCreationQuery) { q.ChainID = strings.Repeat("n", 51) },
 		func(q *LeaseCreationQuery) { q.Tenant = "" },
@@ -180,6 +191,7 @@ func TestLeaseCreationRejectsInvalidInput(t *testing.T) {
 	f.query = valid
 	type absent struct{ context.Context }
 	f.refuses(t, (*absent)(nil), ErrInvalidCreationQuery, 0, 0)
+	f.refuses(t, nil, ErrInvalidCreationQuery, 0, 0)
 	for _, client := range []*Client{nil, {}, {conn: f.client.conn, txService: (*mockTxService)(nil)}} {
 		f.client = client
 		f.refuses(t, t.Context(), ErrInvalidCreationQuery, 0, 0)
@@ -191,6 +203,7 @@ func TestLeaseCreationRequiresUniqueResult(t *testing.T) {
 		"hash":         func(r *sdk.TxResponse) { r.TxHash = strings.Repeat("1", 64) },
 		"invalid-hash": func(r *sdk.TxResponse) { r.TxHash = strings.Repeat("z", 64) },
 		"empty-hash":   func(r *sdk.TxResponse) { r.TxHash = "" },
+		"negative":     func(r *sdk.TxResponse) { r.Height = -1 },
 		"height":       func(r *sdk.TxResponse) { r.Height = 0 },
 		"failed":       func(r *sdk.TxResponse) { r.Code = 1 },
 		"no-event":     func(r *sdk.TxResponse) { r.Events = r.Events[:1] },
@@ -238,6 +251,7 @@ func TestLeaseCreationRequiresUniqueResult(t *testing.T) {
 
 func TestLeaseCreationRequiresExactBlock(t *testing.T) {
 	for name, mutate := range map[string]func(*cmtservice.Block){
+		"missing-time":  func(b *cmtservice.Block) { b.Header.Time = time.Time{} },
 		"other-height":  func(b *cmtservice.Block) { b.Header.Height++ },
 		"other-chain":   func(b *cmtservice.Block) { b.Header.ChainID += "2" },
 		"missing":       func(b *cmtservice.Block) { b.Data.Txs = nil },
@@ -321,4 +335,22 @@ func TestLeaseCreationUnavailableIsNotAReplacement(t *testing.T) {
 			require.Equal(t, reads+1, f.reads)
 		})
 	}
+}
+
+type elapsedLeaseRead struct{ context.Context }
+
+func (elapsedLeaseRead) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
+func TestLeaseCreationBlockAndCaller(t *testing.T) {
+	f := newCreationFixture(t)
+	f.id = nil
+	f.refuses(t, t.Context(), ErrCreationUnavailable, 1, 1)
+	f = newCreationFixture(t)
+	clear(f.id.Hash)
+	f.refuses(t, t.Context(), ErrCreationMismatch, 1, 1)
+	f = newCreationFixture(t)
+	hash := &f.result.Events[1].Attributes[4].Value
+	*hash = strings.ToUpper(*hash)
+	f.refuses(t, t.Context(), ErrCreationMismatch, 1, 0)
+	require.ErrorIs(t, checkLeaseRead(t.Context(), elapsedLeaseRead{t.Context()}), context.DeadlineExceeded)
 }
