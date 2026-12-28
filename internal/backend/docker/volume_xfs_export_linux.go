@@ -242,7 +242,7 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migratio
 	}
 	defer func() { _ = root.Close() }()
 	defer func() { _ = parent.Close() }()
-	device, err := openXFSRootDirectory(root)
+	device, err := x.openTransferDevice(root, parent)
 	if err != nil {
 		return none, errExportStorage
 	}

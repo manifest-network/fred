@@ -10,6 +10,14 @@ import (
 // files, durable seal, admission rights or authority to release a hold.
 type RecordedComparison struct{ comparedReading RecordedReader }
 
+// AnswersReader matches the complete assignment, including the journal
+// revision, local worker domain and any in-process set sequence. A lost
+// reply cannot answer even the zero request.
+func (c RecordedComparison) AnswersReader(r RecordedReader) bool {
+	var none RecordedComparison
+	return c != none && c.comparedReading == r
+}
+
 // Every member belongs to the same in-process pass. Starting another
 // pass, even from the same observation, cannot reuse its answers.
 type readerSequence struct {
@@ -96,7 +104,7 @@ func (s *RetentionStore) compareRecordedSet(ctx context.Context, first RecordedR
 		if err != nil {
 			return sealTransition{}, err
 		}
-		if answer.comparedReading != request {
+		if !answer.AnswersReader(request) {
 			return sealTransition{}, ErrTransferConflict
 		}
 		// No pool mutex, database transaction or worker lease spans the

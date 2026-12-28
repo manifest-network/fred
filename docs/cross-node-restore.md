@@ -153,6 +153,47 @@ Ambiguous or unavailable evidence keeps the operation pending. Bind the
 observed UUID once, including on the cancellation path for
 reconciliation only. Creating a new target cannot reset an expired deadline.
 
+The internal [creation reader](../internal/chain/lease_creation.go) makes
+two bounded reads from the same trusted node. It matches the transaction
+result and its single creation event, then checks the raw bytes in the
+block at that height on the expected chain. The event must name a fresh
+UUID, the tenant, the provider, the number of ordered items and the exact
+sealed manifest hash. The decoded message, a websocket event and the
+caller's target UUID cannot supply this evidence. Missing or pruned data
+keeps the same transaction unresolved. A conflicting response also
+withholds the observation. Neither outcome permits another creation.
+
+The returned identity belongs to this client and query. It records
+historical inclusion only. The placement owner must still obtain fresh
+lease and timing evidence before binding. No endpoint invokes this
+reader or authorizes a broadcast.
+
+The internal [pending reader](../internal/chain/lease_pending.go)
+uses the creation block ID and time to check the target. It reads the
+trusted tip, queries the current pending timeout and both leases at that
+height, and confirms the same chain, height, block ID and time at the
+end. Every billing reply needs exactly one matching height header.
+Missing or inconsistent evidence requires a complete new read. No caller
+can select a historical height. An oversized block or an unavailable
+index can prevent progress without releasing either hold.
+
+Require the original tenant and provider, a terminal source by creation,
+and an unacknowledged PENDING target with the exact creation timestamp,
+manifest hash and item count. Freeze each ordered item, price and
+timestamp before issuing the next query. The returned copies are for
+comparison. Placement still has to validate exact items against the
+sealed plan, enforce billing policy and check exclusion under its own
+claims before any effect.
+
+The deadline is the earlier of the operation cutoff and creation time
+plus the timeout observed at the pinned height. The owner must keep
+that earlier bound on retry. Reject an unknown or excessive clock skew,
+a stale observation or a budget that only just fits. Start at the later
+of local time and chain time, deduct the entire elapsed read, and
+reserve positive times for activation, readiness, callback,
+acknowledgment and a safety margin. Neither a successful read nor a
+timeout authorizes a lease mutation or a change of ownership.
+
 An abort can win while the transaction is in flight. Return the source to
 protected recovery and drain B independently. Keep tracking creation until
 the integrator durably rules out submission, the exact transaction has
@@ -1984,7 +2025,11 @@ after the namespace sync, before releasing any hold.
 
 Compare the parent mount with the startup scan at writer inventory,
 import setup and every transfer mount check. This detects a bind
-already in place before inventory. Pin the scanned XFS parent across
+already in place before inventory. When opening a rooted lookup and
+a separate identity handle, compare both open handles with the scanned
+mount before using the pair. A bind can disappear from the path while
+one handle still refers to the detached mount.
+Pin the scanned XFS parent across
 the whole measurement so a bind over that parent between volumes
 cannot shift or recycle the mount before the
 selected volume is opened, then close it once the selected pins take over.
@@ -2377,9 +2422,14 @@ plan. It keeps the original directory and marker descriptors until the
 worker and journal checks return. The storage inspection observes the
 same mount, allocator entries, project, marker, quota and usage while
 the reader owns the journal. It cannot use a new lookup in place of
-that active claim. After retirement, close the pair before opening
-the next member. Caller cancellation or backend shutdown interrupts
-the check even when propagation to the worker is delayed.
+that active claim. Check the exact reply and storage owner while the
+pair is still open, including for a single member. After retirement,
+close the pair before opening the next member. Keep the parent mount
+pinned across the entire ordered read and check it again at return.
+An interruption on a later volume requires reconciliation of any
+pending reader followed by a new pass from volume one. Caller
+cancellation or backend shutdown interrupts the check even when
+propagation to the worker is delayed.
 
 ### Space for the verified layout
 

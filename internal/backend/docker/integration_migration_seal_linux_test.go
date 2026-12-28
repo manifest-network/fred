@@ -102,10 +102,10 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 					})
 					return nil, nil
 				}}
-				owner.importInspection.readMember = func(context.Context, shared.RecordedReader, *os.File, *os.File, shared.StageLayout, func(context.Context) error) (shared.RecordedComparison, error) {
+				owner.interceptMember(func(m memberRead) (shared.RecordedComparison, error) {
 					t.Fatal("reader started under unresolved launch debt")
 					return shared.RecordedComparison{}, nil
-				}
+				})
 				for range 2 {
 					got, err := owner.sealRecordedSet(p.ctx, fresh(1))
 					require.ErrorIs(t, err, shared.ErrTransferBusy)
@@ -191,15 +191,15 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 						}
 						return nil, nil
 					}}
-					attempt.importInspection.readMember = func(c context.Context, r shared.RecordedReader, d, m *os.File, l shared.StageLayout, inspect func(context.Context) error) (shared.RecordedComparison, error) {
+					attempt.interceptMember(func(m memberRead) (shared.RecordedComparison, error) {
 						calls++
-						got, err := owner.importInspection.readMember(c, r, d, m, l, inspect)
+						got, err := m.compare()
 						require.NoError(t, err)
 						if mode == "lost-reply" {
 							return shared.RecordedComparison{}, nil
 						}
 						return got, nil
-					}
+					})
 					got, err := attempt.sealRecordedSet(ctx, start)
 					if restore != nil {
 						restore()
@@ -235,7 +235,7 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			final := owner
 			if tc.name == "downgrade" {
 				// Lose the response after readback and storage release.
-				final.sealPrivate = func(c context.Context, v storageInspection, target plannedReader) (shared.PrivateImportSeal, error) {
+				final.sealPrivate = func(c context.Context, v *recordedStorage, target plannedReader) (shared.PrivateImportSeal, error) {
 					got, err := owner.sealPrivate(c, v, target)
 					require.NoError(t, err)
 					cancel()

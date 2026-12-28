@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 )
@@ -18,6 +19,15 @@ import (
 // Receive and commit real bytes on B, then discard both files and both
 // database openings. Only the stage metadata checks are fixtures here.
 func TestIntegration_WorkerRecheckCommittedImport(t *testing.T) {
+	// Each mode owns its import. A modified tree, canceled caller or
+	// unreconciled hold must not mask the outcome of a later case.
+	for _, mode := range []string{"entry", "device", "modified", "success", "creation", "submit", "post-wait", "post-join", "cancel", "accounting", "panic"} {
+		t.Run(mode, func(t *testing.T) { runCommittedRead(t, mode) })
+	}
+}
+
+func runCommittedRead(t *testing.T, mode string) {
+	t.Helper()
 	p, b, other, receipt, stage := completedPrivateImport(t)
 	s := p.b.store
 	charge := p.b.pool.destinations.total
@@ -59,107 +69,148 @@ func TestIntegration_WorkerRecheckCommittedImport(t *testing.T) {
 		}
 		return err
 	}
-	original := fresh()
-	request := original.ReaderOn(b.group, b.device)
-	require.Equal(t, original, request.Observation())
-	for _, bad := range []RecordedReader{{}, prior.ReaderOn(b.group, b.device), original.ReaderOn(worker.Domain{}, b.device), original.ReaderOn(b.group, worker.Device{})} {
-		require.Error(t, compare(ctx, bad, root, marker, layout, unexpected))
+	if mode == "device" {
+		checkReaderDevice(t, layout)
+		return
 	}
-	require.ErrorIs(t, compare(t.Context(), request, root, marker, layout, unexpected), ErrTransferConflict)
-	require.ErrorIs(t, compare(pastClaimDeadline{ctx}, request, root, marker, layout, unexpected), context.DeadlineExceeded)
-	require.ErrorIs(t, compare(ctx, request, marker, marker, layout, unexpected), ErrTransferConflict)
-	require.ErrorIs(t, compare(ctx, request, root, marker, layout, nil), ErrTransferConflict)
-	badLayout := layout
-	badLayout.ProjectID++
-	require.ErrorIs(t, compare(ctx, request, root, marker, badLayout, unexpected), ErrTransferConflict)
-	// Reject malformed pins before leaving a durable reader behind.
-	require.ErrorIs(t, compare(ctx, request, marker, root, layout, unexpected), ErrTransferConflict)
-	require.Equal(t, original, fresh())
-	closed, err := os.Open(marker.Name())
-	require.NoError(t, err)
-	require.NoError(t, closed.Close())
-	require.ErrorIs(t, compare(ctx, request, root, closed, layout, unexpected), ErrTransferConflict)
-	require.Equal(t, original, fresh())
+	if mode == "entry" {
+		original := fresh()
+		request := original.ReaderOn(b.group, b.device)
+		require.Equal(t, original, request.Observation())
+		for _, bad := range []RecordedReader{{}, prior.ReaderOn(b.group, b.device), original.ReaderOn(worker.Domain{}, b.device), original.ReaderOn(b.group, worker.Device{})} {
+			require.Error(t, compare(ctx, bad, root, marker, layout, unexpected))
+		}
+		require.ErrorIs(t, compare(t.Context(), request, root, marker, layout, unexpected), ErrTransferConflict)
+		require.ErrorIs(t, compare(pastClaimDeadline{ctx}, request, root, marker, layout, unexpected), context.DeadlineExceeded)
+		require.ErrorIs(t, compare(ctx, request, marker, marker, layout, unexpected), ErrTransferConflict)
+		require.ErrorIs(t, compare(ctx, request, root, marker, layout, nil), ErrTransferConflict)
+		badLayout := layout
+		badLayout.ProjectID++
+		require.ErrorIs(t, compare(ctx, request, root, marker, badLayout, unexpected), ErrTransferConflict)
+		// Reject malformed pins before leaving a durable reader behind.
+		require.ErrorIs(t, compare(ctx, request, marker, root, layout, unexpected), ErrTransferConflict)
+		require.Equal(t, original, fresh())
+		closed, err := os.Open(marker.Name())
+		require.NoError(t, err)
+		require.NoError(t, closed.Close())
+		require.ErrorIs(t, compare(ctx, request, root, closed, layout, unexpected), ErrTransferConflict)
+		require.Equal(t, original, fresh())
 
-	for _, mode := range []string{"success", "creation", "submit", "post-wait", "post-join", "cancel", "accounting", "panic", "retry", "modified"} {
-		t.Run(mode, func(t *testing.T) {
-			before := fresh()
-			work, stop := context.WithCancel(ctx)
-			defer stop()
-			checks := 0
-			if mode == "modified" {
-				require.NoError(t, os.WriteFile(filepath.Join(root.Name(), "data/file"), []byte("changed"), 0640))
-			}
-			var release func()
-			defer func() {
-				if release != nil {
-					release()
-				}
-			}()
-			lost := errors.New("lost original storage")
-			inspect := func(c context.Context) error {
-				checks++
-				// Calls back into both the pool and the same domain.
-				// The journal must be unlocked and the file lock held.
-				_, err := s.CheckRecordedImport(c, before)
-				require.ErrorIs(t, err, ErrTransferBusy)
-				require.ErrorIs(t, s.ReconcileRetainedReader(c, p.reservation, b.group), worker.ErrOccupied)
-				require.Equal(t, charge, p.b.pool.destinations.total)
-				if checks == 2 {
-					switch mode {
-					case "cancel":
-						stop()
-					case "panic":
-						panic("lost before loan")
-					case "accounting":
-						release = p.b.pool.HoldUnaccountedFootprint().Release
-					}
-				}
-				if checks == map[string]int{"creation": 1, "submit": 2, "post-wait": 3, "post-join": 4}[mode] {
-					return lost
-				}
-				return nil
-			}
-			run := func() error {
-				return compare(work, before.ReaderOn(b.group, b.device), root, marker, layout, inspect)
-			}
+		return
+	}
+	before := fresh()
+	work, stop := context.WithCancel(ctx)
+	defer stop()
+	checks := 0
+	if mode == "modified" {
+		require.NoError(t, os.WriteFile(filepath.Join(root.Name(), "data/file"), []byte("changed"), 0640))
+	}
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	lost := errors.New("lost original storage")
+	inspect := func(c context.Context) error {
+		checks++
+		// Calls back into both the pool and the same domain.
+		// The journal must be unlocked and the file lock held.
+		_, err := s.CheckRecordedImport(c, before)
+		require.ErrorIs(t, err, ErrTransferBusy)
+		require.ErrorIs(t, s.ReconcileRetainedReader(c, p.reservation, b.group), worker.ErrOccupied)
+		require.Equal(t, charge, p.b.pool.destinations.total)
+		if checks == 2 {
 			switch mode {
-			case "success", "retry":
-				require.NoError(t, run())
-				require.Equal(t, 4, checks)
-				require.ErrorIs(t, compare(ctx, before.ReaderOn(b.group, b.device), root, marker, layout, unexpected), ErrTransferConflict)
-			default:
-				if mode == "panic" {
-					require.PanicsWithValue(t, "lost before loan", func() { _ = run() })
-				} else {
-					fail := run()
-					require.Error(t, fail)
-					if mode == "cancel" {
-						require.ErrorIs(t, fail, context.Canceled)
-					}
-					if mode == "post-join" {
-						require.ErrorIs(t, fail, lost)
-					}
-				}
-				want := map[string]int{"creation": 1, "post-wait": 3, "post-join": 4}[mode]
-				if want == 0 {
-					want = 2
-				}
-				require.Equal(t, want, checks)
-				if release != nil {
-					require.ErrorIs(t, s.ReconcileRetainedReader(ctx, p.reservation, b.group), ErrResourceAccountingIncomplete)
-					release()
-					release = nil
-				}
-				_, err := s.RecordedRetainedImport(ctx, p.reservation, 1)
-				require.ErrorIs(t, err, ErrTransferBusy)
-				require.Error(t, s.ReconcileRetainedReader(ctx, p.reservation, other))
-				require.Eventually(t, func() bool { return s.ReconcileRetainedReader(ctx, p.reservation, b.group) == nil }, 2*time.Second, 10*time.Millisecond)
+			case "cancel":
+				stop()
+			case "panic":
+				panic("lost before loan")
+			case "accounting":
+				release = p.b.pool.HoldUnaccountedFootprint().Release
 			}
-			after := fresh()
-			require.NotEqual(t, before.recordedChecksum, after.recordedChecksum)
-			_, abort := p.b.commands(t, p.booking)
-			require.ErrorIs(t, s.AbortDestination(abort), ErrTransferBusy)
-		})
+		}
+		if checks == map[string]int{"creation": 1, "submit": 2, "post-wait": 3, "post-join": 4}[mode] {
+			return lost
+		}
+		return nil
+	}
+	run := func() error {
+		return compare(work, before.ReaderOn(b.group, b.device), root, marker, layout, inspect)
+	}
+	switch mode {
+	case "success":
+		require.NoError(t, run())
+		require.Equal(t, 4, checks)
+		require.ErrorIs(t, compare(ctx, before.ReaderOn(b.group, b.device), root, marker, layout, unexpected), ErrTransferConflict)
+	default:
+		if mode == "panic" {
+			require.PanicsWithValue(t, "lost before loan", func() { _ = run() })
+		} else {
+			fail := run()
+			require.Error(t, fail)
+			switch mode {
+			case "cancel":
+				require.ErrorIs(t, fail, context.Canceled)
+			case "accounting":
+				require.ErrorIs(t, fail, ErrResourceAccountingIncomplete)
+			case "creation", "submit", "post-wait", "post-join":
+				require.ErrorIs(t, fail, lost)
+			case "modified":
+				require.ErrorIs(t, fail, ErrTransferConflict)
+			}
+		}
+		want := map[string]int{"creation": 1, "post-wait": 3, "post-join": 4}[mode]
+		if want == 0 {
+			want = 2
+		}
+		require.Equal(t, want, checks)
+		if release != nil {
+			require.ErrorIs(t, s.ReconcileRetainedReader(ctx, p.reservation, b.group), ErrResourceAccountingIncomplete)
+			release()
+			release = nil
+		}
+		_, err := s.RecordedRetainedImport(ctx, p.reservation, 1)
+		require.ErrorIs(t, err, ErrTransferBusy)
+		require.Error(t, s.ReconcileRetainedReader(ctx, p.reservation, other))
+		require.Eventually(t, func() bool { return s.ReconcileRetainedReader(ctx, p.reservation, b.group) == nil }, 2*time.Second, 10*time.Millisecond)
+	}
+	after := fresh()
+	require.NotEqual(t, before.recordedChecksum, after.recordedChecksum)
+	if mode != "modified" && mode != "success" {
+		// The failed attempt is spent. After exact reconciliation a
+		// fresh observation can recheck the original bytes.
+		require.NoError(t, compare(ctx, after.ReaderOn(b.group, b.device), root, marker, layout, func(context.Context) error { return nil }))
+		require.NotEqual(t, after.recordedChecksum, fresh().recordedChecksum)
+	}
+	_, abort := p.b.commands(t, p.booking)
+	require.ErrorIs(t, s.AbortDestination(abort), ErrTransferBusy)
+}
+
+// The guest uses tmpfs for its test directory. Even a matching major,
+// minor and inode pair there cannot name an assignable block device.
+// Also exercise the valid branch when the test directory is disk-backed.
+func checkReaderDevice(t *testing.T, layout StageLayout) {
+	t.Helper()
+	path := t.TempDir()
+	require.NoError(t, os.Chmod(path, 0700))
+	file := filepath.Join(path, "marker")
+	require.NoError(t, os.WriteFile(file, []byte("1"), 0600))
+	dir, err := os.Open(path)
+	require.NoError(t, err)
+	defer dir.Close()
+	marker, err := os.Open(file)
+	require.NoError(t, err)
+	defer marker.Close()
+	var root, id unix.Stat_t
+	require.NoError(t, unix.Fstat(int(dir.Fd()), &root))
+	require.NoError(t, unix.Fstat(int(marker.Fd()), &id))
+	require.Equal(t, root.Dev, id.Dev)
+	d := worker.Device{Major: unix.Major(root.Dev), Minor: unix.Minor(root.Dev)}
+	err = d.CheckReaderPins(dir, marker, layout.Bindings, root.Ino, id.Ino)
+	if d.Major == 0 {
+		require.Error(t, err)
+	} else {
+		require.NoError(t, err)
 	}
 }
