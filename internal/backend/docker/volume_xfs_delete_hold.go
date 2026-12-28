@@ -889,7 +889,7 @@ func (x *xfsVolumeManager) syncRecoveredNamespace() error {
 	if mountErr != nil {
 		return fmt.Errorf("read xfs volume root mount during recovery: %w", mountErr)
 	}
-	if scannedMount != 0 && mount != scannedMount {
+	if mount != scannedMount {
 		return fmt.Errorf("%w: xfs recovery requires the scanned root", errVolumeRootIdentityDrift)
 	}
 	if err := parent.Sync(); err != nil {

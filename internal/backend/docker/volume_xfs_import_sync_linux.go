@@ -93,8 +93,9 @@ func (v storageInspection) syncPinnedImport(ctx context.Context, selected planne
 		x := v.stageManager
 		x.mu.Lock()
 		scanned := x.scannedVolumeRoot
+		scannedMount := x.scannedVolumeMount
 		x.mu.Unlock()
-		if !scanned.Valid() {
+		if !scanned.Valid() || scannedMount == 0 {
 			return errImportSetup
 		}
 		if err := live(); err != nil {

@@ -295,10 +295,19 @@ func TestTransferMountOlderKernelWithoutMountIDs(t *testing.T) {
 	x := newXfsManagerForTest(dir)
 	require.NoError(t, x.PinIdentityRoot())
 	require.NoError(t, x.loadProjectIDs())
-	x.scannedVolumeMount = 0
-
-	// Ordinary startup recovery sync, project allocation, Create, list, and rename succeed.
+	// Recovery must agree with the original scan, even if neither
+	// returned an ID. On a newer kernel an unknown scan followed by
+	// a known ID is drift, not evidence of an older kernel.
 	require.NoError(t, x.RecoverInterruptedVolumeMutations(t.Context()))
+	observed := x.scannedVolumeMount
+	x.scannedVolumeMount = 0
+	if observed != 0 {
+		require.ErrorIs(t, x.syncRecoveredNamespace(), errVolumeRootIdentityDrift)
+		require.ErrorIs(t, x.loadProjectIDs(), errVolumeRootIdentityDrift)
+		require.Zero(t, x.scannedVolumeMount)
+	}
+
+	// Ordinary allocation remains usable without transfer evidence.
 	id, res, err := x.reserveProjectIDWith(t.Context(), "fred-550e8400-e29b-41d4-a716-446655440000-app-1", noQuotaRecord)
 	require.NoError(t, err)
 	require.NotZero(t, id)
