@@ -404,8 +404,10 @@ func lifecycleBindingProblem(placement Placement, capability lifecycleCapability
 		}
 		if placement.attemptOperationID.Valid() {
 			wantID, err := lifecycleIDForOperation(placement.attemptOperationID)
-			if err != nil || capability.backend != placement.Backend ||
-				capability.id != wantID || capability.retired {
+			// A terminal callback consumes the generation while a retained
+			// placement can still name it. Retirement affects authorization,
+			// not the identity of the generation recorded in these rows.
+			if err != nil || capability.backend != placement.Backend || capability.id != wantID {
 				return "confirmed operation metadata does not match lifecycle generation"
 			}
 			if capability.principal.valid() &&
