@@ -29,6 +29,7 @@ func TestIntegration_XFS_TransferParentCapabilities(t *testing.T) {
 	require.Equal(t, mountID, x.scannedVolumeMount)
 	if mountID == 0 {
 		base, err := x.openTransferParent()
+		defer base.closeTransferParent()
 		require.ErrorIs(t, err, errImportSetup)
 		require.Nil(t, base)
 		return
@@ -47,9 +48,11 @@ func TestIntegration_XFS_TransferParentCapabilities(t *testing.T) {
 	require.NoError(t, otherParent.VerifyPath())
 	require.NoError(t, x.VerifyIdentityRoot())
 	dir, err := x.openTransferDevice(root, parent)
+	if dir != nil {
+		defer func() { require.NoError(t, dir.Close()) }()
+	}
 	require.NoError(t, err)
 	require.True(t, x.sameTransferMount(dir))
-	require.NoError(t, dir.Close())
 
 	// Also challenge the inode check without changing filesystems or mounts.
 	sibling, err := os.MkdirTemp(mount, "sibling-")
@@ -91,6 +94,7 @@ func TestIntegration_XFS_TransferParentCapabilities(t *testing.T) {
 	require.NoError(t, os.Mkdir(path, 0700))
 	require.False(t, base.currentTransferParent())
 	refused, err := x.openTransferParent()
+	defer refused.closeTransferParent()
 	require.ErrorIs(t, err, errImportSetup)
 	require.Nil(t, refused)
 }

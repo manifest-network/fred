@@ -115,11 +115,18 @@ func (x *xfsVolumeManager) openTransferParent() (opened *transferParent, err err
 }
 
 func (p *transferParent) closeTransferParent() {
+	if p == nil {
+		return
+	}
 	if p.transferDevice != nil {
 		_ = p.transferDevice.Close()
 	}
-	_ = p.transferRoot.Close()
-	_ = p.transferWitness.Close()
+	if p.transferRoot != nil {
+		_ = p.transferRoot.Close()
+	}
+	if p.transferWitness != nil {
+		_ = p.transferWitness.Close()
+	}
 }
 
 // Check both opens against the allocator. A detached bind can preserve
@@ -157,7 +164,7 @@ func (x *xfsVolumeManager) openTransferDevice(root *os.Root, parent *fsidentity.
 // callbacks can still change which directory or mount the path selects.
 func (p *transferParent) currentTransferParent(extra ...*os.File) bool {
 	return p != nil && p.transferRoot != nil && p.transferWitness != nil && p.transferManager != nil &&
-		p.transferManager.sameTransferMount(p.transferDevice, extra...) &&
+		p.transferDevice != nil && p.transferManager.sameTransferMount(p.transferDevice, extra...) &&
 		p.transferWitness.VerifyPath() == nil && p.transferManager.VerifyIdentityRoot() == nil
 }
 
