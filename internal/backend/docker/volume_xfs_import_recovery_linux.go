@@ -16,8 +16,64 @@ import (
 // descriptor, reader, grant or transferable proof leaves this scope.
 // In particular the daemon never walks the recovered payload.
 func (v storageInspection) checkRecordedStage(ctx context.Context, plan transferPlan, record shared.RecordedImport) error {
-	_, err := v.inspectRecordedStage(ctx, plan, record, nil)
+	owner, err := v.forRecordedImport()
+	if err != nil {
+		return err
+	}
+	stage, err := owner.selectRecordedStage(ctx, plan, record)
+	if err != nil {
+		return err
+	}
+	_, err = stage.inspectRecordedStage(ctx, nil)
 	return err
+}
+
+// recordedStorage is constructed once for a complete storage binding.
+// Live authority can still change during a journal, XFS or worker wait.
+type recordedStorage struct{ storageInspection }
+
+func (v storageInspection) forRecordedImport() (*recordedStorage, error) {
+	if v.stageManager == nil || v.stillLocal == nil || v.refreshBackend == nil ||
+		util.IsNilInterface(v.stageJournal) || v.stagePeer.Validate() != nil {
+		return nil, errImportSetup
+	}
+	return &recordedStorage{storageInspection: v}, nil
+}
+
+// A selected stage binds the journal observation to one locally planned
+// instance. Selection opens no stage and cannot grant a worker claim.
+type selectedStage struct {
+	stageOwner *recordedStorage
+	stageEntry shared.RecordedImport
+	stagePlan  plannedInstance
+}
+
+func (v *recordedStorage) selectRecordedStage(ctx context.Context, plan transferPlan, record shared.RecordedImport) (selectedStage, error) {
+	var none selectedStage
+	if v == nil || v.stillLocal == nil || util.IsNilInterface(ctx) {
+		return none, errImportSetup
+	}
+	if err := v.stillLocal(ctx); err != nil {
+		return none, err
+	}
+	scope, err := v.stageJournal.CheckRecordedImport(ctx, record)
+	if err != nil {
+		return none, err
+	}
+	if scope.Source.Intent.Destination != v.stagePeer {
+		return none, shared.ErrTransferConflict
+	}
+	selected, err := plan.selectInstance(scope)
+	if err != nil {
+		return none, err
+	}
+	if err := v.refreshBackend(ctx); err != nil {
+		return none, err
+	}
+	if err := v.stillLocal(ctx); err != nil {
+		return none, err
+	}
+	return selectedStage{stageOwner: v, stageEntry: record, stagePlan: selected}, nil
 }
 
 // plannedReader pairs one destination layout with its local worker
@@ -31,32 +87,78 @@ type plannedReader struct {
 // has exited and the group has been joined. Only the disposable reader
 // traverses the payload. No result grants permission to adopt it.
 func (p importPreparer) recheckRecordedStage(ctx context.Context, target plannedReader) error {
-	return p.withRecordedReader(ctx, func(work context.Context, v storageInspection) error {
+	return p.withRecordedReader(ctx, func(work context.Context, v *recordedStorage) error {
 		reader := target.assignedReader
-		_, err := v.inspectRecordedStage(work, target.readerPlan, reader.Observation(), &reader)
+		stage, err := v.selectRecordedStage(work, target.readerPlan, reader.Observation())
+		if err != nil {
+			return err
+		}
+		_, err = stage.inspectRecordedStage(work, &reader)
 		return err
 	})
 }
 
-// No stage files or worker locks carry over from one member to the
-// next. A complete pass is a fresh observation, never a durable seal.
 func (p importPreparer) recheckRecordedSet(ctx context.Context, target plannedReader) error {
-	return p.withRecordedReader(ctx, func(work context.Context, v storageInspection) error {
-		if v.readSet == nil {
-			return errImportSetup
-		}
-		return v.readSet(work, target.assignedReader, func(c context.Context, r shared.RecordedReader) (shared.RecordedComparison, error) {
-			return v.inspectRecordedStage(c, target.readerPlan, r.Observation(), &r)
-		})
+	return p.withRecordedReader(ctx, func(work context.Context, v *recordedStorage) error {
+		return v.compareSet(work, target)
 	})
 }
 
-func (p importPreparer) withRecordedReader(ctx context.Context, use func(context.Context, storageInspection) error) error {
-	v := p.importInspection
-	local := v.stillLocal
-	if util.IsNilInterface(ctx) || local == nil || v.readMember == nil || use == nil {
+// Only the parent mount stays pinned between members. This prevents
+// legacy mount ID reuse between closing one pair and opening the next.
+// A complete pass is a fresh observation, never a durable seal.
+func (v *recordedStorage) compareSet(ctx context.Context, target plannedReader) (err error) {
+	if v == nil || v.stillLocal == nil || util.IsNilInterface(ctx) {
 		return errImportSetup
 	}
+	var parent *os.File
+	defer func() {
+		if parent != nil {
+			if closeErr := parent.Close(); closeErr != nil && err == nil {
+				err = errImportSetup
+			}
+		}
+	}()
+	x := v.stageManager
+	err = v.stageJournal.RecheckRecordedSet(ctx, target.assignedReader, func(c context.Context, r shared.RecordedReader) (shared.RecordedComparison, error) {
+		var none shared.RecordedComparison
+		if r == (shared.RecordedReader{}) {
+			return none, shared.ErrTransferConflict
+		}
+		stage, err := v.selectRecordedStage(c, target.readerPlan, r.Observation())
+		if err != nil {
+			return none, err
+		}
+		// Only a current member of this plan may open the first pin.
+		if parent == nil {
+			pin, err := x.pinTransferParent()
+			if err != nil {
+				return none, errImportSetup
+			}
+			parent = pin
+			if err := v.stillLocal(c); err != nil {
+				return none, err
+			}
+		}
+		return stage.inspectRecordedStage(c, &r)
+	})
+	if err != nil {
+		return err
+	}
+	if !x.sameTransferMount(parent) {
+		return errImportSetup
+	}
+	// Keep the pin through the last ownership check. Close errors only
+	// replace success and must never obscure a known refusal.
+	return v.stillLocal(ctx)
+}
+
+func (p importPreparer) withRecordedReader(ctx context.Context, use func(context.Context, *recordedStorage) error) error {
+	v, err := p.importInspection.forRecordedImport()
+	if err != nil || util.IsNilInterface(ctx) || use == nil {
+		return errImportSetup
+	}
+	local := v.stillLocal
 	if _, bounded := ctx.Deadline(); !bounded {
 		return shared.ErrTransferConflict
 	}
@@ -78,34 +180,14 @@ func (p importPreparer) withRecordedReader(ctx context.Context, use func(context
 
 // An optional reader is tied to the very same journal observation.
 // Keep the open and inspect sequence identical for both operations.
-func (v storageInspection) inspectRecordedStage(ctx context.Context, plan transferPlan, record shared.RecordedImport, reader *shared.RecordedReader) (shared.RecordedComparison, error) {
+func (stage selectedStage) inspectRecordedStage(ctx context.Context, reader *shared.RecordedReader) (shared.RecordedComparison, error) {
 	var none, result shared.RecordedComparison
-	if reader != nil && (v.readMember == nil || reader.Observation() != record) {
+	v, record, selected := stage.stageOwner, stage.stageEntry, stage.stagePlan
+	if v == nil || v.stillLocal == nil || util.IsNilInterface(ctx) || reader != nil && reader.Observation() != record {
 		return none, errImportSetup
 	}
 	x := v.stageManager
-	if x == nil || util.IsNilInterface(ctx) || v.stillLocal == nil || v.refreshBackend == nil ||
-		v.currentMember == nil || v.compareMember == nil {
-		return none, errImportSetup
-	}
-	if err := v.stillLocal(ctx); err != nil {
-		return none, err
-	}
-	scope, err := v.currentMember(ctx, record)
-	if err != nil {
-		return none, err
-	}
-	selected, err := plan.selectInstance(scope)
-	if err != nil {
-		return none, err
-	}
-	if err := v.refreshBackend(ctx); err != nil {
-		return none, err
-	}
-	if err := v.stillLocal(ctx); err != nil {
-		return none, err
-	}
-	err = withImportFiles(func(files *importFiles) error {
+	err := withImportFiles(func(files *importFiles) error {
 		id, err := x.openRecordedPair(ctx, selected, files)
 		if err != nil {
 			return err
@@ -114,7 +196,7 @@ func (v storageInspection) inspectRecordedStage(ctx context.Context, plan transf
 		// marker. Leave the pool and journal unlocked during XFS I/O.
 		facts := shared.RecordedStageFacts{Durable: selected.durableCount, ProjectID: id.directoryName.importID,
 			RootInode: id.directoryID.Inode, MarkerInode: id.importMarkerInode}
-		if err := v.compareMember(ctx, record, facts); err != nil {
+		if err := v.stageJournal.CheckRecordedStage(ctx, record, facts); err != nil {
 			return err
 		}
 		// During the journal hold a fresh member lookup must report busy.
@@ -141,7 +223,7 @@ func (v storageInspection) inspectRecordedStage(ctx context.Context, plan transf
 		if err := inspect(ctx); err != nil {
 			return err
 		}
-		if err := v.compareMember(ctx, record, facts); err != nil {
+		if err := v.stageJournal.CheckRecordedStage(ctx, record, facts); err != nil {
 			return err
 		}
 		if err := v.stillLocal(ctx); err != nil {
@@ -155,8 +237,14 @@ func (v storageInspection) inspectRecordedStage(ctx context.Context, plan transf
 			Durable:   selected.durableCount,
 			ProjectID: id.directoryName.importID,
 		}
-		result, err = v.readMember(ctx, *reader, files.heldDirectory, files.heldMarker, layout, inspect)
-		return err
+		result, err = v.stageJournal.RecheckRecordedImport(ctx, *reader, files.heldDirectory, files.heldMarker, layout, inspect)
+		if err != nil {
+			return err
+		}
+		if !result.AnswersReader(*reader) {
+			return shared.ErrTransferConflict
+		}
+		return v.stillLocal(ctx)
 	})
 	if err != nil {
 		return none, err
@@ -198,33 +286,15 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	if err != nil {
 		return none, err
 	}
-	root, parent, err := openXFSRootCapabilities(x.dataPath)
+	base, err := x.openTransferParent()
 	if err != nil {
 		return none, err
 	}
-	defer func() { _ = root.Close() }()
-	defer func() { _ = parent.Close() }()
-	x.mu.Lock()
-	scanned := x.scannedVolumeRoot.Equal(parent.Identity())
-	mount := x.scannedVolumeMount
-	x.mu.Unlock()
-	if !scanned || mount == 0 || parent.VerifyPath() != nil {
-		return none, errImportSetup
-	}
-	dir, err := openXFSRootDirectory(root)
-	if err != nil {
-		return none, err
-	}
-	defer func() { _ = dir.Close() }()
-	// NO_XDEV starts below dir. A bind over the parent after the
-	// allocator scan can have the very same device and inode.
-	if !x.sameTransferMount(dir) {
-		return none, errImportSetup
-	}
+	defer base.closeTransferParent()
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
-	fd, err := unix.Openat2(int(dir.Fd()), n.value(), &unix.OpenHow{
+	fd, err := unix.Openat2(int(base.transferDevice.Fd()), n.value(), &unix.OpenHow{
 		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NOATIME,
 		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS,
 	})
@@ -233,7 +303,7 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	}
 	files.heldDirectory = os.NewFile(uintptr(fd), "recorded import directory")
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || !ownedImportRoot(st, parent.Identity().Device) || st.Nlink < 3 {
+	if unix.Fstat(fd, &st) != nil || !ownedImportRoot(st, base.transferWitness.Identity().Device) || st.Nlink < 3 {
 		return none, errImportSetup
 	}
 	id := fsidentity.Identity{Device: st.Dev, Inode: st.Ino}
@@ -241,7 +311,7 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	if err != nil {
 		return none, err
 	}
-	if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) || parent.VerifyPath() != nil {
+	if !base.currentTransferParent(files.heldDirectory, files.heldMarker) {
 		return none, errImportSetup
 	}
 	return importIdentity{directoryName: n, directoryID: id, importMarkerInode: marker}, nil

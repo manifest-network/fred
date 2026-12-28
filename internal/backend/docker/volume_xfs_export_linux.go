@@ -236,29 +236,24 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migratio
 	if err := status(); err != nil {
 		return none, err
 	}
-	root, parent, err := openXFSRootCapabilities(x.dataPath)
+	base, err := x.openTransferParent()
 	if err != nil {
 		return none, errExportStorage
 	}
-	defer func() { _ = root.Close() }()
-	defer func() { _ = parent.Close() }()
-	device, err := openXFSRootDirectory(root)
-	if err != nil {
-		return none, errExportStorage
-	}
-	defer func() { _ = device.Close() }()
+	defer base.closeTransferParent()
+	parent := base.transferWitness.Identity()
 	entry, err := parseStoragePathComponent(name.value())
 	if err != nil {
 		return none, errExportStorage
 	}
-	id, err := x.sourceProject(name, parent.Identity())
+	id, err := x.sourceProject(name, parent)
 	if err != nil {
 		return none, err
 	}
 	identity := owned.identities[name]
-	st, err := importEntryStat(device, entry)
+	st, err := importEntryStat(base.transferDevice, entry)
 	var pinned unix.Stat_t
-	if err != nil || !ownedImportRoot(st, parent.Identity().Device) || !identity.Valid() ||
+	if err != nil || !ownedImportRoot(st, parent.Device) || !identity.Valid() ||
 		owned.reservation.entries[identity] == nil || st.Dev != identity.Device || st.Ino != identity.Inode ||
 		unix.Fstat(int(dir.Fd()), &pinned) != nil || pinned.Dev != st.Dev || pinned.Ino != st.Ino {
 		return none, errExportStorage
@@ -278,14 +273,12 @@ func (r *retainedReservation) inspectSourceFiles(ctx context.Context, v migratio
 		}
 		return none, errExportStorage
 	}
-	current, err := x.sourceProject(name, parent.Identity())
-	var sameMount bool
+	current, err := x.sourceProject(name, parent)
+	pins := []*os.File{dir, marker}
 	if pinnedParent != nil {
-		sameMount = x.sameTransferMount(pinnedParent, device, dir, marker)
-	} else {
-		sameMount = x.sameTransferMount(device, dir, marker)
+		pins = append(pins, pinnedParent)
 	}
-	if err != nil || current != id || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil || !sameMount {
+	if err != nil || current != id || !base.currentTransferParent(pins...) {
 		return none, errExportStorage
 	}
 	if err := status(); err != nil {

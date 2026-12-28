@@ -167,6 +167,7 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			require.ErrorIs(t, err, ErrImportSnapshotAbsent)
 			require.Zero(t, none)
 			require.Empty(t, none.ManifestSHA256())
+			require.False(t, none.ReplaysSeal(PrivateImportSeal{}))
 			charge := f.b.pool.destinations.total
 			budget := f.b.pool.destinations.budget.bytes
 			// No aggregate journal room remains to fund another byte.
@@ -176,6 +177,7 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, f.hash, got.ManifestSHA256())
 			require.NotEqual(t, f.scope.LayoutSHA256, got.ManifestSHA256())
+			require.False(t, got.ReplaysSeal(f.seal))
 			after, now := f.readerState(t)
 			require.Equal(t, seq, now)
 			require.Equal(t, destinationFrozen, after.Phase)
@@ -204,6 +206,8 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			replay, err := s.SaveImportSnapshot(ctx, current, f.layout)
 			require.NoError(t, err)
 			require.Equal(t, local, replay)
+			require.True(t, replay.ReplaysSeal(current))
+			require.False(t, replay.ReplaysSeal(got.snapshotSeal))
 			require.Equal(t, checkpoint, f.b.snapshot(t))
 			require.Equal(t, budget, f.b.pool.destinations.budget.bytes)
 			require.Equal(t, charge, f.b.pool.destinations.total)
@@ -356,21 +360,27 @@ func TestImportSnapshotRecoveryRejectsDamage(t *testing.T) {
 	require.NoError(t, err)
 	key := f.seal.sealKey
 	for name, corrupt := range map[string]func(*destinationRecord){
-		"missing":      func(r *destinationRecord) { r.FrozenLayout = nil },
-		"lost-phase":   func(r *destinationRecord) { r.Phase = destinationSealed },
-		"layout":       func(r *destinationRecord) { r.FrozenLayout.Manifest.Services["db"].Image = "db:4" },
-		"version":      func(r *destinationRecord) { r.FrozenLayout.Version++ },
-		"provider":     func(r *destinationRecord) { r.FrozenLayout.Provider = f.scope.Source.Intent.SourceLease },
-		"lease":        func(r *destinationRecord) { r.FrozenLayout.Lease = f.scope.Source.Intent.ProviderUUID },
-		"tenant":       func(r *destinationRecord) { r.FrozenLayout.Tenant = "another" },
-		"generation":   func(r *destinationRecord) { r.FrozenLayout.Generation++ },
-		"manifest":     func(r *destinationRecord) { r.FrozenLayout.Manifest = nil },
-		"shape":        func(r *destinationRecord) { r.FrozenLayout.Source[1].Quantity-- },
-		"items":        func(r *destinationRecord) { slices.Reverse(r.FrozenLayout.Target) },
-		"profile":      func(r *destinationRecord) { r.FrozenLayout.Old[0].DiskMB++ },
-		"inode":        func(r *destinationRecord) { r.FrozenLayout.New.InodesPerSKU[0]++ },
-		"pricing":      func(r *destinationRecord) { r.FrozenLayout.New.Profiles[0].DiskMB++ },
-		"images":       func(r *destinationRecord) { r.FrozenLayout.Images = r.FrozenLayout.Images[:1] },
+		"missing":    func(r *destinationRecord) { r.FrozenLayout = nil },
+		"lost-phase": func(r *destinationRecord) { r.Phase = destinationSealed },
+		"layout":     func(r *destinationRecord) { r.FrozenLayout.Manifest.Services["db"].Image = "db:4" },
+		"version":    func(r *destinationRecord) { r.FrozenLayout.Version++ },
+		"provider":   func(r *destinationRecord) { r.FrozenLayout.Provider = f.scope.Source.Intent.SourceLease },
+		"lease":      func(r *destinationRecord) { r.FrozenLayout.Lease = f.scope.Source.Intent.ProviderUUID },
+		"tenant":     func(r *destinationRecord) { r.FrozenLayout.Tenant = "another" },
+		"generation": func(r *destinationRecord) { r.FrozenLayout.Generation++ },
+		"manifest":   func(r *destinationRecord) { r.FrozenLayout.Manifest = nil },
+		"shape":      func(r *destinationRecord) { r.FrozenLayout.Source[1].Quantity-- },
+		"items":      func(r *destinationRecord) { slices.Reverse(r.FrozenLayout.Target) },
+		"profile":    func(r *destinationRecord) { r.FrozenLayout.Old[0].DiskMB++ },
+		"inode":      func(r *destinationRecord) { r.FrozenLayout.New.InodesPerSKU[0]++ },
+		"pricing":    func(r *destinationRecord) { r.FrozenLayout.New.Profiles[0].DiskMB++ },
+		"images":     func(r *destinationRecord) { r.FrozenLayout.Images = r.FrozenLayout.Images[:1] },
+		"duplicate-source": func(r *destinationRecord) {
+			r.FrozenLayout.Source[1].ServiceName = r.FrozenLayout.Source[0].ServiceName
+		},
+		"bad-manifest": func(r *destinationRecord) { delete(r.FrozenLayout.Manifest.Services, "db") },
+		"zero-count":   func(r *destinationRecord) { r.FrozenLayout.Source[0].Quantity = 0 },
+		"zero-inodes":  func(r *destinationRecord) { r.FrozenLayout.New.InodesPerSKU[0] = 0 },
 		"identity":     func(r *destinationRecord) { r.FrozenLayout.Images[1].ID = "" },
 		"paths":        func(r *destinationRecord) { r.FrozenLayout.Images[1].Paths = []string{"/data", "/data/bin"} },
 		"lost-member":  func(r *destinationRecord) { r.FrozenLayout.Images[1].Paths = nil },

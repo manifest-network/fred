@@ -39,15 +39,12 @@ func importTestWork(t *testing.T, mount string) *xfsImportWork {
 	dir, err := os.MkdirTemp(mount, "imports-")
 	require.NoError(t, err)
 	x := importTestManager(t, mount, dir)
-	root, parent, err := openXFSRootCapabilities(dir)
+	base, err := x.openTransferParent()
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = root.Close(); _ = parent.Close() })
-	file, err := openXFSRootDirectory(root)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = file.Close() })
+	t.Cleanup(base.closeTransferParent)
 	pins := new(importFiles)
 	t.Cleanup(pins.releaseImportFiles)
-	return &xfsImportWork{pendingFiles: pins, importManager: x, importRoot: root, importParent: parent, importDevice: file,
+	return &xfsImportWork{pendingFiles: pins, importBase: base,
 		selectedImport: selectedQuotaInstance(t), recheckGrant: func() error { return nil }}
 }
 
@@ -66,7 +63,7 @@ func importCandidate(t *testing.T, w *xfsImportWork) xfsImportName {
 func TestIntegration_XFS_ImportSetup(t *testing.T) {
 	mount := testutil.SetupXFSLoopback(t)
 	w := importTestWork(t, mount)
-	x := w.importManager
+	x := w.importBase.transferManager
 	ctx := t.Context()
 	selected := w.selectedImport
 	var permit shared.StagePermit
@@ -83,7 +80,7 @@ func TestIntegration_XFS_ImportSetup(t *testing.T) {
 	initial := importCandidate(t, w)
 	output, err := exec.CommandContext(ctx, "xfs_quota", xfsQuotaArgs(xfsLimitCmd(initial.importID, "11m", 77), mount)...).CombinedOutput()
 	require.NoError(t, err, "%s", output)
-	prior, err := readImportQuota(ctx, w.importDevice, initial.importID)
+	prior, err := readImportQuota(ctx, w.importBase.transferDevice, initial.importID)
 	require.NoError(t, err)
 	require.Equal(t, uint64(77), prior.inodeHard)
 	stage, err := w.makeStage(ctx)
@@ -91,17 +88,17 @@ func TestIntegration_XFS_ImportSetup(t *testing.T) {
 	n := stage.freshName
 	require.NotEqual(t, initial.importID, n.importID)
 	require.Equal(t, initial.attemptHash, n.attemptHash)
-	after, err := readImportQuota(ctx, w.importDevice, initial.importID)
+	after, err := readImportQuota(ctx, w.importBase.transferDevice, initial.importID)
 	require.NoError(t, err)
 	require.Equal(t, prior, after)
 	require.Equal(t, n, x.liveImports[n.attemptHash])
 	require.Equal(t, n, x.importNames[n.attemptHash])
 	require.Equal(t, importAllocation(n.attemptHash), x.activeIDs[n.importID])
 	require.Equal(t, n.importID, x.volumeToID[importAllocation(n.attemptHash)])
-	dir, err := w.importRoot.OpenRoot(n.value())
+	dir, err := w.importBase.transferRoot.OpenRoot(n.value())
 	require.NoError(t, err)
 	defer func() { _ = dir.Close() }()
-	st, err := importEntryStat(w.importDevice, n.importEntry)
+	st, err := importEntryStat(w.importBase.transferDevice, n.importEntry)
 	require.NoError(t, err)
 	require.Equal(t, stage.freshRoot.Inode, st.Ino)
 	require.Equal(t, stage.freshRoot.Device, st.Dev)
@@ -123,7 +120,7 @@ func TestIntegration_XFS_ImportSetup(t *testing.T) {
 	data, err := dir.ReadFile(projectIDFile)
 	require.NoError(t, err)
 	require.Equal(t, strconv.FormatUint(uint64(n.importID), 10), string(data))
-	q, err := readImportQuota(ctx, w.importDevice, n.importID)
+	q, err := readImportQuota(ctx, w.importBase.transferDevice, n.importID)
 	require.NoError(t, err)
 	require.NoError(t, selected.checkImportQuota(n.importID, q))
 	require.Equal(t, uint64(2), q.inodeCount)
@@ -141,7 +138,7 @@ func TestIntegration_XFS_ImportSetup(t *testing.T) {
 	fresh := importTestManager(t, mount, x.dataPath)
 	require.Equal(t, n, fresh.importNames[n.attemptHash])
 	require.Empty(t, fresh.liveImports)
-	w.importManager = fresh
+	w.importBase.transferManager = fresh
 	again, err = w.makeStage(ctx)
 	require.ErrorIs(t, err, shared.ErrTransferBusy)
 	require.Zero(t, again)
@@ -166,7 +163,7 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 		t.Run(tc.phase, func(t *testing.T) {
 			ctx := t.Context()
 			w := importTestWork(t, mount)
-			x := w.importManager
+			x := w.importBase.transferManager
 			expected := importCandidate(t, w)
 			dir := filepath.Join(x.dataPath, expected.value())
 			revoked := errors.New("lost receiver grant")
@@ -179,7 +176,7 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 				if !tc.quota {
 					return revoked
 				}
-				q, err := readImportQuota(ctx, w.importDevice, expected.importID)
+				q, err := readImportQuota(ctx, w.importBase.transferDevice, expected.importID)
 				if errors.Is(err, errAbsentProject) {
 					return nil
 				}
@@ -234,7 +231,7 @@ func TestIntegration_XFS_ImportLosesGrant(t *testing.T) {
 			} else {
 				require.Zero(t, attr.ProjectID)
 			}
-			row, err := readImportQuota(ctx, w.importDevice, expected.importID)
+			row, err := readImportQuota(ctx, w.importBase.transferDevice, expected.importID)
 			if !tc.quota {
 				require.ErrorIs(t, err, errAbsentProject)
 				return
@@ -260,7 +257,7 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 	for _, special := range []string{"canceled", "stale parent", "parent bind", "preexisting parent bind", "wrong device file", "inheriting parent", "setgid parent", "parent default ACL", "invalid sizing", "no grant", "existing directory", "symlink"} {
 		t.Run(special, func(t *testing.T) {
 			w := importTestWork(t, mount)
-			x := w.importManager
+			x := w.importBase.transferManager
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			expected := importCandidate(t, w)
@@ -285,17 +282,17 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 				file, err := openXFSRootDirectory(root)
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = file.Close() })
-				w.importRoot, w.importParent, w.importDevice = root, parent, file
+				w.importBase = &transferParent{transferManager: x, transferRoot: root, transferWitness: parent, transferDevice: file}
 			case "wrong device file":
 				alt, err := os.Open(other)
 				require.NoError(t, err)
 				defer func() { _ = alt.Close() }()
-				w.importDevice = alt
+				w.importBase = &transferParent{transferManager: x, transferRoot: w.importBase.transferRoot, transferWitness: w.importBase.transferWitness, transferDevice: alt}
 			case "inheriting parent":
-				require.NoError(t, (linuxXFSProjectAttributes{}).SetProjectID(w.importRoot, 74))
+				require.NoError(t, (linuxXFSProjectAttributes{}).SetProjectID(w.importBase.transferRoot, 74))
 			case "setgid parent":
-				require.NoError(t, w.importDevice.Chmod(os.ModeSetgid|0o700))
-				info, err := w.importDevice.Stat()
+				require.NoError(t, w.importBase.transferDevice.Chmod(os.ModeSetgid|0o700))
+				info, err := w.importBase.transferDevice.Stat()
 				require.NoError(t, err)
 				require.NotZero(t, info.Mode()&os.ModeSetgid)
 			case "parent default ACL":
@@ -306,7 +303,7 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 					acl = binary.LittleEndian.AppendUint16(acl, entry[1])
 					acl = binary.LittleEndian.AppendUint32(acl, math.MaxUint32)
 				}
-				require.NoError(t, unix.Fsetxattr(int(w.importDevice.Fd()), "system.posix_acl_default", acl, 0))
+				require.NoError(t, unix.Fsetxattr(int(w.importBase.transferDevice.Fd()), "system.posix_acl_default", acl, 0))
 			case "invalid sizing":
 				w.selectedImport.instanceVolume.bookedInodes = 0
 			case "no grant":
@@ -319,7 +316,7 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 			stage, err := w.makeStage(ctx)
 			require.Error(t, err)
 			require.Zero(t, stage)
-			_, err = readImportQuota(t.Context(), w.importDevice, expected.importID)
+			_, err = readImportQuota(t.Context(), w.importBase.transferDevice, expected.importID)
 			require.ErrorIs(t, err, errAbsentProject)
 			children, err := os.ReadDir(other)
 			require.NoError(t, err)
@@ -335,7 +332,7 @@ func TestIntegration_XFS_ImportBeforeFirstEffect(t *testing.T) {
 			require.Empty(t, x.volumeToID)
 			require.Empty(t, x.importNames)
 			require.Empty(t, x.liveImports)
-			_, err = w.importRoot.Lstat(expected.value())
+			_, err = w.importBase.transferRoot.Lstat(expected.value())
 			require.ErrorIs(t, err, os.ErrNotExist)
 		})
 	}
@@ -355,7 +352,7 @@ func TestIntegration_XFS_ImportRecheck(t *testing.T) {
 			defer cancel()
 			stage, err := w.makeStage(ctx)
 			require.NoError(t, err)
-			selected, x, files := w.selectedImport, w.importManager, w.pendingFiles
+			selected, x, files := w.selectedImport, w.importBase.transferManager, w.pendingFiles
 			n := stage.freshName
 			root := filepath.Join(x.dataPath, n.value())
 			marker := filepath.Join(root, projectIDFile)
@@ -427,7 +424,7 @@ func TestIntegration_XFS_ImportRecheck(t *testing.T) {
 			}
 			require.Error(t, check())
 			// Failure never releases the project or forgets the original stage.
-			original := w.importManager
+			original := w.importBase.transferManager
 			require.Equal(t, n, original.importNames[n.attemptHash])
 			require.Equal(t, importAllocation(n.attemptHash), original.activeIDs[n.importID])
 			require.Equal(t, n.importID, original.volumeToID[importAllocation(n.attemptHash)])
@@ -440,7 +437,7 @@ func TestIntegration_XFS_ImportWorkingStage(t *testing.T) {
 	for _, cause := range []string{"unchanged", "quota", "allocation", "marker", "owner", "inheritance", "directory mode", "directory bind"} {
 		t.Run(cause, func(t *testing.T) {
 			w := importTestWork(t, mount)
-			x, ctx := w.importManager, t.Context()
+			x, ctx := w.importBase.transferManager, t.Context()
 			stage, err := w.makeStage(ctx)
 			require.NoError(t, err)
 			selected := w.selectedImport

@@ -10,6 +10,14 @@ import (
 // files, durable seal, admission rights or authority to release a hold.
 type RecordedComparison struct{ comparedReading RecordedReader }
 
+// AnswersReader matches the complete assignment, including the journal
+// revision, local worker domain and any in-process set sequence. A lost
+// reply cannot answer even the zero request.
+func (c RecordedComparison) AnswersReader(r RecordedReader) bool {
+	var none RecordedComparison
+	return c != none && c.comparedReading == r
+}
+
 // Every member belongs to the same in-process pass. Starting another
 // pass, even from the same observation, cannot reuse its answers.
 type readerSequence struct {
@@ -37,6 +45,19 @@ func (r destinationRecord) completeReaderSet() (string, error) {
 		return "", err
 	}
 	return importEpochs.checksum(owner, r.importCheckpoint)
+}
+
+// Check capacity only at the start. A completed pass can consume the
+// last available pair of revisions and must still be confirmable.
+func (r destinationRecord) startReaderSet() (string, error) {
+	owner, err := r.completeReaderSet()
+	if err != nil {
+		return "", err
+	}
+	if r.Received.ReaderRevision > math.MaxUint64-2*uint64(len(r.Received.Members)) {
+		return "", ErrTransferConflict
+	}
+	return owner, nil
 }
 
 // RecheckRecordedSet validates the whole recorded prefix in order,
@@ -68,15 +89,12 @@ func (s *RetentionStore) compareRecordedSet(ctx context.Context, first RecordedR
 	if err != nil {
 		return sealTransition{}, err
 	}
-	owner, err := row.completeReaderSet()
+	owner, err := row.startReaderSet()
 	if err != nil {
 		return sealTransition{}, err
 	}
 	count := len(row.Received.Members)
 	initial := row.Received.ReaderRevision
-	if initial > math.MaxUint64-2*uint64(count) {
-		return sealTransition{}, ErrTransferConflict
-	}
 	sequence := &readerSequence{sequenceOwner: owner, sequenceRevision: initial}
 	for i := 1; i <= count; i++ {
 		member, err := row.recordedAt(s, i)
@@ -96,7 +114,7 @@ func (s *RetentionStore) compareRecordedSet(ctx context.Context, first RecordedR
 		if err != nil {
 			return sealTransition{}, err
 		}
-		if answer.comparedReading != request {
+		if !answer.AnswersReader(request) {
 			return sealTransition{}, ErrTransferConflict
 		}
 		// No pool mutex, database transaction or worker lease spans the

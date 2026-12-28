@@ -1754,6 +1754,7 @@ func bypass() {
 			"persistLayout":      {"type importPreparer", "newImportPreparer", "importPreparer.saveRecordedLayout"},
 			"SaveImportSnapshot": {"newImportPreparer"},
 			"ReadImportSnapshot": {},
+			"ReplaysSeal":        {"importPreparer.saveRecordedLayout"},
 			"ImportSnapshot":     {"type importPreparer", "importPreparer.saveRecordedLayout"},
 
 			"DescribeTransferLayout": {"planMigrationVolumes"},
@@ -1762,36 +1763,40 @@ func bypass() {
 			"EncodedBytes":           {"planTransfer"},
 
 			"SealRecordedSet":          {"newImportPreparer"},
-			"PrivateImportSeal":        {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet", "importPreparer.saveRecordedLayout"},
+			"PrivateImportSeal":        {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet", "importPreparer.saveRecordedLayout", "privateSealReply"},
 			"PrivateSetStorage":        {},
-			"PrivateInventory":         {"privateImportSet.ReservePrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
-			"CheckPrivateReservations": {"privateImportSet.excludePrivateMounts"},
+			"PrivateInventory":         {"privateImportSet.ReservePrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet"},
+			"PrivateReservationCheck":  {"privateImportSet.ReservePrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet"},
+			"CheckPrivateReservations": {"privateImportSet.inspectPrivateSet"},
 			"PrivateMember":            {"privateImportSet.ReservePrivateSet"},
 			"PrivateCount":             {"privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet"},
 			"RetainedImportSeal":       {},
 			"BoundImportSeal":          {},
 			"sealRecordedSet":          {"importPreparer.sealRecordedSet"},
 			"sealPrivate":              {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet"},
-			"privateImportSet{}":       {"newImportPreparer"},
+			"privateImportSet{}":       {"newImportPreparer", "privateImportSet.releasePrivateSet"},
 			"privateImportMember{}":    {"privateImportSet.ReservePrivateSet"},
-			"releasePrivateSet":        {"newImportPreparer", "privateImportSet.releasePrivateSet"},
+			"releasePrivateSet":        {"newImportPreparer", "privateImportSet.releasePrivateSet", "privateImportSet.ReservePrivateSet"},
+			"privateRootIDs":           {"privateImportSet.ReservePrivateSet", "privateRootIDs"},
+			"privateSealReply":         {"importPreparer.sealRecordedSet", "newImportPreparer", "privateSealReply"},
 			"ReservePrivateSet":        {"privateImportSet.ReservePrivateSet"},
 			"ComparePrivateMember":     {"privateImportSet.ComparePrivateMember"},
 			"CheckPrivateSet":          {"privateImportSet.CheckPrivateSet"},
 			"hasPrivateSet":            {"privateImportSet.hasPrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet"},
-			"checkPrivateOwner":        {"privateImportSet.checkPrivateOwner", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
+			"checkPrivateOwner":        {"privateImportSet.checkPrivateOwner", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts", "privateImportSet.inspectPrivateRoots"},
 			"inspectPrivateSet":        {"privateImportSet.ReservePrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet"},
+			"inspectPrivateRoots":      {"privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
 			"excludePrivateMounts":     {"privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
-			"sealInstance":             {"type privateImportMember", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
-			"sealIdentity":             {"type privateImportMember", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
-			"sealParent":               {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.releasePrivateSet", "privateImportSet.checkPrivateOwner", "privateImportSet.hasPrivateSet", "privateImportSet.excludePrivateMounts"},
-			"sealRoots":                {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.releasePrivateSet", "privateImportSet.hasPrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
-			"sealMembers":              {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.hasPrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
+			"sealInstance":             {"type privateImportMember", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
+			"sealIdentity":             {"type privateImportMember", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots", "privateRootIDs"},
+			"sealParent":               {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.releasePrivateSet", "privateImportSet.checkPrivateOwner", "privateImportSet.hasPrivateSet", "privateImportSet.inspectPrivateSet"},
+			"sealRoots":                {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.releasePrivateSet", "privateImportSet.hasPrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
+			"sealMembers":              {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.hasPrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
 			"sealCompared":             {"type privateImportSet", "privateImportSet.ComparePrivateMember", "privateImportSet.CheckPrivateSet"},
 			"sealAccess":               {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.hasPrivateSet"},
 			"sealWriters":              {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.excludePrivateMounts"},
-			"sealSettlement":           {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.excludePrivateMounts"},
-			"sealInspection":           {"type privateImportSet", "newImportPreparer", "privateImportSet.checkPrivateOwner", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
+			"sealSettlement":           {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet"},
+			"sealInspection":           {"type privateImportSet", "newImportPreparer", "privateImportSet.checkPrivateOwner", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots", "privateImportSet.excludePrivateMounts", "privateImportSet.hasPrivateSet"},
 			"sealPlan":                 {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember"},
 			"releaseLayout":            {"type privateImportSet", "privateImportSet.releasePrivateSet", "privateImportSet.ReservePrivateSet", "privateImportSet.hasPrivateSet"},
 
@@ -1804,7 +1809,7 @@ func bypass() {
 			"HoldDeliveredImport": {"heldImport.HoldDeliveredImport"},
 			"holdForJournal":      {"importFiles.holdForJournal", "importPreparer.prepareStage"},
 			"holdDelivery":        {"type heldImport", "heldImport.HoldDeliveredImport", "importPreparer.prepareStage"},
-			"withImportFiles":     {"withImportFiles", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "storageInspection.inspectRecordedStage", "privateImportSet.inspectPrivateSet"},
+			"withImportFiles":     {"withImportFiles", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "selectedStage.inspectRecordedStage", "privateImportSet.inspectPrivateRoots"},
 			"pinnedReceiver":      {"importPreparer.pinnedReceiver", "importPreparer.receiverFor", "importPreparer.receiveAndRecord"},
 			"receiveAndRecord":    {"importPreparer.receiveAndRecord"},
 			"ReceiveAndRecord":    {"importPreparer.receiveAndRecord"},
@@ -1851,8 +1856,19 @@ func bypass() {
 			"checkAdapterLifetime":  {"checkAdapterLifetime", "withAdapterScope", "adapterWork.Err", "importPreparer.pinnedReceiver", "importPreparer.receiveAndRecord", "importPreparer.withRecordedReader"},
 			"observeImport":         {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
 			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
-			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsVolumeManager.inspectImportObjects", "retainedReservation.openSourceFiles", "retainedReservation.inspectSourceFiles", "retainedReservation.measureSource", "storageInspection.syncPinnedImport", "xfsVolumeManager.openRecordedPair", "privateImportSet.checkPrivateOwner", "privateImportSet.excludePrivateMounts"},
-			"pinTransferParent":     {"xfsVolumeManager.pinTransferParent", "retainedReservation.measureSource", "privateImportSet.ReservePrivateSet"},
+			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.openTransferDevice", "retainedReservation.openSourceFiles", "retainedReservation.measureSource", "storageInspection.syncPinnedImport", "privateImportSet.checkPrivateOwner", "privateImportSet.inspectPrivateSet", "recordedStorage.compareSet", "transferParent.currentTransferParent"},
+			"pinTransferParent":     {"xfsVolumeManager.pinTransferParent", "retainedReservation.measureSource", "privateImportSet.ReservePrivateSet", "recordedStorage.compareSet"},
+			"openTransferDevice":    {"xfsVolumeManager.openTransferDevice", "xfsVolumeManager.openTransferParent"},
+			"transferParent":        {"type transferParent", "xfsVolumeManager.openTransferParent", "transferParent.closeTransferParent", "transferParent.currentTransferParent", "type xfsImportWork"},
+			"transferParent{}":      {"xfsVolumeManager.openTransferParent"},
+			"openTransferParent":    {"xfsVolumeManager.openTransferParent", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsVolumeManager.inspectImportObjects", "retainedReservation.inspectSourceFiles", "xfsVolumeManager.openRecordedPair"},
+			"closeTransferParent":   {"xfsVolumeManager.openTransferParent", "transferParent.closeTransferParent", "xfsVolumeManager.pinTransferParent", "xfsVolumeManager.prepareImport", "xfsVolumeManager.inspectImportObjects", "retainedReservation.inspectSourceFiles", "xfsVolumeManager.openRecordedPair"},
+			"currentTransferParent": {"transferParent.currentTransferParent", "xfsVolumeManager.prepareImport", "xfsVolumeManager.inspectImportObjects", "retainedReservation.inspectSourceFiles", "xfsVolumeManager.openRecordedPair", "xfsImportWork.currentImport"},
+			"transferManager":       {"type transferParent", "xfsVolumeManager.openTransferParent", "transferParent.currentTransferParent", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
+			"transferRoot":          {"type transferParent", "xfsVolumeManager.openTransferParent", "transferParent.closeTransferParent", "transferParent.currentTransferParent", "xfsImportWork.makeStage"},
+			"transferWitness":       {"type transferParent", "xfsVolumeManager.openTransferParent", "transferParent.closeTransferParent", "transferParent.currentTransferParent", "xfsVolumeManager.prepareImport", "xfsVolumeManager.inspectImportObjects", "retainedReservation.inspectSourceFiles", "xfsVolumeManager.openRecordedPair", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
+			"transferDevice":        {"type transferParent", "xfsVolumeManager.openTransferParent", "transferParent.closeTransferParent", "transferParent.currentTransferParent", "xfsVolumeManager.pinTransferParent", "xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.openRecordedPair", "retainedReservation.inspectSourceFiles"},
+			"importBase":            {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation", "xfsImportWork.importProjectOccupied", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
 			"pinnedMountID":         {"pinnedMountID", "xfsVolumeManager.sameTransferMount"},
 			"statxMountID":          {"statxMountID", "pinnedMountID", "capabilityMountID"},
 			"statxPathMountID":      {"statxPathMountID", "pathMountID", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace"},
@@ -1902,15 +1918,15 @@ func bypass() {
 			"reserveStoppedExport":  {"Backend.withStoppedExport", "Backend.sendStoppedExport", "Backend.reserveStoppedExport"},
 			"CheckReservations":     {"Backend.reserveStoppedExport"},
 			"writerMountIdentity{}": {"inspectWriterMount"},
-			"writerInventory{}":     {"retainedReservation.writerInventory", "privateImportSet.excludePrivateMounts"},
-			"retainedWriterRoot{}":  {"retainedReservation.writerInventory", "privateImportSet.excludePrivateMounts"},
-			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriterMount", "writerInventory.checkWriters", "writerInventory.formerSource", "privateImportSet.excludePrivateMounts"},
-			"dataMount":             {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount", "privateImportSet.excludePrivateMounts"},
-			"dataDevice":            {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount", "privateImportSet.excludePrivateMounts"},
+			"writerInventory{}":     {"retainedReservation.writerInventory", "privateImportSet.inspectPrivateSet"},
+			"retainedWriterRoot{}":  {"retainedReservation.writerInventory", "privateImportSet.inspectPrivateSet"},
+			"rootsByName":           {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriterMount", "writerInventory.checkWriters", "writerInventory.formerSource", "privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
+			"dataMount":             {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount", "privateImportSet.inspectPrivateSet"},
+			"dataDevice":            {"type writerInventory", "retainedReservation.writerInventory", "writerInventory.checkWriters", "writerInventory.checkWriterMount", "privateImportSet.inspectPrivateSet"},
 			"physicalIDs":           {"type writerInventory", "retainedReservation.writerInventory", "Backend.reserveStoppedExport"},
-			"retainedPath":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerPath", "retainedWriterRoot.writerOverlaps", "privateImportSet.excludePrivateMounts"},
-			"canonicalPath":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerOverlaps", "writerInventory.formerSource", "privateImportSet.excludePrivateMounts"},
-			"physicalRoot":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerIdentity", "privateImportSet.excludePrivateMounts"},
+			"retainedPath":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerPath", "retainedWriterRoot.writerOverlaps", "privateImportSet.inspectPrivateSet"},
+			"canonicalPath":         {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerOverlaps", "writerInventory.formerSource", "privateImportSet.inspectPrivateSet"},
+			"physicalRoot":          {"type retainedWriterRoot", "retainedReservation.writerInventory", "retainedWriterRoot.writerIdentity", "privateImportSet.inspectPrivateSet"},
 			"formerSource":          {"writerInventory.checkWriterMount", "writerInventory.formerSource"},
 			"checkWriterMount":      {"writerInventory.checkWriters", "writerInventory.checkWriterMount"},
 			"checkWriters":          {"Backend.reserveStoppedExport", "writerInventory.checkWriters", "privateImportSet.excludePrivateMounts"},
@@ -1949,14 +1965,14 @@ func bypass() {
 			"pinLock":               {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "importFiles.holdForJournal"},
 			"pinsReturned":          {"type importFiles", "importFiles.whilePinned", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "importFiles.holdForJournal"},
 			"whilePinned":           {"importFiles.whilePinned", "storageInspection.checkHeldImport", "storageInspection.syncPinnedImport", "storageInspection.receiveImport"},
-			"refreshBackend":        {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "importPreparer.saveRecordedLayout"},
+			"refreshBackend":        {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "storageInspection.forRecordedImport", "importPreparer.saveRecordedLayout", "recordedStorage.selectRecordedStage", "selectedStage.inspectRecordedStage"},
 			"StagePin":              {"type freshImport", "heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage", "heldImport.HoldDeliveredImport"},
 			"PinStage":              {"xfsVolumeManager.prepareImport"},
 			"stageBinding":          {"type freshImport", "xfsVolumeManager.prepareImport", "heldImport.inspectStorage", "newImportPreparer", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "heldImport.HoldDeliveredImport"},
 			"importInspection":      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "importPreparer.saveRecordedLayout"},
 			"storageInspection{}":   {"newImportPreparer"},
-			"stageManager":          {"type storageInspection", "newImportPreparer", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "privateImportSet.excludePrivateMounts", "privateImportSet.inspectPrivateSet"},
-			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "storageInspection.inspectRecordedStage", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "importPreparer.saveRecordedLayout"},
+			"stageManager":          {"type storageInspection", "newImportPreparer", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "selectedStage.inspectRecordedStage", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "privateImportSet.inspectPrivateSet", "storageInspection.forRecordedImport", "recordedStorage.compareSet", "privateImportSet.inspectPrivateRoots"},
+			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "storageInspection.forRecordedImport", "recordedStorage.compareSet", "importPreparer.saveRecordedLayout", "recordedStorage.selectRecordedStage", "selectedStage.inspectRecordedStage", "privateImportSet.excludePrivateMounts"},
 			"CheckEmptyImport":      {"heldImport.CheckEmptyImport"},
 			"CheckDeliveredImport":  {"heldImport.CheckDeliveredImport", "newImportPreparer"},
 			"inspectStorage":        {"heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
@@ -1966,11 +1982,11 @@ func bypass() {
 			"checkImportEntries":  {"checkImportEntries", "allocatedImport.checkInitialEntries", "xfsVolumeManager.inspectImportObjects"},
 			"heldImport{}":        {"importPreparer.prepareStage"},
 			"setupFacts":          {"importPreparer.prepareStage", "type heldImport", "heldImport.inspectStorage", "newImportPreparer", "heldImport.HoldDeliveredImport"},
-			"importFiles":         {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "storageInspection.checkHeldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.prepareImport", "newImportPreparer", "importPreparer.prepareStage", "type importPreparer", "type xfsImportWork", "xfsVolumeManager.inspectPinnedImport", "importFiles.whilePinned", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importFiles.stampImportRoot", "importFiles.holdForJournal", "withImportFiles", "importPreparer.pinnedReceiver", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.openRecordedPair", "importFiles.openRecordedMarker", "storageInspection.inspectRecordedStage", "privateImportSet.inspectPrivateSet"},
+			"importFiles":         {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "storageInspection.checkHeldImport", "xfsVolumeManager.confirmFreshImport", "xfsVolumeManager.prepareImport", "newImportPreparer", "importPreparer.prepareStage", "type importPreparer", "type xfsImportWork", "xfsVolumeManager.inspectPinnedImport", "importFiles.whilePinned", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importFiles.stampImportRoot", "importFiles.holdForJournal", "withImportFiles", "importPreparer.pinnedReceiver", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.openRecordedPair", "importFiles.openRecordedMarker", "selectedStage.inspectRecordedStage", "privateImportSet.inspectPrivateRoots"},
 			"heldImport":          {"importPreparer.prepareStage", "type heldImport", "heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage", "type importDelivery", "heldImport.HoldDeliveredImport"},
 			"pendingFiles":        {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "allocatedImport.checkImportMarker", "allocatedImport.holdCreatedImport"},
-			"heldMarker":          {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "allocatedImport.holdCreatedImport", "xfsVolumeManager.inspectImportObjects", "allocatedImport.checkImportMarker", "importPreparer.prepareStage", "xfsVolumeManager.prepareImport", "importFiles.whilePinned", "storageInspection.syncPinnedImport", "importFiles.holdForJournal", "xfsVolumeManager.openRecordedPair", "importFiles.openRecordedMarker", "storageInspection.inspectRecordedStage"},
-			"heldDirectory":       {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "allocatedImport.holdCreatedImport", "xfsVolumeManager.inspectImportObjects", "importPreparer.prepareStage", "xfsVolumeManager.prepareImport", "importFiles.whilePinned", "storageInspection.syncPinnedImport", "importFiles.stampImportRoot", "importFiles.holdForJournal", "xfsVolumeManager.openRecordedPair", "importFiles.openRecordedMarker", "storageInspection.inspectRecordedStage"},
+			"heldMarker":          {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "allocatedImport.holdCreatedImport", "xfsVolumeManager.inspectImportObjects", "allocatedImport.checkImportMarker", "importPreparer.prepareStage", "xfsVolumeManager.prepareImport", "importFiles.whilePinned", "storageInspection.syncPinnedImport", "importFiles.holdForJournal", "xfsVolumeManager.openRecordedPair", "importFiles.openRecordedMarker", "selectedStage.inspectRecordedStage"},
+			"heldDirectory":       {"type importFiles", "importFiles.unusedImportFiles", "importFiles.releaseImportFiles", "allocatedImport.holdCreatedImport", "xfsVolumeManager.inspectImportObjects", "importPreparer.prepareStage", "xfsVolumeManager.prepareImport", "importFiles.whilePinned", "storageInspection.syncPinnedImport", "importFiles.stampImportRoot", "importFiles.holdForJournal", "xfsVolumeManager.openRecordedPair", "importFiles.openRecordedMarker", "selectedStage.inspectRecordedStage"},
 			"unusedImportFiles":   {"importFiles.unusedImportFiles", "xfsVolumeManager.prepareImport", "allocatedImport.holdCreatedImport", "importPreparer.prepareStage", "xfsVolumeManager.openRecordedPair"},
 			"releaseImportFiles":  {"importFiles.releaseImportFiles", "withImportFiles"},
 			"checkLiveImport":     {"xfsVolumeManager.checkLiveImport", "xfsVolumeManager.inspectPinnedImport", "xfsImportWork.checkAllocation"},
@@ -1998,11 +2014,7 @@ func bypass() {
 			"xfsImportWork":          {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation", "type allocatedImport", "xfsImportWork.makeStage"},
 			"xfsImportWork{}":        {"xfsVolumeManager.prepareImport"},
 			"liveImports":            {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsImportWork.reserveImportProject", "xfsVolumeManager.checkLiveImport", "xfsVolumeManager.sourceProject", "xfsVolumeManager.recordedImportName"},
-			"importManager":          {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
 			"selectedImport":         {"allocatedImport.setImportQuota", "allocatedImport.configureImport", "type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation"},
-			"importRoot":             {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.makeStage"},
-			"importParent":           {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
-			"importDevice":           {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot"},
 			"recheckGrant":           {"type xfsImportWork", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "allocatedImport.checkStageRoot", "allocatedImport.checkRootProject"},
 			"currentImport":          {"xfsImportWork.currentImport", "xfsImportWork.importProjectOccupied", "xfsImportWork.reserveImportProject", "xfsImportWork.checkAllocation", "xfsImportWork.makeStage"},
 			"importProjectOccupied":  {"xfsImportWork.importProjectOccupied", "xfsImportWork.reserveImportProject"},
@@ -2045,55 +2057,62 @@ func bypass() {
 			"plannedInstance{}":      {"transferPlan.selectInstance"},
 			"plannedSource":          {"type transferPlan", "planTransfer", "transferPlan.selectInstance"},
 			"plannedLayout":          {"type transferPlan", "planTransfer", "transferPlan.selectInstance", "retainedReservation.measureSource", "Backend.reserveStoppedExport"},
-			"instanceScope":          {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.checkLiveImport", "newImportPreparer", "heldExport.withSourcePin", "xfsVolumeManager.recordedImportName", "privateImportSet.ComparePrivateMember", "privateImportSet.excludePrivateMounts"},
-			"instanceVolume":         {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "heldExport.recheckSourceFiles", "heldExport.withSourcePin", "storageInspection.inspectRecordedStage"},
-			"durableCount":           {"type plannedInstance", "transferPlan.selectInstance", "xfsVolumeManager.prepareImport", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet"},
-			"StageLayout":            {"type storageInspection", "xfsVolumeManager.prepareImport", "storageInspection.inspectRecordedStage"},
-			"RecordedStageFacts":     {"type storageInspection", "storageInspection.inspectRecordedStage"},
-			"CheckRecordedStage":     {"newImportPreparer"},
-			"currentMember":          {"type storageInspection", "newImportPreparer", "storageInspection.inspectRecordedStage", "privateImportSet.ComparePrivateMember", "privateImportSet.ReservePrivateSet"},
-			"compareMember":          {"type storageInspection", "newImportPreparer", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet"},
+			"instanceScope":          {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.checkLiveImport", "newImportPreparer", "heldExport.withSourcePin", "xfsVolumeManager.recordedImportName", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet"},
+			"instanceVolume":         {"type plannedInstance", "transferPlan.selectInstance", "plannedInstance.importLimits", "xfsVolumeManager.prepareImport", "heldExport.recheckSourceFiles", "heldExport.withSourcePin", "selectedStage.inspectRecordedStage"},
+			"durableCount":           {"type plannedInstance", "transferPlan.selectInstance", "xfsVolumeManager.prepareImport", "selectedStage.inspectRecordedStage", "privateImportSet.ReservePrivateSet"},
+			"StageLayout":            {"type recordedJournal", "xfsVolumeManager.prepareImport", "selectedStage.inspectRecordedStage"},
+			"RecordedStageFacts":     {"type recordedJournal", "selectedStage.inspectRecordedStage"},
+			"CheckRecordedStage":     {"type recordedJournal", "selectedStage.inspectRecordedStage"},
+			"selectRecordedStage":    {"recordedStorage.selectRecordedStage", "storageInspection.checkRecordedStage", "importPreparer.recheckRecordedStage", "recordedStorage.compareSet", "privateImportSet.ComparePrivateMember"},
+			"selectedStage{}":        {"recordedStorage.selectRecordedStage"},
+			"stageOwner":             {"type selectedStage", "recordedStorage.selectRecordedStage", "selectedStage.inspectRecordedStage"},
+			"stageEntry":             {"type selectedStage", "recordedStorage.selectRecordedStage", "selectedStage.inspectRecordedStage"},
+			"stagePlan":              {"type selectedStage", "recordedStorage.selectRecordedStage", "selectedStage.inspectRecordedStage", "privateImportSet.ComparePrivateMember"},
 			"checkRecordedStage":     {"storageInspection.checkRecordedStage"},
 
-			"inspectRecordedStage":             {"storageInspection.inspectRecordedStage", "storageInspection.checkRecordedStage", "importPreparer.recheckRecordedStage", "importPreparer.recheckRecordedSet", "privateImportSet.ComparePrivateMember"},
+			"inspectRecordedStage":             {"selectedStage.inspectRecordedStage", "storageInspection.checkRecordedStage", "importPreparer.recheckRecordedStage", "recordedStorage.compareSet", "privateImportSet.ComparePrivateMember"},
+			"forRecordedImport":                {"storageInspection.forRecordedImport", "storageInspection.checkRecordedStage", "importPreparer.withRecordedReader"},
+			"recordedStorage{}":                {"storageInspection.forRecordedImport"},
+			"stageJournal":                     {"type storageInspection", "newImportPreparer", "storageInspection.forRecordedImport", "recordedStorage.selectRecordedStage", "selectedStage.inspectRecordedStage", "recordedStorage.compareSet"},
+			"stagePeer":                        {"type storageInspection", "newImportPreparer", "storageInspection.forRecordedImport", "recordedStorage.selectRecordedStage"},
+			"compareSet":                       {"recordedStorage.compareSet", "importPreparer.recheckRecordedSet"},
 			"withRecordedReader":               {"importPreparer.withRecordedReader", "importPreparer.recheckRecordedSet", "importPreparer.recheckRecordedStage", "importPreparer.sealRecordedSet"},
 			"recheckRecordedSet":               {"importPreparer.recheckRecordedSet"},
-			"RecordedComparison":               {"type storageInspection", "importPreparer.recheckRecordedSet", "storageInspection.inspectRecordedStage", "privateImportSet.ComparePrivateMember"},
-			"readSet":                          {"type storageInspection", "newImportPreparer", "importPreparer.recheckRecordedSet"},
-			"RecheckRecordedSet":               {"newImportPreparer"},
+			"RecordedComparison":               {"type recordedJournal", "recordedStorage.compareSet", "selectedStage.inspectRecordedStage", "privateImportSet.ComparePrivateMember"},
+			"RecheckRecordedSet":               {"type recordedJournal", "recordedStorage.compareSet"},
 			"recheckRecordedStage":             {"importPreparer.recheckRecordedStage"},
-			"readMember":                       {"type storageInspection", "newImportPreparer", "importPreparer.withRecordedReader", "storageInspection.inspectRecordedStage"},
-			"plannedReader":                    {"type plannedReader", "importPreparer.recheckRecordedStage", "importPreparer.recheckRecordedSet", "importPreparer.sealRecordedSet", "newImportPreparer", "type importPreparer"},
-			"readerPlan":                       {"type plannedReader", "importPreparer.recheckRecordedStage", "importPreparer.recheckRecordedSet", "newImportPreparer"},
-			"assignedReader":                   {"type plannedReader", "importPreparer.recheckRecordedStage", "importPreparer.recheckRecordedSet", "newImportPreparer"},
-			"RecordedReader":                   {"type storageInspection", "type plannedReader", "storageInspection.inspectRecordedStage", "importPreparer.recheckRecordedSet", "privateImportSet.ComparePrivateMember"},
-			"Observation":                      {"importPreparer.recheckRecordedStage", "storageInspection.inspectRecordedStage", "importPreparer.recheckRecordedSet", "privateImportSet.ComparePrivateMember"},
-			"RecheckRecordedImport":            {"newImportPreparer"},
+			"plannedReader":                    {"type plannedReader", "importPreparer.recheckRecordedStage", "importPreparer.recheckRecordedSet", "recordedStorage.compareSet", "importPreparer.sealRecordedSet", "newImportPreparer", "type importPreparer"},
+			"readerPlan":                       {"type plannedReader", "importPreparer.recheckRecordedStage", "recordedStorage.compareSet", "newImportPreparer"},
+			"assignedReader":                   {"type plannedReader", "importPreparer.recheckRecordedStage", "recordedStorage.compareSet", "newImportPreparer"},
+			"RecordedReader":                   {"type recordedJournal", "type plannedReader", "selectedStage.inspectRecordedStage", "recordedStorage.compareSet", "privateImportSet.ComparePrivateMember"},
+			"Observation":                      {"importPreparer.recheckRecordedStage", "selectedStage.inspectRecordedStage", "recordedStorage.compareSet", "privateImportSet.ComparePrivateMember"},
+			"AnswersReader":                    {"selectedStage.inspectRecordedStage"},
+			"RecheckRecordedImport":            {"type recordedJournal", "selectedStage.inspectRecordedStage"},
 			"ReaderOn":                         {},
-			"inspectImportObjects":             {"xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.inspectPinnedImport", "storageInspection.inspectRecordedStage", "privateImportSet.inspectPrivateSet"},
+			"inspectImportObjects":             {"xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.inspectPinnedImport", "selectedStage.inspectRecordedStage", "privateImportSet.inspectPrivateRoots"},
 			"indexedImportLocked":              {"xfsVolumeManager.indexedImportLocked", "xfsVolumeManager.recordedImportName", "xfsVolumeManager.checkLiveImport"},
-			"recordedImportName":               {"xfsVolumeManager.recordedImportName", "xfsVolumeManager.openRecordedPair", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet"},
-			"openRecordedPair":                 {"storageInspection.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.inspectPrivateSet"},
+			"recordedImportName":               {"xfsVolumeManager.recordedImportName", "xfsVolumeManager.openRecordedPair", "selectedStage.inspectRecordedStage", "privateImportSet.ReservePrivateSet"},
+			"openRecordedPair":                 {"selectedStage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.inspectPrivateRoots"},
 			"openRecordedMarker":               {"importFiles.openRecordedMarker", "xfsVolumeManager.openRecordedPair"},
 			"importIdentity{}":                 {"xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet"},
-			"directoryName":                    {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "storageInspection.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.excludePrivateMounts"},
-			"directoryID":                      {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "storageInspection.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.excludePrivateMounts", "privateImportSet.inspectPrivateSet"},
-			"importMarkerInode":                {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "storageInspection.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet"},
-			"RecordedImport":                   {"storageInspection.inspectRecordedStage", "newImportPreparer", "type storageInspection", "storageInspection.checkRecordedStage"},
+			"directoryName":                    {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "selectedStage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet", "privateRootIDs"},
+			"directoryID":                      {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "selectedStage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots", "privateRootIDs"},
+			"importMarkerInode":                {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "selectedStage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateRootIDs"},
+			"RecordedImport":                   {"type selectedStage", "recordedStorage.selectRecordedStage", "type recordedJournal", "storageInspection.checkRecordedStage"},
 			"RecordedRetainedImport":           {},
 			"RecordedBoundImport":              {},
 			"ReconcileRetainedReader":          {},
 			"ReconcileBoundReader":             {},
-			"CheckRecordedImport":              {"newImportPreparer"},
+			"CheckRecordedImport":              {"type recordedJournal", "recordedStorage.selectRecordedStage"},
 			"PrivateImportReceipt":             {},
 			"DrainedImport":                    {},
 			"ValidateTransfer":                 {"planTransfer"},
-			"selectInstance":                   {"transferPlan.selectInstance", "retainedReservation.measureSource", "newExportReader", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet"},
+			"selectInstance":                   {"transferPlan.selectInstance", "retainedReservation.measureSource", "newExportReader", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "recordedStorage.selectRecordedStage", "privateImportSet.ReservePrivateSet"},
 			"planTransfer":                     {"planTransfer"},
 			"InodesPerSKU":                     {"Config.MigrationSizingResolver", "planMigrationVolumes"},
 			"planMigrationVolumes":             {"planMigrationVolumes", "planTransfer"},
-			"scannedVolumeMount":               {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsVolumeManager.sameTransferMount", "xfsVolumeManager.pinTransferParent", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.sourceProject", "retainedReservation.writerInventory", "newExportReader", "storageInspection.syncPinnedImport", "xfsVolumeManager.openRecordedPair", "privateImportSet.excludePrivateMounts"},
-			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.sourceProject", "xfsVolumeManager.pinTransferParent", "retainedReservation.writerInventory", "newExportReader", "storageInspection.syncPinnedImport", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.excludePrivateMounts"},
+			"scannedVolumeMount":               {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsVolumeManager.sameTransferMount", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.sourceProject", "retainedReservation.writerInventory", "newExportReader", "storageInspection.syncPinnedImport", "privateImportSet.inspectPrivateSet", "xfsVolumeManager.openTransferDevice"},
+			"scannedVolumeRoot":                {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.syncRecoveredNamespace", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.sourceProject", "retainedReservation.writerInventory", "newExportReader", "storageInspection.syncPinnedImport", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet", "xfsVolumeManager.openTransferDevice"},
 			"scanXFSImports":                   {"xfsVolumeManager.loadProjectIDs", "scanXFSImports"},
 			"parseXFSImportName":               {"parseXFSImportName", "scanXFSImports", "newXFSImportName"},
 			"newXFSImportName":                 {"newXFSImportName", "xfsImportWork.reserveImportProject", "xfsVolumeManager.indexedImportLocked"},
@@ -2101,7 +2120,7 @@ func bypass() {
 			importNamespaceLiteral:             {"declaration xfsImportPrefix"},
 			"xfsImportName{}":                  {"parseXFSImportName", "xfsVolumeManager.recordedImportName"},
 			"importEntry":                      {"type xfsImportName", "parseXFSImportName", "xfsImportName.value", "xfsImportWork.makeStage", "allocatedImport.checkStageRoot", "xfsVolumeManager.inspectImportObjects"},
-			"importID":                         {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "xfsVolumeManager.checkLiveImport", "allocatedImport.tagImport", "allocatedImport.writeImportMarker", "xfsImportName.confirmImportMarker", "xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.sourceProject", "xfsVolumeManager.prepareImport", "xfsVolumeManager.indexedImportLocked", "storageInspection.inspectRecordedStage", "privateImportSet.ReservePrivateSet"},
+			"importID":                         {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "allocatedImport.setImportQuota", "allocatedImport.checkRootProject", "allocatedImport.configureImport", "allocatedImport.checkImportMarker", "xfsVolumeManager.checkLiveImport", "allocatedImport.tagImport", "allocatedImport.writeImportMarker", "xfsImportName.confirmImportMarker", "xfsVolumeManager.inspectImportObjects", "xfsVolumeManager.sourceProject", "xfsVolumeManager.prepareImport", "xfsVolumeManager.indexedImportLocked", "selectedStage.inspectRecordedStage", "privateImportSet.ReservePrivateSet"},
 			"attemptHash":                      {"type xfsImportName", "parseXFSImportName", "scanXFSImports", "xfsVolumeManager.checkLiveImport", "xfsVolumeManager.indexedImportLocked", "xfsVolumeManager.recordedImportName"},
 			"importAllocation":                 {"importAllocation", "scanXFSImports", "xfsImportWork.reserveImportProject", "xfsVolumeManager.indexedImportLocked"},
 			"importNames":                      {"type xfsVolumeManager", "xfsVolumeManager.loadProjectIDs", "xfsVolumeManager.RequireNoInterruptedVolumeMutations", "xfsVolumeManager.RequireNoUnheldVolumeMutations", "xfsImportWork.currentImport", "xfsImportWork.reserveImportProject", "xfsVolumeManager.indexedImportLocked", "xfsVolumeManager.sourceProject", "xfsVolumeManager.recordedImportName"},
@@ -2120,6 +2139,8 @@ func repriceOnRestart() {
     _=x.PrivateImportSeal
     _=x.PrivateSetStorage
     _=x.PrivateInventory
+    _=x.PrivateReservationCheck
+    _=x.inspectPrivateRoots
     _=x.CheckPrivateReservations
     _=x.PrivateMember
     _=x.PrivateCount
@@ -2129,6 +2150,8 @@ func repriceOnRestart() {
     _=x.sealPrivate
     _=privateImportSet{}
     _=privateImportMember{}
+    _=x.privateSealReply
+    _=x.privateRootIDs
     _=x.releasePrivateSet
     _=x.ReservePrivateSet
     _=x.ComparePrivateMember
@@ -2157,6 +2180,7 @@ func repriceOnRestart() {
     _=x.persistLayout
     _=x.SaveImportSnapshot
     _=x.ReadImportSnapshot
+    _=x.ReplaysSeal
     _=x.ImportSnapshot
     _=importDelivery{}
     _=x.deliveryView
@@ -2195,6 +2219,16 @@ func repriceOnRestart() {
     _=x.ComparedStage
     _=x.observeImport
     _=x.checkHeldImport
+    _=transferParent{}
+    _=x.openTransferDevice
+    _=x.openTransferParent
+    _=x.closeTransferParent
+    _=x.currentTransferParent
+    _=x.transferManager
+    _=x.transferRoot
+    _=x.transferWitness
+    _=x.transferDevice
+    _=x.importBase
     _=x.sameTransferMount
     _=x.pinTransferParent
     _=x.pinnedMountID
@@ -2358,11 +2392,7 @@ func repriceOnRestart() {
     _=x.xfsImportWork
     _=xfsImportWork{}
     _=x.liveImports
-    _=x.importManager
     _=x.selectedImport
-    _=x.importRoot
-    _=x.importParent
-    _=x.importDevice
     _=x.recheckGrant
     _=x.currentImport
     _=x.importProjectOccupied
@@ -2411,22 +2441,29 @@ func repriceOnRestart() {
     _=x.StageLayout
     _=x.RecordedStageFacts
     _=x.CheckRecordedStage
-    _=x.currentMember
-    _=x.compareMember
+    _=x.selectRecordedStage
+    _=selectedStage{}
+    _=x.stageOwner
+    _=x.stageEntry
+    _=x.stagePlan
     _=x.checkRecordedStage
     _=x.inspectRecordedStage
+    _=x.forRecordedImport
+    _=recordedStorage{}
+    _=x.stageJournal
+    _=x.stagePeer
+    _=x.compareSet
     _=x.plannedReader
     _=x.readerPlan
     _=x.assignedReader
     _=x.withRecordedReader
     _=x.recheckRecordedSet
     _=x.RecordedComparison
-    _=x.readSet
     _=x.RecheckRecordedSet
     _=x.recheckRecordedStage
-    _=x.readMember
     _=x.RecordedReader
     _=x.Observation
+    _=x.AnswersReader
     _=x.RecheckRecordedImport
     _=x.ReaderOn
     _=x.inspectImportObjects
@@ -2451,7 +2488,6 @@ func repriceOnRestart() {
     _=planTransfer
     _=planMigrationVolumes
     _=sizing.InodesPerSKU
-    _=x.scannedVolumeMount
     _=x.scannedVolumeRoot
     _=x.scannedVolumeMount
     _=scanXFSImports
@@ -2581,7 +2617,8 @@ func bypass(v Verifier,a AbortSource) {
 			"encodeSnapshot":       {"destinationRecord.encodeSnapshot", "destinationRecord.encodeImportEpoch"},
 			"matchesMembers":       {"transferLayoutV2.matchesMembers", "destinationRecord.validateSnapshot"},
 			"ImportSnapshot{}":     {"RetentionStore.ReadImportSnapshot"},
-			"snapshotSeal":         {"type ImportSnapshot", "RetentionStore.ReadImportSnapshot", "ImportSnapshot.ManifestSHA256"},
+			"snapshotSeal":         {"type ImportSnapshot", "RetentionStore.ReadImportSnapshot", "ImportSnapshot.ManifestSHA256", "ImportSnapshot.ReplaysSeal"},
+			"ReplaysSeal":          {"ImportSnapshot.ReplaysSeal"},
 			"snapshotManifest":     {"type ImportSnapshot", "RetentionStore.ReadImportSnapshot", "ImportSnapshot.ManifestSHA256"},
 			"SaveImportSnapshot":   {"RetentionStore.SaveImportSnapshot"},
 			"ReadImportSnapshot":   {"RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot"},
@@ -2591,15 +2628,21 @@ func bypass(v Verifier,a AbortSource) {
 			"layoutBody":             {"type TransferLayout", "DescribeTransferLayout", "TransferLayout.Digest", "TransferLayout.EncodedBytes", "RetentionStore.SaveImportSnapshot"},
 			"DescribeTransferLayout": {"DescribeTransferLayout"},
 
-			"PrivateInventory{}":       {"RetentionStore.privateInventory"},
-			"inventoryCheckpoint":      {"type PrivateInventory", "RetentionStore.privateInventory", "CloseSettlement.CheckPrivateReservations", "RetentionStore.SealRecordedSet"},
-			"inventoryMembers":         {"type PrivateInventory", "PrivateInventory.PrivateCount", "PrivateInventory.PrivateMember", "RetentionStore.privateInventory", "CloseSettlement.CheckPrivateReservations"},
-			"PrivateMember":            {"PrivateInventory.PrivateMember"},
-			"PrivateCount":             {"PrivateInventory.PrivateCount"},
-			"ReservePrivateSet":        {"type PrivateSetStorage", "RetentionStore.SealRecordedSet"},
-			"privateInventory":         {"RetentionStore.privateInventory", "RetentionStore.SealRecordedSet"},
-			"CheckPrivateReservations": {"CloseSettlement.CheckPrivateReservations"},
-			"PrivateSetStorage":        {"type PrivateSetStorage", "RetentionStore.SealRecordedSet"},
+			"PrivateInventory{}":        {"RetentionStore.privateInventory"},
+			"privatePrefix{}":           {"RetentionStore.privateInventory"},
+			"inventoryPrefix":           {"type PrivateInventory", "PrivateInventory.PrivateCount", "PrivateInventory.PrivateMember", "RetentionStore.privateInventory", "CloseSettlement.CheckPrivateReservations"},
+			"PrivateReservationCheck{}": {"CloseSettlement.CheckPrivateReservations"},
+			"checkedInventory":          {"type PrivateReservationCheck", "CloseSettlement.CheckPrivateReservations", "RetentionStore.SealRecordedSet"},
+			"checkedDevice":             {"type PrivateReservationCheck", "CloseSettlement.CheckPrivateReservations", "RetentionStore.SealRecordedSet"},
+			"checkReservedRoots":        {"CloseSettlement.checkReservedRoots", "CloseSettlement.CheckPrivateReservations", "ExportGuard.CheckReservations"},
+			"inventoryCheckpoint":       {"type PrivateInventory", "RetentionStore.privateInventory", "CloseSettlement.CheckPrivateReservations", "RetentionStore.SealRecordedSet"},
+			"inventoryMembers":          {"type privatePrefix", "PrivateInventory.PrivateCount", "PrivateInventory.PrivateMember", "RetentionStore.privateInventory", "CloseSettlement.CheckPrivateReservations"},
+			"PrivateMember":             {"PrivateInventory.PrivateMember"},
+			"PrivateCount":              {"PrivateInventory.PrivateCount", "PrivateInventory.PrivateMember", "CloseSettlement.CheckPrivateReservations"},
+			"ReservePrivateSet":         {"type PrivateSetStorage", "RetentionStore.SealRecordedSet"},
+			"privateInventory":          {"RetentionStore.privateInventory", "RetentionStore.SealRecordedSet"},
+			"CheckPrivateReservations":  {"CloseSettlement.CheckPrivateReservations"},
+			"PrivateSetStorage":         {"type PrivateSetStorage", "RetentionStore.SealRecordedSet"},
 
 			"sealTransition{}":      {"RetentionStore.compareRecordedSet", "destinationRecord.encodeImportEpoch", "destinationRecord.encodeSnapshot"},
 			"sealing":               {"type destinationRecord", "RetentionStore.SealRecordedSet", "destinationRecord.encodeImportEpoch", "destinationRecord.encodePrivateSeal", "destinationRecord.encodeSnapshot"},
@@ -2625,29 +2668,34 @@ func bypass(v Verifier,a AbortSource) {
 			"RetainedImportSeal":    {"RetentionStore.RetainedImportSeal"},
 			"BoundImportSeal":       {"RetentionStore.BoundImportSeal"},
 			"RecordedComparison{}":  {"RetentionStore.RecheckRecordedImport"},
-			"comparedReading":       {"type RecordedComparison", "RetentionStore.RecheckRecordedImport", "RetentionStore.compareRecordedSet"},
+			"comparedReading":       {"type RecordedComparison", "RetentionStore.RecheckRecordedImport", "RecordedComparison.AnswersReader"},
 			"readerSequence{}":      {"RetentionStore.compareRecordedSet"},
 			"sequenceOwner":         {"type readerSequence", "RetentionStore.compareRecordedSet"},
 			"sequenceRevision":      {"type readerSequence", "RetentionStore.compareRecordedSet"},
 			"recordedSequence":      {"type RecordedReader", "RetentionStore.compareRecordedSet", "RetentionStore.SealRecordedSet"},
-			"completeReaderSet":     {"destinationRecord.completeReaderSet", "RetentionStore.compareRecordedSet", "RetentionStore.privateInventory"},
+			"completeReaderSet":     {"destinationRecord.completeReaderSet", "RetentionStore.compareRecordedSet", "destinationRecord.startReaderSet"},
+			"startReaderSet":        {"destinationRecord.startReaderSet", "RetentionStore.compareRecordedSet", "RetentionStore.privateInventory"},
 			"RecheckRecordedSet":    {"RetentionStore.RecheckRecordedSet"},
 			"RecordedReader{}":      {"RecordedImport.ReaderOn"},
 			"activeReader{}":        {"workerGuard.startRecordedCheck"},
 			"readerObservation":     {"type RecordedReader", "RecordedImport.ReaderOn", "RecordedReader.Observation", "RetentionStore.RecheckRecordedImport", "RetentionStore.compareRecordedSet", "RetentionStore.SealRecordedSet"},
 			"recheckGroup":          {"type RecordedReader", "RecordedImport.ReaderOn", "RetentionStore.RecheckRecordedImport"},
 			"recheckDevice":         {"type RecordedReader", "RecordedImport.ReaderOn", "RetentionStore.RecheckRecordedImport"},
-			"assignment":            {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.currentReader", "activeReader.compareRecorded", "activeReader.CheckReaderClaim", "activeReader.verifyLocalMatch"},
+			"assignment":            {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.currentReader", "activeReader.inspectReader", "activeReader.compareRecorded", "activeReader.CheckReaderClaim", "activeReader.verifyLocalMatch"},
 			"committedReader":       {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.currentReader", "activeReader.compareRecorded", "activeReader.CheckReaderClaim", "activeReader.verifyLocalMatch"},
 			"localClaim":            {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.CheckReaderClaim", "activeReader.compareRecorded", "activeReader.verifyLocalMatch"},
 			"localRecord":           {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.CheckReaderClaim", "activeReader.currentReader", "activeReader.verifyLocalMatch"},
 			"inspectRecorded":       {"type activeReader", "workerGuard.startRecordedCheck", "activeReader.inspectReader"},
 			"ReaderOn":              {"RecordedImport.ReaderOn"},
 			"Observation":           {"RecordedReader.Observation"},
+			"AnswersReader":         {"RecordedComparison.AnswersReader", "RetentionStore.compareRecordedSet"},
 			"startRecordedCheck":    {"workerGuard.startRecordedCheck", "RetentionStore.RecheckRecordedImport"},
 			"currentReader":         {"activeReader.currentReader", "activeReader.inspectReader"},
 			"inspectReader":         {"activeReader.inspectReader", "activeReader.CheckReaderClaim", "activeReader.compareRecorded"},
 			"verifyLocalMatch":      {"activeReader.verifyLocalMatch", "activeReader.compareRecorded"},
+			"readerRefusal{}":       {"activeReader.CheckReaderClaim"},
+			"inspectionErr":         {"type readerRefusal", "activeReader.CheckReaderClaim", "activeReader.compareRecorded"},
+			"checkReaderStamp":      {"workerGuard.checkReaderStamp", "workerGuard.startRecordedCheck", "activeReader.verifyLocalMatch"},
 			"compareRecorded":       {"activeReader.compareRecorded", "RetentionStore.RecheckRecordedImport"},
 			"CheckReaderPins":       {"RetentionStore.RecheckRecordedImport"},
 			"RecheckRecordedImport": {"RetentionStore.RecheckRecordedImport"},
@@ -2676,8 +2724,8 @@ func bypass(v Verifier,a AbortSource) {
 			"workerLifetime":                  {"type workerLifetime", "type workerGuard", "withinWorkerDomain"},
 			"workerLifetime{}":                {"withinWorkerDomain"},
 			"checkStorageWork":                {"workerGuard.checkStorageWork", "sourceOpening.checkSourceContext", "attachedImport.checkAttachment", "importLaunch.attachStorage"},
-			"domainContext":                   {"type workerGuard", "withinWorkerDomain", "workerGuard.storageWork", "workerGuard.checkStorageContext"},
-			"checkStorageContext":             {"workerGuard.checkStorageContext", "workerGuard.storageWork", "StagePermit.WithStage", "importLaunch.checkStageBorrow", "ExportPermit.borrowSource", "workerGuard.checkStorageWork", "ReceivePermit.WithReceiver", "activeReader.compareRecorded", "activeReader.currentReader", "activeReader.verifyLocalMatch", "workerGuard.startRecordedCheck"},
+			"domainContext":                   {"type workerGuard", "withinWorkerDomain", "workerGuard.storageWork", "workerGuard.checkStorageContext", "workerGuard.checkReaderEntry", "workerGuard.readerGroup"},
+			"checkStorageContext":             {"workerGuard.checkStorageContext", "workerGuard.storageWork", "StagePermit.WithStage", "importLaunch.checkStageBorrow", "ExportPermit.borrowSource", "workerGuard.checkStorageWork", "ReceivePermit.WithReceiver", "activeReader.compareRecorded", "activeReader.currentReader", "activeReader.verifyLocalMatch", "workerGuard.startRecordedCheck", "workerGuard.checkReaderEntry", "workerGuard.readerGroup", "workerGuard.finishReaderWait", "workerGuard.checkReaderStamp"},
 			"storageWork":                     {"workerGuard.storageWork", "SendPermit.WithSender", "ReceivePermit.WithReceiver"},
 			"ReconcileExportWorker":           {"CloseSettlement.ReconcileExportWorker"},
 			"drainExport":                     {"workerGuard.drainExport", "CloseSettlement.DrainExport", "CloseSettlement.ReconcileExportWorker"},
@@ -2714,12 +2762,12 @@ func bypass(v Verifier,a AbortSource) {
 			"coversInstance":                  {"StageLayout.coversInstance", "StageGuard.PinStage", "PairedImport.RunReceiver"},
 			"CheckRecordedStage":              {"RetentionStore.CheckRecordedStage"},
 			"RecordedStageFacts{}":            {"RetentionStore.CheckRecordedStage", "PrivateInventory.PrivateMember"},
-			"readerHold":                      {"type readerHold", "type epochCheckpoint", "type pendingReader", "readerHold.valid", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.writeEpoch", "epochJournal.reconcileWorker", "destinationRecord.encodeImportEpoch", "destinationRecord.validReaderRevision", "destinationRecord.recordMember", "destinationRecord.readerAt", "workerGuard.readerGroup", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
-			"ReaderRevision":                  {"type receivedPrefix", "destinationRecord.preserveReceived", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.compareRecordedSet", "destinationRecord.completeReaderSet", "destinationRecord.validatedSealOrigin", "sealTransition.matchesPass", "receivedPrefix.sameMembers"},
+			"readerHold":                      {"type readerHold", "type epochCheckpoint", "type pendingReader", "readerHold.valid", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.writeEpoch", "epochJournal.reconcileWorker", "destinationRecord.encodeImportEpoch", "destinationRecord.validReaderRevision", "destinationRecord.recordMember", "destinationRecord.readerAt", "workerGuard.readerGroup", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "workerGuard.checkReaderStamp"},
+			"ReaderRevision":                  {"type receivedPrefix", "destinationRecord.preserveReceived", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.compareRecordedSet", "destinationRecord.completeReaderSet", "destinationRecord.validatedSealOrigin", "sealTransition.matchesPass", "receivedPrefix.sameMembers", "destinationRecord.startReaderSet"},
 			"Reading":                         {"type epochCheckpoint", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "epochJournal.writeEpoch", "epochJournal.reconcileWorker", "destinationRecord.encodeImportEpoch", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.recordMember", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
 			"DeviceMajor":                     {"type readerHold", "readerHold.valid", "workerGuard.readerGroup", "RetentionStore.reconcileReader"},
 			"DeviceMinor":                     {"type readerHold", "workerGuard.readerGroup", "RetentionStore.reconcileReader"},
-			"GroupSHA256":                     {"type readerHold", "readerHold.valid", "workerGuard.readerGroup", "activeReader.CheckReaderClaim", "activeReader.verifyLocalMatch", "workerGuard.startRecordedCheck"},
+			"GroupSHA256":                     {"type readerHold", "readerHold.valid", "workerGuard.readerGroup", "activeReader.CheckReaderClaim", "workerGuard.checkReaderStamp"},
 			"Ordinal":                         {"type readerHold", "readerHold.valid", "workerGuard.readerGroup", "destinationRecord.validReaderRevision", "destinationRecord.readerAt"},
 			"workerSettled":                   {"epochCheckpoint.workerSettled", "epochCheckpoint.epochSettled", "epochJournal.validWorker", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange"},
 			"epochBody":                       {"epochJournal.epochBody", "epochJournal.writeEpoch", "destinationRecord.replaceImportOwner"},
@@ -2733,6 +2781,8 @@ func bypass(v Verifier,a AbortSource) {
 			"pendingRevision":                 {"type pendingReader", "destinationRecord.readerAt", "workerGuard.claimRecordedReader"},
 			"pendingChecksum":                 {"type pendingReader", "destinationRecord.readerAt", "workerGuard.startRecordedCheck"},
 			"readerAt":                        {"destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.reconcileReader", "activeReader.currentReader"},
+			"checkReaderEntry":                {"workerGuard.checkReaderEntry", "workerGuard.finishReaderWait", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
+			"finishReaderWait":                {"workerGuard.finishReaderWait", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "activeReader.currentReader", "activeReader.inspectReader"},
 			"readerGroup":                     {"workerGuard.readerGroup", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader"},
 			"claimRecordedReader":             {"workerGuard.claimRecordedReader", "workerGuard.startRecordedCheck"},
 			"retireRecordedReader":            {"workerGuard.retireRecordedReader", "RetentionStore.reconcileReader", "activeReader.compareRecorded"},
@@ -2938,7 +2988,7 @@ func bypass(v Verifier,a AbortSource) {
 			"WithStage":                       {"StagePermit.WithStage"},
 			"receivedPrefix":                  {"type destinationRecord", "type receivedPrefix", "receivedPrefix.encodedSize", "destinationRecord.recordMember", "receivedPrefix.sameMembers", "receivedPrefix.distinctStage", "workerGuard.claimImport", "RetentionStore.importClaimAt", "type importLaunch"},
 			"receivedMember":                  {"type receivedPrefix", "type receivedMember", "type PrivateImportReceipt", "PairedImport.RunReceiver", "type RecordedImport"},
-			"Received":                        {"type destinationRecord", "destinationRecord.growth", "destinationRecord.nextInstance", "destinationRecord.validateReceived", "destinationRecord.preserveReceived", "workerGuard.claimImport", "destinationRecord.recordMember", "destinationRecord.recordedAt", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.compareRecordedSet", "destinationRecord.completeReaderSet", "destinationRecord.completeImportPrefix", "destinationRecord.validatedSealOrigin", "sealTransition.matchesPass", "RetentionStore.privateInventory", "destinationRecord.validateSnapshot", "RetentionStore.importClaimAt"},
+			"Received":                        {"type destinationRecord", "destinationRecord.growth", "destinationRecord.nextInstance", "destinationRecord.validateReceived", "destinationRecord.preserveReceived", "workerGuard.claimImport", "destinationRecord.recordMember", "destinationRecord.recordedAt", "destinationRecord.validReaderRevision", "destinationRecord.encodeReaderChange", "destinationRecord.readerAt", "workerGuard.claimRecordedReader", "workerGuard.retireRecordedReader", "RetentionStore.compareRecordedSet", "destinationRecord.completeReaderSet", "destinationRecord.completeImportPrefix", "destinationRecord.validatedSealOrigin", "sealTransition.matchesPass", "RetentionStore.privateInventory", "destinationRecord.validateSnapshot", "RetentionStore.importClaimAt", "destinationRecord.startReaderSet"},
 			"workerReceived":                  {"declaration workerReceived", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "destinationRecord.preserveReceived", "destinationRecord.validateReceived", "destinationRecord.recordMember", "epochCheckpoint.workerSettled", "destinationRecord.completeImportPrefix"},
 			"workerCleared":                   {"declaration workerCleared", "epochJournal.validWorker", "epochJournal.requirePreviousWorker", "epochJournal.reconcileWorker", "epochCheckpoint.importMarker", "epochCheckpoint.workerSettled"},
 			"destinationCleared":              {"declaration destinationCleared", "epochCheckpoint.importMarker", "destinationRecord.decodeImportEpoch"},
@@ -3084,6 +3134,13 @@ func bypass(v Verifier,a AbortSource) {
 		violation: `package shared
 func bypass(store *RetentionStore) {
     _=PrivateInventory{}
+    _=PrivateReservationCheck{}
+    _=privatePrefix{}
+    _=x.inventoryPrefix
+    _=x.checkedInventory
+    _=x.checkedDevice
+    _=x.checkReservedRoots
+    _=x.startReaderSet
     _=x.inventoryCheckpoint
     _=x.inventoryMembers
     _=x.PrivateMember
@@ -3113,6 +3170,7 @@ func bypass(store *RetentionStore) {
     _=x.matchesMembers
     _=ImportSnapshot{}
     _=x.snapshotSeal
+    _=x.ReplaysSeal
     _=x.snapshotManifest
     _=x.SaveImportSnapshot
     _=x.ReadImportSnapshot
@@ -3159,10 +3217,14 @@ func bypass(store *RetentionStore) {
     _=x.inspectRecorded
     _=x.ReaderOn
     _=x.Observation
+    _=x.AnswersReader
     _=x.startRecordedCheck
     _=x.currentReader
     _=x.inspectReader
     _=x.verifyLocalMatch
+    _=readerRefusal{}
+    _=x.inspectionErr
+    _=x.checkReaderStamp
     _=x.compareRecorded
     _=x.CheckReaderPins
     _=x.RecheckRecordedImport
@@ -3249,6 +3311,8 @@ func bypass(store *RetentionStore) {
     _=x.pendingRevision
     _=x.pendingChecksum
     _=x.readerAt
+    _=x.checkReaderEntry
+    _=x.finishReaderWait
     _=x.readerGroup
     _=x.claimRecordedReader
     _=x.retireRecordedReader

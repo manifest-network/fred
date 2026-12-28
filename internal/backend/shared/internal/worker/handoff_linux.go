@@ -141,7 +141,7 @@ func (r *readerCommand) discardReader() {
 // The synchronous clock check and validation of the exact issued
 // command bracket Start. The root still needs its own custody check.
 type readerAuthority interface {
-	readerCurrent(context.Context) bool
+	readerCurrent(context.Context) error
 	readerLive(context.Context) bool
 	readerCreationLocked(*birthLease, *readerCommand) error
 }
@@ -151,8 +151,11 @@ type pairedReader struct {
 	writer   *loaderCommand
 }
 
-func (p pairedReader) readerCurrent(ctx context.Context) bool {
-	return p.readerLive(ctx) && p.delivery.destinationRun.holdsClaim(ctx, p.writer) && p.readerLive(ctx)
+func (p pairedReader) readerCurrent(ctx context.Context) error {
+	if !p.readerLive(ctx) || !p.delivery.destinationRun.holdsClaim(ctx, p.writer) || !p.readerLive(ctx) {
+		return errRootLoan
+	}
+	return nil
 }
 
 func (p pairedReader) readerLive(ctx context.Context) bool {
@@ -167,7 +170,10 @@ func (p pairedReader) readerCreationLocked(t *birthLease, r *readerCommand) erro
 // exclusive birth through Wait. No result is consumed before a clean
 // exit and a fresh empty-group observation.
 func (s birthSlot) runReader(ctx context.Context, r *readerCommand, expected string, guard readerAuthority) error {
-	if !guard.readerCurrent(ctx) || !r.readerLoan.pinnedXFS() {
+	if err := guard.readerCurrent(ctx); err != nil {
+		return err
+	}
+	if !r.readerLoan.pinnedXFS() {
 		return errRootLoan
 	}
 	cmd := r.readerExec
@@ -205,7 +211,10 @@ func (s birthSlot) runReader(ctx context.Context, r *readerCommand, expected str
 		return errIsolation
 	}
 	child := loaderProcess{bornUnder: s.retainedBirth, loaderPID: cmd.Process.Pid, loaderPIDFD: r.readerHandle}
-	if !guard.readerCurrent(ctx) || !r.readerLoan.pinnedXFS() {
+	if err := guard.readerCurrent(ctx); err != nil {
+		return err
+	}
+	if !r.readerLoan.pinnedXFS() {
 		return errRootLoan
 	}
 	stamp, err := s.occupiedBirth(child)
@@ -238,8 +247,11 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 	}
 	l := r.readerLoan.pendingLoan
 	out, err := r.readerOutput.collectResult(l.loanExpected, r.readerInput)
-	if err != nil || !guard.readerCurrent(ctx) {
+	if err != nil {
 		return none, errRootLoan
+	}
+	if err := guard.readerCurrent(ctx); err != nil {
+		return none, err
 	}
 	// Compare against the populated snapshot lent to this exact reader,
 	// including the unchanged project marker. The earlier empty-stage

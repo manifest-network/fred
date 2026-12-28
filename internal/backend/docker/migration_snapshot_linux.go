@@ -35,7 +35,10 @@ func (p importPreparer) saveRecordedLayout(ctx context.Context, seal shared.Priv
 		return err
 	})
 	if err != nil {
-		if result != none {
+		// A successful write changes the checkpoint. If the last owner
+		// check then failed, only that write needs reconciliation. Keep
+		// errors from the journal itself, including its own lost replies.
+		if result != none && !result.ReplaysSeal(seal) {
 			return none, errors.Join(shared.ErrImportSnapshotUnknown, err)
 		}
 		return none, err
