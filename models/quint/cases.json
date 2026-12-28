@@ -17273,6 +17273,15 @@
     "variant": "migrationLeasePair",
     "invariant": "safe",
     "expect_violation": true,
+    "step": "staleGeneration",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_lease_pair.qnt",
+    "variant": "migrationLeasePair",
+    "invariant": "safe",
+    "expect_violation": true,
     "step": "foreignStart",
     "exhaustive": true
   },

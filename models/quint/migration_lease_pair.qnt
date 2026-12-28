@@ -20,7 +20,7 @@ module migrationLeasePair {
     // Since the last inventory. Changes are the reference history.
     fenced: Set[Key], changed: Set[Key],
     phase: Phase, op: Claim,
-    // Observe the last decision against its contract at linearization.
+    // Keep every decision checked at its linearization point, including in multi-step schedules.
     agreed: bool,
   }
   var s: State
@@ -59,7 +59,7 @@ module migrationLeasePair {
     val after = if (answer == Acquired) accepted else rejected
     all {
       s.issued < 2,
-      s' = { ...after, agreed: answer == reason(source) },
+      s' = { ...after, agreed: s.agreed and (answer == reason(source)) },
     }
   }
   def current(c: Claim, f: Fault): bool = and {
@@ -76,7 +76,7 @@ module migrationLeasePair {
     val after = if (accepted) freed else s
     all {
       c != empty,
-      s' = { ...after, agreed: accepted == (c == s.held) },
+      s' = { ...after, agreed: s.agreed and (accepted == (c == s.held)) },
     }
   }
   // Origins of capabilities that can be presented again. No caller can
@@ -84,7 +84,7 @@ module migrationLeasePair {
   val old = s.firstTicket
   val foreign = { ...s.held, registry: 2 }
   action drop = all { s.held != empty, release(s.held, Correct) }
-  action replay(f: Fault): bool = all { s.held.generation == 2, release(old, f) }
+  action replay(f: Fault): bool = all { old != empty, old != s.held, release(old, f) }
   action alien(f: Fault): bool = all { s.held != empty, release(foreign, f) }
   action stop = all { not(s.closing), s' = { ...s, closing: true } }
   action stay = s' = s
@@ -100,7 +100,7 @@ module migrationLeasePair {
     val mark = if (fromInventory) Set() else Set(k)
     val after = if (allowed) { ...s, slots: s.slots.set(k, -1),
       fenced: s.fenced.union(mark), changed: s.changed.union(mark) } else s
-    s' = { ...after, agreed: allowed == reference }
+    s' = { ...after, agreed: s.agreed and (allowed == reference) }
   }
   action giveBack(k: Key): bool = all {
     s.slots.get(k) == -1,
@@ -126,7 +126,7 @@ module migrationLeasePair {
     } else s
     all {
       s.phase == Absent, c != empty,
-      s' = { ...after, agreed: accepted == valid },
+      s' = { ...after, agreed: s.agreed and (accepted == valid) },
     }
   }
   action register = all { s.held != empty, start(s.held, other(s.held.source), Correct) }
@@ -144,7 +144,7 @@ module migrationLeasePair {
       else if (s.phase == Joined) Bound else Calling
     all {
       s.phase != Absent, s.phase != Calling,
-      s' = { ...s, phase: if (accepted) after else s.phase, agreed: accepted == expected },
+      s' = { ...s, phase: if (accepted) after else s.phase, agreed: s.agreed and (accepted == expected) },
     }
   }
   action proceed = advance(true, Correct)
@@ -195,7 +195,7 @@ module migrationLeasePair {
   val noClosingCall = not(s.phase == Calling and s.closing)
   val noRestored = not(s.phase == Calling and s.op.generation == 2 and s.op.source == B)
   val noReusedSource = not(s.phase == Calling and s.held == empty and s.slots.get(s.op.source) == -1)
-  val noInstallFence = not(s.phase == Preparing and s.fenced == Set(B))
+  val noInstallFence = not(s.phase == Preparing and s.held != empty and s.fenced == Set(B))
   val noRemovalFence = not(s.phase == Absent and s.held != empty and s.fenced == Set(A))
   val noDrained = not(s.issued > 0 and s.closing and idle)
 
@@ -208,13 +208,16 @@ module migrationLeasePair {
   action steal = any { inventory, acquire(B, StealBusy) }
   action ignoreDrain = any { inventory, acquire(A, DuringDrain) }
   action releaseForeign = any { inventory, alien(IgnoreIssuer) }
-  action releaseOlder = any { inventory, replay(IgnoreGeneration) }
+  action releaseOlder = any { inventory, all { s.held.generation == 2, replay(IgnoreGeneration) } }
   action splitRelease = any { inventory, release(s.held, HalfRelease) }
   action useStale = any { inventory, single(B, true, AllowStale) }
   action coverOperation = any { dispatch, acquire(A, ForgetOperation) }
   action initAfterDrain = any { dispatch, start(s.held, B, BeginDuringDrain) }
   action swapTarget = any { dispatch, start(s.held, s.held.source, WrongTarget) }
   action reuseTicket = any { dispatch, start(old, other(old.source), LoneClaim) }
+  action staleGeneration = any {
+    dispatch, all { s.held.generation == 2, start(old, other(old.source), IgnoreGeneration) },
+  }
   action foreignStart = any { dispatch, start(foreign, other(foreign.source), IgnoreIssuer) }
   action recordMismatch = any { dispatch, advance(false, AdmitWrong) }
   action joinMismatch = any { dispatch, advance(false, JoinWrong) }

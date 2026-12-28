@@ -421,11 +421,14 @@ migration decision. A return includes eventual settlement of an
 accepted call. Drain progress assumes no further recovery traffic or
 independent single-lease work. An unreturned call can hold drain open.
 
-The [56 schedules](migration_lease_pair_test.qnt) include both conflict
+The [61 schedules](migration_lease_pair_test.qnt) include both conflict
 orders, opposing claims, old tokens, mismatched source records, release
 at each preparation boundary, drain during a call and inventory before
-settlement. The 48 exhaustive cases cover three safety checks, 25
-mutations, 16 reachability witnesses and four temporal checks.
+settlement. A replay encounters free slots, an ordinary claim or another
+pair. A stale initiation test changes only the generation. Each schedule
+keeps earlier failed comparisons visible through subsequent actions.
+The 49 exhaustive cases cover three safety checks, 26 mutations, 16
+reachability witnesses and four temporal checks.
 
 ### Reading a registered creation
 
