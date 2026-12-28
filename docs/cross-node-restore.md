@@ -153,6 +153,14 @@ Ambiguous or unavailable evidence keeps the operation pending. Bind the
 observed UUID once, including on the cancellation path for
 reconciliation only. Creating a new target cannot reset an expired deadline.
 
+Placement can receive a concrete `chain.MigrationReader` from the bound
+chain client. Its two methods read creation and pending evidence. It never
+exposes the client's transaction or signing methods. The registered
+chain ID must match the primary signer's configured network before
+the first query, even if the node agrees with the request. A second client on
+the same connection cannot consume the original observations. A restart
+requires fresh reads even if the registration and deadline are unchanged.
+
 The internal [creation reader](../internal/chain/lease_creation.go) makes
 two bounded reads from the same trusted node. It matches the transaction
 result and its single creation event, then checks the raw bytes in the

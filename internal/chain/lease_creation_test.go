@@ -99,7 +99,7 @@ func newCreationFixture(t *testing.T) *creationFixture {
 	conn, err := grpc.NewClient("passthrough:///local-only", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithUnaryInterceptor(intercept))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
-	f.client = &Client{conn: conn, txService: tx.NewServiceClient(conn)}
+	f.client = &Client{conn: conn, txService: tx.NewServiceClient(conn), signerPool: &SignerPool{primary: &Signer{chainID: q.ChainID}}}
 	return f
 }
 
@@ -112,13 +112,13 @@ func TestLeaseCreationSecondTarget(t *testing.T) {
 	f.result.Height = 942
 	f.block.Header.Height = 942
 	f.result.Events[1].Attributes[0].Value = different
-	got, err := f.client.LookupLeaseCreation(t.Context(), f.query)
+	got, err := f.client.MigrationReader().LookupLeaseCreation(t.Context(), f.query)
 	require.NoError(t, err)
 	f.result.Events[1].Attributes[0].Value = createdTarget
 	f.result.Height = 0
 	f.block.Header.Height = 0
 	f.block.Data.Txs[1][0] ^= 1
-	require.True(t, got.Matches(f.client, f.query))
+	require.True(t, got.Matches(f.client.MigrationReader(), f.query))
 	require.Equal(t, different, got.LeaseUUID())
 	require.Equal(t, int64(942), got.BlockHeight())
 }
@@ -130,14 +130,14 @@ func TestLeaseCreationRead(t *testing.T) {
 		if i == 1 {
 			f.result.TxHash = strings.ToUpper(f.result.TxHash)
 		}
-		got, err := f.client.LookupLeaseCreation(t.Context(), q)
+		got, err := f.client.MigrationReader().LookupLeaseCreation(t.Context(), q)
 		require.NoError(t, err)
 		require.Equal(t, createdTarget, got.LeaseUUID())
 		require.Equal(t, int64(51), got.BlockHeight())
-		require.True(t, got.Matches(f.client, q))
-		require.False(t, got.Matches(&Client{}, q))
-		require.False(t, got.Matches(nil, q))
-		require.False(t, LeaseCreation{}.Matches(f.client, q))
+		require.True(t, got.Matches(f.client.MigrationReader(), q))
+		require.False(t, got.Matches((&Client{}).MigrationReader(), q))
+		require.False(t, got.Matches(MigrationReader{}, q))
+		require.False(t, LeaseCreation{}.Matches(f.client.MigrationReader(), q))
 		for _, mutate := range []func(*LeaseCreationQuery){
 			func(q *LeaseCreationQuery) { q.ChainID += "2" },
 			func(q *LeaseCreationQuery) { q.Tenant += "2" },
@@ -149,7 +149,7 @@ func TestLeaseCreationRead(t *testing.T) {
 		} {
 			other := q
 			mutate(&other)
-			require.False(t, got.Matches(f.client, other))
+			require.False(t, got.Matches(f.client.MigrationReader(), other))
 		}
 	}
 	require.Equal(t, 2, f.lookups)
@@ -158,7 +158,7 @@ func TestLeaseCreationRead(t *testing.T) {
 
 func (f *creationFixture) refuses(t *testing.T, ctx context.Context, want error, lookups, reads int) {
 	t.Helper()
-	got, err := f.client.LookupLeaseCreation(ctx, f.query)
+	got, err := f.client.MigrationReader().LookupLeaseCreation(ctx, f.query)
 	require.ErrorIs(t, err, want)
 	require.Equal(t, want.Error(), err.Error())
 	require.Zero(t, got)
@@ -192,7 +192,7 @@ func TestLeaseCreationRejectsInvalidInput(t *testing.T) {
 	type absent struct{ context.Context }
 	f.refuses(t, (*absent)(nil), ErrInvalidCreationQuery, 0, 0)
 	f.refuses(t, nil, ErrInvalidCreationQuery, 0, 0)
-	for _, client := range []*Client{nil, {}, {conn: f.client.conn, txService: (*mockTxService)(nil)}} {
+	for _, client := range []*Client{nil, {}, {conn: f.client.conn, txService: (*mockTxService)(nil), signerPool: f.client.signerPool}} {
 		f.client = client
 		f.refuses(t, t.Context(), ErrInvalidCreationQuery, 0, 0)
 	}
@@ -328,9 +328,9 @@ func TestLeaseCreationUnavailableIsNotAReplacement(t *testing.T) {
 			f.refuses(t, t.Context(), ErrCreationUnavailable, 1, reads)
 			f.resultErr, f.blockErr = nil, nil
 			f.result, f.block = result, block
-			got, err := f.client.LookupLeaseCreation(t.Context(), f.query)
+			got, err := f.client.MigrationReader().LookupLeaseCreation(t.Context(), f.query)
 			require.NoError(t, err)
-			require.True(t, got.Matches(f.client, f.query))
+			require.True(t, got.Matches(f.client.MigrationReader(), f.query))
 			require.Equal(t, 2, f.lookups)
 			require.Equal(t, reads+1, f.reads)
 		})
