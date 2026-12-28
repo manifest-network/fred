@@ -57,11 +57,13 @@ func (o destinationOrigin) matches(other destinationOrigin) bool {
 type destinationRecord struct {
 	importCheckpoint epochCheckpoint
 	sealing          sealTransition
+	snapshotting     PrivateImportSeal
 	destinationOrigin
-	Fence    uint64              `json:"fence"`
-	Phase    destinationPhase    `json:"phase"`
-	Booking  *destinationPayload `json:"booking,omitempty"`
-	Received *receivedPrefix     `json:"received,omitempty"`
+	Fence        uint64              `json:"fence"`
+	Phase        destinationPhase    `json:"phase"`
+	Booking      *destinationPayload `json:"booking,omitempty"`
+	Received     *receivedPrefix     `json:"received,omitempty"`
+	FrozenLayout *transferLayoutV2   `json:"snapshot,omitempty"`
 }
 
 type destinationPayload struct {
@@ -99,7 +101,7 @@ func (r destinationRecord) stopped() (migration.StoppedSource, error) {
 }
 
 func (r destinationRecord) active() bool {
-	return r.Phase == destinationHeld || r.Phase == destinationWaiting || r.Phase == destinationBound || r.Phase == destinationSealed
+	return r.Phase == destinationHeld || r.Phase == destinationWaiting || r.Phase == destinationBound || r.hasPrivateSeal()
 }
 
 func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge, error) {
@@ -114,6 +116,9 @@ func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge,
 		key != intent.Key() || r.Fence == 0 || r.Fence > journal.Sequence() {
 		return none, errors.New("migration destination identity or fence mismatch")
 	}
+	if (r.Phase == destinationFrozen) != (r.FrozenLayout != nil) {
+		return none, errInvalidCheckpoint
+	}
 	if err := r.validateReceived(); err != nil {
 		return none, err
 	}
@@ -123,7 +128,7 @@ func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge,
 	if r.Booking == nil {
 		return none, errors.New("missing destination booking")
 	}
-	if r.Phase == destinationSealed {
+	if r.hasPrivateSeal() {
 		r.Phase, err = r.validatedSealOrigin()
 		if err != nil {
 			return none, err
@@ -148,6 +153,11 @@ func (r destinationRecord) validate(tx *bolt.Tx, key string) (destinationCharge,
 	}
 	if err := r.validateImportSet(); err != nil {
 		return none, err
+	}
+	if r.FrozenLayout != nil {
+		if err := r.validateSnapshot(); err != nil {
+			return none, err
+		}
 	}
 	q := r.Booking.Quote
 	hash, err := q.Digest()
@@ -199,6 +209,21 @@ func (r destinationRecord) growth() (int, error) {
 	extra -= used
 	if r.Phase == destinationWaiting {
 		extra += stoppedExtensionAllowance
+	}
+	// Reserve the complete field separately from the per-member
+	// allowance. Unused member slots cannot pay for a larger layout.
+	limit := r.Booking.Target.LayoutBytes
+	if limit < 0 || limit > maxAuthoritativeRecordBytes {
+		return 0, errors.New("invalid destination layout reservation")
+	}
+	if r.FrozenLayout != nil {
+		body, err := json.Marshal(r.FrozenLayout)
+		if err != nil || len(body) > limit {
+			return 0, errInvalidCheckpoint
+		}
+		extra += limit - len(body)
+	} else if limit > 0 {
+		extra += len(`,"snapshot":`) + limit
 	}
 	return extra, nil
 }

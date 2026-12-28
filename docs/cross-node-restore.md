@@ -153,6 +153,47 @@ Ambiguous or unavailable evidence keeps the operation pending. Bind the
 observed UUID once, including on the cancellation path for
 reconciliation only. Creating a new target cannot reset an expired deadline.
 
+The internal [creation reader](../internal/chain/lease_creation.go) makes
+two bounded reads from the same trusted node. It matches the transaction
+result and its single creation event, then checks the raw bytes in the
+block at that height on the expected chain. The event must name a fresh
+UUID, the tenant, the provider, the number of ordered items and the exact
+sealed manifest hash. The decoded message, a websocket event and the
+caller's target UUID cannot supply this evidence. Missing or pruned data
+keeps the same transaction unresolved. A conflicting response also
+withholds the observation. Neither outcome permits another creation.
+
+The returned identity belongs to this client and query. It records
+historical inclusion only. The placement owner must still obtain fresh
+lease and timing evidence before binding. No endpoint invokes this
+reader or authorizes a broadcast.
+
+The internal [pending reader](../internal/chain/lease_pending.go)
+uses the creation block ID and time to check the target. It reads the
+trusted tip, queries the current pending timeout and both leases at that
+height, and confirms the same chain, height, block ID and time at the
+end. Every billing reply needs exactly one matching height header.
+Missing or inconsistent evidence requires a complete new read. No caller
+can select a historical height. An oversized block or an unavailable
+index can prevent progress without releasing either hold.
+
+Require the original tenant and provider, a terminal source by creation,
+and an unacknowledged PENDING target with the exact creation timestamp,
+manifest hash and item count. Freeze each ordered item, price and
+timestamp before issuing the next query. The returned copies are for
+comparison. Placement still has to validate exact items against the
+sealed plan, enforce billing policy and check exclusion under its own
+claims before any effect.
+
+The deadline is the earlier of the operation cutoff and creation time
+plus the timeout observed at the pinned height. The owner must keep
+that earlier bound on retry. Reject an unknown or excessive clock skew,
+a stale observation or a budget that only just fits. Start at the later
+of local time and chain time, deduct the entire elapsed read, and
+reserve positive times for activation, readiness, callback,
+acknowledgment and a safety margin. Neither a successful read nor a
+timeout authorizes a lease mutation or a change of ownership.
+
 An abort can win while the transaction is in flight. Return the source to
 protected recovery and drain B independently. Keep tracking creation until
 the integrator durably rules out submission, the exact transaction has
@@ -1985,13 +2026,16 @@ after the namespace sync, before releasing any hold.
 Compare the parent mount with the startup scan at writer inventory,
 import setup and every transfer mount check. This detects a bind
 already in place before inventory. When opening a rooted lookup and
-a separate identity handle, compare both open handles with the scanned
-mount before using the pair. A bind can disappear from the path while
-one handle still refers to the detached mount.
-Pin the scanned XFS parent across
-the whole measurement so a bind over that parent between volumes
-cannot shift or recycle the mount before the
-selected volume is opened, then close it once the selected pins take over.
+a separate identity handle, bind both to the device, inode and mount
+recorded by the allocator. One owner keeps the lookup, witness and
+directory pin together through setup, inspection or recovery. Recheck
+the path and mount around storage waits and before pinning a stage.
+A bind can disappear while one handle still refers to the detached
+mount. A sibling directory can share the mount and have another inode.
+
+Pin the scanned XFS parent throughout measurement. A bind between
+volumes cannot shift or recycle the mount before the selected volume
+is opened. Release the parent once the selected pins take over.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
@@ -2363,7 +2407,10 @@ group with no peer connection. It checks the recorded tree digest,
 then leaves the group empty. Verify that result on both sides of the
 last storage inspection. Retire only the matching claim and check the
 result again before releasing the worker domain. A failed comparison
-can leave a pending claim for reconciliation.
+can leave a pending claim for reconciliation. When a wait fails, check
+the caller and the worker domain before returning a journal or storage
+error. Cancellation on either lifetime takes precedence, even after
+the child has exited. A canceled reply cannot settle a recorded hold.
 
 The [ordered check](../internal/backend/shared/migration_recorded_set_linux.go)
 starts at volume one of a complete prefix. Each reader must answer its
@@ -2389,6 +2436,25 @@ An interruption on a later volume requires reconciliation of any
 pending reader followed by a new pass from volume one. Caller
 cancellation or backend shutdown interrupts the check even when
 propagation to the worker is delayed.
+
+### Space for the verified layout
+
+A new [target](../internal/migration/destination.go) can reserve a byte
+limit for the exact layout on B. Include the limit in the signed intent
+before requesting a close. Size for the final retained generation, even
+when the running source has yet to stop. Both the per-row limit and the
+aggregate journal budget must cover the field and its framing in addition
+to all volume receipts. Reserve the charge through restart. A transfer-only
+intent that omits the limit buys no snapshot space.
+
+The [planner](../internal/backend/docker/migration_fit.go) encodes the v2
+layout once. Both hosts check its digest. The [detached description](../internal/backend/shared/migration_layout.go)
+keeps the exact canonical bytes for the destination journal. It includes
+the stack manifest, ordered source and destination items, immutable
+image IDs, container volume declarations and frozen sizing. No host
+volume name or callback is part of this encoding. An ordinary transfer
+plan keeps only the digest and the locally derived volume mapping.
+Neither description permits storage access or activation.
 
 The [private seal](../internal/backend/shared/migration_private_seal_linux.go)
 requires a new ordered comparison while the storage owner holds the
@@ -2426,6 +2492,32 @@ A retry must obtain new evidence even if the journal bytes are unchanged.
 A failed reservation releases partial holds. If a seal may have committed
 before a release error or a lost reply, recover its status from the
 journal before deciding what to do next.
+
+### Recovering the retained layout on B
+
+The [snapshot transition](../internal/backend/shared/migration_snapshot_linux.go)
+requires the current local seal. Recheck its issuer, fence, accounting
+and complete owner checksum in the transaction. Persist only the exact
+v2 layout committed by the import set. A fresh read of the same result
+spends no extra space. An old seal, a changed plan, a missing reservation
+or an unsettled ledger cannot advance the booking.
+
+The [journal](../internal/backend/shared/migration_snapshot.go) replaces
+the four-byte phase with `snap` and binds the layout and receipt prefix
+to the same transfer checkpoint. It verifies the complete source and
+destination profiles and rechecks the instance count against durable
+mount declarations. Only the reserved journal bytes are consumed. No
+change passes through the live price resolver. After losing a response,
+recover a current local seal using the retained booking or exact stopped
+cohort. Read that seal again before retrying. A blocked store, uncertain
+commit or stale handle cannot establish absence.
+
+A local observation reports the SHA-256 digest of the retained stack
+encoded with the same JSON representation used by the layout. This can
+differ from an earlier upload. B can verify the saved description after
+A is gone. The snapshot grants no permission to create or bind a lease,
+activate, release or delete anything. The placement decision, both
+participants' promises and custody still require separate evidence.
 
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes

@@ -262,28 +262,15 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	if err != nil {
 		return none, err
 	}
-	root, parent, err := openXFSRootCapabilities(x.dataPath)
+	base, err := x.openTransferParent()
 	if err != nil {
 		return none, err
 	}
-	defer func() { _ = root.Close() }()
-	defer func() { _ = parent.Close() }()
-	x.mu.Lock()
-	scanned := x.scannedVolumeRoot.Equal(parent.Identity())
-	mount := x.scannedVolumeMount
-	x.mu.Unlock()
-	if !scanned || mount == 0 || parent.VerifyPath() != nil {
-		return none, errImportSetup
-	}
-	dir, err := x.openTransferDevice(root, parent)
-	if err != nil {
-		return none, err
-	}
-	defer func() { _ = dir.Close() }()
+	defer base.closeTransferParent()
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
-	fd, err := unix.Openat2(int(dir.Fd()), n.value(), &unix.OpenHow{
+	fd, err := unix.Openat2(int(base.transferDevice.Fd()), n.value(), &unix.OpenHow{
 		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NOATIME,
 		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS,
 	})
@@ -292,7 +279,7 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	}
 	files.heldDirectory = os.NewFile(uintptr(fd), "recorded import directory")
 	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || !ownedImportRoot(st, parent.Identity().Device) || st.Nlink < 3 {
+	if unix.Fstat(fd, &st) != nil || !ownedImportRoot(st, base.transferWitness.Identity().Device) || st.Nlink < 3 {
 		return none, errImportSetup
 	}
 	id := fsidentity.Identity{Device: st.Dev, Inode: st.Ino}
@@ -300,7 +287,7 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	if err != nil {
 		return none, err
 	}
-	if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
+	if !base.currentTransferParent(files.heldDirectory, files.heldMarker) {
 		return none, errImportSetup
 	}
 	return importIdentity{directoryName: n, directoryID: id, importMarkerInode: marker}, nil
