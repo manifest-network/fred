@@ -2238,6 +2238,14 @@ volume count and one member's project ID, root and marker inodes, epoch
 and tree digest. The XFS owner supplies the project and the number of
 persistent volumes from its checked allocation and local layout. The
 booking bounds the first count. An existing prefix fixes it exactly.
+For each later volume, the launch retains a detached copy of the earlier
+members. Recheck that copy against the journal while preparing and using
+the stage. Both the initial pin and the final comparison must name a
+valid project and two distinct inodes. Reject reuse of a previous
+member's project or either inode, including a directory and marker
+exchanging roles. A collision at the initial pin prevents delivery to
+the worker. A collision at comparison withholds the receipt.
+
 The comparison must match the worker's local device. The receipt keeps
 the device number in memory to constrain drain on this boot. It carries
 no file, process or connection. Never persist a device number as evidence
