@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
@@ -292,13 +293,17 @@ func TestPendingPairTipContinuity(t *testing.T) {
 		calls  int
 		want   error
 	}{
-		"no-tip":           {func(f *pendingFixture) { f.first.SdkBlock = nil }, 1, ErrPendingUnavailable},
-		"no-hash":          {func(f *pendingFixture) { f.first.BlockId = nil }, 1, ErrPendingUnavailable},
-		"short-hash":       {func(f *pendingFixture) { f.first.BlockId.Hash = f.first.BlockId.Hash[:31] }, 1, ErrPendingMismatch},
-		"zero-hash":        {func(f *pendingFixture) { clear(f.first.BlockId.Hash) }, 1, ErrPendingMismatch},
-		"other-chain":      {func(f *pendingFixture) { f.first.SdkBlock.Header.ChainID += "x" }, 1, ErrPendingMismatch},
-		"old-height":       {func(f *pendingFixture) { f.first.SdkBlock.Header.Height = f.created.BlockHeight() - 1 }, 1, ErrPendingMismatch},
-		"fork-at-creation": {func(f *pendingFixture) { f.first.SdkBlock.Header = f.block.Header }, 1, ErrPendingMismatch},
+		"reused-creation-block": {func(f *pendingFixture) {
+			f.first.BlockId, f.last.BlockId = f.id, f.id
+		}, 1, ErrPendingMismatch},
+		"reused-at-confirm": {func(f *pendingFixture) { f.last.BlockId = f.id }, 5, ErrPendingUnavailable},
+		"no-tip":            {func(f *pendingFixture) { f.first.SdkBlock = nil }, 1, ErrPendingUnavailable},
+		"no-hash":           {func(f *pendingFixture) { f.first.BlockId = nil }, 1, ErrPendingUnavailable},
+		"short-hash":        {func(f *pendingFixture) { f.first.BlockId.Hash = f.first.BlockId.Hash[:31] }, 1, ErrPendingMismatch},
+		"zero-hash":         {func(f *pendingFixture) { clear(f.first.BlockId.Hash) }, 1, ErrPendingMismatch},
+		"other-chain":       {func(f *pendingFixture) { f.first.SdkBlock.Header.ChainID += "x" }, 1, ErrPendingMismatch},
+		"old-height":        {func(f *pendingFixture) { f.first.SdkBlock.Header.Height = f.created.BlockHeight() - 1 }, 1, ErrPendingMismatch},
+		"fork-at-creation":  {func(f *pendingFixture) { f.first.SdkBlock.Header = f.block.Header }, 1, ErrPendingMismatch},
 		"wrong-time-at-creation": {func(f *pendingFixture) {
 			f.first.SdkBlock.Header = f.block.Header
 			f.first.SdkBlock.Header.Time = f.block.Header.Time.Add(time.Nanosecond)
@@ -329,15 +334,22 @@ func TestPendingPairTipContinuity(t *testing.T) {
 			f.refuse(t, t.Context(), tc.want, tc.calls)
 		})
 	}
-	f := newPendingFixture(t)
-	f.first.SdkBlock, f.first.BlockId = f.block, f.id
-	f.last = f.first
-	pair, err := f.client.ObservePendingPair(t.Context(), f.created, f.plan)
-	require.NoError(t, err)
-	require.Equal(t, f.created.BlockHeight(), pair.BlockHeight())
+	synctest.Test(t, func(t *testing.T) {
+		f := newPendingFixture(t)
+		f.first.SdkBlock, f.first.BlockId = f.block, f.id
+		f.last = f.first
+		pair, err := f.client.ObservePendingPair(t.Context(), f.created, f.plan)
+		require.NoError(t, err)
+		require.Equal(t, f.created.BlockHeight(), pair.BlockHeight())
+	})
 }
 
 func TestPendingPairLeaseContradictions(t *testing.T) {
+	t.Run("source-end-after-target", func(t *testing.T) {
+		f := newPendingFixture(t)
+		*f.from.ClosedAt = f.created.block.at.Add(time.Nanosecond)
+		f.refuse(t, t.Context(), ErrPendingMismatch, 3)
+	})
 	for name, mutate := range map[string]func(*billingtypes.Lease){
 		"identity":          func(l *billingtypes.Lease) { l.Uuid = createdTarget + "x" },
 		"tenant":            func(l *billingtypes.Lease) { l.Tenant += "x" },
@@ -381,8 +393,15 @@ func TestPendingPairLeaseContradictions(t *testing.T) {
 		"unsettled":           func(l *billingtypes.Lease) { l.State = billingtypes.LEASE_STATE_PENDING },
 		"contradictory":       func(l *billingtypes.Lease) { l.RejectedAt = l.ClosedAt },
 		"end-before-creation": func(l *billingtypes.Lease) { *l.ClosedAt = l.CreatedAt.Add(-time.Second) },
-		"end-after-target":    func(l *billingtypes.Lease) { *l.ClosedAt = time.Now().Add(-time.Second) },
-		"ack-after-end":       func(l *billingtypes.Lease) { stamp := l.ClosedAt.Add(time.Nanosecond); l.AcknowledgedAt = &stamp },
+		"rejected-after-ack": func(l *billingtypes.Lease) {
+			l.State, l.RejectedAt, l.ClosedAt = billingtypes.LEASE_STATE_REJECTED, l.ClosedAt, nil
+			l.AcknowledgedAt = &l.CreatedAt
+		},
+		"expired-after-ack": func(l *billingtypes.Lease) {
+			l.State, l.ExpiredAt, l.ClosedAt = billingtypes.LEASE_STATE_EXPIRED, l.ClosedAt, nil
+			l.AcknowledgedAt = &l.CreatedAt
+		},
+		"ack-after-end": func(l *billingtypes.Lease) { stamp := l.ClosedAt.Add(time.Nanosecond); l.AcknowledgedAt = &stamp },
 	} {
 		t.Run("source-"+name, func(t *testing.T) {
 			f := newPendingFixture(t)

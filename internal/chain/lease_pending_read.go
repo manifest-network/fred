@@ -46,17 +46,8 @@ func observedBlock(b *cmtservice.Block, id *cmtproto.BlockID, network string) (l
 	return block, true
 }
 
-// A timeout of the shared RPC budget means the observation is unavailable.
-// Only the caller's own context can end the caller's operation.
 func (r pendingRead) checkContext() error {
-	workErr := leaseContextError(r.work)
-	if err := leaseContextError(r.caller); err != nil {
-		return err
-	}
-	if workErr != nil {
-		return ErrPendingUnavailable
-	}
-	return nil
+	return checkLeaseRead(r.caller, r.work, ErrPendingUnavailable)
 }
 
 func (r pendingRead) latest(origin LeaseCreation) (leaseBlock, error) {
@@ -74,7 +65,8 @@ func (r pendingRead) latest(origin LeaseCreation) (leaseBlock, error) {
 	}
 	block, ok := observedBlock(response.SdkBlock, response.BlockId, origin.query.ChainID)
 	if !ok || block.height < origin.block.height || block.at.Before(origin.block.at) ||
-		(block.height == origin.block.height && block != origin.block) {
+		(block.height == origin.block.height && block != origin.block) ||
+		(block.height > origin.block.height && block.id == origin.block.id) {
 		return leaseBlock{}, ErrPendingMismatch
 	}
 	return block, nil

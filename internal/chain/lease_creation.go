@@ -93,13 +93,13 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 	}
 	work, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := checkLeaseRead(ctx, work); err != nil {
+	if err := checkLeaseRead(ctx, work, ErrCreationUnavailable); err != nil {
 		return none, err
 	}
 	start := time.Now()
 	result, err := c.txService.GetTx(work, &tx.GetTxRequest{Hash: strings.ToUpper(hex.EncodeToString(q.TxSHA256[:]))})
 	recordQueryMetrics("lease_creation_result", start)
-	if stopped := checkLeaseRead(ctx, work); stopped != nil {
+	if stopped := checkLeaseRead(ctx, work, ErrCreationUnavailable); stopped != nil {
 		return none, stopped
 	}
 	if err != nil || result == nil || result.TxResponse == nil {
@@ -107,7 +107,7 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 	}
 	response := result.TxResponse
 	lease, ok := q.createdLease(response)
-	if err := checkLeaseRead(ctx, work); err != nil {
+	if err := checkLeaseRead(ctx, work, ErrCreationUnavailable); err != nil {
 		return none, err
 	}
 	if !ok {
@@ -117,7 +117,7 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 	start = time.Now()
 	block, err := cmtservice.NewServiceClient(c.conn).GetBlockByHeight(work, &cmtservice.GetBlockByHeightRequest{Height: height})
 	recordQueryMetrics("lease_creation_block", start)
-	if stopped := checkLeaseRead(ctx, work); stopped != nil {
+	if stopped := checkLeaseRead(ctx, work, ErrCreationUnavailable); stopped != nil {
 		return none, stopped
 	}
 	if err != nil || block == nil || block.SdkBlock == nil || block.BlockId == nil {
@@ -125,7 +125,7 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 	}
 	included, ok := observedBlock(block.SdkBlock, block.BlockId, q.ChainID)
 	matched := ok && q.includesTransaction(block.SdkBlock, height)
-	if err := checkLeaseRead(ctx, work); err != nil {
+	if err := checkLeaseRead(ctx, work, ErrCreationUnavailable); err != nil {
 		return none, err
 	}
 	if !matched {
@@ -134,13 +134,18 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 	return LeaseCreation{reader: c, query: q, block: included, lease: lease}, nil
 }
 
-// Check the parent directly as delivery to the derived context can lag.
-// An elapsed deadline invalidates a reply even before its timer fires.
-func checkLeaseRead(caller, work context.Context) error {
+// Check the caller directly and last. Its deadline may already have
+// elapsed even if the timer has not fired. Expiry of just the shared
+// RPC budget means this observation is unavailable to a live caller.
+func checkLeaseRead(caller, work context.Context, unavailable error) error {
+	workErr := leaseContextError(work)
 	if err := leaseContextError(caller); err != nil {
 		return err
 	}
-	return leaseContextError(work)
+	if workErr != nil && unavailable != nil {
+		return unavailable
+	}
+	return workErr
 }
 
 func leaseContextError(ctx context.Context) error {
