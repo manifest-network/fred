@@ -96,6 +96,8 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 		return scope, nil
 	}
 	importInspection.compareMember = store.CheckRecordedStage
+	importInspection.readMember = store.RecheckRecordedImport
+	importInspection.readSet = store.RecheckRecordedSet
 	// The delivery changes an existing private stage. Give it its
 	// own authority check and postcheck, separate from allocation.
 	receive := func(ctx context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {

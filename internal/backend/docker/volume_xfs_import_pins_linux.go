@@ -41,6 +41,8 @@ const (
 type storageInspection struct {
 	currentMember  func(context.Context, shared.RecordedImport) (migration.Transfer, error)
 	compareMember  func(context.Context, shared.RecordedImport, shared.RecordedStageFacts) error
+	readMember     func(context.Context, shared.RecordedReader, *os.File, *os.File, shared.StageLayout, func(context.Context) error) (shared.RecordedComparison, error)
+	readSet        func(context.Context, shared.RecordedReader, func(context.Context, shared.RecordedReader) (shared.RecordedComparison, error)) error
 	stageManager   *xfsVolumeManager
 	refreshBackend func(context.Context) error
 	stillLocal     func(context.Context) error
