@@ -43,7 +43,7 @@ func (p *BillingPolicy) CheckMigrationItems(plan MigrationItems, source, target 
 		return ErrMigrationItems
 	}
 	old, next := plan.Original.Items(), plan.Target.Items
-	if !leaseitems.MatchesOperation(source, old) || !leaseitems.MatchesOperation(target, next) {
+	if !leaseitems.MatchesSourceOperation(source, old) || !leaseitems.MatchesOperation(target, next) {
 		return ErrMigrationItems
 	}
 	// Normalize only the detached copy, after exact comparison. The original

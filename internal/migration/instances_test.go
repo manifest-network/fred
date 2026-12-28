@@ -24,6 +24,9 @@ func TestSameServiceInstances(t *testing.T) {
 	require.False(t, SameServiceInstances(source[:1], target))
 	for name, alter := range map[string]func([]backend.LeaseItem){
 		"duplicate": func(items []backend.LeaseItem) { items[0].ServiceName = items[1].ServiceName },
+		"negative":  func(items []backend.LeaseItem) { items[0].Quantity = -1 },
+		"space":     func(items []backend.LeaseItem) { items[0].ServiceName = " " },
+		"trimmed":   func(items []backend.LeaseItem) { items[0].ServiceName = "web " },
 		"empty":     func(items []backend.LeaseItem) { items[0].ServiceName = "" },
 		"zero":      func(items []backend.LeaseItem) { items[1].Quantity = 0 },
 		"overflow":  func(items []backend.LeaseItem) { items[1].Quantity = backend.MaxOperationQuantity },

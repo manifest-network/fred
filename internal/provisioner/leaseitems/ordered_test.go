@@ -44,6 +44,7 @@ func TestMatchesOperation(t *testing.T) {
 			got := lease
 			got.Items = slices.Clone(lease.Items)
 			mutate(got.Items)
+			require.Equal(t, name == "domain", MatchesSourceOperation(&got, want))
 			require.False(t, MatchesOperation(&got, want))
 		})
 	}

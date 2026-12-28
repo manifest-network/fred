@@ -9,6 +9,7 @@ import (
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/provisioner/leaseitems"
 )
@@ -74,6 +75,7 @@ func TestMigrationItemPlans(t *testing.T) {
 	f.to.Items = slices.Clone(f.from.Items)
 	f.record(t)
 	require.NoError(t, f.check())
+	require.ErrorIs(t, (&BillingPolicy{}).CheckMigrationItems(f.plan, &f.from, &f.to), ErrMigrationItems)
 	var nilPolicy *BillingPolicy
 	require.ErrorIs(t, nilPolicy.CheckMigrationItems(f.plan, &f.from, &f.to), ErrMigrationItems)
 	require.ErrorIs(t, f.policy.CheckMigrationItems(f.plan, nil, &f.to), ErrMigrationItems)
@@ -87,7 +89,6 @@ func TestMigrationItemPlans(t *testing.T) {
 			"sku":      func(l *billingtypes.Lease) { l.Items[0].SkuUuid = uuid.NewString() },
 			"quantity": func(l *billingtypes.Lease) { l.Items[0].Quantity++ },
 			"service":  func(l *billingtypes.Lease) { l.Items[0].ServiceName = "new" },
-			"domain":   func(l *billingtypes.Lease) { l.Items[0].CustomDomain += "x" },
 			"partial":  func(l *billingtypes.Lease) { l.Items = l.Items[:1] },
 		} {
 			t.Run(side+"/"+name, func(t *testing.T) {
@@ -103,8 +104,48 @@ func TestMigrationItemPlans(t *testing.T) {
 	}
 }
 
+func TestMigrationItemDomainProjection(t *testing.T) {
+	for _, tc := range []struct{ original, current string }{
+		{"", "new.example"},
+		{"old.example", "new.example"},
+		{"old.example", ""},
+	} {
+		t.Run(tc.original+"-to-"+tc.current, func(t *testing.T) {
+			f := itemFixture(t)
+			f.from.Items[0].CustomDomain = tc.original
+			f.record(t)
+			original := f.plan.Original
+			f.from.Items[0].CustomDomain = tc.current
+			require.NoError(t, f.check())
+			require.Equal(t, original, f.plan.Original)
+			require.Equal(t, tc.original, original.Items()[0].CustomDomain)
+			require.Equal(t, tc.current, f.from.Items[0].CustomDomain)
+
+			// A mutable source cannot excuse a stale target or a
+			// change to a different field of that same source item.
+			f.to.Items[1].CustomDomain = "wrong.example"
+			require.ErrorIs(t, f.check(), ErrMigrationItems)
+			f.to.Items[1].CustomDomain = f.plan.Target.Items[1].CustomDomain
+			f.from.Items[0].Quantity++
+			require.ErrorIs(t, f.check(), ErrMigrationItems)
+		})
+	}
+}
+
 func TestMigrationItemBindings(t *testing.T) {
 	for name, change := range map[string]func(*testing.T, *migrationItemFixture){
+		"nil-created": func(_ *testing.T, f *migrationItemFixture) {
+			f.to.Uuid = uuid.Nil.String()
+			f.plan.CreatedLease = f.to.Uuid
+		},
+		"uppercase-created": func(_ *testing.T, f *migrationItemFixture) {
+			f.to.Uuid = "0196B316-FBB8-7179-B8E4-F57147CE36A1"
+			f.plan.CreatedLease = f.to.Uuid
+		},
+		"negative-layout": func(_ *testing.T, f *migrationItemFixture) { f.plan.Target.LayoutBytes = -1 },
+		"oversized-layout": func(_ *testing.T, f *migrationItemFixture) {
+			f.plan.Target.LayoutBytes = backend.MaxStoredReleaseHistoryBytes + 1
+		},
 		"wrong-target":  func(_ *testing.T, f *migrationItemFixture) { f.to.Uuid = uuid.NewString() },
 		"reused-source": func(_ *testing.T, f *migrationItemFixture) { f.to.Uuid = f.from.Uuid; f.plan.CreatedLease = f.to.Uuid },
 		"zero-target":   func(_ *testing.T, f *migrationItemFixture) { f.plan.CreatedLease = "" },
@@ -158,7 +199,9 @@ func TestMigrationItemLegacySource(t *testing.T) {
 	f.from.Items[0].ServiceName = ""
 	f.to.Items = f.to.Items[1:]
 	f.to.Items[0].ServiceName = "app"
+	f.to.Items[0].SkuUuid = uuid.NewString()
 	f.record(t)
+	f.from.Items[0].CustomDomain = "new.example"
 	original := f.plan.Original
 	require.NoError(t, f.check())
 	require.Equal(t, original, f.plan.Original)

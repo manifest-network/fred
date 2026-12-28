@@ -1,6 +1,10 @@
 package migration
 
-import "github.com/manifest-network/fred/internal/backend"
+import (
+	"strings"
+
+	"github.com/manifest-network/fred/internal/backend"
+)
 
 // SameServiceInstances checks the mapping across plans. A tier change can
 // reorder services or change their SKUs. It must preserve the entire set
@@ -14,7 +18,7 @@ func SameServiceInstances(source, target []backend.LeaseItem) bool {
 	}
 	counts := make(map[string]int, len(target))
 	for _, item := range target {
-		if item.ServiceName == "" || counts[item.ServiceName] != 0 {
+		if item.ServiceName == "" || strings.TrimSpace(item.ServiceName) != item.ServiceName || counts[item.ServiceName] != 0 {
 			return false
 		}
 		counts[item.ServiceName] = item.Quantity
