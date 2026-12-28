@@ -57,17 +57,25 @@ func checkImageNames(count int, targets iter.Seq[string]) error {
 }
 
 func checkImageOrder(ordered []string) error {
-	seen := make(map[string]struct{}, len(ordered))
 	for i, target := range ordered {
 		if i > 0 && target <= ordered[i-1] {
 			return errors.New("image VOLUME targets must be strictly ordered")
 		}
-		for parent := path.Dir(target); parent != "/"; parent = path.Dir(parent) {
-			if _, exists := seen[parent]; exists {
-				return fmt.Errorf("image VOLUME targets %q and %q overlap", parent, target)
-			}
+		if parent, ok := declaredAncestor(ordered[:i], target); ok {
+			return fmt.Errorf("image VOLUME targets %q and %q overlap", parent, target)
 		}
-		seen[target] = struct{}{}
 	}
 	return nil
+}
+
+// Both callers have bounded the number of targets and checked canonical
+// paths in lexical order. Check every earlier target because a sibling
+// such as /data-other can sort between /data and /data/db.
+func declaredAncestor(earlier []string, target string) (string, bool) {
+	for _, prior := range earlier {
+		if rest, ok := strings.CutPrefix(target, prior); ok && strings.HasPrefix(rest, "/") {
+			return prior, true
+		}
+	}
+	return "", false
 }
