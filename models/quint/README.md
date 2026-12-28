@@ -178,7 +178,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_creation_read](migration_creation_read.qnt) | Identify the new lease from one registered transaction, its creation event and the exact bytes on the expected chain. | 255 |
-| [migration_pending_read](migration_pending_read.qnt) | Read a terminal source, pending target and timeout at one current height with time left for activation. | 2,796 |
+| [migration_pending_read](migration_pending_read.qnt) | Read and consume a terminal source, pending target and timeout at one current height with time left for activation. | 2,896 for reads, 3,901 through delivery |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
@@ -433,7 +433,8 @@ recovery under a stable retry.
 The [pending reader](migration_pending_read.qnt) starts from creation
 evidence on the same client. The opening tip must belong to the same
 chain and be at least as recent as the creation block. At the creation
-height the block ID and timestamp must also match. Require a terminal
+height the block ID and timestamp must also match. A later height must
+have a different block ID. Require a terminal
 source and a clean PENDING target. The timeout and both leases must
 use the opening height. Check the chain, height, block ID and timestamp
 again before returning. A moving tip discards the whole read.
@@ -441,7 +442,8 @@ again before returning. A moving tip discards the whole read.
 The trusted node supplies the facts. The model represents a failure at
 each of the five RPCs. It combines the three height-pinned replies in
 one step, in request order, because they have no effects and no partial
-reply escapes. Cancellation can interrupt each phase. An invalid request,
+reply escapes. When more than one fault is present, an earlier refusal
+survives a later outage. Cancellation can interrupt each phase. An invalid request,
 a contradictory record, unavailable evidence, a lost caller and an
 exhausted budget have distinct outcomes. The model abstracts the wire
 format and item validation. It grants no placement or transfer authority.
@@ -462,12 +464,20 @@ a new client. It carries elapsed time into its new local clock and
 keeps the original cutoff. The retry fixtures assume no clock rollback
 across reboot. One schedule restarts at the new tip after it moved.
 
-The [186 schedules](migration_pending_read_test.qnt) include strict
-equality at the cutoff, faults isolated to one clock, and cross-checks
-that individual mutations still reject unrelated faults. The 104 TLC
-cases cover safety, 73 mutations, 20 witnesses and ten temporal checks.
-TLC reaches 2,796 states for safety and termination and 1,809 for
-stable retry.
+A successful read can age before use. At an arbitrary invocation of
+`CheckedLeases`, match the issuing client, query, creation block, cutoff
+and each budget component. Redistributing an equal total is a different
+request. Charge all elapsed time up to delivery, including the copy, and
+recheck both directions of wall clock skew. Require strict room against
+the original deadline. The model checks one invocation per observed read
+because checking a copy leaves the underlying evidence unchanged. It
+represents a restart by discarding the previous read.
+
+The [233 schedules](migration_pending_read_test.qnt) include equality at
+the cutoff, independent clock jumps, competing errors and a restart
+before use. The 134 TLC cases include two safety checks, 89 mutations,
+31 witnesses and 12 temporal checks. TLC reaches 2,896 states for a read,
+1,909 for stable retry and 3,901 through delivery.
 
 ### Conditional progress
 
@@ -501,7 +511,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_export_drain` | Drain requested, with at most one lost response | Return success or refusal under weak fairness for request, transaction, reply and reopen. | Removing any one obligation permits indefinite stuttering. No fairness on worker exit is assumed. |
 | `migration_export_close` | A close command arrives, or a matching closed owner reopens | A request settles. A fresh command after restart can recover the same stop. | Weak fairness for the write and the answer. Successful replay requires a stable closed owner and a fresh matching command and caller that stay live through the reply. |
 | `migration_creation_read` | One registered lookup, with at most one restart | The call settles. On retry the reader can recover the UUID from complete matching evidence. | Weak fairness for the result, block and reply separately. A successful retry also needs a live caller and the trusted node to return both exact records. |
-| `migration_pending_read` | A bounded read of one lease pair, with one optional retry | Each read settles. A retry can return a new observation while the full budget still fits. | Weak fairness for the initial tip, paired reads, tip confirmation and reply separately. Successful retry also requires a live caller, matching records, a stable tip and enough time. |
+| `migration_pending_read` | A bounded read of one lease pair, with one optional retry and a consumer | Each read settles. An observation is checked or discarded on restart. A retry can return a fresh observation. | Weak fairness for the initial tip, paired reads, tip confirmation and reply separately. The consumer needs its own fairness assumption. Successful retry also requires a live caller, matching records, a stable tip and enough time. |
 | `migration_recovery_reader` | Reader supervisor lost | The reader hold is eventually retired without restoring a result. | The original group and ledger become available, any pending creation resolves, an orphan exits and reconciliation runs. |
 | `migration_recovery_reader` | Cancellation while the supervisor is live | The hold is eventually retired by the supervisor or by reconciliation after a crash. | The same assumptions as for a lost supervisor, plus a live supervisor eventually attempting retirement when enabled. |
 | `migration_reader_return` | A local reader has received the stage | The supervisor returns a local observation or refuses it. | The child eventually exits and the original supervisor completes its wait, result check, join and return decision under weak fairness. |
