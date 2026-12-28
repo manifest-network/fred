@@ -10,15 +10,6 @@ import (
 	"github.com/manifest-network/fred/internal/util"
 )
 
-// PrivateImportSeal is an observation of one sealed, still fully charged
-// booking at this open store. It grants neither activation nor cleanup.
-type PrivateImportSeal struct {
-	sealStore      *RetentionStore
-	sealKey        string
-	sealFence      uint64
-	sealCheckpoint string
-}
-
 // A missing seal is a confirmed observation. An ambiguous commit, a
 // failed readback or an expired caller after admission is different.
 var (
@@ -145,7 +136,7 @@ func (s *RetentionStore) SealRecordedSet(ctx context.Context, first RecordedRead
 }
 
 func (r destinationRecord) privateSeal(s *RetentionStore, key string) (PrivateImportSeal, error) {
-	if r.Phase != destinationSealed {
+	if !r.hasPrivateSeal() {
 		return PrivateImportSeal{}, ErrImportNotSealed
 	}
 	return PrivateImportSeal{sealStore: s, sealKey: key, sealFence: r.Fence,

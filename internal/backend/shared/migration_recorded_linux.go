@@ -149,7 +149,7 @@ func (s *RetentionStore) recordedOwner(ctx context.Context, issuer *RetentionSto
 // fence without adding a member. Even a later dirty attempt keeps all
 // recovery reads on hold until the worker and stage have been settled.
 func (r *destinationRecord) recordedAt(s *RetentionStore, ordinal int) (RecordedImport, error) {
-	if r.Phase == destinationSealed {
+	if r.hasPrivateSeal() {
 		return RecordedImport{}, ErrTransferConflict
 	}
 	if !r.importCheckpoint.epochSettled() {

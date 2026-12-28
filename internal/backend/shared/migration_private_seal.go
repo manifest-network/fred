@@ -7,6 +7,15 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+// PrivateImportSeal is an observation of one sealed, still fully charged
+// booking at this open store. It grants neither activation nor cleanup.
+type PrivateImportSeal struct {
+	sealStore      *RetentionStore
+	sealKey        string
+	sealFence      uint64
+	sealCheckpoint string
+}
+
 // The four-byte marker replaces "good" or "pull" in the same owner
 // record. The import epoch still describes the last transfer. It now
 // commits to a sealed set. No additional slot or epoch is spent.
