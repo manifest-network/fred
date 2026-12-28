@@ -2318,7 +2318,11 @@ infer success from a directory or an empty worker group alone.
 [DrainPrivateImport](../internal/backend/shared/migration_receipt_drain_linux.go)
 takes a separate signed destination drain. It checks the original
 issuer and transfer, locks the original worker on the same device and
-rechecks vacancy against the claimed boot and cgroup. It records only
+rechecks vacancy against the claimed boot and cgroup. Reject a stale
+epoch, volume or phase before checking the worker stamp. Preserve
+caller cancellation and grant expiry across the group check, including
+on replay. A busy worker and an expired caller require different
+recovery actions. A successful drain records only
 the dirty phase. A lost acknowledgment can be retried there with a
 live command and the same evidence. An expired caller or command after
 commit withholds the result even when the dirty checkpoint survived.

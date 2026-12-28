@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
 )
@@ -51,6 +52,8 @@ func TestReceiptJournalPreservesOrderedPrefix(t *testing.T) {
 	for _, change := range []func(*PrivateImportReceipt){
 		func(v *PrivateImportReceipt) { v.receiptDurable++ },
 		func(v *PrivateImportReceipt) { v.receiptMember.ProjectID = 1 },
+		func(v *PrivateImportReceipt) { v.receiptMember.RootInode = 2 },
+		func(v *PrivateImportReceipt) { v.receiptMember.MarkerInode = 3 },
 		func(v *PrivateImportReceipt) { v.receiptMember.MarkerInode = 2 },
 		func(v *PrivateImportReceipt) { v.receiptMember.RootInode = 3 },
 	} {
@@ -81,29 +84,36 @@ func TestReceiptJournalRejectsStaleEvidence(t *testing.T) {
 	f := newReceivedFixture(t)
 	s := f.b.store
 	original := f.inspected(t)
-	refuse := func(i inspectedImport) {
+	refuse := func(i inspectedImport, want error) {
 		t.Helper()
-		f.expectRefusal(t, func() error { return s.recordPrivateImport(i) })
+		f.expectRefusal(t, func() error {
+			err := s.recordPrivateImport(i)
+			require.ErrorIs(t, err, want)
+			return err
+		})
 	}
-	refuse(inspectedImport{})
-	refuse(original)
+	refuse(inspectedImport{}, ErrTransferConflict)
+	refuse(original, ErrTransferConflict)
 	require.NoError(t, f.admit(t, f.scope))
-	refuse(original)
+	refuse(original, ErrTransferConflict)
 	require.NoError(t, f.edit(func(r *destinationRecord) {
 		r.importCheckpoint.Phase = workerClaimed
 		r.importCheckpoint.DomainSHA256 = strings.Repeat("1", 64)
 	}))
-	refuse(original)
+	refuse(original, ErrTransferConflict)
 	require.NoError(t, f.edit(func(r *destinationRecord) { r.importCheckpoint.Phase = workerDirty }))
 	hold := f.b.pool.HoldUnaccountedFootprint()
-	refuse(original)
+	refuse(original, ErrResourceAccountingIncomplete)
 	hold.Release()
 	bad := original
 	bad.inspectionContext = pastClaimDeadline{t.Context()}
-	refuse(bad)
+	refuse(bad, context.DeadlineExceeded)
 	type missing struct{ context.Context }
 	bad.inspectionContext = (*missing)(nil)
-	refuse(bad)
+	refuse(bad, ErrTransferConflict)
+	bad = original
+	bad.inspectedDrain.drainedReceipt.receiptDomain.expectedDomain = strings.Repeat("c", 64)
+	refuse(bad, ErrTransferBusy)
 	for _, change := range []func(*PrivateImportReceipt){
 		func(v *PrivateImportReceipt) { v.receiptStore = nil },
 		func(v *PrivateImportReceipt) { v.receiptScope.Epoch++ },
@@ -111,7 +121,6 @@ func TestReceiptJournalRejectsStaleEvidence(t *testing.T) {
 		func(v *PrivateImportReceipt) { v.receiptScope.Source.SourceFence++ },
 		func(v *PrivateImportReceipt) { v.receiptScope.LayoutSHA256 = strings.Repeat("f", 64) },
 		func(v *PrivateImportReceipt) { v.receiptScope.Volume++ },
-		func(v *PrivateImportReceipt) { v.receiptDomain.expectedDomain = strings.Repeat("c", 64) },
 		func(v *PrivateImportReceipt) { v.receiptMember.Epoch++ },
 		func(v *PrivateImportReceipt) { v.receiptMember.ProjectID = 0 },
 		func(v *PrivateImportReceipt) { v.receiptMember.ProjectID = math.MaxUint32 },
@@ -122,7 +131,7 @@ func TestReceiptJournalRejectsStaleEvidence(t *testing.T) {
 	} {
 		bad = original
 		change(&bad.inspectedDrain.drainedReceipt)
-		refuse(bad)
+		refuse(bad, ErrTransferConflict)
 	}
 	require.NoError(t, s.recordPrivateImport(original))
 	for _, change := range []func(*PrivateImportReceipt){
@@ -134,7 +143,7 @@ func TestReceiptJournalRejectsStaleEvidence(t *testing.T) {
 	} {
 		bad = original
 		change(&bad.inspectedDrain.drainedReceipt)
-		refuse(bad)
+		refuse(bad, ErrTransferConflict)
 	}
 	f.denyRefund(t)
 }
@@ -238,6 +247,12 @@ func TestReceiptJournalBoundReplay(t *testing.T) {
 	require.Equal(t, charge, f.b.pool.destinations.total)
 	require.Equal(t, row, f.b.snapshot(t))
 	require.Equal(t, epochs, epochRows(t, s, importEpochs))
+	f.b.reopen(t, testDestinationConfig())
+	require.Equal(t, charge, f.b.pool.destinations.total)
+	require.Equal(t, epochs, epochRows(t, f.b.store, importEpochs))
+	require.ErrorIs(t, f.b.store.recordPrivateImport(i), ErrTransferConflict)
+	_, refund = f.b.liveCommands(t, request)
+	require.ErrorIs(t, f.b.store.AbortRunningDestination(refund), ErrTransferBusy)
 }
 
 func TestReceiptJournalRejectsClearedPredecessor(t *testing.T) {
@@ -261,5 +276,46 @@ func TestReceiptJournalCheckpointFitsSlot(t *testing.T) {
 	require.True(t, importEpochs.validWorker(e))
 	body, err := json.Marshal(e)
 	require.NoError(t, err)
-	require.LessOrEqual(t, len(digest)+len(body), epochSlot)
+	key := newReceivedFixture(t).scope.Source.Intent.Key()
+	require.LessOrEqual(t, len(key)+len(body), epochSlot)
+}
+
+func TestReceiptJournalDistinguishesDamagedRow(t *testing.T) {
+	f := newReceivedFixture(t)
+	f.dirty(t)
+	s := f.b.store
+	i := f.inspected(t)
+	require.ErrorIs(t, (*RetentionStore)(nil).recordPrivateImport(i), ErrTransferConflict)
+	require.NoError(t, s.recordPrivateImport(i))
+	key := f.scope.Source.Intent.Key()
+	require.NoError(t, s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(importEpochs))
+		var row epochCheckpoint
+		if err := json.Unmarshal(b.Get([]byte(key)), &row); err != nil {
+			return err
+		}
+		row.Checksum = strings.Repeat("0", 64)
+		raw, err := json.Marshal(row)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(key), raw)
+	}))
+	f.expectRefusal(t, func() error {
+		err := s.recordPrivateImport(i)
+		require.ErrorIs(t, err, errInvalidCheckpoint)
+		return err
+	})
+}
+
+func TestReceiptJournalRefusesRevokedAdmission(t *testing.T) {
+	f := newReceivedFixture(t)
+	require.NoError(t, f.admit(t, f.scope))
+	s := f.b.store
+	require.NoError(t, s.DrainRetainedImport(f.receipt, f.b.drain(t, f.scope)))
+	f.expectRefusal(t, func() error {
+		err := s.recordPrivateImport(f.inspected(t))
+		require.ErrorIs(t, err, ErrTransferConflict)
+		return err
+	})
 }
