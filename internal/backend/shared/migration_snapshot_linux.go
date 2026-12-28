@@ -46,7 +46,7 @@ func (s *RetentionStore) ReadImportSnapshot(ctx context.Context, seal PrivateImp
 	if r.Phase == destinationSealed {
 		return none, ErrImportSnapshotAbsent
 	}
-	if r.Phase != destinationFrozen || r.FrozenLayout == nil {
+	if r.Phase != destinationFrozen || r.FrozenLayout == nil || r.FrozenLayout.Manifest == nil {
 		return none, errInvalidCheckpoint
 	}
 	raw, err := json.Marshal(r.FrozenLayout.Manifest)
@@ -128,15 +128,14 @@ func (s *RetentionStore) SaveImportSnapshot(ctx context.Context, seal PrivateImp
 		admitted = true
 		return r, nil
 	})
-	if err != nil {
-		if admitted {
-			return none, errors.Join(ErrImportSnapshotUnknown, err)
-		}
-		return none, err
+	// The same result can be read after a write or a pure replay.
+	// Only a write admitted by this invocation can have lost its commit.
+	var result ImportSnapshot
+	if err == nil {
+		result, err = s.ReadImportSnapshot(ctx, expected)
 	}
-	result, err := s.ReadImportSnapshot(ctx, expected)
-	if err != nil {
+	if err != nil && admitted {
 		return none, errors.Join(ErrImportSnapshotUnknown, err)
 	}
-	return result, nil
+	return result, err
 }

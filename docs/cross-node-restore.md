@@ -2448,7 +2448,9 @@ mount declarations. Only the reserved journal bytes are consumed. No
 change passes through the live price resolver. After losing a response,
 recover a current local seal using the retained booking or exact stopped
 cohort. Read that seal again before retrying. A blocked store, uncertain
-commit or stale handle cannot establish absence.
+commit or stale handle cannot establish absence. A failed readback after
+an admitted write leaves its outcome uncertain. A failed read of an
+identical replay returns the read error alone. Neither permits a refund.
 
 A local observation reports the SHA-256 digest of the retained stack
 encoded with the same JSON representation used by the layout. This can
