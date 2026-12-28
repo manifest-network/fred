@@ -54,6 +54,15 @@ of the intent. Use an ordered schema, reject duplicates and ambiguous encodings,
 and compare the complete identity on reuse. Resolve profiles on the owning
 hosts. B need not serve the old SKU. Reject a changed profile before reservation.
 
+During planning, placement can read the original request of a confirmed
+provision or restore under its exact source reservation. It checks both
+durable rows against the cache and binds the request to the lifecycle ID,
+tenant, provider, placement revision and storage identities. A consumed
+callback generation can still identify the request. It cannot authorize a
+callback or prove that storage was retained. Legacy inventory alone cannot
+supply the request. The result is informational. Recheck it under the claims
+at admission and obtain independent chain and backend evidence.
+
 There are two write-once additions to the intent.
 
 1. A running source has no retention row yet. Pin its exact active release,

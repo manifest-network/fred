@@ -2655,24 +2655,8 @@ func (s *Store) beginReservedRestore(
 		return RestoreClaim{}, err
 	}
 
-	source, exists := s.cache[sourceLeaseUUID]
-	if !exists || source.State() == StateAbsent {
-		return RestoreClaim{}, fmt.Errorf("%w: lease %q", ErrRestoreSourceNotFound, sourceLeaseUUID)
-	}
-	sourceRevision := s.newRecordRevision(sourceLeaseUUID, source.revision)
-	if source.State() != StateConfirmed || source.Attempt != "" ||
-		!sourceRevision.Valid() {
-		return RestoreClaim{}, fmt.Errorf("%w: lease %q", ErrRestoreSourceUnavailable, sourceLeaseUUID)
-	}
-	if reserved.revision != sourceRevision || reserved.backendName != source.Backend ||
-		reserved.storageID != s.backendStorageIDs[source.Backend] ||
-		reserved.principal != s.lifecycleCache[sourceLeaseUUID].principal {
-		return RestoreClaim{}, fmt.Errorf(
-			"%w: lease %q changed after authorization",
-			ErrRestoreSourceUnavailable, sourceLeaseUUID,
-		)
-	}
-	if err := s.validateConfiguredBackendLocked(source.Backend); err != nil {
+	source, err := s.reservedSourceLocked(reserved)
+	if err != nil {
 		return RestoreClaim{}, err
 	}
 	target, targetExists := s.cache[targetLeaseUUID]
@@ -2702,7 +2686,7 @@ func (s *Store) beginReservedRestore(
 		operationID:     operationID,
 		requestSnapshot: requestSnapshot,
 		callbackPair:    callbackPair,
-		sourceRevision:  sourceRevision,
+		sourceRevision:  reserved.revision,
 		targetRevision:  s.newRecordRevision(targetLeaseUUID, targetRevision),
 		nonce:           nonce,
 	}

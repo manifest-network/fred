@@ -89,3 +89,34 @@ func (s *Store) releaseRestoreSource(source *restoreSourceReservation) {
 		delete(s.restoreClaims, source.revision.leaseUUID)
 	}
 }
+
+// reservedSourceLocked rechecks a live reservation against the exact
+// placement, principal and storage identity it fenced. Both ordinary
+// restore and cross-node inspection need this comparison. Caller holds s.mu.
+func (s *Store) reservedSourceLocked(reserved *restoreSourceReservation) (Placement, error) {
+	if !reserved.validFor(s) || s.restoreClaims[reserved.revision.leaseUUID] != reserved {
+		return Placement{}, ErrInvalidRestoreClaim
+	}
+	sourceLeaseUUID := reserved.revision.leaseUUID
+	source, exists := s.cache[sourceLeaseUUID]
+	if !exists || source.State() == StateAbsent {
+		return Placement{}, fmt.Errorf("%w: lease %q", ErrRestoreSourceNotFound, sourceLeaseUUID)
+	}
+	sourceRevision := s.newRecordRevision(sourceLeaseUUID, source.revision)
+	if source.State() != StateConfirmed || source.Attempt != "" ||
+		!sourceRevision.Valid() {
+		return Placement{}, fmt.Errorf("%w: lease %q", ErrRestoreSourceUnavailable, sourceLeaseUUID)
+	}
+	if reserved.revision != sourceRevision || reserved.backendName != source.Backend ||
+		reserved.storageID != s.backendStorageIDs[source.Backend] ||
+		reserved.principal != s.lifecycleCache[sourceLeaseUUID].principal {
+		return Placement{}, fmt.Errorf(
+			"%w: lease %q changed after authorization",
+			ErrRestoreSourceUnavailable, sourceLeaseUUID,
+		)
+	}
+	if err := s.validateConfiguredBackendLocked(source.Backend); err != nil {
+		return Placement{}, err
+	}
+	return source, nil
+}
