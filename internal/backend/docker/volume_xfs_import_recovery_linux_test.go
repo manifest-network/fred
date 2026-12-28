@@ -189,3 +189,14 @@ func TestRecordedStageRejectsMissingScannedMount(t *testing.T) {
 	}
 	require.ErrorIs(t, work.currentImport(ctx), errImportSetup)
 }
+
+func TestRecordedStageRequiresSelection(t *testing.T) {
+	for _, owner := range []*recordedStorage{nil, {}} {
+		_, err := owner.selectRecordedStage(t.Context(), transferPlan{}, shared.RecordedImport{})
+		require.ErrorIs(t, err, errImportSetup)
+		require.ErrorIs(t, owner.compareSet(t.Context(), plannedReader{}), errImportSetup)
+		proof, err := (selectedStage{stageOwner: owner}).inspectRecordedStage(t.Context(), nil)
+		require.ErrorIs(t, err, errImportSetup)
+		require.Zero(t, proof)
+	}
+}
