@@ -163,6 +163,12 @@ caller's target UUID cannot supply this evidence. Missing or pruned data
 keeps the same transaction unresolved. A conflicting response also
 withholds the observation. Neither outcome permits another creation.
 
+For each chain read, the RPCs share a five-second budget. Expiry of
+that budget alone means the observation is unavailable. A caller
+whose own deadline elapsed receives its deadline error. A live caller
+can retry the same creation without treating a slow node as evidence
+that the operation expired.
+
 The returned identity belongs to this client and query. It records
 historical inclusion only. The placement owner must still obtain fresh
 lease and timing evidence before binding. No endpoint invokes this
@@ -173,7 +179,8 @@ uses the creation block ID and time to check the target. It reads the
 trusted tip, queries the current pending timeout and both leases at that
 height, and confirms the same chain, height, block ID and time at the
 end. Every billing reply needs exactly one matching height header.
-Missing or inconsistent evidence requires a complete new read. No caller
+A later height cannot reuse the creation block ID. Missing or
+inconsistent evidence requires a complete new read. No caller
 can select a historical height. An oversized block or an unavailable
 index can prevent progress without releasing either hold.
 

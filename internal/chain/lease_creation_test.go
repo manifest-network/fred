@@ -352,5 +352,8 @@ func TestLeaseCreationBlockAndCaller(t *testing.T) {
 	hash := &f.result.Events[1].Attributes[4].Value
 	*hash = strings.ToUpper(*hash)
 	f.refuses(t, t.Context(), ErrCreationMismatch, 1, 0)
-	require.ErrorIs(t, checkLeaseRead(t.Context(), elapsedLeaseRead{t.Context()}), context.DeadlineExceeded)
+	late := elapsedLeaseRead{t.Context()}
+	require.ErrorIs(t, checkLeaseRead(t.Context(), late, ErrCreationUnavailable), ErrCreationUnavailable)
+	require.ErrorIs(t, checkLeaseRead(late, late, ErrCreationUnavailable), context.DeadlineExceeded)
+	require.ErrorIs(t, checkLeaseRead(t.Context(), late, nil), context.DeadlineExceeded)
 }

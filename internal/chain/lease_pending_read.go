@@ -31,22 +31,33 @@ func validBlockTime(t time.Time) bool {
 	return !t.IsZero() && year > 0 && year <= 9999
 }
 
+func (b leaseBlock) valid() bool {
+	return b.height > 0 && validBlockTime(b.at) && b.id != [sha256.Size]byte{}
+}
+
 func observedBlock(b *cmtservice.Block, id *cmtproto.BlockID, network string) (leaseBlock, bool) {
-	if b == nil || id == nil || b.Header.ChainID != network || b.Header.Height <= 0 || !validBlockTime(b.Header.Time) ||
-		len(id.Hash) != sha256.Size || [sha256.Size]byte(id.Hash) == [sha256.Size]byte{} {
+	if b == nil || id == nil || b.Header.ChainID != network || len(id.Hash) != sha256.Size {
 		return leaseBlock{}, false
 	}
-	return leaseBlock{height: b.Header.Height, at: b.Header.Time.UTC(), id: [sha256.Size]byte(id.Hash)}, true
+	block := leaseBlock{height: b.Header.Height, at: b.Header.Time.UTC(), id: [sha256.Size]byte(id.Hash)}
+	if !block.valid() {
+		return leaseBlock{}, false
+	}
+	return block, true
+}
+
+func (r pendingRead) checkContext() error {
+	return checkLeaseRead(r.caller, r.work, ErrPendingUnavailable)
 }
 
 func (r pendingRead) latest(origin LeaseCreation) (leaseBlock, error) {
-	if err := checkLeaseRead(r.caller, r.work); err != nil {
+	if err := r.checkContext(); err != nil {
 		return leaseBlock{}, err
 	}
 	start := time.Now()
 	response, err := cmtservice.NewServiceClient(r.conn).GetLatestBlock(r.work, &cmtservice.GetLatestBlockRequest{})
 	recordQueryMetrics("pending_tip", start)
-	if stopped := checkLeaseRead(r.caller, r.work); stopped != nil {
+	if stopped := r.checkContext(); stopped != nil {
 		return leaseBlock{}, stopped
 	}
 	if err != nil || response == nil || response.BlockId == nil || response.SdkBlock == nil {
@@ -54,7 +65,8 @@ func (r pendingRead) latest(origin LeaseCreation) (leaseBlock, error) {
 	}
 	block, ok := observedBlock(response.SdkBlock, response.BlockId, origin.query.ChainID)
 	if !ok || block.height < origin.block.height || block.at.Before(origin.block.at) ||
-		(block.height == origin.block.height && block != origin.block) {
+		(block.height == origin.block.height && block != origin.block) ||
+		(block.height > origin.block.height && block.id == origin.block.id) {
 		return leaseBlock{}, ErrPendingMismatch
 	}
 	return block, nil
@@ -63,7 +75,7 @@ func (r pendingRead) latest(origin LeaseCreation) (leaseBlock, error) {
 // Every response must attest the same height. No fallback to an
 // unpinned read, including for modules that omit the response header.
 func (r pendingRead) checkReply(header metadata.MD, height string, rpcErr error) error {
-	if err := checkLeaseRead(r.caller, r.work); err != nil {
+	if err := r.checkContext(); err != nil {
 		return err
 	}
 	got := header.Get(grpctypes.GRPCBlockHeightHeader)
@@ -74,7 +86,7 @@ func (r pendingRead) checkReply(header metadata.MD, height string, rpcErr error)
 }
 
 func (r pendingRead) atHeight(p *PendingPair) error {
-	if err := checkLeaseRead(r.caller, r.work); err != nil {
+	if err := r.checkContext(); err != nil {
 		return err
 	}
 	height := strconv.FormatInt(p.block.height, 10)
@@ -118,7 +130,7 @@ func (r pendingRead) atHeight(p *PendingPair) error {
 }
 
 func (r pendingRead) lease(ctx context.Context, client billingtypes.QueryClient, uuid, height string) (billingtypes.Lease, error) {
-	if err := checkLeaseRead(r.caller, r.work); err != nil {
+	if err := r.checkContext(); err != nil {
 		return billingtypes.Lease{}, err
 	}
 	var header metadata.MD

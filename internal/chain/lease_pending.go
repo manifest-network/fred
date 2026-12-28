@@ -91,7 +91,11 @@ func (p PendingPair) CheckedLeases(c *Client, origin LeaseCreation, budget Pendi
 // monotonic time from the start of the first RPC, even when the tip was
 // ahead of local time. A wall clock jump forward may only shorten it.
 func (p PendingPair) checkWindow(now time.Time) error {
-	elapsed := now.Sub(p.started)
+	return p.checkBudget(now.UTC(), now.Sub(p.started))
+}
+
+// Keep elapsed time independent of the wall clock used by the ledger.
+func (p PendingPair) checkBudget(now time.Time, elapsed time.Duration) error {
 	if elapsed < 0 || elapsed > p.budget.Margin || now.Sub(p.block.at).Abs() > p.budget.Margin {
 		return ErrPendingUnavailable
 	}
@@ -132,7 +136,7 @@ func (c *Client) ObservePendingPair(ctx context.Context, origin LeaseCreation, b
 	if err != nil {
 		return none, err
 	}
-	if tip.at.Sub(start).Abs() > budget.Margin {
+	if time.Since(start) > budget.Margin || tip.at.Sub(start).Abs() > budget.Margin {
 		return none, ErrPendingUnavailable
 	}
 	pair := PendingPair{origin: origin, budget: budget, block: tip, started: start, needed: needed}
@@ -154,7 +158,7 @@ func (c *Client) ObservePendingPair(ctx context.Context, origin LeaseCreation, b
 	if err := pair.checkWindow(time.Now()); err != nil {
 		return none, err
 	}
-	if err := checkLeaseRead(ctx, work); err != nil {
+	if err := read.checkContext(); err != nil {
 		return none, err
 	}
 	return pair, nil
@@ -192,17 +196,18 @@ func validStoppedLease(l billingtypes.Lease, at time.Time) bool {
 	var ended *time.Time
 	switch l.State {
 	case billingtypes.LEASE_STATE_CLOSED:
-		if l.RejectedAt != nil || l.ExpiredAt != nil {
+		if l.RejectedAt != nil || l.ExpiredAt != nil || l.RejectionReason != "" {
 			return false
 		}
 		ended = l.ClosedAt
 	case billingtypes.LEASE_STATE_REJECTED:
-		if l.ClosedAt != nil || l.ExpiredAt != nil || l.AcknowledgedAt != nil {
+		if l.ClosedAt != nil || l.ExpiredAt != nil || l.AcknowledgedAt != nil || l.ClosureReason != "" {
 			return false
 		}
 		ended = l.RejectedAt
 	case billingtypes.LEASE_STATE_EXPIRED:
-		if l.ClosedAt != nil || l.RejectedAt != nil || l.AcknowledgedAt != nil {
+		if l.ClosedAt != nil || l.RejectedAt != nil || l.AcknowledgedAt != nil ||
+			l.ClosureReason != "" || l.RejectionReason != "" {
 			return false
 		}
 		ended = l.ExpiredAt
