@@ -21,6 +21,18 @@ module migrationStorageReturnTests {
   run receiverCancelFaultTest = done.then(attest).then(lose(CallerEnded)).then(afterBorrow(CallerEnded)).expect(not(current))
   run domainFaultTest = sending.then(lose(SessionEnded)).then(afterBorrow(SessionEnded)).expect(not(current))
 
+  run inspection = opening(Inspect).then(idleCheck)
+  run setupReturn = opening(Prepare).then(idleCheck)
+  run releasedReceiver = done.then(attest).then(endStep)
+  run inspectionTest = inspection.then(answer).expect(safe and not(noInspection))
+  run preparationTest = setupReturn.then(answer).expect(safe and not(noPreparation))
+  run inspectionCallerTest = inspection.then(lose(CallerEnded)).then(answer).expect(safe and not(noInspectionRefusal))
+  run setupCallerTest = setupReturn.then(lose(CallerEnded)).then(answer).expect(safe and not(noSetupRefusal))
+  run earlierStepTest = releasedReceiver.then(lose(StepExpired)).then(answer).expect(safe and not(noLateStep))
+  run inspectionFaultTest = inspection.then(lose(CallerEnded)).then(afterBorrow(CallerEnded)).expect(not(current))
+  run setupFaultTest = setupReturn.then(lose(CallerEnded)).then(afterBorrow(CallerEnded)).expect(not(current))
+  run stepExpiryFaultTest = releasedReceiver.then(lose(StepExpired)).then(afterBorrow(StepExpired)).expect(not(current))
+
   run beforeReservationTest = opening(Receive).then(stop).then(reserve(Normal))
     .expect(safe and not(noSpentStop)).then(enter(IgnoreStop)).expect(not(freshEffects))
   run duringWorkerTest = busy.then(stop).then(workerReturned).then(finish(IgnoreStop))
