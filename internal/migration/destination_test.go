@@ -98,6 +98,7 @@ func TestDestinationIntentBindsWholeStack(t *testing.T) {
 		"quantity":          func(t *Target) { t.Items[1].Quantity++ },
 		"sku":               func(t *Target) { t.Items[1].SKU = "other" },
 		"domain":            func(t *Target) { t.Items[1].CustomDomain = "other.example" },
+		"layout bytes":      func(t *Target) { t.LayoutBytes++ },
 		"policy":            func(t *Target) { t.PolicyRevision++ },
 		"source":            func(t *Target) { t.SourceProfilesSHA256 = strings.Repeat("8", 64) },
 		"quote":             func(t *Target) { t.DestinationQuoteSHA256 = strings.Repeat("8", 64) },

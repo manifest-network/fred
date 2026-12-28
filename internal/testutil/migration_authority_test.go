@@ -1748,6 +1748,11 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
+			"DescribeTransferLayout": {"planMigrationVolumes"},
+			"LayoutImage":            {"planMigrationVolumes"},
+			"TransferLayout":         {"planMigrationVolumes"},
+			"EncodedBytes":           {"planTransfer"},
+
 			"SealRecordedSet":          {"newImportPreparer"},
 			"PrivateImportSeal":        {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet"},
 			"PrivateSetStorage":        {},
@@ -2140,6 +2145,10 @@ func repriceOnRestart() {
     _=x.sealInspection
     _=x.sealPlan
     _=x.releaseLayout
+    _=x.DescribeTransferLayout
+    _=x.LayoutImage
+    _=x.TransferLayout
+    _=x.EncodedBytes
     _=importDelivery{}
     _=x.deliveryView
     _=x.receiveAndSync
@@ -2543,6 +2552,11 @@ func bypass(v Verifier,a AbortSource) {
 	{
 		dir: "internal/backend/shared",
 		allowed: map[string][]string{
+			"transferLayoutV2{}":     {"DescribeTransferLayout"},
+			"TransferLayout{}":       {"DescribeTransferLayout"},
+			"layoutBody":             {"type TransferLayout", "DescribeTransferLayout", "TransferLayout.Digest", "TransferLayout.EncodedBytes"},
+			"DescribeTransferLayout": {"DescribeTransferLayout"},
+
 			"PrivateInventory{}":       {"RetentionStore.privateInventory"},
 			"inventoryCheckpoint":      {"type PrivateInventory", "RetentionStore.privateInventory", "CloseSettlement.CheckPrivateReservations", "RetentionStore.SealRecordedSet"},
 			"inventoryMembers":         {"type PrivateInventory", "PrivateInventory.PrivateCount", "PrivateInventory.PrivateMember", "RetentionStore.privateInventory", "CloseSettlement.CheckPrivateReservations"},
@@ -3049,6 +3063,10 @@ func bypass(store *RetentionStore) {
     _=x.privateInventory
     _=x.CheckPrivateReservations
     _=x.PrivateSetStorage
+    _=transferLayoutV2{}
+    _=TransferLayout{}
+    _=x.layoutBody
+    _=x.DescribeTransferLayout
     _=sealTransition{}
     _=x.sealing
     _=x.startRevision

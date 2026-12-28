@@ -22,9 +22,12 @@ func planTransfer(source migration.ProtectedSource, row shared.RetentionEntry, i
 	if err := quote.ValidateTransfer(source, row, target); err != nil {
 		return none, err
 	}
-	layout, err := planMigrationVolumes(row, images, target.Items, quote.Sizing)
+	layout, description, err := planMigrationVolumes(row, images, target.Items, quote.Sizing)
 	if err != nil {
 		return none, err
+	}
+	if target.LayoutBytes != 0 && description.EncodedBytes() > target.LayoutBytes {
+		return none, shared.ErrTransferConflict
 	}
 	return transferPlan{plannedSource: source, plannedLayout: layout}, nil
 }
