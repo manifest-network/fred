@@ -1999,7 +1999,11 @@ after the namespace sync, before releasing any hold.
 
 Compare the parent mount with the startup scan at writer inventory,
 import setup and every transfer mount check. This detects a bind
-already in place before inventory. Pin the scanned XFS parent across
+already in place before inventory. When opening a rooted lookup and
+a separate identity handle, compare both open handles with the scanned
+mount before using the pair. A bind can disappear from the path while
+one handle still refers to the detached mount.
+Pin the scanned XFS parent across
 the whole measurement so a bind over that parent between volumes
 cannot shift or recycle the mount before the
 selected volume is opened, then close it once the selected pins take over.

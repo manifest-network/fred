@@ -211,16 +211,11 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	if !scanned || mount == 0 || parent.VerifyPath() != nil {
 		return none, errImportSetup
 	}
-	dir, err := openXFSRootDirectory(root)
+	dir, err := x.openTransferDevice(root, parent)
 	if err != nil {
 		return none, err
 	}
 	defer func() { _ = dir.Close() }()
-	// NO_XDEV starts below dir. A bind over the parent after the
-	// allocator scan can have the very same device and inode.
-	if !x.sameTransferMount(dir) {
-		return none, errImportSetup
-	}
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
@@ -241,7 +236,7 @@ func (x *xfsVolumeManager) openRecordedPair(ctx context.Context, selected planne
 	if err != nil {
 		return none, err
 	}
-	if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) || parent.VerifyPath() != nil {
+	if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
 		return none, errImportSetup
 	}
 	return importIdentity{directoryName: n, directoryID: id, importMarkerInode: marker}, nil

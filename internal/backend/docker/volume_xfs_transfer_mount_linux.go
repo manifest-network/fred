@@ -83,6 +83,30 @@ func (x *xfsVolumeManager) sameTransferMount(first *os.File, rest ...*os.File) b
 	return pathMountID(x.dataPath) == id
 }
 
+// Each transfer opens the data directory twice. The rooted lookup and
+// the identity witness must belong to the same scanned mount. A bind
+// between the opens can preserve the directory device and inode even
+// when it is detached before either path check.
+func (x *xfsVolumeManager) openTransferDevice(root *os.Root, parent *fsidentity.Directory) (*os.File, error) {
+	if x == nil || root == nil || parent == nil {
+		return nil, errImportSetup
+	}
+	witness, err := parent.OpenSelf()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = witness.Close() }()
+	dir, err := openXFSRootDirectory(root)
+	if err != nil {
+		return nil, err
+	}
+	if !x.sameTransferMount(dir, witness) {
+		_ = dir.Close()
+		return nil, errImportSetup
+	}
+	return dir, nil
+}
+
 // Keep the XFS parent mount alive across multi-volume measurement.
 // Close the temporary root capabilities once the directory pin is verified.
 func (x *xfsVolumeManager) pinTransferParent() (*os.File, error) {
@@ -101,11 +125,11 @@ func (x *xfsVolumeManager) pinTransferParent() (*os.File, error) {
 	if !scanned || parent.VerifyPath() != nil {
 		return nil, errExportStorage
 	}
-	device, err := openXFSRootDirectory(root)
+	device, err := x.openTransferDevice(root, parent)
 	if err != nil {
 		return nil, errExportStorage
 	}
-	if !x.sameTransferMount(device) || parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
+	if parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil {
 		_ = device.Close()
 		return nil, errExportStorage
 	}

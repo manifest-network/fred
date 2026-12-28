@@ -258,7 +258,7 @@ func (x *xfsVolumeManager) inspectImportObjects(ctx context.Context, selected pl
 	if !scanned || parent.VerifyPath() != nil {
 		return errImportSetup
 	}
-	dir, err := openXFSRootDirectory(root)
+	dir, err := x.openTransferDevice(root, parent)
 	if err != nil {
 		return err
 	}
