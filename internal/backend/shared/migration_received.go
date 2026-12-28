@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -89,16 +90,14 @@ func (r *destinationRecord) validateReceived() error {
 			return errInvalidCheckpoint
 		}
 		projects := make(map[uint32]bool, len(p.Members))
-		inodes := make(map[uint64]bool, 2*len(p.Members))
+		var inodes volumetree.ProjectInodes
 		var previous uint64
 		for _, m := range p.Members {
 			if m.Epoch <= previous || m.Epoch > e.Epoch || !validImportProject(m.ProjectID) || projects[m.ProjectID] ||
-				m.RootInode == 0 || m.MarkerInode == 0 || m.MarkerInode == m.RootInode ||
-				inodes[m.RootInode] || inodes[m.MarkerInode] || !validCheckpointDigest(m.TreeSHA256) {
+				!inodes.Add(m.RootInode, m.MarkerInode) || !validCheckpointDigest(m.TreeSHA256) {
 				return errInvalidCheckpoint
 			}
 			projects[m.ProjectID] = true
-			inodes[m.RootInode], inodes[m.MarkerInode] = true, true
 			previous = m.Epoch
 		}
 		if e.Phase == workerReceived && previous == e.Epoch && e.Volume == len(p.Members) {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/fsidentity"
 	"github.com/manifest-network/fred/internal/util"
@@ -44,30 +45,55 @@ func (p importPreparer) sealRecordedSet(ctx context.Context, target plannedReade
 	}
 	err := p.withRecordedReader(ctx, func(work context.Context, v *recordedStorage) error {
 		var err error
-		result, err = p.sealPrivate(work, v, target)
+		// Classify a missing reply before the lifetime postcheck. Shutdown
+		// cannot turn a possibly committed write into a known refusal.
+		result, err = privateSealReply(p.sealPrivate(work, v, target))
+		// The linked context wakes every wait, including the namespace
+		// gate, root reservations, Docker and the journal. Only the
+		// original owners can distinguish shutdown from caller loss.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if ownerErr := v.stillLocal(work); ownerErr != nil {
+				if errors.Is(err, shared.ErrImportSealUnknown) {
+					return errors.Join(shared.ErrImportSealUnknown, ownerErr)
+				}
+				return ownerErr
+			}
+		}
 		return err
 	})
-	if err != nil {
-		// Shutdown or storage cancellation can also win after the
-		// store returned success and the original pins were released.
-		if result != none {
-			return none, errors.Join(shared.ErrImportSealUnknown, err)
+	return privateSealReply(result, err)
+}
+
+// At either return boundary a seal accompanied by a cleanup error must
+// be recovered from the journal. Never expose it as a usable answer.
+func privateSealReply(result shared.PrivateImportSeal, err error) (shared.PrivateImportSeal, error) {
+	var none shared.PrivateImportSeal
+	if err == nil {
+		if result == none {
+			return none, shared.ErrImportSealUnknown
 		}
-		return none, err
+		return result, nil
 	}
-	if result == none {
-		return none, shared.ErrImportSealUnknown
+	if result != none && !errors.Is(err, shared.ErrImportSealUnknown) {
+		err = errors.Join(shared.ErrImportSealUnknown, err)
 	}
-	return result, nil
+	return none, err
 }
 
 func (p *privateImportSet) releasePrivateSet() error {
-	if p.releaseLayout != nil {
-		defer p.releaseLayout()
+	if p == nil {
+		return nil
 	}
-	p.sealRoots.release()
-	if p.sealParent != nil {
-		if err := p.sealParent.Close(); err != nil {
+	// The synchronous owner consumes the entire set, including a
+	// partially acquired reservation. The outer defer may run again.
+	held := *p
+	*p = privateImportSet{}
+	if held.releaseLayout != nil {
+		defer held.releaseLayout()
+	}
+	held.sealRoots.release()
+	if held.sealParent != nil {
+		if err := held.sealParent.Close(); err != nil {
 			return errImportSetup
 		}
 	}
@@ -91,7 +117,7 @@ func (p *privateImportSet) checkPrivateOwner(ctx context.Context) error {
 // Reserve the original journal inodes on the startup-scanned device
 // before opening any private pair. Only a fresh inspection under those
 // reservations can confirm that the current names still match.
-func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shared.PrivateInventory) (shared.PrivateReservationCheck, error) {
+func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shared.PrivateInventory) (check shared.PrivateReservationCheck, err error) {
 	var none shared.PrivateReservationCheck
 	count := inventory.PrivateCount()
 	if p == nil || util.IsNilInterface(ctx) || count == 0 || p.sealAccess == nil || p.sealWriters == nil ||
@@ -99,19 +125,28 @@ func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shar
 		return none, errImportSetup
 	}
 	v := p.sealInspection
-	if v == nil {
+	if v == nil || v.stageManager == nil {
 		return none, errImportSetup
 	}
 	x := v.stageManager
 	if err := v.stillLocal(ctx); err != nil {
 		return none, err
 	}
-	var err error
 	// The private names are outside every managed lease namespace.
 	p.releaseLayout, err = p.sealAccess.retainNamespace(ctx, nil)
 	if err != nil {
 		return none, err
 	}
+	// Only a successful inspection transfers cleanup to the seal owner.
+	// A panic can unwind with a nil named error.
+	reserved := false
+	defer func() {
+		if !reserved {
+			if closeErr := p.releasePrivateSet(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}
+	}()
 	if err := v.refreshBackend(ctx); err != nil {
 		return none, err
 	}
@@ -128,7 +163,6 @@ func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shar
 	if !data.Valid() || data.Device == 0 {
 		return none, errImportSetup
 	}
-	roots := make([]fsidentity.Identity, count)
 	p.sealMembers = make([]privateImportMember, count)
 	for i := range count {
 		if err := v.stillLocal(ctx); err != nil {
@@ -146,17 +180,46 @@ func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shar
 		if err != nil || name.importID != facts.ProjectID {
 			return none, errImportSetup
 		}
-		roots[i] = fsidentity.Identity{Device: data.Device, Inode: facts.RootInode}
 		p.sealMembers[i] = privateImportMember{
 			sealInstance: selected,
-			sealIdentity: importIdentity{directoryName: name, directoryID: roots[i], importMarkerInode: facts.MarkerInode},
+			sealIdentity: importIdentity{directoryName: name, directoryID: fsidentity.Identity{Device: data.Device, Inode: facts.RootInode}, importMarkerInode: facts.MarkerInode},
 		}
+	}
+	roots, err := privateRootIDs(p.sealMembers)
+	if err != nil {
+		return none, err
 	}
 	p.sealRoots, err = p.sealAccess.reserve(ctx, roots)
 	if err != nil {
 		return none, err
 	}
-	return p.inspectPrivateSet(ctx, inventory)
+	check, err = p.inspectPrivateSet(ctx, inventory)
+	reserved = err == nil
+	return check, err
+}
+
+// The access coordinator intentionally coalesces aliases. A private
+// prefix instead requires one physical reservation per journal member.
+// Reject invalid mappings before waiting on another owner's roots.
+func privateRootIDs(members []privateImportMember) ([]fsidentity.Identity, error) {
+	if len(members) == 0 {
+		return nil, errImportSetup
+	}
+	roots := make([]fsidentity.Identity, len(members))
+	names := make(map[string]bool, len(members))
+	device := members[0].sealIdentity.directoryID.Device
+	var inodes volumetree.ProjectInodes
+	for i, m := range members {
+		id := m.sealIdentity
+		name, root := id.directoryName.value(), id.directoryID
+		if name == "" || names[name] || !root.Valid() || device == 0 || root.Device != device ||
+			!inodes.Add(root.Inode, id.importMarkerInode) {
+			return nil, errImportSetup
+		}
+		names[name] = true
+		roots[i] = root
+	}
+	return roots, nil
 }
 
 func (p *privateImportSet) ComparePrivateMember(ctx context.Context, r shared.RecordedReader) (shared.RecordedComparison, error) {
@@ -267,8 +330,8 @@ func (p *privateImportSet) inspectPrivateRoots(ctx context.Context) error {
 func (p *privateImportSet) excludePrivateMounts(ctx context.Context, w writerInventory) error {
 	writers, err := p.sealWriters(ctx)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if ownerErr := p.sealInspection.stillLocal(ctx); ownerErr != nil {
+			return ownerErr
 		}
 		return errImportSetup
 	}
@@ -292,8 +355,5 @@ func (p *privateImportSet) excludePrivateMounts(ctx context.Context, w writerInv
 			all[i].Mounts[j].ReadOnly = false
 		}
 	}
-	if err := w.checkWriters(ctx, all); err != nil {
-		return err
-	}
-	return nil
+	return w.checkWriters(ctx, all)
 }

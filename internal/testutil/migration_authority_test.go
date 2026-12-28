@@ -1758,7 +1758,7 @@ func bypass() {
 			"EncodedBytes":           {"planTransfer"},
 
 			"SealRecordedSet":          {"newImportPreparer"},
-			"PrivateImportSeal":        {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet"},
+			"PrivateImportSeal":        {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet", "privateSealReply"},
 			"PrivateSetStorage":        {},
 			"PrivateInventory":         {"privateImportSet.ReservePrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet"},
 			"PrivateReservationCheck":  {"privateImportSet.ReservePrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet"},
@@ -1769,9 +1769,11 @@ func bypass() {
 			"BoundImportSeal":          {},
 			"sealRecordedSet":          {"importPreparer.sealRecordedSet"},
 			"sealPrivate":              {"type importPreparer", "newImportPreparer", "importPreparer.sealRecordedSet"},
-			"privateImportSet{}":       {"newImportPreparer"},
+			"privateImportSet{}":       {"newImportPreparer", "privateImportSet.releasePrivateSet"},
 			"privateImportMember{}":    {"privateImportSet.ReservePrivateSet"},
-			"releasePrivateSet":        {"newImportPreparer", "privateImportSet.releasePrivateSet"},
+			"releasePrivateSet":        {"newImportPreparer", "privateImportSet.releasePrivateSet", "privateImportSet.ReservePrivateSet"},
+			"privateRootIDs":           {"privateImportSet.ReservePrivateSet", "privateRootIDs"},
+			"privateSealReply":         {"importPreparer.sealRecordedSet", "newImportPreparer", "privateSealReply"},
 			"ReservePrivateSet":        {"privateImportSet.ReservePrivateSet"},
 			"ComparePrivateMember":     {"privateImportSet.ComparePrivateMember"},
 			"CheckPrivateSet":          {"privateImportSet.CheckPrivateSet"},
@@ -1781,7 +1783,7 @@ func bypass() {
 			"inspectPrivateRoots":      {"privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
 			"excludePrivateMounts":     {"privateImportSet.inspectPrivateSet", "privateImportSet.excludePrivateMounts"},
 			"sealInstance":             {"type privateImportMember", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
-			"sealIdentity":             {"type privateImportMember", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
+			"sealIdentity":             {"type privateImportMember", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots", "privateRootIDs"},
 			"sealParent":               {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.releasePrivateSet", "privateImportSet.checkPrivateOwner", "privateImportSet.hasPrivateSet", "privateImportSet.inspectPrivateSet"},
 			"sealRoots":                {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.releasePrivateSet", "privateImportSet.hasPrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
 			"sealMembers":              {"type privateImportSet", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.hasPrivateSet", "privateImportSet.CheckPrivateSet", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots"},
@@ -1789,7 +1791,7 @@ func bypass() {
 			"sealAccess":               {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.hasPrivateSet"},
 			"sealWriters":              {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.excludePrivateMounts"},
 			"sealSettlement":           {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet"},
-			"sealInspection":           {"type privateImportSet", "newImportPreparer", "privateImportSet.checkPrivateOwner", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots", "privateImportSet.hasPrivateSet"},
+			"sealInspection":           {"type privateImportSet", "newImportPreparer", "privateImportSet.checkPrivateOwner", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember", "privateImportSet.inspectPrivateSet", "privateImportSet.inspectPrivateRoots", "privateImportSet.excludePrivateMounts", "privateImportSet.hasPrivateSet"},
 			"sealPlan":                 {"type privateImportSet", "newImportPreparer", "privateImportSet.ReservePrivateSet", "privateImportSet.ComparePrivateMember"},
 			"releaseLayout":            {"type privateImportSet", "privateImportSet.releasePrivateSet", "privateImportSet.ReservePrivateSet", "privateImportSet.hasPrivateSet"},
 
@@ -1965,7 +1967,7 @@ func bypass() {
 			"importInspection":      {"type importPreparer", "importPreparer.prepareStage", "newImportPreparer", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader"},
 			"storageInspection{}":   {"newImportPreparer"},
 			"stageManager":          {"type storageInspection", "newImportPreparer", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "recordedStorage.inspectRecordedStage", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "privateImportSet.inspectPrivateRoots", "privateImportSet.inspectPrivateSet", "storageInspection.forRecordedImport", "recordedStorage.compareSet"},
-			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "recordedStorage.inspectRecordedStage", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "storageInspection.forRecordedImport", "recordedStorage.compareSet"},
+			"stillLocal":            {"type storageInspection", "newImportPreparer", "storageInspection.checkHeldImport", "storageInspection.inspectLockedImport", "storageInspection.receiveImport", "storageInspection.syncPinnedImport", "importPreparer.prepareStage", "recordedStorage.inspectRecordedStage", "importPreparer.receiverFor", "importPreparer.receiveAndRecord", "importPreparer.pinnedReceiver", "importPreparer.withRecordedReader", "importPreparer.sealRecordedSet", "privateImportSet.ReservePrivateSet", "privateImportSet.checkPrivateOwner", "storageInspection.forRecordedImport", "recordedStorage.compareSet", "privateImportSet.excludePrivateMounts"},
 			"CheckEmptyImport":      {"heldImport.CheckEmptyImport"},
 			"CheckDeliveredImport":  {"heldImport.CheckDeliveredImport", "newImportPreparer"},
 			"inspectStorage":        {"heldImport.CheckEmptyImport", "heldImport.CheckDeliveredImport", "heldImport.inspectStorage"},
@@ -2084,9 +2086,9 @@ func bypass() {
 			"openRecordedPair":                 {"recordedStorage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.inspectPrivateRoots"},
 			"openRecordedMarker":               {"importFiles.openRecordedMarker", "xfsVolumeManager.openRecordedPair"},
 			"importIdentity{}":                 {"xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet"},
-			"directoryName":                    {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "recordedStorage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet"},
-			"directoryID":                      {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "recordedStorage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateRoots", "privateImportSet.inspectPrivateSet"},
-			"importMarkerInode":                {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "recordedStorage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet"},
+			"directoryName":                    {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "recordedStorage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateSet", "privateRootIDs"},
+			"directoryID":                      {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "recordedStorage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateImportSet.inspectPrivateRoots", "privateImportSet.inspectPrivateSet", "privateRootIDs"},
+			"importMarkerInode":                {"type importIdentity", "xfsVolumeManager.inspectPinnedImport", "xfsVolumeManager.inspectImportObjects", "recordedStorage.inspectRecordedStage", "xfsVolumeManager.openRecordedPair", "privateImportSet.ReservePrivateSet", "privateRootIDs"},
 			"RecordedImport":                   {"recordedStorage.inspectRecordedStage", "recordedStorage.currentMember", "type recordedJournal", "storageInspection.checkRecordedStage"},
 			"RecordedRetainedImport":           {},
 			"RecordedBoundImport":              {},
@@ -2139,6 +2141,8 @@ func repriceOnRestart() {
     _=x.sealPrivate
     _=privateImportSet{}
     _=privateImportMember{}
+    _=x.privateSealReply
+    _=x.privateRootIDs
     _=x.releasePrivateSet
     _=x.ReservePrivateSet
     _=x.ComparePrivateMember

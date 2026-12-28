@@ -130,10 +130,11 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 			sealAccess: &b.volumeAccess, sealSettlement: closeOwner, sealWriters: b.docker.ListVolumeWriters}
 		defer func() {
 			if closeErr := held.releasePrivateSet(); closeErr != nil {
-				err = errors.Join(err, closeErr)
+				result, err = privateSealReply(result, errors.Join(err, closeErr))
 			}
 		}()
-		return store.SealRecordedSet(ctx, target.assignedReader, held)
+		// Classify a missing reply before cleanup can report its own error.
+		return privateSealReply(store.SealRecordedSet(ctx, target.assignedReader, held))
 	}
 	return importPreparer{sealPrivate: seal, importShutdown: b.stopCtx, importInspection: importInspection, receivePrivate: receive, preparePrivate: func(ctx context.Context, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 		var none, stage freshImport
