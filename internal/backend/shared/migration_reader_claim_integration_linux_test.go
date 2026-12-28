@@ -461,8 +461,9 @@ func TestIntegration_WorkerReaderReturn(t *testing.T) {
 					case "refused-read":
 						defer f.b.pool.HoldUnaccountedFootprint().Release()
 						require.ErrorIs(t, live.currentReader(op), ErrResourceAccountingIncomplete)
-						// Entry, view entry, then return from the refused view.
-						trip.remaining = 3
+						// Entry, both sides of the owner lookup, then the outer
+						// guard after the refused read. Keep both checks live.
+						trip.remaining = 4
 						require.ErrorIs(t, live.currentReader(trip), context.Canceled)
 						return nil
 					}

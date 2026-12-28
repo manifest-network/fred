@@ -144,7 +144,8 @@ func runCommittedRead(t *testing.T, mode string) {
 		return nil
 	}
 	run := func() error {
-		if mode == "domain-submit" || mode == "domain-join" {
+		switch mode {
+		case "caller-submit", "caller-join", "domain-submit", "domain-join":
 			return withinWorkerDomain(domain, b.group, before.recordedScope.Source.Intent.Destination, b.device, func(g workerGuard) error {
 				a, err := g.startRecordedCheck(work, before, inspect)
 				if err != nil {
@@ -166,7 +167,10 @@ func runCommittedRead(t *testing.T, mode string) {
 			fail := run()
 			require.Error(t, fail)
 			switch mode {
-			case "cancel", "caller-submit", "caller-join":
+			case "cancel":
+				require.ErrorIs(t, fail, context.Canceled)
+				require.ErrorIs(t, work.Err(), context.Canceled)
+			case "caller-submit", "caller-join":
 				require.ErrorIs(t, fail, context.Canceled)
 				require.ErrorIs(t, work.Err(), context.Canceled)
 				require.NoError(t, domain.Err())
@@ -220,6 +224,7 @@ func TestIntegration_WorkerReaderPins(t *testing.T) {
 	defer func() { require.NoError(t, unix.Unmount(path, 0)) }()
 	file := filepath.Join(path, "marker")
 	require.NoError(t, os.WriteFile(file, []byte("1"), 0600))
+	require.NoError(t, os.Chmod(file, 0600))
 	dir, err := os.Open(path)
 	require.NoError(t, err)
 	defer dir.Close()
@@ -229,6 +234,8 @@ func TestIntegration_WorkerReaderPins(t *testing.T) {
 	var root, id unix.Stat_t
 	require.NoError(t, unix.Fstat(int(dir.Fd()), &root))
 	require.NoError(t, unix.Fstat(int(marker.Fd()), &id))
+	require.Equal(t, uint32(unix.S_IFDIR|0700), root.Mode)
+	require.Equal(t, uint32(unix.S_IFREG|0600), id.Mode)
 	require.NotZero(t, root.Dev)
 	require.Equal(t, root.Dev, id.Dev)
 	d := worker.Device{Major: unix.Major(root.Dev), Minor: unix.Minor(root.Dev)}
