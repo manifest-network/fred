@@ -177,6 +177,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_handoff_snapshot](migration_handoff_snapshot.qnt) | Preserve the exact layout under one private seal, spend prepaid journal bytes only once and recover a committed layout without A. | 1,284 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
+| [migration_creation_read](migration_creation_read.qnt) | Identify the new lease from one registered transaction, its creation event and the exact bytes on the expected chain. | 235 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
@@ -392,6 +393,31 @@ a competing close, an interrupted retry and a delayed abort. TLC reaches
 The suite includes 32 safety mutations, 15 reachability witnesses and
 four controls that each drop a fairness assumption.
 
+### Reading a registered creation
+
+The [creation read](migration_creation_read.qnt) refines the observation
+in [target registration](migration_target.qnt). The provider has already
+recorded one signed transaction hash. A successful result must have that
+hash, a positive height and one creation event. Each required attribute
+has one value. Match the tenant, provider, number of ordered items and
+sealed manifest digest. Take the new UUID from the event and exclude
+the source. Check the same height on the expected chain and exactly one
+copy of the registered bytes in that block.
+
+The model assumes a trusted node and abstracts byte equality under the
+registered hash. Two matching fixtures vary the height and created UUID.
+Each bad fixture changes one fact at a time. Missing RPC evidence and a
+contradictory response are distinct failures. Neither changes the durable
+registration. Restart discards all partial observations and the reader
+checks the original caller through the reply. The observation does not
+establish current lease state, time remaining, exact items or permission
+to bind. This model has no broadcast, placement or cleanup action.
+
+There are [59 schedules](migration_creation_read_test.qnt), 28 safety
+mutations, eight witnesses and six controls that each remove one fairness
+assumption. TLC visits 235 states for safety and termination and 171 for
+recovery under a stable retry.
+
 ### Conditional progress
 
 ```sh
@@ -423,6 +449,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
 | `migration_export_drain` | Drain requested, with at most one lost response | Return success or refusal under weak fairness for request, transaction, reply and reopen. | Removing any one obligation permits indefinite stuttering. No fairness on worker exit is assumed. |
 | `migration_export_close` | A close command arrives, or a matching closed owner reopens | A request settles. A fresh command after restart can recover the same stop. | Weak fairness for the write and the answer. Successful replay requires a stable closed owner and a fresh matching command and caller that stay live through the reply. |
+| `migration_creation_read` | One registered lookup, with at most one restart | The call settles. On retry the reader can recover the UUID from complete matching evidence. | Weak fairness for the result, block and reply separately. A successful retry also needs a live caller and the trusted node to return both exact records. |
 | `migration_recovery_reader` | Reader supervisor lost | The reader hold is eventually retired without restoring a result. | The original group and ledger become available, any pending creation resolves, an orphan exits and reconciliation runs. |
 | `migration_recovery_reader` | Cancellation while the supervisor is live | The hold is eventually retired by the supervisor or by reconciliation after a crash. | The same assumptions as for a lost supervisor, plus a live supervisor eventually attempting retirement when enabled. |
 | `migration_reader_return` | A local reader has received the stage | The supervisor returns a local observation or refuses it. | The child eventually exits and the original supervisor completes its wait, result check, join and return decision under weak fairness. |
