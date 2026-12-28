@@ -1,0 +1,142 @@
+package shared
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// ImportSnapshot is a local observation. Only the hash of the exact
+// retained stack may leave this boundary. It cannot activate a target,
+// acknowledge custody, retire the source or release the reservation.
+type ImportSnapshot struct {
+	snapshotSeal     PrivateImportSeal
+	snapshotManifest string
+}
+
+var (
+	ErrImportSnapshotAbsent  = errors.New("no layout saved for this private import")
+	ErrImportSnapshotUnknown = errors.New("destination snapshot requires reconciliation")
+)
+
+// ManifestSHA256 describes the canonical retained stack. It can differ
+// from the hash of the source's original, possibly superseded upload.
+func (v ImportSnapshot) ManifestSHA256() string {
+	if v.snapshotSeal.sealStore == nil {
+		return ""
+	}
+	return v.snapshotManifest
+}
+
+// ReadImportSnapshot needs a current local seal. A retained or bound
+// booking can recover that seal without contacting the source. A stale
+// checkpoint cannot establish either absence or successful storage.
+func (s *RetentionStore) ReadImportSnapshot(ctx context.Context, seal PrivateImportSeal) (ImportSnapshot, error) {
+	var none ImportSnapshot
+	r, err := s.recordedOwner(ctx, seal.sealStore, seal.sealKey, seal.sealFence)
+	if err != nil {
+		return none, err
+	}
+	current, err := r.privateSeal(s, seal.sealKey)
+	if err != nil || current != seal {
+		return none, ErrTransferConflict
+	}
+	if r.Phase == destinationSealed {
+		return none, ErrImportSnapshotAbsent
+	}
+	if r.Phase != destinationFrozen || r.FrozenLayout == nil {
+		return none, errInvalidCheckpoint
+	}
+	raw, err := json.Marshal(r.FrozenLayout.Manifest)
+	if err != nil {
+		return none, errInvalidCheckpoint
+	}
+	result := ImportSnapshot{snapshotSeal: current, snapshotManifest: sourceDigest(raw)}
+	if err := checkClaimContext(ctx); err != nil {
+		return none, err
+	}
+	return result, nil
+}
+
+// SaveImportSnapshot checks the exact sealed predecessor in the owner's
+// transaction. A fresh observation can replay an identical layout. After
+// any uncertain commit, recover a new seal and read the local journal.
+func (s *RetentionStore) SaveImportSnapshot(ctx context.Context, seal PrivateImportSeal, description TransferLayout) (ImportSnapshot, error) {
+	var none ImportSnapshot
+	if err := checkClaimContext(ctx); err != nil {
+		return none, err
+	}
+	if _, ok := ctx.Deadline(); !ok || s == nil || seal.sealStore != s || seal.sealFence == 0 ||
+		!validCheckpointDigest(seal.sealCheckpoint) || description.EncodedBytes() == 0 || description.EncodedBytes() > maxAuthoritativeRecordBytes {
+		return none, ErrTransferConflict
+	}
+	// Decode outside the lock. The private bytes came directly from
+	// the planner. Never hydrate a permission from the description.
+	var layout transferLayoutV2
+	body := []byte(description.layoutBody)
+	if err := decodeStrictAuthoritativeObject(body, maxAuthoritativeRecordBytes, &layout); err != nil {
+		return none, ErrTransferConflict
+	}
+	canonical, err := json.Marshal(layout)
+	if err != nil || string(canonical) != description.layoutBody {
+		return none, ErrTransferConflict
+	}
+	digest := sourceDigest(body)
+	expected := seal
+	admitted := false
+	err = s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
+		if s.destinationConfig.Pool.accountingBlockedLocked() {
+			return nil, ErrResourceAccountingIncomplete
+		}
+		r, err := s.importOwner(tx, seal.sealStore, seal.sealKey, seal.sealFence)
+		if err != nil {
+			return nil, err
+		}
+		current, err := r.privateSeal(s, seal.sealKey)
+		if err != nil || current != seal || r.Booking == nil || r.Booking.ImportSet == nil ||
+			r.Booking.ImportSet.LayoutSHA256 != digest || len(body) > r.Booking.Target.LayoutBytes {
+			return nil, ErrTransferConflict
+		}
+		if r.Phase == destinationFrozen {
+			return nil, checkClaimContext(ctx)
+		}
+		if r.Phase != destinationSealed {
+			return nil, ErrTransferConflict
+		}
+		r.Phase, r.FrozenLayout, r.snapshotting = destinationFrozen, &layout, seal
+		// Check semantic fit before classifying any error as an uncertain
+		// write. The store repeats this inspection on every subsequent read.
+		normalized := *r
+		normalized.Phase, err = r.validatedSealOrigin()
+		if err != nil || normalized.validateSnapshot() != nil {
+			return nil, ErrTransferConflict
+		}
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return nil, err
+		}
+		checkpoint, err := importEpochs.checksum(raw, r.importCheckpoint)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkClaimContext(ctx); err != nil {
+			return nil, err
+		}
+		expected.sealCheckpoint = checkpoint
+		admitted = true
+		return r, nil
+	})
+	if err != nil {
+		if admitted {
+			return none, errors.Join(ErrImportSnapshotUnknown, err)
+		}
+		return none, err
+	}
+	result, err := s.ReadImportSnapshot(ctx, expected)
+	if err != nil {
+		return none, errors.Join(ErrImportSnapshotUnknown, err)
+	}
+	return result, nil
+}

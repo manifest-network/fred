@@ -2431,6 +2431,32 @@ directory and marker under these reservations, one pair at a time.
 After the last reader finishes, repeat the checks against the new
 journal revision and revisit every project, quota and marker.
 
+### Recovering the retained layout on B
+
+The [snapshot transition](../internal/backend/shared/migration_snapshot_linux.go)
+requires the current local seal. Recheck its issuer, fence, accounting
+and complete owner checksum in the transaction. Persist only the exact
+v2 layout committed by the import set. A fresh read of the same result
+spends no extra space. An old seal, a changed plan, a missing reservation
+or an unsettled ledger cannot advance the booking.
+
+The [journal](../internal/backend/shared/migration_snapshot.go) replaces
+the four-byte phase with `snap` and binds the layout and receipt prefix
+to the same transfer checkpoint. It verifies the complete source and
+destination profiles and rechecks the instance count against durable
+mount declarations. Only the reserved journal bytes are consumed. No
+change passes through the live price resolver. After losing a response,
+recover a current local seal using the retained booking or exact stopped
+cohort. Read that seal again before retrying. A blocked store, uncertain
+commit or stale handle cannot establish absence.
+
+A local observation reports the SHA-256 digest of the retained stack
+encoded with the same JSON representation used by the layout. This can
+differ from an earlier upload. B can verify the saved description after
+A is gone. The snapshot grants no permission to create or bind a lease,
+activate, release or delete anything. The placement decision, both
+participants' promises and custody still require separate evidence.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present

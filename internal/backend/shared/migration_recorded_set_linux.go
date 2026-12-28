@@ -26,7 +26,7 @@ func (r destinationRecord) completeReaderSet() (string, error) {
 		return "", ErrTransferBusy
 	}
 	p := r.Received
-	if r.Phase == destinationSealed || !r.completeImportPrefix() {
+	if r.hasPrivateSeal() || !r.completeImportPrefix() {
 		return "", ErrTransferConflict
 	}
 	prefix := *p
