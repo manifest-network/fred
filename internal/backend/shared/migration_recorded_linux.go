@@ -136,10 +136,12 @@ func (s *RetentionStore) recordedOwner(ctx context.Context, issuer *RetentionSto
 			return readErr
 		})
 	}()
-	if err != nil {
-		return nil, err
+	// Check the caller after unlocking, including on an accounting
+	// refusal or a journal mismatch. Neither outcome grants custody.
+	if stopped := checkClaimContext(ctx); stopped != nil {
+		return nil, stopped
 	}
-	if err := checkClaimContext(ctx); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return owner, nil

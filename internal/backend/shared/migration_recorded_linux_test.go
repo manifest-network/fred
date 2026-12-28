@@ -267,6 +267,43 @@ func TestReceiptRecordedNeedsBoundCohort(t *testing.T) {
 	require.Equal(t, predicted, actual)
 }
 
+func TestReceiptRecordedRefusedReadReturn(t *testing.T) {
+	f := newReceivedFixture(t)
+	f.dirty(t)
+	f.submit(t)
+	s := f.b.store
+	v, err := s.RecordedRetainedImport(t.Context(), f.receipt, 1)
+	require.NoError(t, err)
+	before, rows := f.b.snapshot(t), epochRows(t, s, importEpochs)
+
+	for _, mode := range []string{"foreign-fence", "accounting"} {
+		t.Run(mode, func(t *testing.T) {
+			entry, want := v, ErrTransferConflict
+			if mode == "accounting" {
+				defer f.b.pool.HoldUnaccountedFootprint().Release()
+				want = ErrResourceAccountingIncomplete
+			} else {
+				entry.recordedScope.DestinationFence++
+			}
+			// With a live caller the refusal must still reach the reader.
+			got, err := s.CheckRecordedImport(t.Context(), entry)
+			require.ErrorIs(t, err, want)
+			require.Zero(t, got)
+
+			// Cancel at the first observation after the pool and journal wait.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			trip := &receiptDeadline{Context: ctx, remaining: 2, cancel: cancel}
+			got, err = s.CheckRecordedImport(trip, entry)
+			require.ErrorIs(t, err, context.Canceled)
+			require.Zero(t, got)
+			require.Zero(t, trip.remaining)
+		})
+	}
+	require.Equal(t, before, f.b.snapshot(t))
+	require.Equal(t, rows, epochRows(t, s, importEpochs))
+}
+
 func TestReceiptRecordedStoppedCohort(t *testing.T) {
 	f, r, bound := newDirtyBoundFixture(t)
 	b, scope, stop := f.b, f.scope, bound.boundCohort
