@@ -198,6 +198,10 @@ func TestTransferReceivedPrefixRejectsInvalidChanges(t *testing.T) {
 		"reused epoch": func(r *destinationRecord) {
 			r.Received.Members = append(r.Received.Members, receivedMember{Epoch: 1, ProjectID: 81, RootInode: 22, MarkerInode: 23, TreeSHA256: strings.Repeat("2", 64)})
 		},
+		"reserved project": func(r *destinationRecord) {
+			f.appendReceived(r)
+			r.Received.Members[1].ProjectID = math.MaxUint32
+		},
 		"duplicate identity": func(r *destinationRecord) {
 			m := r.Received.Members[0]
 			m.Epoch++

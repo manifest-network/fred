@@ -2,7 +2,6 @@ package shared
 
 import (
 	"context"
-	"math"
 	"os"
 	"sync/atomic"
 
@@ -26,7 +25,7 @@ type StageLayout struct {
 func (l StageLayout) coversInstance(t migration.Transfer, limit int) bool {
 	return t.Volume > 0 && t.Volume <= l.Durable && l.Durable <= limit && limit <= backend.MaxOperationQuantity &&
 		(t.Volume == 1 || l.Durable == limit) &&
-		l.ProjectID != 0 && l.ProjectID != math.MaxUint32
+		validImportProject(l.ProjectID)
 }
 
 // StagePin correlates the original storage borrow with a later setup

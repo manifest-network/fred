@@ -1018,7 +1018,8 @@ sync, matching cached bytes or a delayed comparison cannot substitute
 for that transaction. Keep the unrecorded attempt private and charged.
 Prove the worker group has drained and reclaim that exact attempt
 before advancing to a fresh epoch. A failed second transfer or an
-unused grant preserves the verified first volume.
+unused grant preserves the verified first volume. A trusted digest for
+reinspection must come from the recorded member for that attempt.
 
 Before sealing the set, inspect every recorded member again. On abort,
 check both the empty recorded prefix and the absence of physical
@@ -2310,6 +2311,21 @@ member. Never infer success from a dirty checkpoint, an empty worker
 group or a directory. A journal entry by itself cannot expose data,
 acknowledge the peer or authorize a refund.
 
+The [journal lookup](../internal/backend/shared/migration_recorded_linux.go)
+starts from a fresh receipt for the retained booking or the exact stopped
+cohort. Select an ordinal only from its committed prefix. Reconstruct the
+transfer from the member’s original epoch, even after an unused grant or
+a later success. A pending or dirty worker, an accounting hold or a stale
+store blocks the lookup. Rechecking compares the complete observation,
+including the latest checkpoint checksum. Any intervening retirement or
+new admission requires a fresh lookup.
+
+Each observation describes the journal at one read. It does not hold a
+worker or storage lock. Before using the data, recovery still owes a fresh
+inspection of the filesystem, canonical marker, quota and project, plus
+a comparison of the tree by a bounded isolated reader. Never derive a
+stage path, expected digest or project from the caller.
+
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
 that slot. Once the private file check succeeds, the sender must present
@@ -2507,8 +2523,9 @@ A retirement may fence even an out-of-order grant without advancing
 that list. A verified or reclaimed worker may settle only from its
 exact dirty predecessor. Roll back any refund that would abandon an
 earlier instance, even when the last attempt left no writes. The
-journal validates these states on recovery. Only a future storage
-owner with current verification or cleanup evidence may create them.
+journal validates these states on recovery. Only the original verified
+delivery can append a member. A future cleanup owner must independently
+prove reclamation before recording a cleared attempt.
 
 The local inode and recovery limits here are dedicated migration budgets.
 The external feature remains disabled pending host headroom checks,

@@ -2,6 +2,7 @@ package shared
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 
 	bolt "go.etcd.io/bbolt"
@@ -34,6 +35,12 @@ type receivedMember struct {
 	RootInode   uint64 `json:"root_inode"`
 	MarkerInode uint64 `json:"marker_inode"`
 	TreeSHA256  string `json:"tree_sha256"`
+}
+
+// XFS import allocation and quota checks exclude both sentinels.
+// Apply the same boundary when admitting a stage and replaying the journal.
+func validImportProject(id uint32) bool {
+	return id != 0 && id != math.MaxUint32
 }
 
 // The exact durable count is known after independent layout verification.
@@ -83,7 +90,7 @@ func (r *destinationRecord) validateReceived() error {
 		inodes := make(map[uint64]bool, 2*len(p.Members))
 		var previous uint64
 		for _, m := range p.Members {
-			if m.Epoch <= previous || m.Epoch > e.Epoch || m.ProjectID == 0 || projects[m.ProjectID] ||
+			if m.Epoch <= previous || m.Epoch > e.Epoch || !validImportProject(m.ProjectID) || projects[m.ProjectID] ||
 				m.RootInode == 0 || m.MarkerInode == 0 || m.MarkerInode == m.RootInode ||
 				inodes[m.RootInode] || inodes[m.MarkerInode] || !validCheckpointDigest(m.TreeSHA256) {
 				return errInvalidCheckpoint
