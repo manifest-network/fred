@@ -3,6 +3,7 @@ package shared
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"golang.org/x/sys/unix"
@@ -25,9 +26,15 @@ type ExportGuard struct{ activeSource *sourceOpening }
 
 type sourceOpening struct {
 	ctx            context.Context
+	sourceWork     context.Context
+	stopSend       context.CancelFunc
 	launch         *exportLaunch
 	borrow         worker.Exclusive
 	sourcePinSpent atomic.Bool
+	sendState      sync.Mutex
+	sendStarted    bool
+	sendRetiring   bool
+	sendDone       chan struct{}
 }
 
 func (l exportLaunch) exportPermit() ExportPermit {
@@ -71,7 +78,7 @@ func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t mig
 	if util.IsNilInterface(ctx) || action == nil || !l.matchesSource(s, t, device) {
 		return ErrTransferConflict
 	}
-	if err := ctx.Err(); err != nil {
+	if err := l.launchGuard.checkStorageContext(ctx); err != nil {
 		return err
 	}
 	if l.sourceOpenSpent.Load() {
@@ -84,7 +91,7 @@ func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t mig
 		if l.sourceOpenSpent.Load() {
 			return ErrTransferBusy
 		}
-		guard := ExportGuard{activeSource: &sourceOpening{ctx: ctx, launch: l, borrow: x}}
+		guard := ExportGuard{activeSource: &sourceOpening{ctx: ctx, sourceWork: ctx, launch: l, borrow: x}}
 		err := guard.Check(s, t, device)
 		if errors.Is(err, errExportLockBusy) {
 			return err
@@ -100,7 +107,21 @@ func (p ExportPermit) borrowSource(ctx context.Context, s *RetentionStore, t mig
 	if !entered {
 		return ErrTransferBusy
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Retiring the opening cancels its own work. Only the original
+	// storage caller and domain must remain live across that wait.
+	return g.checkStorageContext(ctx)
+}
+
+// Sending adds a cancelable lifetime for early callback return. Its
+// cancellation can lag behind the caller, so neither replaces the other.
+func (a *sourceOpening) checkSourceContext() error {
+	if a == nil || a.launch == nil {
+		return ErrTransferConflict
+	}
+	return a.launch.launchGuard.checkStorageWork(a.ctx, a.sourceWork)
 }
 
 // Check revalidates the settled close, exact pin, launch checkpoint,
@@ -111,7 +132,7 @@ func (g ExportGuard) Check(s *RetentionStore, t migration.Transfer, device uint6
 	if a == nil || !a.launch.matchesSource(s, t, device) {
 		return ErrTransferConflict
 	}
-	if err := a.ctx.Err(); err != nil {
+	if err := a.checkSourceContext(); err != nil {
 		return err
 	}
 	l := a.launch
@@ -124,6 +145,6 @@ func (g ExportGuard) Check(s *RetentionStore, t migration.Transfer, device uint6
 		if err != nil || grant != t {
 			return ErrTransferConflict
 		}
-		return a.ctx.Err()
+		return a.checkSourceContext()
 	})
 }

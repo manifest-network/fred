@@ -82,6 +82,8 @@ func (p Peers) Connect(t *testing.T, ctx context.Context, out migration.ExportGr
 		c   stream.ExportSession
 		err error
 	}
+	work, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
 	accepted := make(chan answer, 1)
 	go func() {
 		raw, err := p.Listener.AcceptTCP()
@@ -89,13 +91,26 @@ func (p Peers) Connect(t *testing.T, ctx context.Context, out migration.ExportGr
 			accepted <- answer{err: err}
 			return
 		}
-		c, err := p.Source.Accept(ctx, raw, out)
+		c, err := p.Source.Accept(work, raw, out)
 		accepted <- answer{c, err}
 	}()
-	b, err := p.Destination.Pull(ctx, in)
-	require.NoError(t, err)
+	b, err := p.Destination.Pull(work, in)
+	if err == nil {
+		t.Cleanup(func() { _ = b.Close() })
+	} else {
+		// Pull can fail before dialing. Wake the acceptor as well
+		// as any handshake already in progress, then join it.
+		cancel()
+		_ = p.Listener.SetDeadline(time.Now())
+	}
 	a := <-accepted
+	if a.err == nil {
+		t.Cleanup(func() { _ = a.c.Close() })
+	}
+	if err != nil {
+		_ = p.Listener.SetDeadline(time.Time{})
+	}
+	require.NoError(t, err)
 	require.NoError(t, a.err)
-	t.Cleanup(func() { _ = a.c.Close(); _ = b.Close() })
 	return a.c, b
 }

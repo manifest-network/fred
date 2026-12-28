@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -85,7 +86,11 @@ func TestIntegration_WorkerImportReturn(t *testing.T) {
 			_, err = claim.CheckImportReturn(x, received, right.target, reconnected.receiver, scope, right.dev)
 			require.ErrorIs(t, err, ErrDomain)
 
+			canceled, end := context.WithCancel(ctx)
+			end()
 			for _, change := range []func(*comparedImport){
+				func(r *comparedImport) { r.importCaller = nil },
+				func(r *comparedImport) { r.importCaller = canceled },
 				func(r *comparedImport) { c := *r.importCommand; r.importCommand = &c },
 				func(r *comparedImport) { reader := *r.importReader; r.importReader = &reader },
 				func(r *comparedImport) { r.importReader = nil },
@@ -100,6 +105,12 @@ func TestIntegration_WorkerImportReturn(t *testing.T) {
 				require.ErrorIs(t, err, ErrDomain)
 				require.Zero(t, got)
 			}
+			missingResult := *received.returnedImport
+			missingResult.importComparison = Comparison{}
+			noResult := ImportReturn{returnedImport: &missingResult, returnedStage: pins}
+			rejected, err := claim.CheckImportReturn(x, noResult, right.target, p.receiver, scope, right.dev)
+			require.ErrorIs(t, err, errRootLoan)
+			require.Zero(t, rejected)
 			require.NoError(t, check())
 			child, _ := liveProcessFixture(t, i.idleLease.directory)
 			got, compared, err := verified.CheckReturnedImportDomain()
@@ -380,9 +391,9 @@ func checkImportPreflight(t *testing.T, ctx context.Context, f *launchFixture, s
 	bare, err := Open(f.local, f.domain.assigned.policy)
 	require.NoError(t, err)
 	require.NoError(t, bare.WithIdle(ctx, f.local, f.dev, func(i Idle) error {
-		claim, _, err := i.ReserveLaunch(f.local, f.dev)
+		claim, stamp, err := i.ReserveLaunch(f.local, f.dev)
 		require.NoError(t, err)
-		f.custody.claim = claim
+		f.custody.claim, f.custody.stamp = claim, stamp
 		return i.WithExclusive(f.local, f.dev, check)
 	}))
 }
@@ -429,10 +440,9 @@ func TestIntegration_WorkerImportAfterGrant(t *testing.T) {
 	to := freshTestStage(t, testutil.SetupXFSLoopback(t))
 	send, recv := commandRelease(t, stoppedTree), commandRelease(t, stagedTree)
 	scope := sampleTransfer(t)
-	// The subprocess and the session share the real clock. Sign just
-	// inside the five-minute start window and wait only for its end.
-	issued := time.Now().Add(-4*time.Minute - 50*time.Second)
-	p := pairWorkersAt(t, scope, issued)
+	// Age the grant so it runs out before the one-minute session.
+	// Complete the real transfer before advancing the test clock.
+	p, grant := pairWorkersAt(t, scope, time.Now().Add(-4*time.Minute-20*time.Second))
 	left := newLaunchFixture(t, scope, p, stoppedTree, from, send)
 	right := newLaunchFixture(t, scope, p, stagedTree, to, recv)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -445,16 +455,29 @@ func TestIntegration_WorkerImportAfterGrant(t *testing.T) {
 		require.NoError(t, <-done)
 		_, err = stream.ConfirmImport(p.target, p.b)
 		require.NoError(t, err)
-		time.Sleep(time.Until(issued.Add(5 * time.Minute)))
-		_, err = stream.ConfirmImport(p.target, p.b)
-		require.Error(t, err)
-		require.NoError(t, ctx.Err())
-		checked, err := claim.CheckImportReturn(x, proof, right.target, p.receiver, scope, right.dev)
-		require.NoError(t, err)
-		stamp, comparison, err := checked.CheckReturnedImportDomain()
-		require.NoError(t, err)
-		require.Equal(t, right.custody.stamp, stamp)
-		require.Same(t, proof.returnedImport.importComparison.compared, comparison.compared)
+		now := time.Now()
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(time.Until(now))
+			_, err := p.b.Import(grant)
+			require.NoError(t, err)
+			// Use the real verifier to locate expiry, including the
+			// signature's second precision. The live session must last
+			// through the first refusal of the original grant.
+			for err == nil && time.Now().Before(proof.returnedImport.importUntil) {
+				time.Sleep(100 * time.Millisecond)
+				_, err = p.b.Import(grant)
+			}
+			require.Error(t, err)
+			_, err = stream.ConfirmImport(p.target, p.b)
+			require.ErrorIs(t, err, stream.ErrPeer)
+			require.NoError(t, ctx.Err())
+			checked, err := claim.CheckImportReturn(x, proof, right.target, p.receiver, scope, right.dev)
+			require.NoError(t, err)
+			stamp, comparison, err := checked.CheckReturnedImportDomain()
+			require.NoError(t, err)
+			require.Equal(t, right.custody.stamp, stamp)
+			require.Same(t, proof.returnedImport.importComparison.compared, comparison.compared)
+		})
 		return nil
 	}))
 }

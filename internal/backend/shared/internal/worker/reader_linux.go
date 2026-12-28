@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker/internal/bootstrap"
+	"github.com/manifest-network/fred/internal/migration"
 )
 
 // The trusted reader needs to observe trusted.* attributes, read across
@@ -45,32 +46,53 @@ func inheritedReader() bool {
 		onlyLoaderSlots(6)
 }
 
+// Each invocation takes one populated XFS loan. A second entry in
+// the same process cannot reacquire the loader namespace.
+type readerStage struct {
+	readerSpace    loaderSpace
+	readerTree     treeAnchor
+	readerTransfer migration.Transfer
+}
+
+func openReaderStage(loan, input [sha256.Size]byte) (readerStage, error) {
+	var none readerStage
+	if loan == [sha256.Size]byte{} || input == [sha256.Size]byte{} || !inheritedReader() {
+		return none, errIsolation
+	}
+	s, err := enterLoaderSpace()
+	if err != nil || unix.Close(5) != nil || unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil {
+		return none, errIsolation
+	}
+	locked, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
+	if err != nil || locked != 1 || !s.onLoaderThread() {
+		return none, errIsolation
+	}
+	want := rootExpectation{loanRole: stagedTree, loanDigest: loan}
+	a, t, err := receiveLoan(os.NewFile(3, "stage loan"), want, time.Now().Add(15*time.Second))
+	if err != nil {
+		return none, errIsolation
+	}
+
+	var fs unix.Statfs_t
+	if unix.Fstatfs(int(a.volume.Fd()), &fs) != nil || fs.Type != unix.XFS_SUPER_MAGIC {
+		_ = a.volume.Close()
+		return none, errIsolation
+	}
+
+	return readerStage{readerSpace: s, readerTree: a, readerTransfer: t}, nil
+}
+
 // RunStageReader is called only by the disposable static command. The
 // supervisor enforces its lifetime and cgroup limits through Wait. This
 // process can only use the submitted stage and frozen comparison input.
 // It exits immediately on every return and cannot signal acceptance.
 func RunStageReader(inv bootstrap.Verification) error {
-	if inv.Loan() == [sha256.Size]byte{} || inv.Description() == [sha256.Size]byte{} || !inheritedReader() {
-		return errIsolation
-	}
-	s, err := enterLoaderSpace()
-	if err != nil || unix.Close(5) != nil || unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil {
-		return errIsolation
-	}
-	locked, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
-	if err != nil || locked != 1 || !s.onLoaderThread() {
-		return errIsolation
-	}
-	want := rootExpectation{loanRole: stagedTree, loanDigest: inv.Loan()}
-	a, t, err := receiveLoan(os.NewFile(3, "stage loan"), want, time.Now().Add(15*time.Second))
+	stage, err := openReaderStage(inv.Loan(), inv.Description())
 	if err != nil {
-		return errIsolation
+		return err
 	}
+	s, a, t := stage.readerSpace, stage.readerTree, stage.readerTransfer
 	defer func() { _ = a.volume.Close() }()
-	var fs unix.Statfs_t
-	if unix.Fstatfs(int(a.volume.Fd()), &fs) != nil || fs.Type != unix.XFS_SUPER_MAGIC {
-		return errIsolation
-	}
 	file := os.NewFile(4, "comparison input")
 	expected, err := readExpectation(file, inv.Description(), t)
 	if file.Close() != nil || err != nil || !s.onLoaderThread() {
@@ -81,4 +103,26 @@ func RunStageReader(inv bootstrap.Verification) error {
 		return errIsolation
 	}
 	return result.publishMeasurement(inv)
+}
+
+// RunRecoveryReader checks an existing member in a fresh disposable
+// process. A match can only be reported on this invocation's local pipe.
+// It neither flushes a new delivery nor creates a paired Comparison.
+func RunRecoveryReader(inv bootstrap.Recheck) error {
+	stage, err := openReaderStage(inv.Loan(), inv.Record())
+	if err != nil {
+		return err
+	}
+	s, a, t := stage.readerSpace, stage.readerTree, stage.readerTransfer
+	defer func() { _ = a.volume.Close() }()
+	file := os.NewFile(4, "recorded comparison")
+	input, err := readRecheck(file, inv.Record(), t)
+	if file.Close() != nil || err != nil || !s.onLoaderThread() {
+		return errIsolation
+	}
+	checked, err := a.recheckReceived(context.Background(), t, input.recheckRoot, input.recheckMarker, input.recheckTree)
+	if err != nil || !s.onLoaderThread() {
+		return errIsolation
+	}
+	return checked.publishRecheck(inv)
 }

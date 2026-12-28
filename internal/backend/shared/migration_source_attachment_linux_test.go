@@ -63,10 +63,10 @@ func TestExportPartiallyAttachedSource(t *testing.T) {
 	setup := func() *sourceBinding {
 		l := &exportLaunch{
 			sendingPair: pair, transfer: p.scope, sourceOpenSpent: new(atomic.Bool),
-			launchGuard: workerGuard{volumeDevice: worker.Device{Major: 8, Minor: 1}},
+			launchGuard: workerGuard{volumeDevice: worker.Device{Major: 8, Minor: 1}, domainContext: &workerLifetime{ctx: t.Context()}},
 		}
 		l.sourceOpenSpent.Store(true)
-		a := &sourceOpening{launch: l, ctx: t.Context()}
+		a := &sourceOpening{launch: l, ctx: t.Context(), sourceWork: t.Context()}
 		a.sourcePinSpent.Store(true)
 		b := &sourceBinding{readOrigin: a, readDevice: unix.Mkdev(8, 1), readStore: p.a.stores.retentions}
 		b.readAttached.Store(true)
@@ -78,6 +78,8 @@ func TestExportPartiallyAttachedSource(t *testing.T) {
 		"unspent pin":     func(b *sourceBinding) { b.readOrigin.sourcePinSpent.Store(false) },
 		"unspent opening": func(b *sourceBinding) { b.readOrigin.launch.sourceOpenSpent.Store(false) },
 		"no opening":      func(b *sourceBinding) { b.readOrigin.launch.sourceOpenSpent = nil },
+		"missing work":    func(b *sourceBinding) { b.readOrigin.sourceWork = nil },
+		"typed nil work":  func(b *sourceBinding) { b.readOrigin.sourceWork = (*nilParent)(nil) },
 		"no caller":       func(b *sourceBinding) { b.readOrigin.ctx = nil },
 		"typed nil":       func(b *sourceBinding) { b.readOrigin.ctx = (*nilParent)(nil) },
 		"other device":    func(b *sourceBinding) { b.readDevice++ },

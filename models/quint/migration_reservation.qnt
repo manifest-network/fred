@@ -205,3 +205,41 @@ module closeGap {
 module forgetPin {
   import migrationReservation(FAULT = "forgetPin").*
 }
+
+// ENG-2308 / ENG-2312. B can revoke its booking independently of A.
+// Cancellation on A requires resolving any authorized client submission
+// and retaining the entire closing generation before releasing its pin.
+module reservationProgress {
+  import migrationReservation(FAULT = "none").*
+
+  val aborting = s.phase == Aborting
+  val settled = s.phase == Canceled and s.dest == Revoked and (s.pin == Released or s.pin == Recovery)
+  // Only an already submitted close needs this chain assumption. Do not
+  // force a running lease to close in order to make cancellation succeed.
+  action resolveSubmitted = all { aborting, s.client == InFlight, beginClose }
+  action retainClosing = all { aborting, s.pin == Held, finishClose }
+  temporal revoke = weakFair(revokeDestination, s)
+  temporal settle = and {
+    weakFair(releaseSource, s),
+    weakFair(settleAbort, s),
+  }
+  temporal releaseAndSettle = settle and weakFair(retainClosing, s)
+  temporal reconcile = releaseAndSettle and revoke
+  temporal clientResponds = weakFair(proveNoSubmission, s)
+  temporal chainResponds = weakFair(resolveSubmitted, s)
+  temporal cooperative = reconcile and clientResponds and chainResponds
+
+  temporal freeBooking = revoke implies (aborting leadsTo (s.dest == Revoked))
+  temporal finishCancellation = cooperative implies (aborting leadsTo settled)
+
+  // While a close is still possible or its outcome unknown, A must
+  // stay pinned even after B is free. Silence must not grant authority.
+  temporal silentClient = (reconcile and chainResponds) implies (aborting leadsTo settled)
+  temporal unknownClose = (reconcile and clientResponds) implies (aborting leadsTo settled)
+  temporal missingRevocation = (releaseAndSettle and clientResponds and chainResponds)
+    implies ((aborting and s.dest == Booked) leadsTo (s.dest == Revoked))
+  temporal missingRetention = (settle and revoke and clientResponds and chainResponds)
+    implies ((aborting and s.pin == Held and s.lease == Closing) leadsTo settled)
+  temporal neverFairRelease = cooperative implies always(not(settled and s.pin == Released))
+  temporal neverFairRecovery = cooperative implies always(not(settled and s.pin == Recovery))
+}

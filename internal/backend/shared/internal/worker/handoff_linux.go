@@ -12,8 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A reader can only follow the one joined receiver under the same
-// exclusive birth. It has no stream pipes or data-command authority.
+// A reader has no stream pipes or data-command authority. The paired
+// reader follows a joined writer. A local recheck must be the only
+// command in its birth and has a separate claim and result protocol.
 type readerCommand struct {
 	readerExec   *exec.Cmd
 	readerLoan   rootDelivery
@@ -85,19 +86,29 @@ func (s birthSlot) prepareReader(ctx context.Context, c *loaderCommand, installe
 	root := loan.pendingLoan.loanExpected.loanDigest
 	cmd := exec.CommandContext(ctx, "/proc/self/fd/5", "verify", hex.EncodeToString(root[:]), hex.EncodeToString(input.inputDigest[:])) //nolint:gosec // G204: fixed sealed executable, constant role and two SHA-256 hex digests
 	r.readerExec = cmd
+	if err := r.configureReader(ctx, installed, group, endpoint, input.inputFile); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// Each caller fixes the entry point, sealed input and private loan.
+// Only descriptor layout and process isolation are shared.
+func (r *readerCommand) configureReader(ctx context.Context, installed loaderInstall, group int, endpoint, input *os.File) error {
+	cmd := r.readerExec
 	cmd.Dir = "/"
 	cmd.Env = []string{"GOMAXPROCS=2"}
-	cmd.ExtraFiles = []*os.File{endpoint, input.inputFile}
+	cmd.ExtraFiles = []*os.File{endpoint, input}
 	image, err := installed.staticRelease.pinLoader(ctx, installed.releaseDir)
 	if err != nil {
 		r.discardReader()
-		return nil, err
+		return err
 	}
 	cmd.ExtraFiles = append(cmd.ExtraFiles, image.executableFile)
 	out, port, err := newResultPipe()
 	if err != nil {
 		r.discardReader()
-		return nil, err
+		return err
 	}
 	r.readerOutput = out
 	cmd.ExtraFiles = append(cmd.ExtraFiles, port)
@@ -108,7 +119,7 @@ func (s birthSlot) prepareReader(ctx context.Context, c *loaderCommand, installe
 		AmbientCaps: []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_DAC_OVERRIDE, unix.CAP_FOWNER},
 		Pdeathsig:   unix.SIGKILL,
 	}
-	return r, nil
+	return nil
 }
 
 func (r *readerCommand) closeReaderFiles() {
@@ -126,30 +137,46 @@ func (r *readerCommand) discardReader() {
 	r.readerOutput.closeResult()
 }
 
-// The caller holds the original exclusive birth and creating OS thread
-// through both waits. Only this method starts a reader or constructs a
-// comparison. No result supplied by another caller can reach that path.
-func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, installed loaderInstall, d deliveredStage) (Comparison, error) {
-	var none Comparison
-	r, err := s.prepareReader(ctx, c, installed, d)
-	if err != nil {
-		return none, err
-	}
-	defer r.discardReader()
-	w := d.destinationRun
-	current := func() bool {
-		return d.inReaderWindow(ctx, c) && w.holdsClaim(ctx, c) && d.inReaderWindow(ctx, c)
-	}
-	if !current() || !r.readerLoan.pinnedXFS() {
-		return none, errRootLoan
+// No journal, storage or session callback runs under the lease mutex.
+// The synchronous clock check and validation of the exact issued
+// command bracket Start. The root still needs its own custody check.
+type readerAuthority interface {
+	readerCurrent(context.Context) bool
+	readerLive(context.Context) bool
+	readerCreationLocked(*birthLease, *readerCommand) error
+}
+
+type pairedReader struct {
+	delivery deliveredStage
+	writer   *loaderCommand
+}
+
+func (p pairedReader) readerCurrent(ctx context.Context) bool {
+	return p.readerLive(ctx) && p.delivery.destinationRun.holdsClaim(ctx, p.writer) && p.readerLive(ctx)
+}
+
+func (p pairedReader) readerLive(ctx context.Context) bool {
+	return p.delivery.inReaderWindow(ctx, p.writer)
+}
+
+func (p pairedReader) readerCreationLocked(t *birthLease, r *readerCommand) error {
+	return t.checkCreationLocked(p.writer, r)
+}
+
+// Both entry points hold the creating OS thread and the original
+// exclusive birth through Wait. No result is consumed before a clean
+// exit and a fresh empty-group observation.
+func (s birthSlot) runReader(ctx context.Context, r *readerCommand, expected string, guard readerAuthority) error {
+	if !guard.readerCurrent(ctx) || !r.readerLoan.pinnedXFS() {
+		return errRootLoan
 	}
 	cmd := r.readerExec
-	err = func() error {
+	err := func() error {
 		t := s.retainedBirth
 		l := t.birthOwner.slot
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		if t.checkCreationLocked(c, r) != nil || !d.inReaderWindow(ctx, c) {
+		if guard.readerCreationLocked(t, r) != nil || !guard.readerLive(ctx) {
 			return ErrDomain
 		}
 		if err := cmd.Start(); err != nil {
@@ -159,7 +186,7 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 	}()
 	r.closeReaderFiles()
 	if err != nil {
-		return none, err
+		return err
 	}
 	// Exactly one Wait owner, including a post-Start refusal or a
 	// failing Wait that cannot return a process state.
@@ -171,31 +198,47 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 		}
 	}()
 	if r.readerPIDFD < 0 {
-		return none, errIsolation
+		return errIsolation
 	}
 	r.readerHandle = os.NewFile(uintptr(r.readerPIDFD), "reader pidfd")
 	if r.readerPIDFD < 3 || r.readerHandle == nil || cmd.Process == nil || cmd.Process.Pid <= 1 {
-		return none, errIsolation
+		return errIsolation
 	}
 	child := loaderProcess{bornUnder: s.retainedBirth, loaderPID: cmd.Process.Pid, loaderPIDFD: r.readerHandle}
-	if !current() || !r.readerLoan.pinnedXFS() {
-		return none, errRootLoan
+	if !guard.readerCurrent(ctx) || !r.readerLoan.pinnedXFS() {
+		return errRootLoan
 	}
 	stamp, err := s.occupiedBirth(child)
-	if err != nil || stamp != c.commandStamp || !d.inReaderWindow(ctx, c) {
-		return none, ErrDomain
+	if err != nil || stamp != expected || !guard.readerLive(ctx) {
+		return ErrDomain
 	}
 	l := r.readerLoan.pendingLoan
 	submitted, err := r.readerLoan.submitLoan(l.loanExpected)
 	if err != nil || submitted.submittedLoan != l {
-		return none, errRootLoan
+		return errRootLoan
 	}
 	waited = true
-	if cmd.Wait() != nil || s.afterChild(ctx, c) != nil {
-		return none, errIsolation
+	if cmd.Wait() != nil || s.waitVacant(ctx, expected) != nil {
+		return errIsolation
 	}
+	return nil
+}
+
+// Only the paired path can construct a comparison.
+func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, installed loaderInstall, d deliveredStage) (Comparison, error) {
+	var none Comparison
+	r, err := s.prepareReader(ctx, c, installed, d)
+	if err != nil {
+		return none, err
+	}
+	defer r.discardReader()
+	guard := pairedReader{delivery: d, writer: c}
+	if err := s.runReader(ctx, r, c.commandStamp, guard); err != nil {
+		return none, err
+	}
+	l := r.readerLoan.pendingLoan
 	out, err := r.readerOutput.collectResult(l.loanExpected, r.readerInput)
-	if err != nil || !current() {
+	if err != nil || !guard.readerCurrent(ctx) {
 		return none, errRootLoan
 	}
 	// Compare against the populated snapshot lent to this exact reader,
@@ -209,7 +252,7 @@ func (s birthSlot) inspectDelivery(ctx context.Context, c *loaderCommand, instal
 	if err != nil {
 		return none, errRootLoan
 	}
-	stamp, err = s.vacantBirth()
+	stamp, err := s.vacantBirth()
 	if err != nil || stamp != c.commandStamp || !d.inReaderWindow(ctx, c) {
 		return none, errRootLoan
 	}

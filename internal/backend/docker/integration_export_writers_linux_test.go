@@ -268,6 +268,11 @@ func TestIntegration_XFS_ExportMovedChild(t *testing.T) {
 		require.NoError(t, os.Remove(old))
 		otherSub := filepath.Join(other, "sub")
 		require.NoError(t, os.Mkdir(otherSub, 0700))
+		subWatch, err := unix.InotifyAddWatch(watcher, otherSub, unix.IN_OPEN)
+		require.NoError(t, err)
+		watched[subWatch] = otherSub
+		require.NoError(t, check(otherSub, false))
+		require.True(t, openedVolumeRoots(t, watcher, watched)[otherSub])
 		require.NoError(t, os.Symlink(other, old))
 		for _, readOnly := range []bool{true, false} {
 			for path, target := range map[string]string{old: other, link: other, sub: otherSub, prior: otherSub} {

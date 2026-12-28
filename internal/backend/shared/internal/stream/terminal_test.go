@@ -334,7 +334,7 @@ func TestPublicationUsesOriginalSessionDeadline(t *testing.T) {
 				fresh.pull, err = NewDestination(f.b, f.route, f.client, f.limits)
 				require.NoError(t, err)
 				freshA, freshB := fresh.pairPipe(t, "")
-				_, replacement := readyLinks(t, &fresh, freshA, freshB)
+				foreignSender, replacement := readyLinks(t, &fresh, freshA, freshB)
 				require.ErrorIs(t, delivery.CheckReaderWindow(replacement, right, f.transfer), errRelay)
 				readerEnd, ok := b.inbound.lease.ctx.Deadline()
 				require.True(t, ok)
@@ -352,6 +352,8 @@ func TestPublicationUsesOriginalSessionDeadline(t *testing.T) {
 				other.Epoch++
 				refused(Publication{}.SenderDeadline(link, left, f.transfer))
 				refused(pub.SenderDeadline(SenderLink{}, left, f.transfer))
+				refused(pub.SenderDeadline(foreignSender, left, f.transfer))
+				require.ErrorIs(t, pub.CheckSenderWindow(foreignSender, left, f.transfer), errRelay)
 				refused(pub.SenderDeadline(link, right, f.transfer))
 				refused(pub.SenderDeadline(link, left, other))
 				require.NoError(t, pub.CheckSenderWindow(link, left, f.transfer))
@@ -603,5 +605,72 @@ func TestNoticeSessionSharedByConcurrentCopies(t *testing.T) {
 		}
 		require.NoError(t, first)
 		require.ErrorIs(t, second, errRelay)
+	}
+}
+
+// Hold back cancellation propagation through context.WithCancel.
+// The original caller is authoritative both at entry and on return.
+func TestNoticeRechecksCaller(t *testing.T) {
+	for _, when := range []string{"during-registration", "during-exchange"} {
+		t.Run(when, func(t *testing.T) {
+			pair := realNotices(t)
+			s := pair.a.outbound
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			resume := make(chan struct{})
+			defer close(resume)
+			caller := &stopDuringRegistration{Context: ctx, stop: func() {}, resume: resume}
+			if when == "during-registration" {
+				caller.stop = cancel
+			}
+			exchanged := false
+			err := s.withNotice(caller, func(work context.Context) error {
+				exchanged = true
+				cancel()
+				require.NoError(t, work.Err(), "cancellation should not have propagated yet")
+				return nil
+			})
+			require.ErrorIs(t, err, errRelay)
+			require.Equal(t, when == "during-exchange", exchanged)
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			require.Error(t, s.lease.ctx.Err())
+			require.True(t, s.terminalSpent.Load())
+		})
+	}
+}
+
+// The timer can lag behind the deadline even when cancellation
+// registration and the entire exchange complete successfully.
+type noticeClock struct {
+	context.Context
+	expired bool
+}
+
+func (c *noticeClock) Deadline() (time.Time, bool) {
+	if c.expired {
+		return time.Unix(1, 0), true
+	}
+	return c.Context.Deadline()
+}
+
+func TestNoticeRechecksElapsedDeadline(t *testing.T) {
+	for _, when := range []string{"before", "exchange"} {
+		t.Run(when, func(t *testing.T) {
+			s := realNotices(t).a.outbound
+			ctx := &noticeClock{Context: t.Context(), expired: when == "before"}
+			called := false
+			err := s.withNotice(ctx, func(context.Context) error {
+				called = true
+				ctx.expired = true
+				return nil
+			})
+			require.NoError(t, ctx.Err())
+			require.ErrorIs(t, err, errRelay)
+			require.Equal(t, when == "exchange", called)
+			require.Equal(t, called, s.terminalSpent.Load())
+			if called {
+				require.Error(t, s.lease.ctx.Err())
+			}
+		})
 	}
 }

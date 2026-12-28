@@ -10,13 +10,13 @@ module migrationImportReturn {
             | MarkerChanged | QuotaChanged | JournalChanged
   type State = {
     phase: Phase, receipt: Receipt, loss: Loss,
-    compared: bool, returned: bool, grantExpired: bool, charged: bool,
+    compared: bool, returned: bool, grantExpired: bool, charged: bool, deferredJournal: bool,
   }
   var s: State
 
   action init = s' = {
     phase: Reading, receipt: Original, loss: None,
-    compared: false, returned: false, grantExpired: false, charged: true,
+    compared: false, returned: false, grantExpired: false, charged: true, deferredJournal: false,
   }
 
   // One change per execution suffices. A changed claim must be
@@ -44,17 +44,18 @@ module migrationImportReturn {
   }
   // The worker domain and session check cannot detect a changed pin or
   // quota. Defer those to the file and storage checks even if the loss
-  // preceded entry. Neither observation runs under the journal lock.
+  // preceded entry. Only confirm reads the journal. An earlier change
+  // can therefore survive both the domain and storage inspections.
   action inspect(proof: Receipt, inside: bool): bool = all {
     s.phase == Returned or (inside and s.phase == Compared),
-    s.loss == None or fileLoss(s.loss),
-    s' = { ...s, phase: Storage, receipt: proof },
+    s.loss == None or fileLoss(s.loss) or s.loss == JournalChanged,
+    s' = { ...s, phase: Storage, receipt: proof, deferredJournal: s.loss == JournalChanged },
   }
   // Quota and file observations are outside the journal. Hold the
   // same storage exclusion through the final transaction. The protocol
   // assumes writers cannot modify the checked files under that lock.
   action inspectFiles(ignore: Loss): bool = all {
-    s.phase == Storage, s.loss == None or s.loss == ignore,
+    s.phase == Storage, s.loss == None or s.loss == JournalChanged or s.loss == ignore,
     s' = { ...s, phase: Journal },
   }
   action confirm(ignore: Loss): bool = all {
@@ -93,5 +94,6 @@ module migrationImportReturn {
   action changeQuota = any { step, inspectFiles(QuotaChanged) }
   action settle = any { step, all { completed, s' = { ...s, charged: false } } }
   val noLateSuccess = not(completed and s.grantExpired)
+  val noDeferredJournal = not(s.phase == Journal and s.deferredJournal)
   val noStaleJournal = not(s.phase == Journal and s.loss == Closed)
 }
