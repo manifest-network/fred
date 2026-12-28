@@ -4777,7 +4777,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 360
+    "distinct_states": 668
   },
   {
     "model": "migration_private_reservation.qnt",
@@ -4785,6 +4785,38 @@
     "invariant": "guarded",
     "expect_violation": true,
     "step": "unguarded",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "wrongOwner",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "busy",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "advanced",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "guarded",
+    "expect_violation": true,
+    "step": "canceled",
     "exhaustive": true
   },
   {
@@ -4816,7 +4848,7 @@
     "variant": "migrationPrivateReservation",
     "invariant": "fresh",
     "expect_violation": true,
-    "step": "released",
+    "step": "staleCheckpoint",
     "exhaustive": true
   },
   {
@@ -4833,7 +4865,17 @@
     "invariant": "scoped",
     "expect_violation": true,
     "step": "trustNil",
-    "exhaustive": true
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "scoped",
+    "expect_violation": true,
+    "step": "trustZero",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_private_reservation.qnt",
@@ -4919,13 +4961,58 @@
   {
     "model": "migration_private_reservation.qnt",
     "variant": "migrationPrivateReservation",
+    "invariant": "noZero",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noRetryDebt",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noSecondDebt",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noRetryAdvance",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
+    "invariant": "noSecondOwner",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_private_reservation.qnt",
+    "variant": "migrationPrivateReservation",
     "invariant": "safe",
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 360
+    "distinct_states": 668
   },
   {
     "model": "migration_private_reservation.qnt",
@@ -4986,7 +5073,7 @@
     "exhaustive": true,
     "temporal": "recovery",
     "sample": false,
-    "distinct_states": 224
+    "distinct_states": 372
   },
   {
     "model": "migration_private_reservation.qnt",
