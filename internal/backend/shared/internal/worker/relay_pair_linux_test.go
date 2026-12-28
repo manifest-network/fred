@@ -129,10 +129,11 @@ type relayPair struct {
 
 func pairWorkers(t *testing.T, scope migration.Transfer) relayPair {
 	t.Helper()
-	return pairWorkersAt(t, scope, time.Now())
+	p, _ := pairWorkersAt(t, scope, time.Now())
+	return p
 }
 
-func pairWorkersAt(t *testing.T, scope migration.Transfer, importSigned time.Time) relayPair {
+func pairWorkersAt(t *testing.T, scope migration.Transfer, importSigned time.Time) (relayPair, migration.ImportGrant) {
 	t.Helper()
 	keys, err := hmacauth.NewVerifyKeys(relayTestKey, "")
 	require.NoError(t, err)
@@ -162,5 +163,5 @@ func pairWorkersAt(t *testing.T, scope migration.Transfer, importSigned time.Tim
 	require.NoError(t, err)
 	result := <-got
 	require.NoError(t, result.err)
-	return relayPair{a, b, source, target, result.link, receiver}
+	return relayPair{a, b, source, target, result.link, receiver}, y
 }

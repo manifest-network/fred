@@ -42,6 +42,8 @@ func (p transferTrial) checkReceiptProgress(t *testing.T, advanced bool) {
 	}
 }
 
+type pendingReceiptContext struct{ context.Context }
+
 func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 	rig := newTransferRig(t)
 	for _, tc := range []struct {
@@ -54,6 +56,8 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 		{"request-error", 4, 32, false},
 		{"foreign-grant", 4, 32, false},
 		{"cancel", 4, 32, false},
+		{"late-caller", 4, 32, false},
+		{"late-shutdown", 4, 32, false},
 		{"quota", 4, 32, false},
 		{"replace-marker", 4, 32, false},
 		{"request-panic", 4, 32, false},
@@ -62,6 +66,13 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			p := rig.prepare(t, tc.oldMB, tc.newMB)
 			ctx, cancel := context.WithCancel(p.ctx)
 			defer cancel()
+			caller := ctx
+			shutdown, stop := context.WithCancel(t.Context())
+			defer stop()
+			if tc.name == "late-caller" || tc.name == "late-shutdown" {
+				caller = delayedAdapterStop{ctx}
+				p.preparer.importShutdown = delayedAdapterStop{shutdown}
+			}
 			var saved heldImport
 			var checks, requests int
 			receive := p.preparer.receivePrivate
@@ -71,7 +82,19 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 				hold := held.holdDelivery
 				held.holdDelivery = func(caller context.Context) (func(), error) {
 					checks++
-					return hold(caller)
+					release, err := hold(caller)
+					if err == nil {
+						// Delay delivery to the linked context as the storage
+						// inspection returns. The journal must still see the
+						// original lifetime before writing either row.
+						switch tc.name {
+						case "late-caller":
+							cancel()
+						case "late-shutdown":
+							stop()
+						}
+					}
+					return release, err
 				}
 				return receive(work, delivery, permit)
 			}
@@ -108,9 +131,11 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			}
 			target := plannedReceiver{receiverPlan: p.destPlan, assignedReceiver: p.receiver}
 			record := func() error {
-				return p.preparer.receiveAndRecord(ctx, target, request)
+				return p.preparer.receiveAndRecord(caller, target, request)
 			}
-			// Missing dispatch or authorization must not spend the attempt.
+			// Missing lifetime, dispatch or authorization must not spend the attempt.
+			var missing *pendingReceiptContext
+			require.ErrorIs(t, p.preparer.receiveAndRecord(missing, target, request), errImportSetup)
 			require.Error(t, p.preparer.receiveAndRecord(ctx, plannedReceiver{receiverPlan: p.destPlan}, request))
 			require.Error(t, p.preparer.receiveAndRecord(ctx, target, nil))
 			require.Zero(t, requests)
@@ -128,8 +153,10 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			case "request-panic":
 			case "request-error":
 				require.ErrorIs(t, err, refused)
-			case "cancel":
+			case "cancel", "late-caller":
 				require.ErrorIs(t, err, context.Canceled)
+			case "late-shutdown":
+				require.Error(t, err)
 			case "foreign-grant":
 				require.ErrorIs(t, err, shared.ErrTransferConflict)
 			case "quota":
@@ -139,7 +166,7 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			default:
 				require.NoError(t, err)
 			}
-			if tc.success || tc.name == "quota" || tc.name == "replace-marker" {
+			if tc.success || tc.name == "quota" || tc.name == "replace-marker" || tc.name == "late-caller" || tc.name == "late-shutdown" {
 				require.Equal(t, 1, checks)
 			} else {
 				require.Zero(t, checks)

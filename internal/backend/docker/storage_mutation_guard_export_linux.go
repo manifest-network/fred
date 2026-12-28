@@ -45,8 +45,9 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 	storage, store := b.storageAuthority, b.retentionStore
 	x.mu.Lock()
 	scanned := x.scannedVolumeRoot
+	scannedMount := x.scannedVolumeMount
 	x.mu.Unlock()
-	if !scanned.Valid() {
+	if !scanned.Valid() || scannedMount == 0 {
 		return exportReader{}, errExportStorage
 	}
 	local := migration.Peer{Backend: storage.BackendName(), StorageID: storage.ID().String()}
@@ -59,7 +60,7 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 			return shared.ErrTransferConflict
 		}
 		x.mu.Lock()
-		same := x.scannedVolumeRoot.Equal(scanned)
+		same := x.scannedVolumeRoot.Equal(scanned) && x.scannedVolumeMount == scannedMount
 		x.mu.Unlock()
 		if !same {
 			return errExportStorage
@@ -96,30 +97,11 @@ func newExportReader(ops storageMutationOperations) (exportReader, error) {
 				if err := check(ctx, plan, scope); err != nil {
 					return shared.PublishedSource{}, err
 				}
-				// The shutdown callback can run late. Observe local authority
-				// synchronously after registration and again after detaching,
-				// when the journal and storage postchecks have both returned.
-				work, cancel := context.WithCancel(ctx)
-				defer cancel()
-				pub, err := func() (shared.PublishedSource, error) {
-					if b.stopCtx != nil {
-						stop := context.AfterFunc(b.stopCtx, cancel)
-						defer stop()
-						if err := live(work); err != nil {
-							return shared.PublishedSource{}, err
-						}
-					}
+				return withAdapterLifetime(ctx, b.stopCtx, live, func(work context.Context) (shared.PublishedSource, error) {
 					return permit.WithSender(work, store, scope, scanned.Device, func(g shared.ExportGuard, sender shared.SourceSender) (shared.SentSource, error) {
 						return b.sendStoppedExport(work, x, plan, survey(g, scope), sender)
 					})
-				}()
-				if err != nil {
-					return shared.PublishedSource{}, err
-				}
-				if err := live(work); err != nil {
-					return shared.PublishedSource{}, err
-				}
-				return pub, nil
+				})
 			}
 		},
 	}, nil

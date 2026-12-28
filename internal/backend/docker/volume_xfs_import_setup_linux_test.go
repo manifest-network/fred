@@ -177,6 +177,8 @@ func TestImportReceiptRequiresReceiverAndDrain(t *testing.T) {
 		t.Fatal("used receiver without an issued prepare permit")
 		return shared.ComparedStage{}, nil
 	}
+	require.ErrorIs(t, preparer.receiveAndRecord(ctx, target, request), errImportSetup)
+	preparer.importInspection.stillLocal = func(ctx context.Context) error { return ctx.Err() }
 	// A valid local plan cannot stand in for the paired worker or the drain.
 	plan, err := planCase(t).layout()
 	require.NoError(t, err)

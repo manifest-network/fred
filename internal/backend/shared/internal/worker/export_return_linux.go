@@ -162,7 +162,7 @@ func (v LaunchClaim) returnDomain(x Exclusive, proof ExportReturn, source Source
 		util.IsNilInterface(r.exportCaller) || r.exportCaller.Err() != nil || !time.Now().Before(r.exportUntil) {
 		return "", ErrDomain
 	}
-	if err := l.ctx.Err(); err != nil {
+	if err := leaseContextError(l.ctx); err != nil {
 		return "", err
 	}
 	return stamp, nil

@@ -50,8 +50,16 @@ func (g workerGuard) drainExport(s *CloseSettlement, pin RetainedSourcePin, targ
 			return err
 		}
 		next, err := exportEpochs.reconcileWorker(current.exportCheckpoint, scope, g)
-		if err != nil || next == current.exportCheckpoint {
+		if err != nil {
 			return err
+		}
+		// Reading cgroup identity, limits and occupancy can block
+		// past the signed command's deadline.
+		if _, err := store.migrationAuthority.DrainExport(command); err != nil {
+			return err
+		}
+		if next == current.exportCheckpoint {
+			return nil
 		}
 		current.exportCheckpoint = next
 		return writeMigrationSource(tx.Bucket(migrationSourcesBucket), *current)

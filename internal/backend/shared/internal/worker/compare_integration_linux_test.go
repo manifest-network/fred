@@ -66,7 +66,8 @@ func TestIntegration_TreeComparisonAfterRsync(t *testing.T) {
 	facts, err := proof.Facts(scope)
 	require.NoError(t, err)
 	recheck := func() error {
-		return observeAnchor(t, to).recheckReceived(t.Context(), scope, facts.RootInode, facts.MarkerInode, facts.TreeSHA256)
+		_, err := observeAnchor(t, to).recheckReceived(t.Context(), scope, facts.RootInode, facts.MarkerInode, facts.TreeSHA256)
+		return err
 	}
 	require.NoError(t, recheck())
 

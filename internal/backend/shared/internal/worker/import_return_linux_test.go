@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -25,6 +26,8 @@ func TestImportReturnRefusesIncompleteAuthority(t *testing.T) {
 	require.NoError(t, err)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
+	type nilContext struct{ context.Context }
+	var nilOwner *noCustody
 	var claim LaunchClaim
 	var x Exclusive
 	for _, tc := range []struct {
@@ -35,6 +38,8 @@ func TestImportReturnRefusesIncompleteAuthority(t *testing.T) {
 		want   error
 	}{
 		{nil, p.receiver, noCustody{}, stage, errRootLoan},
+		{(*nilContext)(nil), p.receiver, noCustody{}, stage, errRootLoan},
+		{t.Context(), p.receiver, nilOwner, stage, errRootLoan},
 		{canceled, p.receiver, noCustody{}, stage, errRootLoan},
 		{t.Context(), other.receiver, noCustody{}, stage, errRootLoan},
 		{t.Context(), p.receiver, nil, stage, errRootLoan},
@@ -46,7 +51,15 @@ func TestImportReturnRefusesIncompleteAuthority(t *testing.T) {
 		require.Zero(t, got)
 	}
 	var missing claimedImportCustody
-	require.ErrorIs(t, missing.CheckImportClaim(t.Context(), p.receiver, scope, LaunchAttempt{}), ErrDomain)
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	require.ErrorIs(t, missing.CheckImportClaim(ctx, p.receiver, scope, LaunchAttempt{}), ErrDomain)
+	// Keep a live command and deadline so only the typed nil blocks
+	// admission. Invoking its value-receiver method would panic.
+	l, cmd := issuedTestCommand(t)
+	missing.expectedClaim = LaunchClaim{claimBinding: &launchBinding{claimLease: l}}
+	missing.innerOwner = nilOwner
+	require.ErrorIs(t, missing.CheckImportClaim(ctx, p.receiver, scope, LaunchAttempt{checkingCommand: cmd}), ErrDomain)
 	for _, proof := range []ImportReturn{{}, {returnedImport: &comparedImport{}}, {returnedStage: stage.stagedPins, returnedImport: &comparedImport{importCommand: &loaderCommand{}, importReader: &readerCommand{}}}} {
 		checked, err := claim.CheckImportReturn(x, proof, stage, p.receiver, scope, Device{})
 		require.ErrorIs(t, err, ErrDomain)
@@ -157,6 +170,15 @@ func TestImportReturnNeedsSeparateReaderLoan(t *testing.T) {
 	phase, err := stage.PhaseAt(LaunchAttempt{checkingCommand: r.importCommand}, scope)
 	require.NoError(t, err)
 	require.Equal(t, StageDelivered, phase)
+	reader, port, err := a.prepareLoan(scope, stagedTree)
+	require.NoError(t, err)
+	defer port.Close()
+	defer reader.abandonLoan()
+	_, err = reader.submitLoan(reader.pendingLoan.loanExpected)
+	require.NoError(t, err)
+	r.importReader.readerLoan = reader
+	require.NoError(t, r.checkComparedStage(stage, scope))
+	r.importReader.readerLoan = loan
 	require.ErrorIs(t, r.checkComparedStage(stage, scope), errRootLoan)
 }
 
@@ -168,6 +190,9 @@ func TestStageIdentityAfterDelivery(t *testing.T) {
 	current.Ctim.Sec++
 	current.Size++
 	require.True(t, sameStageIdentity(initial, current))
+	unidentified := initial
+	unidentified.Ino = 0
+	require.False(t, sameStageIdentity(unidentified, unidentified))
 	for _, change := range []func(*unix.Stat_t){
 		func(s *unix.Stat_t) { s.Dev++ },
 		func(s *unix.Stat_t) { s.Ino++ },

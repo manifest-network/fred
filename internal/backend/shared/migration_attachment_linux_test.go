@@ -56,7 +56,7 @@ func TestZeroStageCannotReachStorage(t *testing.T) {
 		{pin: StagePin{pinnedSetup: &setupBinding{setupOrigin: &launch}}, receipt: StageReceipt{completedSetup: &launch}},
 	} {
 		for _, ctx := range []context.Context{nil, t.Context()} {
-			attached, err := launch.attachStorage(ctx, fixture.receipt, fixture.pin, watch)
+			attached, err := launch.attachStorage(ctx, ctx, fixture.receipt, fixture.pin, watch)
 			require.ErrorIs(t, err, ErrTransferConflict)
 			require.Zero(t, attached)
 		}
@@ -80,6 +80,10 @@ func TestImportReturnNeedsOriginalReaderBeforeStorage(t *testing.T) {
 	require.ErrorIs(t, err, ErrTransferConflict)
 	require.Zero(t, observed)
 	stage.attachmentCaller = t.Context()
+	observed, err = stage.checkImportReturn(t.Context(), x, proof)
+	require.ErrorIs(t, err, ErrTransferConflict)
+	require.Zero(t, observed)
+	stage.journalOwner.preparedLaunch.launchGuard.domainContext = &workerLifetime{ctx: t.Context()}
 	observed, err = stage.checkImportReturn(t.Context(), x, proof)
 	require.ErrorIs(t, err, ErrTransferBusy)
 	require.Zero(t, observed)
