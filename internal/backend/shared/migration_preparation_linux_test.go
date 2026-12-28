@@ -22,8 +22,8 @@ func TestTransferPreparationZeroAndForeignReceipts(t *testing.T) {
 		require.Zero(t, got)
 	}
 	require.ErrorIs(t, (StageGuard{}).Check(p.b.store, p.scope, 1), ErrTransferConflict)
-	for _, w := range []any{StagePermit{}, StageReceipt{}, StageGuard{}} {
-		for _, other := range []any{StagePermit{}, StageReceipt{}, StageGuard{}, paired, p.scope, p.reservation, importLaunch{}, migration.ImportGrant{}} {
+	for _, w := range []any{StagePermit{}, StageReceipt{}, StageGuard{}, PrivateImportReceipt{}} {
+		for _, other := range []any{StagePermit{}, StageReceipt{}, StageGuard{}, PrivateImportReceipt{}, ReceivedStage{}, SyncedStage{}, ComparedStage{}, receivedMember{}, paired, p.scope, p.reservation, importLaunch{}, migration.ImportGrant{}} {
 			if reflect.TypeOf(w) != reflect.TypeOf(other) {
 				require.False(t, reflect.TypeOf(w).ConvertibleTo(reflect.TypeOf(other)))
 			}

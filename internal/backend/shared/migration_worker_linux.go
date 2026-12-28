@@ -6,6 +6,7 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
@@ -94,6 +95,7 @@ type exportLaunch struct {
 	transfer        migration.Transfer
 }
 type importLaunch struct {
+	layoutLimit      int
 	preparationSpent *atomic.Bool
 	pullingPair      PairedImport
 	launchGuard      workerGuard
@@ -154,6 +156,7 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 	v := p.importAttemptReceipt.pulling
 	s := v.store
 	var claim worker.LaunchClaim
+	var limit int
 	err = s.changeDestination(func(tx *bolt.Tx) (*destinationRecord, error) {
 		r, err := s.importOwner(tx, s, scope.Source.Intent.Key(), scope.DestinationFence)
 		if err != nil {
@@ -161,6 +164,16 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 		}
 		if err := r.checkImportInstance(scope); err != nil {
 			return nil, err
+		}
+		// The booking includes services without volumes. Once the first
+		// receipt commits, its durable count fixes the rest of the set.
+		if r.Received == nil {
+			limit, err = backend.ValidateOperationQuantities(r.Booking.Target.Items)
+			if err != nil {
+				return nil, ErrTransferConflict
+			}
+		} else {
+			limit = r.Received.Durable
 		}
 		var stamp string
 		claim, stamp, err = g.idleGroup.ReserveLaunch(scope.Source.Intent.Destination, g.volumeDevice)
@@ -180,5 +193,8 @@ func (g workerGuard) claimImport(p PairedImport) (importLaunch, error) {
 	if err != nil {
 		return none, err
 	}
-	return importLaunch{preparationSpent: new(atomic.Bool), pullingPair: p, launchGuard: g, executionClaim: claim, transfer: scope}, nil
+	return importLaunch{
+		preparationSpent: new(atomic.Bool), pullingPair: p, launchGuard: g,
+		executionClaim: claim, transfer: scope, layoutLimit: limit,
+	}, nil
 }

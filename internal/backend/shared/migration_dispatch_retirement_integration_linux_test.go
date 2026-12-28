@@ -123,7 +123,7 @@ func (p admissionPair) checkDispatchRetirement(t *testing.T, w journalWorker, bo
 		stage := new(checkedStageFixture)
 		r, err := in.Preparation().WithStage(work, store, scope, w.dev, func(g StageGuard) error {
 			var err error
-			stage.want, err = g.PinStage(store, scope, w.dev, w.root, w.marker, w.paths)
+			stage.want, err = g.PinStage(store, scope, w.dev, w.root, w.marker, StageLayout{Bindings: w.paths, Durable: 1, ProjectID: 127})
 			return err
 		})
 		if err != nil {

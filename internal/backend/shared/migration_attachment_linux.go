@@ -2,15 +2,32 @@ package shared
 
 import (
 	"context"
+	"math"
 	"os"
 	"sync/atomic"
 
+	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
 	"github.com/manifest-network/fred/internal/migration"
 	"github.com/manifest-network/fred/internal/util"
 )
+
+// StageLayout comes from the local storage owner. It binds one project
+// allocated on this host to the selected instance of the independently
+// derived layout. Durable excludes services without a persistent volume.
+type StageLayout struct {
+	Bindings  volumetree.Bindings
+	Durable   int
+	ProjectID uint32
+}
+
+func (l StageLayout) coversInstance(t migration.Transfer, limit int) bool {
+	return t.Volume > 0 && t.Volume <= l.Durable && l.Durable <= limit && limit <= backend.MaxOperationQuantity &&
+		(t.Volume == 1 || l.Durable == limit) &&
+		l.ProjectID != 0 && l.ProjectID != math.MaxUint32
+}
 
 // StagePin correlates the original storage borrow with a later setup
 // receipt. It cannot expose either file or authorize a launch.
@@ -19,13 +36,14 @@ type StagePin struct{ pinnedSetup *setupBinding }
 type setupBinding struct {
 	setupOrigin   *importLaunch
 	setupTree     worker.StageRoot
+	setupLayout   StageLayout
 	setupAttached atomic.Bool
 }
 
 // PinStage observes both files once under the same exclusive borrow
 // that created the stage. After the guard matches, even a failed
 // capture spends the pin.
-func (g StageGuard) PinStage(s *RetentionStore, t migration.Transfer, device uint64, dir, marker *os.File, paths volumetree.Bindings) (StagePin, error) {
+func (g StageGuard) PinStage(s *RetentionStore, t migration.Transfer, device uint64, dir, marker *os.File, layout StageLayout) (StagePin, error) {
 	var none StagePin
 	if err := g.Check(s, t, device); err != nil {
 		return none, err
@@ -34,14 +52,17 @@ func (g StageGuard) PinStage(s *RetentionStore, t migration.Transfer, device uin
 	if !a.pinSpent.CompareAndSwap(false, true) {
 		return none, ErrTransferBusy
 	}
-	tree, err := worker.CaptureStage(t, device, dir, marker, paths)
+	if !layout.coversInstance(t, a.launch.layoutLimit) {
+		return none, ErrTransferConflict
+	}
+	tree, err := worker.CaptureStage(t, device, dir, marker, layout.Bindings)
 	if err != nil {
 		return none, err
 	}
 	if err := g.Check(s, t, device); err != nil {
 		return none, err
 	}
-	return StagePin{pinnedSetup: &setupBinding{setupOrigin: a.launch, setupTree: tree}}, nil
+	return StagePin{pinnedSetup: &setupBinding{setupOrigin: a.launch, setupTree: tree, setupLayout: layout}}, nil
 }
 
 // The storage owner independently checks allocation, project, quota

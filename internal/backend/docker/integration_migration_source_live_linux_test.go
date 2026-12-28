@@ -171,8 +171,8 @@ func TestIntegration_XFS_ActiveSourceRevocation(t *testing.T) {
 				return nil
 			})
 			type result struct {
-				stage shared.ComparedStage
-				err   error
+				receipt shared.PrivateImportReceipt
+				err     error
 			}
 			done := make(chan result, 1)
 			// Cancel and join on every exit, including receiver startup
@@ -217,7 +217,7 @@ func TestIntegration_XFS_ActiveSourceRevocation(t *testing.T) {
 			require.ErrorContains(t, sendErr, "migration root delivery failed")
 			require.ErrorContains(t, peer.err, "migration root delivery failed")
 			checkUnopened()
-			require.Zero(t, peer.stage)
+			require.Zero(t, peer.receipt)
 			require.Zero(t, later.Load())
 			p.senderProbe.RequireIdle(t)
 			p.receiverProbe.RequireIdle(t)
