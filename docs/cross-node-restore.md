@@ -2000,13 +2000,16 @@ after the namespace sync, before releasing any hold.
 Compare the parent mount with the startup scan at writer inventory,
 import setup and every transfer mount check. This detects a bind
 already in place before inventory. When opening a rooted lookup and
-a separate identity handle, compare both open handles with the scanned
-mount before using the pair. A bind can disappear from the path while
-one handle still refers to the detached mount.
-Pin the scanned XFS parent across
-the whole measurement so a bind over that parent between volumes
-cannot shift or recycle the mount before the
-selected volume is opened, then close it once the selected pins take over.
+a separate identity handle, bind both to the device, inode and mount
+recorded by the allocator. One owner keeps the lookup, witness and
+directory pin together through setup, inspection or recovery. Recheck
+the path and mount around storage waits and before pinning a stage.
+A bind can disappear while one handle still refers to the detached
+mount. A sibling directory can share the mount and have another inode.
+
+Pin the scanned XFS parent throughout measurement. A bind between
+volumes cannot shift or recycle the mount before the selected volume
+is opened. Release the parent once the selected pins take over.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.

@@ -32,11 +32,8 @@ type freshImport struct {
 // Private to one synchronous WithStage callback. Only the volume owner
 // binds the guard to its store, local device and selected instance.
 type xfsImportWork struct {
-	importManager  *xfsVolumeManager
+	importBase     *transferParent
 	selectedImport plannedInstance
-	importRoot     *os.Root
-	importParent   *fsidentity.Directory
-	importDevice   *os.File
 	recheckGrant   func() error
 	pendingFiles   *importFiles
 }
@@ -44,24 +41,18 @@ type xfsImportWork struct {
 func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.RetentionStore, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 	var none freshImport
 	t := selected.instanceScope
-	if !files.unusedImportFiles() || x == nil || store == nil || ctx == nil || t.Validate() != nil || x.VerifyIdentityRoot() != nil {
+	if !files.unusedImportFiles() || x == nil || store == nil || ctx == nil || t.Validate() != nil {
 		return none, errImportSetup
 	}
-	root, parent, err := openXFSRootCapabilities(x.dataPath)
+	base, err := x.openTransferParent()
 	if err != nil {
 		return none, err
 	}
-	defer func() { _ = root.Close() }()
-	defer func() { _ = parent.Close() }()
-	dir, err := x.openTransferDevice(root, parent)
-	if err != nil {
-		return none, err
-	}
-	defer func() { _ = dir.Close() }()
-	device := parent.Identity().Device
+	defer base.closeTransferParent()
+	device := base.transferWitness.Identity().Device
 	var stage freshImport
 	receipt, err := permit.WithStage(ctx, store, t, device, func(guard shared.StageGuard) error {
-		work := xfsImportWork{importManager: x, selectedImport: selected, importRoot: root, importParent: parent, importDevice: dir,
+		work := xfsImportWork{importBase: base, selectedImport: selected,
 			pendingFiles: files, recheckGrant: func() error { return guard.Check(store, t, device) }}
 		var setupErr error
 		stage, setupErr = work.makeStage(ctx)
@@ -73,7 +64,7 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 			Durable:   selected.durableCount,
 			ProjectID: stage.freshName.importID,
 		}
-		if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
+		if !base.currentTransferParent(files.heldDirectory, files.heldMarker) {
 			return errImportSetup
 		}
 		stage.stageBinding, setupErr = guard.PinStage(store, t, device, files.heldDirectory, files.heldMarker, layout)
@@ -87,25 +78,29 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 }
 
 func (w *xfsImportWork) currentImport(ctx context.Context, extra ...*os.File) error {
-	if w == nil || w.pendingFiles == nil || ctx == nil || w.recheckGrant == nil || w.importRoot == nil || w.importParent == nil ||
-		w.importDevice == nil || w.importManager == nil || w.selectedImport.instanceScope.Validate() != nil {
+	if w == nil || w.pendingFiles == nil || ctx == nil || w.recheckGrant == nil ||
+		w.selectedImport.instanceScope.Validate() != nil {
 		return errImportSetup
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	x := w.importManager
+	base := w.importBase
+	if !base.currentTransferParent(extra...) {
+		return errImportSetup
+	}
+	x := base.transferManager
+	parent := base.transferWitness.Identity()
 	x.mu.Lock()
-	ready := x.scannedVolumeRoot.Equal(w.importParent.Identity()) && x.scannedVolumeMount != 0 &&
+	ready := x.scannedVolumeRoot.Equal(parent) && x.scannedVolumeMount != 0 &&
 		x.importNames != nil && x.activeIDs != nil && x.volumeToID != nil
 	x.mu.Unlock()
 	// A setgid parent makes mkdir inherit a mode that the private
 	// stage check must reject. Refuse before reserving a project.
 	var st unix.Stat_t
-	if !ready || w.importParent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil ||
-		!x.sameTransferMount(w.importDevice, extra...) ||
-		unix.Fstat(int(w.importDevice.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&unix.S_ISGID != 0 ||
-		st.Dev != w.importParent.Identity().Device || st.Ino != w.importParent.Identity().Inode {
+	if !ready || unix.Fstat(int(base.transferDevice.Fd()), &st) != nil ||
+		st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&unix.S_ISGID != 0 ||
+		st.Dev != parent.Device || st.Ino != parent.Inode {
 		return errImportSetup
 	}
 	return w.recheckGrant()
@@ -120,7 +115,7 @@ func (w *xfsImportWork) importProjectOccupied(ctx context.Context, id uint32) (b
 	if err := w.currentImport(ctx); err != nil {
 		return true, err
 	}
-	_, err := readImportQuota(ctx, w.importDevice, id)
+	_, err := readImportQuota(ctx, w.importBase.transferDevice, id)
 	if errors.Is(err, errAbsentProject) {
 		return false, nil
 	}
@@ -137,7 +132,7 @@ func (w *xfsImportWork) reserveImportProject(ctx context.Context) (xfsImportName
 		return none, err
 	}
 	key := importAllocation(sum)
-	x := w.importManager
+	x := w.importBase.transferManager
 	id, reservation, err := x.reserveProjectIDWith(ctx, key, w.importProjectOccupied)
 	if err != nil {
 		return none, err
@@ -161,7 +156,7 @@ func (w *xfsImportWork) reserveImportProject(ctx context.Context) (xfsImportName
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if _, exists := x.importNames[sum]; exists || x.activeIDs[id] != key || x.volumeToID[key] != id ||
-		!x.scannedVolumeRoot.Equal(w.importParent.Identity()) || x.scannedVolumeMount == 0 {
+		!x.scannedVolumeRoot.Equal(w.importBase.transferWitness.Identity()) || x.scannedVolumeMount == 0 {
 		return none, errImportSetup
 	}
 	if x.liveImports == nil {
@@ -177,7 +172,7 @@ func (w *xfsImportWork) checkAllocation(ctx context.Context, n xfsImportName, ex
 	if err := w.currentImport(ctx, extra...); err != nil {
 		return err
 	}
-	return w.importManager.checkLiveImport(w.selectedImport, n)
+	return w.importBase.transferManager.checkLiveImport(w.selectedImport, n)
 }
 
 func (x *xfsVolumeManager) checkLiveImport(selected plannedInstance, n xfsImportName) error {
@@ -220,7 +215,7 @@ func (w *xfsImportWork) makeStage(ctx context.Context) (freshImport, error) {
 	}
 	// A default ACL or an inheriting parent can change access or charge
 	// another project as early as mkdir. Refuse before reserving anything.
-	if err := neutralImportDirectory(w.importDevice); err != nil {
+	if err := neutralImportDirectory(w.importBase.transferDevice); err != nil {
 		return none, err
 	}
 	n, err := w.reserveImportProject(ctx)
@@ -230,26 +225,26 @@ func (w *xfsImportWork) makeStage(ctx context.Context) (freshImport, error) {
 	if err := w.checkAllocation(ctx, n); err != nil {
 		return none, err
 	}
-	if err := neutralImportDirectory(w.importDevice); err != nil {
+	if err := neutralImportDirectory(w.importBase.transferDevice); err != nil {
 		return none, err
 	}
 	if err := w.currentImport(ctx); err != nil {
 		return none, err
 	}
-	if err := w.importRoot.Mkdir(n.value(), 0o700); err != nil {
+	if err := w.importBase.transferRoot.Mkdir(n.value(), 0o700); err != nil {
 		return none, fmt.Errorf("create private import: %w", err)
 	}
 	if err := w.checkAllocation(ctx, n); err != nil {
 		return none, err
 	}
-	if err := w.importParent.Sync(); err != nil {
+	if err := w.importBase.transferWitness.Sync(); err != nil {
 		return none, fmt.Errorf("sync private import parent: %w", err)
 	}
-	st, err := importEntryStat(w.importDevice, n.importEntry)
-	if err != nil || !privateImportRoot(st, w.importParent.Identity().Device) {
+	st, err := importEntryStat(w.importBase.transferDevice, n.importEntry)
+	if err != nil || !privateImportRoot(st, w.importBase.transferWitness.Identity().Device) {
 		return none, errImportSetup
 	}
-	root, err := w.importRoot.OpenRoot(n.value())
+	root, err := w.importBase.transferRoot.OpenRoot(n.value())
 	if err != nil {
 		return none, err
 	}
@@ -299,9 +294,9 @@ func (a *allocatedImport) checkStageRoot(ctx context.Context) error {
 	if err := a.stageWork.checkAllocation(ctx, a.allocatedName, a.allocatedDirectory); err != nil {
 		return err
 	}
-	st, err := importEntryStat(a.stageWork.importDevice, a.allocatedName.importEntry)
+	st, err := importEntryStat(a.stageWork.importBase.transferDevice, a.allocatedName.importEntry)
 	var pinned unix.Stat_t
-	if err != nil || !privateImportRoot(st, a.stageWork.importParent.Identity().Device) ||
+	if err != nil || !privateImportRoot(st, a.stageWork.importBase.transferWitness.Identity().Device) ||
 		st.Ino != a.allocatedIdentity.Inode || st.Dev != a.allocatedIdentity.Device ||
 		unix.Fstat(int(a.allocatedDirectory.Fd()), &pinned) != nil || pinned.Ino != st.Ino || pinned.Dev != st.Dev {
 		return errImportSetup
