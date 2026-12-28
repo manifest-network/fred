@@ -2026,13 +2026,16 @@ after the namespace sync, before releasing any hold.
 Compare the parent mount with the startup scan at writer inventory,
 import setup and every transfer mount check. This detects a bind
 already in place before inventory. When opening a rooted lookup and
-a separate identity handle, compare both open handles with the scanned
-mount before using the pair. A bind can disappear from the path while
-one handle still refers to the detached mount.
-Pin the scanned XFS parent across
-the whole measurement so a bind over that parent between volumes
-cannot shift or recycle the mount before the
-selected volume is opened, then close it once the selected pins take over.
+a separate identity handle, bind both to the device, inode and mount
+recorded by the allocator. One owner keeps the lookup, witness and
+directory pin together through setup, inspection or recovery. Recheck
+the path and mount around storage waits and before pinning a stage.
+A bind can disappear while one handle still refers to the detached
+mount. A sibling directory can share the mount and have another inode.
+
+Pin the scanned XFS parent throughout measurement. A bind between
+volumes cannot shift or recycle the mount before the selected volume
+is opened. Release the parent once the selected pins take over.
 Keep only one additional directory and marker open while measuring
 the other instances. Recheck the selected files and quota before use.
 XFS may finish reclaiming a previously unlinked inode during inspection.
@@ -2404,7 +2407,10 @@ group with no peer connection. It checks the recorded tree digest,
 then leaves the group empty. Verify that result on both sides of the
 last storage inspection. Retire only the matching claim and check the
 result again before releasing the worker domain. A failed comparison
-can leave a pending claim for reconciliation.
+can leave a pending claim for reconciliation. When a wait fails, check
+the caller and the worker domain before returning a journal or storage
+error. Cancellation on either lifetime takes precedence, even after
+the child has exited. A canceled reply cannot settle a recorded hold.
 
 The [ordered check](../internal/backend/shared/migration_recorded_set_linux.go)
 starts at volume one of a complete prefix. Each reader must answer its
@@ -2474,12 +2480,18 @@ It grants no permission to launch, expose, discard or release storage.
 The [XFS owner](../internal/backend/docker/volume_xfs_private_set_linux.go)
 pins the startup mount and holds the layout gate. It reserves every
 recorded root on that device in physical order before opening the
-first directory. It checks for unsettled launches and the exact
-journal revision before and after listing Docker mounts. Even a
-read-only exposure blocks the seal. Reopen and inspect each private
-directory and marker under these reservations, one pair at a time.
+first directory. The journal checks for unsettled launches and a
+matching revision before and after each storage inspection. Even a
+read-only alias of a private root blocks the seal. Reopen and inspect
+each directory and marker under these reservations, one pair at a time.
 After the last reader finishes, repeat the checks against the new
-journal revision and revisit every project, quota and marker.
+revision and revisit every project, quota and marker.
+
+Both replies must identify the same reservation attempt and device.
+A retry must obtain new evidence even if the journal bytes are unchanged.
+A failed reservation releases partial holds. If a seal may have committed
+before a release error or a lost reply, recover its status from the
+journal before deciding what to do next.
 
 ### Recovering the retained layout on B
 
@@ -2506,6 +2518,12 @@ differ from an earlier upload. B can verify the saved description after
 A is gone. The snapshot grants no permission to create or bind a lease,
 activate, release or delete anything. The placement decision, both
 participants' promises and custody still require separate evidence.
+
+A reply can also be lost after journal readback, during the last check
+of the caller or the storage owner. The adapter compares the returned
+seal with the one it presented. If the checkpoint changed, reconcile
+the possible write. An unchanged checkpoint identifies a read-only
+replay. Both failures withhold the result and leave the set private.
 
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes

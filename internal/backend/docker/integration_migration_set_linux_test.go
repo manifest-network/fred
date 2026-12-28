@@ -181,6 +181,35 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 				return plannedReader{readerPlan: p.destPlan, assignedReader: member.ReaderOn(group, dev)}
 			}
 			firstRead := fresh(1)
+			// A parent overmount would mask the original rejection if the pass
+			// opened storage before validating the member, plan or backend.
+			t.Run("order-before-pin", func(t *testing.T) {
+				require.NoError(t, unix.Mount(x.dataPath, x.dataPath, "", unix.MS_BIND, ""))
+				defer func() { require.NoError(t, unix.Unmount(x.dataPath, 0)) }()
+				rejected := errors.New("backend lost before pin")
+				pass := owner
+				refreshes := 0
+				pass.importInspection.refreshBackend = func(context.Context) error {
+					refreshes++
+					return rejected
+				}
+				wrong := firstRead
+				wrong.readerPlan = transferPlan{}
+				t.Run("plan", func(t *testing.T) {
+					require.ErrorIs(t, pass.recheckRecordedSet(p.ctx, wrong), shared.ErrTransferConflict)
+				})
+				t.Run("peer", func(t *testing.T) {
+					other := pass
+					other.importInspection.stagePeer = p.scope.Source.Intent.Source
+					require.ErrorIs(t, other.recheckRecordedSet(p.ctx, firstRead), shared.ErrTransferConflict)
+				})
+				require.Zero(t, refreshes)
+				require.ErrorIs(t, pass.recheckRecordedSet(p.ctx, firstRead), rejected)
+				require.Equal(t, 1, refreshes)
+				require.Equal(t, charged, b.pool.Stats())
+				require.Equal(t, firstRead.assignedReader, fresh(1).assignedReader)
+				probe.RequireIdle(t)
+			})
 			require.ErrorIs(t, owner.recheckRecordedSet(p.ctx, fresh(2)), shared.ErrTransferConflict)
 			missing := owner
 			missing.importInspection.stageJournal = nil
@@ -217,6 +246,7 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 							if active {
 								interrupted = true
 								cancel()
+								require.ErrorIs(t, c.Err(), context.Canceled)
 							}
 							return c.Err()
 						}
@@ -257,6 +287,7 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 						require.ErrorIs(t, err, shared.ErrTransferBusy)
 					}
 					require.NoError(t, s.ReconcileRetainedReader(p.ctx, p.booking, group))
+					require.ErrorIs(t, owner.recheckRecordedSet(p.ctx, start), shared.ErrTransferConflict)
 					require.ErrorIs(t, owner.recheckRecordedSet(p.ctx, fresh(2)), shared.ErrTransferConflict)
 				case "parent-drift":
 					require.ErrorIs(t, readErr, errImportSetup)

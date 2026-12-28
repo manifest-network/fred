@@ -182,13 +182,21 @@ func TestRecordedStageRejectsMissingScannedMount(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = parentFile.Close() }()
 	work := &xfsImportWork{
-		importManager:  x,
+		importBase:     &transferParent{transferManager: x, transferRoot: root, transferWitness: parent, transferDevice: parentFile},
 		selectedImport: selected,
-		importRoot:     root,
-		importParent:   parent,
-		importDevice:   parentFile,
 		pendingFiles:   new(importFiles),
 		recheckGrant:   func() error { t.Fatal("checked grant without a scanned mount"); return nil },
 	}
 	require.ErrorIs(t, work.currentImport(ctx), errImportSetup)
+}
+
+func TestRecordedStageRequiresSelection(t *testing.T) {
+	for _, owner := range []*recordedStorage{nil, {}} {
+		_, err := owner.selectRecordedStage(t.Context(), transferPlan{}, shared.RecordedImport{})
+		require.ErrorIs(t, err, errImportSetup)
+		require.ErrorIs(t, owner.compareSet(t.Context(), plannedReader{}), errImportSetup)
+		proof, err := (selectedStage{stageOwner: owner}).inspectRecordedStage(t.Context(), nil)
+		require.ErrorIs(t, err, errImportSetup)
+		require.Zero(t, proof)
+	}
 }

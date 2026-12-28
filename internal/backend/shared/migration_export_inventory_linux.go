@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"context"
 	"errors"
 
 	bolt "go.etcd.io/bbolt"
@@ -29,16 +30,26 @@ func (g ExportGuard) CheckReservations(s *RetentionStore, t migration.Transfer, 
 	}
 
 	i := t.Source.Intent
-	err = v.settlement.callbacks.view(func(tx *bolt.Tx) error {
-		return visitVolumeLaunchDebtsContextTx(a.ctx, tx, func(current volumeLaunchDebtRecord) error {
-			if current.Backend != i.Source.Backend || current.StorageID != i.Source.StorageID {
+	if err := v.settlement.checkReservedRoots(a.ctx, i.Source, ids, i.SourceLease); err != nil {
+		return err
+	}
+	return g.Check(s, t, device)
+}
+
+// An unsettled launch may still attach a directory after a clean Docker
+// listing. A retained source also owns a lease namespace, even when its
+// directory was replaced. Private imports have no launchable lease.
+func (j *CloseSettlement) checkReservedRoots(ctx context.Context, local migration.Peer, roots map[fsidentity.Identity]struct{}, retainedLease string) error {
+	err := j.callbacks.view(func(tx *bolt.Tx) error {
+		return visitVolumeLaunchDebtsContextTx(ctx, tx, func(current volumeLaunchDebtRecord) error {
+			if current.Backend != local.Backend || current.StorageID != local.StorageID {
 				return ErrTransferConflict
 			}
-			if current.LeaseUUID == i.SourceLease {
+			if retainedLease != "" && current.LeaseUUID == retainedLease {
 				return ErrVolumeLaunchUnsettled
 			}
 			for _, id := range current.Volumes {
-				if _, overlaps := ids[id]; overlaps {
+				if _, overlaps := roots[id]; overlaps {
 					return ErrVolumeLaunchUnsettled
 				}
 			}
@@ -46,9 +57,9 @@ func (g ExportGuard) CheckReservations(s *RetentionStore, t migration.Transfer, 
 		})
 	})
 	if err != nil {
-		return reservationReadFailure(err, a.ctx.Err())
+		return reservationReadFailure(err, ctx.Err())
 	}
-	return g.Check(s, t, device)
+	return nil
 }
 
 // A cancellation racing the end of a scan cannot explain a mismatched

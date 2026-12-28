@@ -167,6 +167,7 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			require.ErrorIs(t, err, ErrImportSnapshotAbsent)
 			require.Zero(t, none)
 			require.Empty(t, none.ManifestSHA256())
+			require.False(t, none.ReplaysSeal(PrivateImportSeal{}))
 			charge := f.b.pool.destinations.total
 			budget := f.b.pool.destinations.budget.bytes
 			// No aggregate journal room remains to fund another byte.
@@ -176,6 +177,7 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, f.hash, got.ManifestSHA256())
 			require.NotEqual(t, f.scope.LayoutSHA256, got.ManifestSHA256())
+			require.False(t, got.ReplaysSeal(f.seal))
 			after, now := f.readerState(t)
 			require.Equal(t, seq, now)
 			require.Equal(t, destinationFrozen, after.Phase)
@@ -204,6 +206,8 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			replay, err := s.SaveImportSnapshot(ctx, current, f.layout)
 			require.NoError(t, err)
 			require.Equal(t, local, replay)
+			require.True(t, replay.ReplaysSeal(current))
+			require.False(t, replay.ReplaysSeal(got.snapshotSeal))
 			require.Equal(t, checkpoint, f.b.snapshot(t))
 			require.Equal(t, budget, f.b.pool.destinations.budget.bytes)
 			require.Equal(t, charge, f.b.pool.destinations.total)

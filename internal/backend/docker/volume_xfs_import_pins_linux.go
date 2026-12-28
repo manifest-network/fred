@@ -251,32 +251,17 @@ func (x *xfsVolumeManager) inspectImportObjects(ctx context.Context, selected pl
 		return err
 	}
 	n := id.directoryName
-	if x.VerifyIdentityRoot() != nil {
-		return errImportSetup
-	}
-	root, parent, err := openXFSRootCapabilities(x.dataPath)
+	base, err := x.openTransferParent()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	defer func() { _ = parent.Close() }()
-	x.mu.Lock()
-	scanned := x.scannedVolumeRoot.Equal(parent.Identity()) && x.scannedVolumeMount != 0
-	x.mu.Unlock()
-	if !scanned || parent.VerifyPath() != nil {
+	defer base.closeTransferParent()
+	if !base.currentTransferParent(files.heldDirectory, files.heldMarker) {
 		return errImportSetup
 	}
-	dir, err := x.openTransferDevice(root, parent)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dir.Close() }()
-	if !x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
-		return errImportSetup
-	}
-	st, err := importEntryStat(dir, n.importEntry)
+	st, err := importEntryStat(base.transferDevice, n.importEntry)
 	var pinned unix.Stat_t
-	if err != nil || !ownedImportRoot(st, parent.Identity().Device) ||
+	if err != nil || !ownedImportRoot(st, base.transferWitness.Identity().Device) ||
 		st.Dev != id.directoryID.Device || st.Ino != id.directoryID.Inode ||
 		unix.Fstat(int(files.heldDirectory.Fd()), &pinned) != nil || pinned.Dev != st.Dev || pinned.Ino != st.Ino {
 		return errImportSetup
@@ -313,8 +298,7 @@ func (x *xfsVolumeManager) inspectImportObjects(ctx context.Context, selected pl
 	default:
 		return errImportSetup
 	}
-	if parent.VerifyPath() != nil || x.VerifyIdentityRoot() != nil ||
-		!x.sameTransferMount(dir, files.heldDirectory, files.heldMarker) {
+	if !base.currentTransferParent(files.heldDirectory, files.heldMarker) {
 		return errImportSetup
 	}
 	return ctx.Err()
