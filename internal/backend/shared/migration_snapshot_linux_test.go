@@ -68,6 +68,11 @@ func snapshotInput(t *testing.T, b *destinationFixture, intent *migration.Intent
 
 func sealedSnapshotFixture(t *testing.T, running bool, spare int) *snapshotFixture {
 	t.Helper()
+	return sealSnapshotWith(t, running, spare, nil)
+}
+
+func sealSnapshotWith(t *testing.T, running bool, spare int, alter func(*transferLayoutV2)) *snapshotFixture {
+	t.Helper()
 	a, b := newRunningFixture(t, oneRunningSlot()), newDestinationFixture(t, testDestinationConfig())
 	f := &snapshotFixture{receivedFixture: &receivedFixture{a: a, b: b}}
 	id := a.stores.storage.ID().String()
@@ -97,6 +102,14 @@ func sealedSnapshotFixture(t *testing.T, running bool, spare int) *snapshotFixtu
 		protected, err := req.Source.Protected(5, strings.Repeat("b", 64))
 		require.NoError(t, err)
 		f.scope = transferExample(protected, f.receipt.Fence())
+	}
+	if alter != nil {
+		var l transferLayoutV2
+		require.NoError(t, json.Unmarshal([]byte(f.layout.layoutBody), &l))
+		alter(&l)
+		body, err := json.Marshal(l)
+		require.NoError(t, err)
+		f.layout = TransferLayout{layoutBody: string(body)}
 	}
 	f.scope.LayoutSHA256 = sourceDigest([]byte(f.layout.layoutBody))
 	for i := range 2 {
@@ -157,7 +170,7 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 		name  string
 		live  bool
 		spare int
-	}{{"retained", false, 0}, {"running", true, 128}} {
+	}{{"retained", false, 0}, {"running", true, 0}, {"running-spare", true, 128}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := sealedSnapshotFixture(t, tc.live, tc.spare)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -298,21 +311,79 @@ func TestImportSnapshotRefusesForeignAndStaleInputs(t *testing.T) {
 }
 
 func TestImportSnapshotRefusesUnpaidBytes(t *testing.T) {
-	for _, limit := range []int{legacyReservation, -1} {
-		f := sealedSnapshotFixture(t, false, limit)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		f.expectRefusal(t, func() error {
-			got, err := f.b.store.SaveImportSnapshot(ctx, f.seal, f.layout)
-			require.Zero(t, got)
-			require.ErrorIs(t, err, ErrTransferConflict)
-			return err
+	for _, running := range []bool{false, true} {
+		for _, limit := range []int{legacyReservation, -1} {
+			f := sealedSnapshotFixture(t, running, limit)
+			f.requireSnapshotRefused(t)
+		}
+	}
+}
+
+func TestImportSnapshotRefusesMatchingInvalidLayout(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		// The canonical bytes fit and match the exact digest on every
+		// member. An invalid volume declaration still cannot be frozen.
+		f := sealSnapshotWith(t, running, 0, func(l *transferLayoutV2) {
+			l.Images[1].Paths = []string{"/"}
+			require.True(t, l.completeDescription())
+			require.False(t, l.matchesMembers(2))
 		})
-		cancel()
-		current := f.recoverSeal(t)
-		got, err := f.b.store.ReadImportSnapshot(t.Context(), current)
-		require.ErrorIs(t, err, ErrImportSnapshotAbsent)
+		before, _ := f.readerState(t)
+		require.Equal(t, sourceDigest([]byte(f.layout.layoutBody)), before.Booking.ImportSet.LayoutSHA256)
+		require.GreaterOrEqual(t, before.Booking.Target.LayoutBytes, f.layout.EncodedBytes())
+		f.requireSnapshotRefused(t)
+	}
+}
+
+func (f *snapshotFixture) requireSnapshotRefused(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	budget, charge := f.b.pool.destinations.budget.bytes, f.b.pool.destinations.total
+	f.expectRefusal(t, func() error {
+		got, err := f.b.store.SaveImportSnapshot(ctx, f.seal, f.layout)
 		require.Zero(t, got)
+		require.ErrorIs(t, err, ErrTransferConflict)
+		require.NotErrorIs(t, err, ErrImportSnapshotUnknown)
+		return err
+	})
+	current := f.recoverSeal(t)
+	got, err := f.b.store.ReadImportSnapshot(t.Context(), current)
+	require.ErrorIs(t, err, ErrImportSnapshotAbsent)
+	require.Zero(t, got)
+	require.Equal(t, charge, f.b.pool.destinations.total)
+	require.Equal(t, budget, f.b.pool.destinations.budget.bytes)
+	if f.bound == (BoundDestination{}) {
 		f.denyRefund(t)
+	} else {
+		_, abort := f.b.liveCommands(t, f.live)
+		f.expectRefusal(t, func() error { return f.b.store.AbortRunningDestination(abort) })
+	}
+}
+
+func TestImportSnapshotReplayCancellation(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		f := sealedSnapshotFixture(t, running, 0)
+		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+		defer stop()
+		s := f.b.store
+		first, err := s.SaveImportSnapshot(ctx, f.seal, f.layout)
+		require.NoError(t, err)
+		for at := 1; at <= 5; at++ {
+			base, cancel := context.WithCancel(ctx)
+			trip := &receiptDeadline{Context: base, cancel: cancel, remaining: at}
+			f.expectRefusal(t, func() error {
+				got, err := s.SaveImportSnapshot(trip, first.snapshotSeal, f.layout)
+				require.Zero(t, got)
+				require.ErrorIs(t, err, context.Canceled)
+				require.NotErrorIs(t, err, ErrImportSnapshotUnknown)
+				return err
+			})
+			cancel()
+		}
+		observed, err := s.ReadImportSnapshot(ctx, first.snapshotSeal)
+		require.NoError(t, err)
+		require.Equal(t, first, observed)
 	}
 }
 
@@ -348,7 +419,13 @@ func TestImportSnapshotCancellation(t *testing.T) {
 // For semantic failures also update that binding and the epoch set,
 // so those checks must stand on their own.
 func TestImportSnapshotRecoveryRejectsDamage(t *testing.T) {
-	f := sealedSnapshotFixture(t, false, 8192)
+	t.Run("retained", func(t *testing.T) { rejectDamagedSnapshot(t, false) })
+	t.Run("running", func(t *testing.T) { rejectDamagedSnapshot(t, true) })
+}
+
+func rejectDamagedSnapshot(t *testing.T, running bool) {
+	t.Helper()
+	f := sealedSnapshotFixture(t, running, 8192)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	s := f.b.store
@@ -376,7 +453,29 @@ func TestImportSnapshotRecoveryRejectsDamage(t *testing.T) {
 		},
 		"bad-manifest": func(r *destinationRecord) { delete(r.FrozenLayout.Manifest.Services, "db") },
 		"zero-count":   func(r *destinationRecord) { r.FrozenLayout.Source[0].Quantity = 0 },
-		"zero-inodes":  func(r *destinationRecord) { r.FrozenLayout.New.InodesPerSKU[0] = 0 },
+		"zero-inodes": func(r *destinationRecord) {
+			r.FrozenLayout.New.InodesPerSKU[0] = 0
+			r.Booking.Quote.Sizing.InodesPerSKU[0] = 0
+			require.False(t, r.FrozenLayout.completeDescription())
+		},
+		"over-budget": func(r *destinationRecord) {
+			body, err := json.Marshal(r.FrozenLayout)
+			require.NoError(t, err)
+			r.FrozenLayout.Images[1].ID += strings.Repeat("x", r.Booking.Target.LayoutBytes-len(body)+1)
+			over, err := json.Marshal(r.FrozenLayout)
+			require.NoError(t, err)
+			require.Len(t, over, r.Booking.Target.LayoutBytes+1)
+			require.True(t, r.FrozenLayout.matchesMembers(r.Received.Durable))
+		},
+		"ephemeral-target": func(r *destinationRecord) {
+			l := r.FrozenLayout
+			for i := range l.New.Profiles {
+				l.New.Profiles[i].DiskMB = 0
+				r.Booking.Quote.Sizing.Profiles[i].DiskMB = 0
+			}
+			require.True(t, l.completeDescription())
+			require.False(t, l.matchesMembers(r.Received.Durable))
+		},
 		"identity":     func(r *destinationRecord) { r.FrozenLayout.Images[1].ID = "" },
 		"paths":        func(r *destinationRecord) { r.FrozenLayout.Images[1].Paths = []string{"/data", "/data/bin"} },
 		"lost-member":  func(r *destinationRecord) { r.FrozenLayout.Images[1].Paths = nil },
