@@ -123,6 +123,7 @@ class CaseSelectionTests(unittest.TestCase):
             ("migration_reader_checks.qnt", "migrationReaderChecksTests", "migration_reader_checks_test.qnt"),
             ("migration_recorded_set.qnt", "migrationRecordedSetTests", "migration_recorded_set_test.qnt"),
             ("migration_private_seal.qnt", "migrationPrivateSealTests", "migration_private_seal_test.qnt"),
+            ("migration_handoff_snapshot.qnt", "migrationHandoffSnapshotTests", "migration_handoff_snapshot_test.qnt"),
             ("migration_receipt_commit.qnt", "migrationReceiptCommitTests", "migration_receipt_commit_test.qnt"),
             ("migration_receipt_recovery.qnt", "migrationReceiptRecoveryTests", "migration_receipt_recovery_test.qnt"),
         )

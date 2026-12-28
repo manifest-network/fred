@@ -4771,6 +4771,579 @@
     "sample": false
   },
   {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 1284
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "legacy",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "over",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "noSeal",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "store",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "fence",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "checkpoint",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "manifest",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "profiles",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "order",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "images",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "protected",
+    "expect_violation": true,
+    "step": "forgetDebt",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "serialized",
+    "expect_violation": true,
+    "step": "lostOwner",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "recovered",
+    "expect_violation": true,
+    "step": "cachedTicket",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "recovered",
+    "expect_violation": true,
+    "step": "changedLayout",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "scope",
+    "expect_violation": true,
+    "step": "unsupplied",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "honest",
+    "expect_violation": true,
+    "step": "readBlocked",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "missing",
+    "expect_violation": true,
+    "step": "earlyAbsence",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "secondWrite",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "prepaid",
+    "expect_violation": true,
+    "step": "releaseSpare",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "prepaid",
+    "expect_violation": true,
+    "step": "overspend",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "prepaid",
+    "expect_violation": true,
+    "step": "stealUsed",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "serialized",
+    "expect_violation": true,
+    "step": "skipCancel",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "serialized",
+    "expect_violation": true,
+    "step": "skipAccounting",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "serialized",
+    "expect_violation": true,
+    "step": "overwrite",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "once",
+    "expect_violation": true,
+    "step": "alias",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "prepaid",
+    "expect_violation": true,
+    "step": "spend",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "honest",
+    "expect_violation": true,
+    "step": "originalPayload",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "honest",
+    "expect_violation": true,
+    "step": "unavailable",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "honest",
+    "expect_violation": true,
+    "step": "trustMissing",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "honest",
+    "expect_violation": true,
+    "step": "trustOther",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "honest",
+    "expect_violation": true,
+    "step": "late",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "honest",
+    "expect_violation": true,
+    "step": "early",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "missing",
+    "expect_violation": true,
+    "step": "falseAbsence",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "privateSet",
+    "expect_violation": true,
+    "step": "refund",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "privateSet",
+    "expect_violation": true,
+    "step": "publish",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noDebt",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noBlockedRead",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noStale",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noMismatch",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noReplaced",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noReplayed",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noFit",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noSpare",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noCompetition",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noMutation",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noRefusal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noBlock",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noLate",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noRollback",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noAbsence",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noLocal",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "noRetry",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "progress",
+    "sample": false,
+    "distinct_states": 1284
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noFairLookup",
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noFairAdmit",
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noFairWrite",
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noFairConfirm",
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "restored",
+    "sample": false,
+    "distinct_states": 564
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRetryLookup",
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRetryAdmit",
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRetryGoodWrite",
+    "sample": false
+  },
+  {
+    "model": "migration_handoff_snapshot.qnt",
+    "variant": "migrationHandoffSnapshot",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "recover",
+    "exhaustive": true,
+    "temporal": "noRetryGoodRead",
+    "sample": false
+  },
+  {
     "model": "migration_prefix.qnt",
     "variant": "migrationPrefix",
     "invariant": "safe",
