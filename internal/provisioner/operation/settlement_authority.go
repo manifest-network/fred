@@ -62,15 +62,15 @@ func (authority SettlementAuthority) TryInitiateProvisionClaimed(
 }
 
 // TryInitiateRestoreClaimed installs a preparing, deliberately backend-unbound
-// restore only from a validated restore arm under the exact held lease claim.
+// restore only under the exact source and target claims.
 func (authority SettlementAuthority) TryInitiateRestoreClaimed(
-	claim LeaseClaim,
+	pair LeasePair,
 	initiation RestoreInitiation,
 ) InitiationResult {
 	if !authority.valid() || !initiation.valid() {
 		return InitiationResult{}
 	}
-	return authority.registry.tryInitiateClaimed(claim, initiation.spec)
+	return authority.registry.tryInitiateRestoreClaimed(pair, initiation.spec)
 }
 
 func (authority SettlementAuthority) AbortInitiation(
@@ -166,10 +166,8 @@ func (authority SettlementAuthority) JoinDispatch(
 	}
 	authority.registry.mu.RLock()
 	defer authority.registry.mu.RUnlock()
-	tracked, exists := authority.registry.operations.Get(initiation.token.leaseUUID)
-	if !exists || tracked.initiation != initiation || tracked.token != initiation.token ||
-		tracked.record.Phase != PhasePreparing || tracked.claim.Valid() ||
-		tracked.terminalFinished {
+	tracked, ok := authority.registry.preparingLocked(initiation)
+	if !ok {
 		return DispatchOperation{}, false
 	}
 	metadata := newSettlementMetadata(tracked.record)

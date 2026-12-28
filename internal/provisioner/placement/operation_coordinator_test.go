@@ -195,10 +195,11 @@ func newRestoreDispatchFixture(t *testing.T, sourceLeaseUUID, targetLeaseUUID st
 	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
-	lease := coordinator.operations.TryClaimLeaseNow(targetLeaseUUID)
-	require.True(t, lease.Acquired())
+	pair, result := coordinator.operations.TryClaimLeasePairNow(sourceLeaseUUID, targetLeaseUUID)
+	require.Equal(t, operation.LeasePairAcquired, result)
+	t.Cleanup(func() { require.True(t, coordinator.operations.ReleaseLeasePair(pair)) })
 	initiated := coordinator.operations.TryInitiateRestoreClaimed(
-		lease.Claim(), testRestoreInitiation(t, targetLeaseUUID, "tenant-test"),
+		pair, testRestoreInitiation(t, targetLeaseUUID, "tenant-test"),
 	)
 	require.True(t, initiated.Started())
 	initiation := initiated.Capability()
@@ -281,11 +282,11 @@ func TestJoinRestoreDispatchReleasesSourceWhenInventoryInvalidatesTarget(t *test
 	registry := operation.NewRegistryWithCountObserver(nil)
 	coordinator, err := NewOperationCoordinator(store, registry)
 	require.NoError(t, err)
-	leaseClaim := coordinator.operations.TryClaimLeaseNow(targetLeaseUUID)
-	require.True(t, leaseClaim.Acquired())
-	defer coordinator.operations.ReleaseLease(leaseClaim.Claim())
+	pair, result := coordinator.operations.TryClaimLeasePairNow(sourceLeaseUUID, targetLeaseUUID)
+	require.Equal(t, operation.LeasePairAcquired, result)
+	defer coordinator.operations.ReleaseLeasePair(pair)
 	initiated := coordinator.operations.TryInitiateRestoreClaimed(
-		leaseClaim.Claim(),
+		pair,
 		testRestoreInitiation(t, targetLeaseUUID, "tenant-test"),
 	)
 	require.True(t, initiated.Started())
@@ -1495,4 +1496,51 @@ func TestRestoreDispatchInlineCallbackSupersedesSynchronousRefusal(t *testing.T)
 	)
 	require.NoError(t, err)
 	assert.True(t, second.Valid())
+}
+
+func TestRestoreDispatchRequiresExactSourceLeaseClaim(t *testing.T) {
+	for _, boundary := range []string{"admission", "join"} {
+		t.Run(boundary, func(t *testing.T) {
+			store := newRestoreTestStore(t)
+			coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
+			require.NoError(t, err)
+			authority := coordinator.operations
+			pair, outcome := authority.TryClaimLeasePairNow("another-source", "target")
+			require.Equal(t, operation.LeasePairAcquired, outcome)
+			defer func() { require.True(t, authority.ReleaseLeasePair(pair)) }()
+			started := authority.TryInitiateRestoreClaimed(pair, testRestoreInitiation(t, "target", "tenant-test"))
+			require.True(t, started.Started())
+			i := started.Capability()
+			before := store.Lookup("source")
+			target := store.Lookup("target")
+			request, callbacks := testBackendRequestSnapshot(t), testCallbackPair(i.ID())
+			if boundary == "admission" {
+				source, err := store.reserveRestoreSource("source")
+				require.NoError(t, err)
+				d, backendName, err := coordinator.admitRestoreDispatch(i, store.CurrentAdmissionBaseline(),
+					source, "target", request, callbacks)
+				require.ErrorIs(t, err, ErrOperationSettlementGenerationUnavailable)
+				require.False(t, d.Valid())
+				require.Empty(t, backendName)
+				store.releaseRestoreSource(source)
+				require.Equal(t, target, store.Lookup("target"))
+			} else {
+				// Simulate an independently admitted record with the same operation
+				// ID and target, but a different source from the one claimed.
+				claim, err := store.beginAuthorizedRestore(store.CurrentAdmissionBaseline(), before.RecordRevision(),
+					"target", i.ID(), request, callbacks)
+				require.NoError(t, err)
+				d, err := coordinator.joinRestoreDispatch(i, claim)
+				require.ErrorIs(t, err, ErrOperationSettlementGenerationUnavailable)
+				require.False(t, d.Valid())
+				require.Empty(t, store.Lookup("target").Attempt)
+			}
+			require.False(t, authority.Contains("target"))
+			require.NotContains(t, store.restoreClaims, "source")
+			require.Equal(t, before, store.Lookup("source"))
+			again, err := store.reserveRestoreSource("source")
+			require.NoError(t, err)
+			store.releaseRestoreSource(again)
+		})
+	}
 }

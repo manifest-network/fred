@@ -157,7 +157,17 @@ func TestKindDurableEncodingIsClosedAndStrict(t *testing.T) {
 
 func requireInitiated(t *testing.T, registry *Registry, spec testOperationSpec) Initiation {
 	t.Helper()
-	result := tryInitiateForTest(registry, spec)
+	var result InitiationResult
+	if spec.Kind == KindRestore {
+		authority, err := registry.BindSettlementAuthority()
+		require.NoError(t, err)
+		pair, outcome := authority.TryClaimLeasePairNow("restore-source", spec.LeaseUUID)
+		require.Equal(t, LeasePairAcquired, outcome)
+		t.Cleanup(func() { require.True(t, authority.ReleaseLeasePair(pair)) })
+		result = registry.tryInitiateRestoreClaimed(pair, spec.operationSpec())
+	} else {
+		result = tryInitiateForTest(registry, spec)
+	}
 	require.Equal(t, TrackStarted, result.Outcome())
 	require.True(t, result.Started())
 	require.True(t, result.Capability().Valid())

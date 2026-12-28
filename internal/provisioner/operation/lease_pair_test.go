@@ -1,0 +1,207 @@
+package operation
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func pairAuthority(t *testing.T) SettlementAuthority {
+	t.Helper()
+	a, err := newTestRegistry().BindSettlementAuthority()
+	require.NoError(t, err)
+	return a
+}
+
+func acquirePair(t *testing.T, a SettlementAuthority, source, target string) LeasePair {
+	t.Helper()
+	pair, outcome := a.TryClaimLeasePairNow(source, target)
+	require.Equal(t, LeasePairAcquired, outcome)
+	return pair
+}
+
+func pairRequest(t *testing.T, target string) RestoreInitiation {
+	t.Helper()
+	spec := testTrackSpec(target)
+	request, err := NewRestoreInitiation(spec.LeaseUUID, spec.Tenant, spec.Items)
+	require.NoError(t, err)
+	return request
+}
+
+func TestLeasePairRefusalIsAtomic(t *testing.T) {
+	a := pairAuthority(t)
+	for _, tc := range []struct {
+		name           string
+		authority      SettlementAuthority
+		source, target string
+	}{
+		{"no authority", SettlementAuthority{}, "a", "b"},
+		{"missing source", a, "", "b"},
+		{"missing target", a, "a", ""},
+		{"same lease", a, "a", "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pair, outcome := tc.authority.TryClaimLeasePairNow(tc.source, tc.target)
+			require.Equal(t, LeasePairInvalid, outcome)
+			require.Zero(t, pair)
+			require.False(t, a.ReleaseLeasePair(pair))
+		})
+	}
+	require.Zero(t, a.registry.pendingWorkCount())
+	require.Equal(t, TrackInvalid, a.TryInitiateRestoreClaimed(LeasePair{}, pairRequest(t, "b")).Outcome())
+	busy := a.TryClaimLeaseNow("b")
+	require.True(t, busy.Acquired())
+	boundary := a.CaptureReconciliationBoundary()
+	for _, reverse := range []bool{false, true} {
+		source, target, want := "a", "b", LeasePairTargetBusy
+		if reverse {
+			source, target, want = "b", "a", LeasePairSourceBusy
+		}
+		pair, outcome := a.TryClaimLeasePairNow(source, target)
+		require.Equal(t, want, outcome)
+		require.Zero(t, pair)
+		require.Equal(t, 1, a.registry.pendingWorkCount())
+	}
+	// A failed attempt never borrowed the first lease, even transiently.
+	free := a.TryClaimReconciliationLease("a", boundary)
+	require.True(t, free.Acquired())
+	_, outcome := a.TryClaimLeasePairNow("a", "b")
+	require.Equal(t, LeasePairSourceBusy, outcome)
+	_, outcome = a.TryClaimLeasePairNow("b", "a")
+	require.Equal(t, LeasePairTargetBusy, outcome)
+	require.True(t, a.ReleaseLease(free.Claim()))
+	require.True(t, a.ReleaseLease(busy.Claim()))
+}
+
+func TestLeasePairFencesBothInventoriesAndStaleRelease(t *testing.T) {
+	a := pairAuthority(t)
+	foreign := pairAuthority(t)
+	before := a.CaptureReconciliationBoundary()
+	p := acquirePair(t, a, "b", "a")
+	during := a.CaptureReconciliationBoundary()
+	for _, id := range []string{"a", "b"} {
+		require.Equal(t, LeaseClaimBusy, a.TryClaimLeaseNow(id).Outcome())
+		require.Equal(t, LeaseClaimSnapshotStale, a.TryClaimReconciliationLease(id, before).Outcome())
+	}
+	other := acquirePair(t, a, "c", "d")
+	require.True(t, a.ReleaseLeasePair(other))
+	require.False(t, foreign.ReleaseLeasePair(p))
+	require.True(t, a.ReleaseLeasePair(p))
+	for _, id := range []string{"a", "b"} {
+		require.Equal(t, LeaseClaimSnapshotStale, a.TryClaimReconciliationLease(id, during).Outcome())
+	}
+	replacement := acquirePair(t, a, "b", "a")
+	require.False(t, a.ReleaseLeasePair(p))
+	require.False(t, a.ReleaseLeasePair(LeasePair{source: replacement.source, target: p.target}))
+	require.False(t, a.ReleaseLeasePair(LeasePair{source: p.source, target: replacement.target}))
+	for _, id := range []string{"a", "b"} {
+		require.Equal(t, LeaseClaimBusy, a.TryClaimLeaseNow(id).Outcome())
+	}
+	require.True(t, a.ReleaseLeasePair(replacement))
+	require.False(t, a.ReleaseLeasePair(replacement))
+	require.Zero(t, a.registry.pendingWorkCount())
+}
+
+func TestLeasePairOpposingClaims(t *testing.T) {
+	a := pairAuthority(t)
+	type attempt struct {
+		pair    LeasePair
+		outcome LeasePairOutcome
+	}
+	start, results := make(chan struct{}), make(chan attempt, 2)
+	try := func(source, target string) {
+		<-start
+		p, out := a.TryClaimLeasePairNow(source, target)
+		results <- attempt{p, out}
+	}
+	go try("a", "b")
+	go try("b", "a")
+	close(start)
+	first, second := <-results, <-results
+	if first.outcome != LeasePairAcquired {
+		first, second = second, first
+	}
+	require.Equal(t, LeasePairAcquired, first.outcome)
+	require.Zero(t, second.pair)
+	if first.pair.source.leaseUUID == "a" {
+		require.Equal(t, LeasePairTargetBusy, second.outcome)
+	} else {
+		require.Equal(t, LeasePairSourceBusy, second.outcome)
+	}
+	require.Equal(t, 2, a.registry.pendingWorkCount())
+	require.True(t, a.ReleaseLeasePair(first.pair))
+}
+
+func TestLeasePairOwnsEveryPreparationStep(t *testing.T) {
+	for _, at := range []string{"initiate", "join", "bind", "begin", "return"} {
+		t.Run(at, func(t *testing.T) {
+			a, foreign := pairAuthority(t), pairAuthority(t)
+			request := pairRequest(t, "a")
+			pair := acquirePair(t, a, "b", "a")
+			require.Equal(t, TrackInvalid, foreign.TryInitiateRestoreClaimed(pair, request).Outcome())
+			require.Equal(t, TrackInvalid, a.TryInitiateRestoreClaimed(pair, pairRequest(t, "b")).Outcome())
+			require.Equal(t, TrackInvalid, a.registry.tryInitiateClaimed(pair.target, request.spec).Outcome())
+			if at == "initiate" {
+				require.True(t, a.ReleaseLeasePair(pair))
+				p := acquirePair(t, a, "b", "a")
+				require.Equal(t, TrackInvalid, a.TryInitiateRestoreClaimed(pair, request).Outcome())
+				require.True(t, a.ReleaseLeasePair(p))
+				return
+			}
+			started := a.TryInitiateRestoreClaimed(pair, request)
+			require.True(t, started.Started())
+			i := started.Capability()
+			require.True(t, a.HoldsRestorePair(i, "b", "a"))
+			require.False(t, a.HoldsRestorePair(i, "a", "b"))
+			require.False(t, a.HoldsRestorePair(i, "c", "a"))
+			require.False(t, foreign.HoldsRestorePair(i, "b", "a"))
+			require.Equal(t, TrackBusy, a.TryInitiateRestoreClaimed(pair, request).Outcome())
+			if at == "join" {
+				require.True(t, a.ReleaseLeasePair(pair))
+				_, ok := a.JoinDispatch(i)
+				require.False(t, ok)
+				require.Equal(t, InitiationAborted, a.AbortInitiation(i))
+				return
+			}
+			d, ok := a.JoinDispatch(i)
+			require.True(t, ok)
+			if at != "bind" {
+				require.True(t, a.BindDispatchBackend(d, "backend-a"))
+			}
+			if at == "return" {
+				require.True(t, a.BeginDispatchCall(d))
+			}
+			require.True(t, a.ReleaseLeasePair(pair))
+			require.False(t, a.HoldsRestorePair(i, "b", "a"))
+			// The source can have a new owner while the target remains tracked.
+			source := a.TryClaimLeaseNow("b")
+			require.True(t, source.Acquired())
+			require.Equal(t, LeaseClaimBusy, a.TryClaimLeaseNow("a").Outcome())
+			require.False(t, a.BindDispatchBackend(d, "backend-a"))
+			require.False(t, a.BeginDispatchCall(d))
+			if at == "return" {
+				require.Equal(t, InitiationActivated, a.ActivateDispatch(d))
+			} else {
+				require.Equal(t, InitiationAborted, a.AbortDispatch(d))
+				require.False(t, a.registry.contains("a"))
+			}
+			require.True(t, a.ReleaseLease(source.Claim()))
+		})
+	}
+}
+
+func TestLeasePairDrain(t *testing.T) {
+	a := pairAuthority(t)
+	pair := acquirePair(t, a, "a", "b")
+	a.registry.beginDrain()
+	_, outcome := a.TryClaimLeasePairNow("c", "d")
+	require.Equal(t, LeasePairInvalid, outcome)
+	require.Equal(t, TrackInvalid, a.TryInitiateRestoreClaimed(pair, pairRequest(t, "b")).Outcome())
+	require.Equal(t, 2, a.registry.waitForDrain(t.Context(), 0))
+	require.True(t, a.ReleaseLeasePair(pair))
+	require.Zero(t, a.registry.waitForDrain(t.Context(), time.Second))
+	recovery := a.registry.tryClaimCallbackRecoveryLease("b")
+	require.True(t, recovery.Acquired())
+	require.True(t, a.ReleaseLease(recovery.Claim()))
+}

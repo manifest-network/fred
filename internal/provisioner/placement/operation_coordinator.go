@@ -1415,9 +1415,17 @@ func (coordinator *OperationCoordinator) admitRestoreDispatch(
 	if !coordinator.Valid() || !initiation.Valid() || !initiation.ID().Valid() {
 		return RestoreDispatch{}, "", errors.New("valid restore admission authority is required")
 	}
-	claim, err := coordinator.store.beginReservedRestore(
-		baseline, source, targetLeaseUUID, initiation.ID(), request, callbacks,
-	)
+	// The source was reserved before reading the target. Check both
+	// roles again before recording the attempt.
+	var claim RestoreClaim
+	var err error
+	if source == nil || !coordinator.operations.HoldsRestorePair(initiation, source.revision.leaseUUID, targetLeaseUUID) {
+		err = ErrOperationSettlementGenerationUnavailable
+	} else {
+		claim, err = coordinator.store.beginReservedRestore(
+			baseline, source, targetLeaseUUID, initiation.ID(), request, callbacks,
+		)
+	}
 	if err != nil {
 		completion := coordinator.operations.AbortInitiation(initiation)
 		if completion != operation.InitiationAborted && completion != operation.InitiationFinished {
@@ -1460,7 +1468,8 @@ func (coordinator *OperationCoordinator) joinRestoreDispatch(
 		)
 	}
 	metadata := dispatch.Metadata()
-	if metadata.Kind() != operation.KindRestore || metadata.Backend() != "" ||
+	if !coordinator.operations.HoldsRestorePair(initiation, claim.sourceLeaseUUID, claim.targetLeaseUUID) ||
+		metadata.Kind() != operation.KindRestore || metadata.Backend() != "" ||
 		metadata.LeaseUUID() != claim.targetLeaseUUID ||
 		metadata.ID() != claim.operationID ||
 		metadata.Tenant() != claim.requestSnapshot.Tenant() ||

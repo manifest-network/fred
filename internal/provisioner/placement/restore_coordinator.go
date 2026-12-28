@@ -206,37 +206,24 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		}
 	}
 
-	firstUUID, secondUUID := request.sourceLeaseUUID, request.targetLeaseUUID
-	firstIsSource := true
-	if secondUUID < firstUUID {
-		firstUUID, secondUUID = secondUUID, firstUUID
-		firstIsSource = false
-	}
-	first := authority.coordinator.operations.TryClaimLeaseNow(firstUUID)
-	if !first.Acquired() {
-		return restoreClaimApplicationFailure(first.Outcome(), firstIsSource)
-	}
-	second := authority.coordinator.operations.TryClaimLeaseNow(secondUUID)
-	if !second.Acquired() {
-		if !authority.coordinator.operations.ReleaseLease(first.Claim()) {
-			slog.Error("failed to release partial restore lease claim", "lease_uuid", firstUUID)
+	claims, outcome := authority.coordinator.operations.TryClaimLeasePairNow(request.sourceLeaseUUID, request.targetLeaseUUID)
+	switch outcome {
+	case operation.LeasePairSourceBusy:
+		return RestoreApplicationResult{disposition: RestoreApplicationSourceBusy}
+	case operation.LeasePairTargetBusy:
+		return RestoreApplicationResult{disposition: RestoreApplicationTargetBusy}
+	case operation.LeasePairAcquired:
+		defer func() {
+			if !authority.coordinator.operations.ReleaseLeasePair(claims) {
+				slog.Error("failed to release restore lease pair", "source", request.sourceLeaseUUID, "target", request.targetLeaseUUID)
+			}
+		}()
+	default:
+		return RestoreApplicationResult{
+			disposition: RestoreApplicationServiceUnavailable,
+			err:         fmt.Errorf("claim restore lifecycle leases: outcome %d", outcome),
 		}
-		return restoreClaimApplicationFailure(second.Outcome(), !firstIsSource)
 	}
-	var sourceClaim, targetClaim operation.LeaseClaim
-	if firstIsSource {
-		sourceClaim, targetClaim = first.Claim(), second.Claim()
-	} else {
-		targetClaim, sourceClaim = first.Claim(), second.Claim()
-	}
-	defer func() {
-		if !authority.coordinator.operations.ReleaseLease(targetClaim) {
-			slog.Error("failed to release restore target lease claim", "lease_uuid", request.targetLeaseUUID)
-		}
-		if !authority.coordinator.operations.ReleaseLease(sourceClaim) {
-			slog.Error("failed to release restore source lease claim", "lease_uuid", request.sourceLeaseUUID)
-		}
-	}()
 
 	// Select and reserve the exact source before the target chain read. A
 	// Registry claim excludes lifecycle commands, while the Store reservation
@@ -330,7 +317,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		}
 	}
 	initiated := authority.coordinator.operations.TryInitiateRestoreClaimed(
-		targetClaim, restoreInitiation,
+		claims, restoreInitiation,
 	)
 	if !initiated.Started() {
 		if initiated.Outcome() == operation.TrackBusy {
@@ -390,19 +377,6 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		disposition: RestoreApplicationBackendRejected,
 		backendName: backendName, callErr: callErr, err: settlement.Err(),
 		refusal: settlement.RestoreRefusal(), notDispatched: settlement.CallNotDispatched(),
-	}
-}
-
-func restoreClaimApplicationFailure(outcome operation.LeaseClaimOutcome, isSource bool) RestoreApplicationResult {
-	if outcome == operation.LeaseClaimBusy {
-		if isSource {
-			return RestoreApplicationResult{disposition: RestoreApplicationSourceBusy}
-		}
-		return RestoreApplicationResult{disposition: RestoreApplicationTargetBusy}
-	}
-	return RestoreApplicationResult{
-		disposition: RestoreApplicationServiceUnavailable,
-		err:         fmt.Errorf("claim restore lifecycle leases: outcome %d", outcome),
 	}
 }
 

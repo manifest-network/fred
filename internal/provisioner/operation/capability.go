@@ -121,6 +121,9 @@ func newOperationToken(registry registryIdentity, leaseUUID string, id Operation
 // The zero value is invalid.
 type Initiation struct {
 	token operationToken
+	// Only a restore carries this immutable copy. The operation token alone
+	// cannot substitute for the two live lifecycle claims.
+	restore *LeasePair
 }
 
 // Valid reports whether this capability was issued for a tracked operation.
@@ -137,8 +140,8 @@ func (initiation Initiation) ID() OperationID {
 	return initiation.token.operationID()
 }
 
-func newInitiation(token operationToken) Initiation {
-	initiation := Initiation{token: token}
+func newInitiation(token operationToken, restore *LeasePair) Initiation {
+	initiation := Initiation{token: token, restore: restore}
 	if !initiation.Valid() {
 		return Initiation{}
 	}

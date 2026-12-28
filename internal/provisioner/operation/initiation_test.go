@@ -106,15 +106,17 @@ func TestSettlementAuthorityRejectsZeroPurposeArmsWithoutRegistryMutation(t *tes
 	require.NoError(t, err)
 	claim := authority.TryClaimLeaseNow("lease-a")
 	require.True(t, claim.Acquired())
-	defer authority.ReleaseLease(claim.Claim())
 
 	assert.Equal(t, TrackInvalid,
 		authority.TryInitiateProvisionClaimed(
 			claim.Claim(), ProvisionInitiation{},
 		).Outcome())
+	require.True(t, authority.ReleaseLease(claim.Claim()))
+	pair := acquirePair(t, authority, "source", "lease-a")
+	defer authority.ReleaseLeasePair(pair)
 	assert.Equal(t, TrackInvalid,
 		authority.TryInitiateRestoreClaimed(
-			claim.Claim(), RestoreInitiation{},
+			pair, RestoreInitiation{},
 		).Outcome())
 	assert.False(t, authority.Contains("lease-a"))
 }

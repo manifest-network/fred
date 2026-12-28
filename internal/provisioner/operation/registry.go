@@ -390,13 +390,13 @@ func (registry *Registry) recoverClaimed(
 	return RecoveryInstalled
 }
 
-// tryInitiateClaimed registers one private validated sum arm under the exact
+// tryInitiateClaimed registers a provision under the exact
 // lease-action capability held by its application coordinator.
 func (registry *Registry) tryInitiateClaimed(
 	claim LeaseClaim,
 	spec operationSpec,
 ) InitiationResult {
-	if !spec.valid() || !claim.Valid() || claim.leaseUUID != spec.leaseUUID {
+	if !spec.valid() || spec.kind != KindProvision || !claim.Valid() || claim.leaseUUID != spec.leaseUUID {
 		return InitiationResult{outcome: TrackInvalid}
 	}
 
@@ -411,10 +411,10 @@ func (registry *Registry) tryInitiateClaimed(
 	if _, exists := registry.operations.Get(spec.leaseUUID); exists {
 		return InitiationResult{outcome: TrackBusy}
 	}
-	return registry.initiateLocked(spec)
+	return registry.initiateLocked(spec, nil)
 }
 
-func (registry *Registry) initiateLocked(spec operationSpec) InitiationResult {
+func (registry *Registry) initiateLocked(spec operationSpec, restore *LeasePair) InitiationResult {
 	// installLocked needs the capability stored with the record, while the
 	// capability itself contains the token allocated there. Install explicitly
 	// so both values are born under the same registry lock.
@@ -423,7 +423,7 @@ func (registry *Registry) initiateLocked(spec operationSpec) InitiationResult {
 		return InitiationResult{outcome: TrackInvalid}
 	}
 	token := newOperationToken(registry.identity, spec.leaseUUID, id)
-	initiation := newInitiation(token)
+	initiation := newInitiation(token, restore)
 	registry.installRecordLocked(spec, token, PhasePreparing, initiation)
 	return InitiationResult{initiation: initiation, outcome: TrackStarted}
 }
@@ -455,6 +455,27 @@ func (registry *Registry) installRecordLocked(
 	registry.notifyCountLocked()
 }
 
+// preparingLocked is the common gate for joining a dispatch, binding its
+// backend and crossing the call boundary. A restore must still hold the
+// same two claims at every step. Cleanup and completion of a started call
+// have their own rules and remain possible after a release.
+func (registry *Registry) preparingLocked(initiation Initiation) (trackedOperation, bool) {
+	tracked, ok := registry.operations.Get(initiation.token.leaseUUID)
+	if !ok || tracked.initiation != initiation || tracked.token != initiation.token ||
+		tracked.record.Phase != PhasePreparing || tracked.claim.Valid() || tracked.terminalFinished {
+		return trackedOperation{}, false
+	}
+	pair := initiation.restore
+	switch tracked.record.Kind {
+	case KindProvision:
+		return tracked, pair == nil
+	case KindRestore:
+		return tracked, pair != nil && pair.target.leaseUUID == initiation.token.leaseUUID && registry.holdsPairLocked(*pair)
+	default:
+		return trackedOperation{}, false
+	}
+}
+
 // bindBackend binds the exact preparing initiation to the authoritative
 // backend discovered after the operation was registered. Restore uses this to
 // avoid trusting caller-supplied routing: the operation begins with no backend,
@@ -471,10 +492,8 @@ func (registry *Registry) bindBackend(initiation Initiation, backendName string)
 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations.Get(initiation.token.leaseUUID)
-	if !exists || tracked.initiation != initiation || tracked.token != initiation.token ||
-		tracked.record.Phase != PhasePreparing || tracked.record.Backend != "" ||
-		tracked.claim.Valid() || tracked.terminalFinished {
+	tracked, ok := registry.preparingLocked(initiation)
+	if !ok || tracked.record.Backend != "" {
 		return false
 	}
 	tracked.record.Backend = backendName
@@ -491,10 +510,8 @@ func (registry *Registry) beginCall(initiation Initiation) bool {
 
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	tracked, exists := registry.operations.Get(initiation.token.leaseUUID)
-	if !exists || tracked.initiation != initiation || tracked.token != initiation.token ||
-		tracked.record.Phase != PhasePreparing || tracked.record.Backend == "" ||
-		tracked.claim.Valid() || tracked.terminalFinished {
+	tracked, ok := registry.preparingLocked(initiation)
+	if !ok || tracked.record.Backend == "" {
 		return false
 	}
 	tracked.record.Phase = PhaseCalling
@@ -681,20 +698,32 @@ func (registry *Registry) tryClaimLeaseLocked(
 	if !markAcquisition && registry.lastMutation[leaseUUID] > maxRevision {
 		return LeaseClaimResult{outcome: LeaseClaimSnapshotStale}
 	}
-	if _, exists := registry.operations.Get(leaseUUID); exists {
+	if registry.leaseBusyLocked(leaseUUID) {
 		return LeaseClaimResult{outcome: LeaseClaimBusy}
 	}
-	if _, exists := registry.leaseClaims[leaseUUID]; exists {
-		return LeaseClaimResult{outcome: LeaseClaimBusy}
-	}
-
-	claim := newLeaseClaim(registry.identity, leaseUUID, registry.allocateClaimNonceLocked())
-	registry.armDrainSignalLocked()
-	registry.leaseClaims[leaseUUID] = claim
+	claim := registry.installLeaseClaimLocked(leaseUUID)
 	if markAcquisition {
 		registry.markMutationLocked(leaseUUID)
 	}
 	return LeaseClaimResult{claim: claim, outcome: LeaseClaimAcquired}
+}
+
+func (registry *Registry) leaseBusyLocked(leaseUUID string) bool {
+	_, active := registry.operations.Get(leaseUUID)
+	_, claimed := registry.leaseClaims[leaseUUID]
+	return active || claimed
+}
+
+func (registry *Registry) installLeaseClaimLocked(leaseUUID string) LeaseClaim {
+	claim := newLeaseClaim(registry.identity, leaseUUID, registry.allocateClaimNonceLocked())
+	registry.armDrainSignalLocked()
+	registry.leaseClaims[leaseUUID] = claim
+	return claim
+}
+
+func (registry *Registry) dropLeaseClaimLocked(claim LeaseClaim) {
+	delete(registry.leaseClaims, claim.leaseUUID)
+	registry.markMutationLocked(claim.leaseUUID)
 }
 
 // releaseLease releases only the exact lease claim supplied by its owner.
@@ -708,8 +737,7 @@ func (registry *Registry) releaseLease(claim LeaseClaim) bool {
 	if registry.leaseClaims[claim.leaseUUID] != claim {
 		return false
 	}
-	delete(registry.leaseClaims, claim.leaseUUID)
-	registry.markMutationLocked(claim.leaseUUID)
+	registry.dropLeaseClaimLocked(claim)
 	registry.closeDrainSignalIfIdleLocked()
 	return true
 }
