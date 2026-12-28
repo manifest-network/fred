@@ -28,20 +28,26 @@ type localReader struct {
 	readerMarker  *os.File
 }
 
+// CheckReaderPins refuses an impossible device or file assignment
+// before the journal is changed. It issues no authority. Repeat the
+// complete check against the committed member just before creation.
+func (d Device) CheckReaderPins(dir, marker *os.File, paths volumetree.Bindings, rootInode, markerInode uint64) error {
+	_, err := d.anchorRecheck(dir, marker, paths, rootInode, markerInode)
+	return err
+}
+
 // The storage owner retains these handles through the final check.
 // Inspect only the fixed references in the daemon. The disposable
 // reader alone walks the recorded data.
-func (a *readerAttempt) anchorRecheck(dir, marker *os.File, paths volumetree.Bindings) (treeAnchor, error) {
-	b := a.originalReader
-	record := b.activeRecord
+func (d Device) anchorRecheck(dir, marker *os.File, paths volumetree.Bindings, rootInode, markerInode uint64) (treeAnchor, error) {
 	root, err := readReference(dir)
-	if err != nil || root.Mode != unix.S_IFDIR|0700 || root.Nlink < 2 || root.Ino != record.RootInode ||
-		root.Dev == 0 || unix.Major(root.Dev) != b.readerDevice.Major || unix.Minor(root.Dev) != b.readerDevice.Minor ||
+	if err != nil || root.Mode != unix.S_IFDIR|0700 || root.Nlink < 2 || root.Ino != rootInode ||
+		root.Dev == 0 || unix.Major(root.Dev) != d.Major || unix.Minor(root.Dev) != d.Minor ||
 		len(paths.Targets()) == 0 {
 		return treeAnchor{}, errRootLoan
 	}
 	id, err := readReference(marker)
-	if err != nil || id.Dev != root.Dev || id.Ino != record.MarkerInode || id.Mode != unix.S_IFREG|0600 || id.Nlink != 1 {
+	if err != nil || id.Dev != root.Dev || id.Ino != markerInode || id.Mode != unix.S_IFREG|0600 || id.Nlink != 1 {
 		return treeAnchor{}, errRootLoan
 	}
 	return treeAnchor{volume: dir, root: root, marker: id, bindings: paths}, nil
@@ -176,7 +182,7 @@ func (v ReaderClaim) Recheck(ctx context.Context, x Exclusive, owner readerCusto
 			if err != nil {
 				return err
 			}
-			tree, err := a.anchorRecheck(dir, marker, paths)
+			tree, err := b.readerDevice.anchorRecheck(dir, marker, paths, b.activeRecord.RootInode, b.activeRecord.MarkerInode)
 			if err != nil {
 				return err
 			}

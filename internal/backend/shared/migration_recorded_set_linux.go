@@ -1,0 +1,112 @@
+package shared
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+)
+
+// RecordedComparison answers one local comparison. It carries no
+// files, durable seal, admission rights or authority to release a hold.
+type RecordedComparison struct{ comparedReading RecordedReader }
+
+// Every member belongs to the same in-process pass. Starting another
+// pass, even from the same observation, cannot reuse its answers.
+type readerSequence struct {
+	sequenceOwner    string
+	sequenceRevision uint64
+}
+
+// Pin all owner and epoch fields except the reader revision. The
+// revision is checked separately against exactly two transitions per
+// successful member. Work on a copy of the decoded owner. This digest
+// is never written to either journal.
+func (r destinationRecord) completeReaderSet() (string, error) {
+	if !r.importCheckpoint.epochSettled() {
+		return "", ErrTransferBusy
+	}
+	p := r.Received
+	if p == nil || p.Durable <= 0 || len(p.Members) != p.Durable ||
+		(r.importCheckpoint.Phase != workerReceived && r.importCheckpoint.Phase != workerUnused) || !r.validReaderRevision() {
+		return "", ErrTransferConflict
+	}
+	prefix := *p
+	prefix.ReaderRevision = 0
+	r.Received = &prefix
+	owner, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	return importEpochs.checksum(owner, r.importCheckpoint)
+}
+
+// RecheckRecordedSet validates the whole recorded prefix in order,
+// using one bounded reader at a time. A failed or lost reply starts
+// over at member one. The final observation linearizes at the last
+// journal read. It cannot establish the continued presence of files
+// after the storage callback returns.
+func (s *RetentionStore) RecheckRecordedSet(ctx context.Context, first RecordedReader,
+	read func(context.Context, RecordedReader) (RecordedComparison, error)) error {
+	if err := checkClaimContext(ctx); err != nil {
+		return err
+	}
+	v := first.readerObservation
+	scope := v.recordedScope
+	if _, ok := ctx.Deadline(); !ok || s == nil || s != v.recordedStore || read == nil ||
+		scope.Volume != 1 || scope.Validate() != nil || first.recordedSequence != nil {
+		return ErrTransferConflict
+	}
+	load := func() (*destinationRecord, error) {
+		return s.recordedOwner(ctx, s, scope.Source.Intent.Key(), scope.DestinationFence)
+	}
+	row, err := load()
+	if err != nil {
+		return err
+	}
+	owner, err := row.completeReaderSet()
+	if err != nil {
+		return err
+	}
+	count := len(row.Received.Members)
+	initial := row.Received.ReaderRevision
+	if initial > math.MaxUint64-2*uint64(count) {
+		return ErrTransferConflict
+	}
+	sequence := &readerSequence{sequenceOwner: owner, sequenceRevision: initial}
+	for i := 1; i <= count; i++ {
+		member, err := row.recordedAt(s, i)
+		if err != nil {
+			return err
+		}
+		if i == 1 && member != v {
+			return ErrTransferConflict
+		}
+		request := first
+		request.readerObservation = member
+		request.recordedSequence = sequence
+		if err := checkClaimContext(ctx); err != nil {
+			return err
+		}
+		answer, err := read(ctx, request)
+		if err != nil {
+			return err
+		}
+		if answer.comparedReading != request {
+			return ErrTransferConflict
+		}
+		// No pool mutex, database transaction or worker lease spans the
+		// storage call. Both the owner and its exact successor matter.
+		row, err = load()
+		if err != nil {
+			return err
+		}
+		actual, err := row.completeReaderSet()
+		if err != nil {
+			return err
+		}
+		if actual != sequence.sequenceOwner || row.Received.ReaderRevision != sequence.sequenceRevision+2*uint64(i) {
+			return ErrTransferConflict
+		}
+	}
+	return checkClaimContext(ctx)
+}
