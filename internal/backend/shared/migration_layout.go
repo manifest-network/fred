@@ -8,6 +8,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
+	"github.com/manifest-network/fred/internal/migration"
 )
 
 // LayoutImage is the immutable image ID and ordered VOLUME declarations
@@ -68,7 +69,7 @@ func DescribeTransferLayout(source RetentionEntry, images []LayoutImage, target 
 func (l transferLayoutV2) completeDescription() bool {
 	if l.Version != 2 || !backend.IsCanonicalLeaseUUID(l.Lease) || !backend.IsCanonicalLeaseUUID(l.Provider) ||
 		l.Tenant == "" || l.Generation < 0 || len(l.Source) == 0 || len(l.Source) != len(l.Images) ||
-		checkTransferShape(l.Source, l.Target) != nil || len(l.New.Profiles) != len(l.New.InodesPerSKU) ||
+		!migration.SameServiceInstances(l.Source, l.Target) || len(l.New.Profiles) != len(l.New.InodesPerSKU) ||
 		l.Manifest == nil || l.Manifest.ValidateStored() != nil ||
 		manifest.ValidateStackAgainstItems(l.Manifest, l.Source) != nil || manifest.ValidateStackAgainstItems(l.Manifest, l.Target) != nil ||
 		ValidateSKUResourceSnapshot(l.Source, l.Old) != nil || ValidateSKUResourceSnapshot(l.Target, l.New.Profiles) != nil {

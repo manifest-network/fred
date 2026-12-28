@@ -143,27 +143,8 @@ func checkTransferTarget(i migration.Intent, row RetentionEntry, target migratio
 	if err != nil || len(row.ResourceProfiles) == 0 || sourceDigest(profiles) != target.SourceProfilesSHA256 {
 		return ErrTransferConflict
 	}
-	return checkTransferShape(row.Items, target.Items)
-}
-
-// Service order and tiers may differ, but every positive instance count
-// has to match exactly. Consuming a name also rejects repeated services.
-func checkTransferShape(source, target []backend.LeaseItem) error {
-	if len(source) != len(target) {
+	if !migration.SameServiceInstances(row.Items, target.Items) {
 		return ErrTransferConflict
-	}
-	if _, err := backend.ValidateOperationQuantities(target); err != nil {
-		return ErrTransferConflict
-	}
-	shape := make(map[string]int, len(target))
-	for _, item := range target {
-		shape[item.ServiceName] = item.Quantity
-	}
-	for _, item := range source {
-		if item.Quantity <= 0 || shape[item.ServiceName] != item.Quantity {
-			return ErrTransferConflict
-		}
-		delete(shape, item.ServiceName)
 	}
 	return nil
 }

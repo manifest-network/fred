@@ -188,9 +188,13 @@ Require the original tenant and provider, a terminal source by creation,
 and an unacknowledged PENDING target with the exact creation timestamp,
 manifest hash and item count. Freeze each ordered item, price and
 timestamp before issuing the next query. The returned copies are for
-comparison. Placement still has to validate exact items against the
-sealed plan, enforce billing policy and check exclusion under its own
-claims before any effect.
+comparison. Placement compares each lease to its own ordered plan. The
+source must preserve its original SKUs, quantities and service names.
+A later domain change does not rewrite the original backend request.
+The target must match every signed item field, including its domains.
+A fitting tier change may reorder services and change SKUs while preserving
+every named instance. Placement still needs the sealed layout, billing
+policy and exclusion under both claims before any effect.
 
 The deadline is the earlier of the operation cutoff and creation time
 plus the timeout observed at the pinned height. The owner must keep
