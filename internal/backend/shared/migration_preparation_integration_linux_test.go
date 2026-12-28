@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
@@ -40,6 +41,7 @@ func TestIntegration_WorkerPreparationSpend(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		require.ErrorIs(t, permit.rejectedStage(t, ctx, s, p.scope, dev, op), context.Canceled)
+		require.ErrorIs(t, permit.rejectedStage(t, pastClaimDeadline{t.Context()}, s, p.scope, dev, op), context.DeadlineExceeded)
 		require.ErrorIs(t, permit.rejectedStage(t, t.Context(), s, other, dev, op), ErrTransferConflict)
 		require.ErrorIs(t, permit.rejectedStage(t, t.Context(), p.a.stores.retentions, p.scope, dev, op), ErrTransferConflict)
 		require.ErrorIs(t, permit.rejectedStage(t, t.Context(), s, p.scope, dev+1, op), ErrTransferConflict)
@@ -377,6 +379,131 @@ func TestIntegration_WorkerPreparationFinalCheck(t *testing.T) {
 				require.ErrorIs(t, err, ErrTransferConflict)
 				check()
 				return g.drainRetainedImport(s, p.reservation, p.b.drain(t, p.scope))
+			}))
+		})
+	}
+}
+
+// Never wait behind a competing pool owner while holding a preparation
+// borrow. The attempt stays spent and the booking remains charged.
+func TestIntegration_WorkerPreparationPoolContention(t *testing.T) {
+	p := newAdmissionPair(t)
+	_, y := p.paired(t)
+	s := p.b.store
+	pool, err := s.destinationPool()
+	require.NoError(t, err)
+	run := liveWorker(t, p.scope.Source.Intent.Destination)
+	require.NoError(t, run(func(g workerGuard) error {
+		l, err := g.claimImport(y)
+		require.NoError(t, err)
+		device := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
+		check := p.unchanged(t)
+		entered := false
+		r, err := l.stagePermit().WithStage(t.Context(), s, p.scope, device, func(guard StageGuard) error {
+			entered = true
+			pool.mu.Lock()
+			done := make(chan error, 1)
+			go func() { done <- guard.Check(s, p.scope, device) }()
+			select {
+			case err := <-done:
+				pool.mu.Unlock()
+				return err
+			case <-time.After(3 * time.Second):
+				pool.mu.Unlock()
+				<-done
+				return errors.New("storage waited on a competing pool owner")
+			}
+		})
+		require.True(t, entered)
+		require.ErrorIs(t, err, ErrTransferBusy)
+		require.Zero(t, r)
+		require.True(t, l.preparationSpent.Load())
+		check()
+		return g.drainRetainedImport(s, p.reservation, p.b.drain(t, p.scope))
+	}))
+}
+
+// Simulate delayed timer delivery without changing the deadline
+// between calls. The context stays uncanceled until the test returns.
+type delayedDomainTimer struct {
+	context.Context
+	by time.Time
+}
+
+func (c delayedDomainTimer) Deadline() (time.Time, bool) { return c.by, true }
+
+func TestIntegration_WorkerStorageDeadline(t *testing.T) {
+	for _, at := range []string{"sender", "source", "setup", "mutation"} {
+		t.Run(at, func(t *testing.T) {
+			p := newAdmissionPair(t)
+			x, y := p.paired(t)
+			charge := p.b.pool.destinations.total
+			peer := p.scope.Source.Intent.Destination
+			if at == "sender" || at == "source" {
+				peer = p.scope.Source.Intent.Source
+			}
+			domain := delayedDomainTimer{Context: t.Context(), by: time.Now().Add(4 * time.Second)}
+			expire := func() {
+				t.Helper()
+				time.Sleep(time.Until(domain.by))
+				require.NoError(t, domain.Err())
+				require.ErrorIs(t, checkClaimContext(domain), context.DeadlineExceeded)
+			}
+			run := liveWorkerContext(t, domain, peer)
+			require.NoError(t, run(func(g workerGuard) error {
+				dev := unix.Mkdev(g.volumeDevice.Major, g.volumeDevice.Minor)
+				adapter := context.WithoutCancel(domain)
+				entered := false
+				if at == "sender" || at == "source" {
+					l, err := g.claimExport(x)
+					require.NoError(t, err)
+					unchanged := p.unchanged(t)
+					if at == "source" {
+						store := p.a.stores.retentions
+						err = l.exportPermit().WithSource(adapter, store, p.scope, dev, func(guard ExportGuard) error {
+							entered = true
+							require.NoError(t, guard.Check(store, p.scope, dev))
+							expire()
+							assert.ErrorIs(t, guard.Check(store, p.scope, dev), context.DeadlineExceeded)
+							return nil
+						})
+						require.True(t, entered)
+						require.ErrorIs(t, err, context.DeadlineExceeded)
+						unchanged()
+						return nil
+					}
+					expire()
+					result, err := l.sendPermit().WithSender(adapter, p.a.stores.retentions, p.scope, dev, func(ExportGuard, SourceSender) (SentSource, error) {
+						entered = true
+						return SentSource{}, nil
+					})
+					require.False(t, entered)
+					require.Zero(t, result)
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+					unchanged()
+					return nil
+				}
+				l, err := g.claimImport(y)
+				require.NoError(t, err)
+				unchanged := p.unchanged(t)
+				if at == "setup" {
+					expire()
+				}
+				r, err := l.stagePermit().WithStage(adapter, p.b.store, p.scope, dev, func(guard StageGuard) error {
+					entered = true
+					if at == "mutation" {
+						require.NoError(t, guard.Check(p.b.store, p.scope, dev))
+						expire()
+						assert.ErrorIs(t, guard.Check(p.b.store, p.scope, dev), context.DeadlineExceeded)
+					}
+					return nil
+				})
+				assert.Equal(t, at == "mutation", entered)
+				assert.Zero(t, r)
+				assert.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, charge, p.b.pool.destinations.total)
+				unchanged()
+				return nil
 			}))
 		})
 	}

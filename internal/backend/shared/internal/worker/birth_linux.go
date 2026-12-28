@@ -3,6 +3,7 @@ package worker
 import (
 	"math"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 
@@ -100,6 +101,12 @@ func (t *birthLease) checkCreationLocked(c *loaderCommand, r *readerCommand) err
 	if r != nil {
 		cmd, pidfd = r.readerExec, &r.readerPIDFD
 	}
+	return t.checkSpawnLocked(cmd, pidfd)
+}
+
+// The caller establishes which command this birth issued. Keep the
+// directory and the pidfd destination fixed until the kernel returns.
+func (t *birthLease) checkSpawnLocked(cmd *exec.Cmd, pidfd *int) error {
 	if cmd == nil || cmd.SysProcAttr == nil || cmd.Process != nil || cmd.ProcessState != nil {
 		return ErrDomain
 	}
@@ -130,7 +137,7 @@ func (t *birthLease) vacantBirthLocked() (string, error) {
 	if err := emptyDomain(readControl(l.directory, "cgroup.events")); err != nil {
 		return "", err
 	}
-	if err := l.ctx.Err(); err != nil {
+	if err := leaseContextError(l.ctx); err != nil {
 		return "", err
 	}
 	return l.owner.stamp, nil
@@ -162,7 +169,7 @@ func (s birthSlot) occupiedBirth(child loaderProcess) (string, error) {
 		readControl(l.directory, "cgroup.procs") != strconv.Itoa(child.loaderPID) || !child.liveLoader() {
 		return "", ErrDomain
 	}
-	if err := l.ctx.Err(); err != nil {
+	if err := leaseContextError(l.ctx); err != nil {
 		return "", err
 	}
 	return l.owner.stamp, nil

@@ -124,7 +124,7 @@ func TestIntegration_WorkerSourceAttachment(t *testing.T) {
 							child, stop := context.WithCancel(ctx)
 							defer stop()
 							opening := &sourceOpening{launch: pin.pinnedRead.readOrigin.launch,
-								ctx: stopAfterSourceCheck{Context: child, stop: stop}}
+								sourceWork: ctx, ctx: stopAfterSourceCheck{Context: child, stop: stop}}
 							require.ErrorIs(t, opening.confirmSender(worker.CheckedExport{}), context.Canceled)
 							require.ErrorIs(t, child.Err(), context.Canceled)
 							cancel()
