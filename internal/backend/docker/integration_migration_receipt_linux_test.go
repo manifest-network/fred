@@ -49,7 +49,7 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		oldMB, newMB int64
-		success      bool
+		advanced     bool
 	}{
 		{"upgrade", 4, 32, true},
 		{"downgrade", 32, 4, true},
@@ -58,6 +58,8 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 		{"cancel", 4, 32, false},
 		{"late-caller", 4, 32, false},
 		{"late-shutdown", 4, 32, false},
+		{"release-caller", 4, 32, true},
+		{"release-shutdown", 32, 4, true},
 		{"quota", 4, 32, false},
 		{"replace-marker", 4, 32, false},
 		{"request-panic", 4, 32, false},
@@ -69,12 +71,13 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			caller := ctx
 			shutdown, stop := context.WithCancel(t.Context())
 			defer stop()
-			if tc.name == "late-caller" || tc.name == "late-shutdown" {
+			switch tc.name {
+			case "late-caller", "late-shutdown", "release-caller", "release-shutdown":
 				caller = delayedAdapterStop{ctx}
 				p.preparer.importShutdown = delayedAdapterStop{shutdown}
 			}
 			var saved heldImport
-			var checks, requests int
+			var checks, requests, releases int
 			receive := p.preparer.receivePrivate
 			p.preparer.receivePrivate = func(work context.Context, delivery importDelivery, permit shared.ReceivePermit) (shared.ComparedStage, error) {
 				held := &delivery.deliveryView
@@ -93,6 +96,18 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 						case "late-shutdown":
 							stop()
 						}
+						// After the journal append, cancellation must suppress
+						// the reply without rolling back the durable prefix.
+						return func() {
+							release()
+							releases++
+							switch tc.name {
+							case "release-caller":
+								cancel()
+							case "release-shutdown":
+								stop()
+							}
+						}, nil
 					}
 					return release, err
 				}
@@ -104,6 +119,11 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 				require.Equal(t, p.scope, scope)
 				require.NoError(t, caller.Err())
 				require.NoError(t, saved.CheckDeliveredImport(caller, saved.setupFacts.stageBinding))
+				var missing *pendingReceiptContext
+				invalid, err := saved.HoldDeliveredImport(missing, saved.setupFacts.stageBinding)
+				require.ErrorIs(t, err, errImportSetup)
+				require.Nil(t, invalid)
+				require.Zero(t, checks)
 				p.checkReceiptProgress(t, false)
 				root, id := p.stage(t)
 				checkRetainedTree(t, root)
@@ -137,7 +157,13 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			var missing *pendingReceiptContext
 			require.ErrorIs(t, p.preparer.receiveAndRecord(missing, target, request), errImportSetup)
 			require.Error(t, p.preparer.receiveAndRecord(ctx, plannedReceiver{receiverPlan: p.destPlan}, request))
-			require.Error(t, p.preparer.receiveAndRecord(ctx, target, nil))
+			require.ErrorIs(t, p.preparer.receiveAndRecord(ctx, target, nil), shared.ErrTransferConflict)
+			wrong := target
+			wrong.receiverPlan = transferPlan{}
+			require.ErrorIs(t, p.preparer.receiveAndRecord(ctx, wrong, request), shared.ErrTransferConflict)
+			wrong = target
+			wrong.receiverPlan.plannedLayout.layoutDigest[0] ^= 1
+			require.ErrorIs(t, p.preparer.receiveAndRecord(ctx, wrong, request), shared.ErrTransferConflict)
 			require.Zero(t, requests)
 			done := make(chan error, 1)
 			go func() { done <- p.runSender() }()
@@ -153,30 +179,35 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			case "request-panic":
 			case "request-error":
 				require.ErrorIs(t, err, refused)
-			case "cancel", "late-caller":
+			case "cancel", "late-caller", "release-caller":
 				require.ErrorIs(t, err, context.Canceled)
-			case "late-shutdown":
-				require.Error(t, err)
+			case "late-shutdown", "release-shutdown":
+				require.True(t, errors.Is(err, context.Canceled) || errors.Is(err, shared.ErrTransferConflict), "shutdown: %v", err)
 			case "foreign-grant":
 				require.ErrorIs(t, err, shared.ErrTransferConflict)
 			case "quota":
 				require.ErrorIs(t, err, errImportQuota)
 			case "replace-marker":
-				require.Error(t, err)
+				require.ErrorIs(t, err, errImportSetup)
 			default:
 				require.NoError(t, err)
 			}
-			if tc.success || tc.name == "quota" || tc.name == "replace-marker" || tc.name == "late-caller" || tc.name == "late-shutdown" {
+			if tc.advanced || tc.name == "quota" || tc.name == "replace-marker" || tc.name == "late-caller" || tc.name == "late-shutdown" {
 				require.Equal(t, 1, checks)
 			} else {
 				require.Zero(t, checks)
+			}
+			if tc.advanced || tc.name == "late-caller" || tc.name == "late-shutdown" {
+				require.Equal(t, 1, releases)
+			} else {
+				require.Zero(t, releases)
 			}
 			release, err := saved.HoldDeliveredImport(p.ctx, saved.setupFacts.stageBinding)
 			require.ErrorIs(t, err, errImportSetup)
 			require.Nil(t, release)
 			require.Error(t, p.preparer.receiveAndRecord(p.ctx, target, request))
 			require.Equal(t, 1, requests)
-			p.checkReceiptProgress(t, tc.success)
+			p.checkReceiptProgress(t, tc.advanced)
 			p.unchanged(t)
 		})
 	}

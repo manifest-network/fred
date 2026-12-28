@@ -130,7 +130,9 @@ func (p *importFiles) holdForJournal(check func() error) (release func(), err er
 	if err := check(); err != nil {
 		return nil, err
 	}
-	return p.pinLock.Unlock, nil
+	// A copied release belongs to this hold only. Replaying it must
+	// never unlock the next journal holder.
+	return sync.OnceFunc(p.pinLock.Unlock), nil
 }
 
 func (p *importFiles) unusedImportFiles() bool {
