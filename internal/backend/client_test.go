@@ -2611,6 +2611,11 @@ func TestNormalizeServiceNames(t *testing.T) {
 		require.ErrorIs(t, NormalizeServiceNames(invalid), ErrInvalidManifest)
 		require.Equal(t, before, invalid)
 	}
+	named := []LeaseItem{want, {ServiceName: "db", SKU: "disk", Quantity: 1}}
+	before := slices.Clone(named)
+	require.NoError(t, NormalizeServiceNames(named))
+	require.Equal(t, before, named)
+	require.ErrorIs(t, NormalizeServiceNames([]LeaseItem{}), ErrValidation)
 	require.ErrorIs(t, NormalizeServiceNames(nil), ErrValidation)
 	require.ErrorIs(t, NormalizeProvisionRequest(nil), ErrValidation)
 }

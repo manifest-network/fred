@@ -241,11 +241,8 @@ func (b *Backend) computeCustomDomainOverrides(prov *provision, items []backend.
 // "app"). Matching the raw strings would miss ("app" != "") and silently drop
 // a custom_domain set after deploy (ENG-264).
 //
-// Best-effort: NormalizeProvisionRequest only rewrites the lone-unnamed case
-// and otherwise leaves names untouched, erroring (without mutating) only on
-// structurally-invalid sets — mixed or multiple-unnamed — which chain
-// validation prevents for a real lease. On error we fall back to the raw
-// names, which is no worse than the pre-fix exact-string match.
+// NormalizeServiceNames rewrites only the single unnamed item. If
+// the set is invalid, the unchanged copy keeps the raw chain names.
 func normalizedServiceKeys(items []backend.LeaseItem) []string {
 	cp := append([]backend.LeaseItem(nil), items...)
 	_ = backend.NormalizeServiceNames(cp)
