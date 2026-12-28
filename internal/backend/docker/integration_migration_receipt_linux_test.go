@@ -213,6 +213,9 @@ func TestIntegration_XFS_ImportReceipt(t *testing.T) {
 			p.preparer.importShutdown = originalShutdown
 			require.NoError(t, p.ctx.Err())
 			replay := p.checkReceiverSpent(t)
+			require.ErrorIs(t, replay, shared.ErrTransferConflict)
+			require.NoError(t, checkAdapterLifetime(p.ctx, originalShutdown))
+			require.NoError(t, p.preparer.importInspection.stillLocal(p.ctx))
 			require.ErrorIs(t, p.preparer.receiveAndRecord(p.ctx, target, request), replay)
 			require.Equal(t, 1, requests)
 			p.checkReceiptProgress(t, tc.advanced)
@@ -305,6 +308,9 @@ func TestIntegration_XFS_ReceiptReplyAfterClose(t *testing.T) {
 			}
 			p.checkReceiptProgress(t, true)
 			replay := p.checkReceiverSpent(t)
+			require.ErrorIs(t, replay, shared.ErrTransferConflict)
+			require.NoError(t, checkAdapterLifetime(p.ctx, original.importShutdown))
+			require.NoError(t, original.importInspection.stillLocal(p.ctx))
 			require.ErrorIs(t, original.receiveAndRecord(p.ctx, target, request), replay)
 			require.Equal(t, 1, requests)
 			p.unchanged(t)

@@ -117,6 +117,7 @@ func TestReceiptRecordedClaimAndClear(t *testing.T) {
 				r.importCheckpoint.Phase = workerClaimed
 				r.importCheckpoint.DomainSHA256 = strings.Repeat("1", 64)
 			}))
+			claimed, pending := f.b.snapshot(t), epochRows(t, s, importEpochs)
 			for i := 1; i <= ordinal; i++ {
 				got, err := s.RecordedRetainedImport(t.Context(), f.receipt, i)
 				require.ErrorIs(t, err, ErrTransferBusy)
@@ -127,6 +128,9 @@ func TestReceiptRecordedClaimAndClear(t *testing.T) {
 				require.ErrorIs(t, err, ErrTransferBusy)
 				require.Zero(t, stale)
 			}
+			require.Equal(t, claimed, f.b.snapshot(t))
+			require.Equal(t, pending, epochRows(t, s, importEpochs))
+			require.Equal(t, charge, f.b.pool.destinations.total)
 			require.NoError(t, f.edit(func(r *destinationRecord) { r.importCheckpoint.Phase = workerDirty }))
 			require.NoError(t, f.edit(func(r *destinationRecord) { r.importCheckpoint.Phase = workerCleared }))
 			before, rows := f.b.snapshot(t), epochRows(t, s, importEpochs)
@@ -141,6 +145,7 @@ func TestReceiptRecordedClaimAndClear(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEqual(t, old.recordedChecksum, fresh.recordedChecksum)
 				require.Equal(t, old.recordedMember, fresh.recordedMember)
+				require.Equal(t, old.recordedDurable, fresh.recordedDurable)
 				scope, err := s.CheckRecordedImport(t.Context(), fresh)
 				require.NoError(t, err)
 				require.Equal(t, first, scope)
@@ -195,9 +200,15 @@ func TestReceiptRecordedChecksExactMemberAndOwner(t *testing.T) {
 	require.Zero(t, blocked)
 	refuse(s, v, ErrResourceAccountingIncomplete)
 	hold.Release()
-	for _, ctx := range []context.Context{pastClaimDeadline{t.Context()}, (*receiptDeadline)(nil)} {
-		got, err := s.CheckRecordedImport(ctx, v)
-		require.Error(t, err)
+	for _, tc := range []struct {
+		ctx  context.Context
+		want error
+	}{
+		{pastClaimDeadline{t.Context()}, context.DeadlineExceeded},
+		{(*receiptDeadline)(nil), ErrTransferConflict},
+	} {
+		got, err := s.CheckRecordedImport(tc.ctx, v)
+		require.ErrorIs(t, err, tc.want)
 		require.Zero(t, got)
 	}
 	for _, at := range []int{1, 2} {
@@ -220,7 +231,7 @@ func TestReceiptRecordedChecksExactMemberAndOwner(t *testing.T) {
 	require.Equal(t, rows, epochRows(t, s, importEpochs))
 	f.reopen(t)
 	closed, err := s.CheckRecordedImport(t.Context(), v)
-	require.Error(t, err)
+	require.EqualError(t, err, "destination ledger unavailable")
 	require.Zero(t, closed)
 	refuse(f.b.store, v, ErrTransferConflict)
 }
@@ -232,6 +243,7 @@ func TestReceiptRecordedNeedsBoundCohort(t *testing.T) {
 	waiting, err := b.store.ReserveRunningDestination(hold)
 	require.NoError(t, err)
 	before, rows := b.snapshot(t), epochRows(t, b.store, importEpochs)
+	charge := b.pool.destinations.total
 	// Supply the exact cohort the upcoming bind will use. Even a
 	// correctly predicted receipt cannot stand in for that write.
 	predicted := BoundDestination{
@@ -249,6 +261,7 @@ func TestReceiptRecordedNeedsBoundCohort(t *testing.T) {
 	require.Zero(t, got)
 	require.Equal(t, before, b.snapshot(t))
 	require.Equal(t, rows, epochRows(t, b.store, importEpochs))
+	require.Equal(t, charge, b.pool.destinations.total)
 	actual, err := b.store.BindRunningDestination(waiting, b.bind(t, predicted.boundCohort))
 	require.NoError(t, err)
 	require.Equal(t, predicted, actual)
