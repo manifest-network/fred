@@ -296,3 +296,102 @@ func TestIntegration_WorkerReconcileReader(t *testing.T) {
 		})
 	}
 }
+
+// Cancel the domain independently while the operation context is
+// checked. The kernel check has already returned when the second
+// operation check fires. A lost acknowledgment leaves the actual
+// committed revision authoritative after reopening the journal.
+func TestIntegration_WorkerReaderContexts(t *testing.T) {
+	for _, retire := range []bool{false, true} {
+		type edge struct {
+			name      string
+			at        int
+			domain    bool
+			committed bool
+		}
+		cases := []edge{
+			{"domain-entry", 1, true, false},
+			{"domain-before-write", 2, true, false},
+			{"caller-before-write", 2, false, false},
+			{"domain-after-write", 3, true, true},
+			{"caller-after-write", 3, false, true},
+		}
+		name := "claim"
+		if retire {
+			name = "retire"
+		} else {
+			// recordedOwner checks the operation before and after the
+			// view. The final check follows the extracted hold comparison.
+			cases = append(cases, edge{"domain-after-read", 4, true, true},
+				edge{"domain-after-compare", 5, true, true}, edge{"caller-after-compare", 5, false, true})
+		}
+		for _, c := range cases {
+			t.Run(name+"/"+c.name, func(t *testing.T) {
+				f := newReceivedFixture(t)
+				f.dirty(t)
+				f.submit(t)
+				ctx := t.Context()
+				s := f.b.store
+				v, err := s.RecordedRetainedImport(ctx, f.receipt, 1)
+				require.NoError(t, err)
+				local := v.recordedScope.Source.Intent.Destination
+				domain, cancelDomain := context.WithCancel(ctx)
+				defer cancelDomain()
+				run := liveWorkerContext(t, domain, local)
+				var active pendingReader
+				if retire {
+					require.NoError(t, run(func(g workerGuard) error {
+						var claimErr error
+						active, claimErr = g.claimRecordedReader(ctx, v)
+						return claimErr
+					}))
+				}
+				charge, budget := f.b.pool.destinations.total, f.b.pool.destinations.budget
+				op, cancelOp := context.WithCancel(ctx)
+				defer cancelOp()
+				trip := &receiptDeadline{Context: op, cancel: cancelOp, remaining: c.at}
+				if c.domain {
+					trip.cancel = cancelDomain
+				}
+				require.NoError(t, run(func(g workerGuard) error {
+					if retire {
+						require.ErrorIs(t, g.retireRecordedReader(trip, active), context.Canceled)
+					} else {
+						got, err := g.claimRecordedReader(trip, v)
+						require.ErrorIs(t, err, context.Canceled)
+						require.Zero(t, got)
+					}
+					return nil
+				}))
+				if c.domain {
+					require.ErrorIs(t, domain.Err(), context.Canceled)
+					require.NoError(t, op.Err())
+				} else {
+					require.NoError(t, domain.Err())
+					require.ErrorIs(t, op.Err(), context.Canceled)
+				}
+				f.reopen(t)
+				require.Equal(t, charge, f.b.pool.destinations.total)
+				require.Equal(t, budget, f.b.pool.destinations.budget)
+				if retire != c.committed {
+					p := f.pendingRead(t)
+					require.Equal(t, v.recordedScope, p.pendingScope)
+					require.Equal(t, uint64(1), p.pendingRevision)
+					if retire {
+						require.Equal(t, active.pendingChecksum, p.pendingChecksum)
+					}
+					return
+				}
+				now, err := f.b.store.RecordedRetainedImport(ctx, f.receipt, 1)
+				require.NoError(t, err)
+				require.Equal(t, v.recordedMember, now.recordedMember)
+				require.Equal(t, v.recordedScope, now.recordedScope)
+				if retire {
+					require.NotEqual(t, v.recordedChecksum, now.recordedChecksum)
+				} else {
+					require.Equal(t, v.recordedChecksum, now.recordedChecksum)
+				}
+			})
+		}
+	}
+}
