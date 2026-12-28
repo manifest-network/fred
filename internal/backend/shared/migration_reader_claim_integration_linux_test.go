@@ -320,10 +320,10 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 		if retire {
 			name = "retire"
 		} else {
-			// recordedOwner checks the operation before and after the
-			// view. The final check follows the extracted hold comparison.
-			cases = append(cases, edge{"domain-after-read", 4, true, true},
-				edge{"domain-after-compare", 5, true, true}, edge{"caller-after-compare", 5, false, true})
+			// First reject a dead worker before readback. recordedOwner
+			// then checks the operation on both sides of the view.
+			cases = append(cases, edge{"domain-after-read", 5, true, true},
+				edge{"domain-after-compare", 6, true, true}, edge{"caller-after-compare", 6, false, true})
 		}
 		for _, c := range cases {
 			t.Run(name+"/"+c.name, func(t *testing.T) {
@@ -354,6 +354,11 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 					trip.cancel = cancelDomain
 				}
 				require.NoError(t, run(func(g workerGuard) error {
+					// A guard that checks only the operation would hit
+					// accounting first and return a different refusal.
+					if c.name == "domain-entry" {
+						defer f.b.pool.HoldUnaccountedFootprint().Release()
+					}
 					if retire {
 						require.ErrorIs(t, g.retireRecordedReader(trip, active), context.Canceled)
 					} else {
@@ -363,6 +368,9 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 					}
 					return nil
 				}))
+				if c.name == "domain-after-write" {
+					require.Zero(t, trip.remaining, "a canceled worker continued into readback")
+				}
 				if c.domain {
 					require.ErrorIs(t, domain.Err(), context.Canceled)
 					require.NoError(t, op.Err())
@@ -391,6 +399,69 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 				} else {
 					require.Equal(t, v.recordedChecksum, now.recordedChecksum)
 				}
+			})
+		}
+	}
+}
+
+// Cancel independently on the return from ReserveRecheck and from an
+// unsuccessful match check. A failed worker observation must not mask
+// cancellation. A committed hold is still authoritative on restart.
+func TestIntegration_WorkerReaderReturn(t *testing.T) {
+	for _, edge := range []string{"reserve", "match"} {
+		for _, parent := range []string{"caller", "domain"} {
+			t.Run(edge+"/"+parent, func(t *testing.T) {
+				f := newReceivedFixture(t)
+				f.dirty(t)
+				f.submit(t)
+				ctx := t.Context()
+				v, err := f.b.store.RecordedRetainedImport(ctx, f.receipt, 1)
+				require.NoError(t, err)
+				charge, budget := f.b.pool.destinations.total, f.b.pool.destinations.budget
+				domain, stop := context.WithCancel(ctx)
+				defer stop()
+				op, cancel := context.WithCancel(ctx)
+				defer cancel()
+				trip := &receiptDeadline{Context: op, cancel: cancel}
+				if parent == "domain" {
+					trip.cancel = stop
+				}
+				run := liveWorkerContext(t, domain, v.recordedScope.Source.Intent.Destination)
+				require.NoError(t, run(func(g workerGuard) error {
+					inspect := func(context.Context) error {
+						t.Fatal("a reservation alone cannot read storage")
+						return nil
+					}
+					if edge == "reserve" {
+						// Entry, six claim checks and the return from the
+						// one-use worker reservation.
+						trip.remaining = 8
+						got, err := g.startRecordedCheck(trip, v, inspect)
+						require.ErrorIs(t, err, context.Canceled)
+						require.Zero(t, got)
+						return nil
+					}
+					live, err := g.startRecordedCheck(op, v, inspect)
+					require.NoError(t, err)
+					require.ErrorIs(t, live.verifyLocalMatch(op, worker.LocalMatch{}), ErrTransferBusy)
+					trip.remaining = 2
+					require.ErrorIs(t, live.verifyLocalMatch(trip, worker.LocalMatch{}), context.Canceled)
+					return nil
+				}))
+				require.Zero(t, trip.remaining)
+				if parent == "domain" {
+					require.ErrorIs(t, domain.Err(), context.Canceled)
+					require.NoError(t, op.Err())
+				} else {
+					require.ErrorIs(t, op.Err(), context.Canceled)
+					require.NoError(t, domain.Err())
+				}
+				f.reopen(t)
+				pending := f.pendingRead(t)
+				require.Equal(t, v.recordedScope, pending.pendingScope)
+				require.Equal(t, uint64(1), pending.pendingRevision)
+				require.Equal(t, charge, f.b.pool.destinations.total)
+				require.Equal(t, budget, f.b.pool.destinations.budget)
 			})
 		}
 	}

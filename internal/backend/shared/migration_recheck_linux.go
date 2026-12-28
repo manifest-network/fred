@@ -3,6 +3,7 @@ package shared
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"os"
 
 	"github.com/manifest-network/fred/internal/backend/shared/internal/worker"
@@ -62,13 +63,22 @@ func (g workerGuard) startRecordedCheck(ctx context.Context, v RecordedImport, i
 		return none, ErrTransferConflict
 	}
 	claim, stamp, err := g.idleGroup.ReserveRecheck(record, g.volumeDevice)
-	if stopped := g.checkStorageContext(ctx); stopped != nil {
-		return none, stopped
-	}
-	if err != nil || stamp != p.pendingHold.GroupSHA256 {
-		return none, ErrTransferBusy
+	if err := g.checkReaderStamp(ctx, p.pendingHold, stamp, err); err != nil {
+		return none, err
 	}
 	return activeReader{assignment: g, committedReader: p, localClaim: claim, localRecord: record, inspectRecorded: inspect}, nil
+}
+
+// Both the initial reservation and the final match may wait on the
+// kernel. Classify a stale label only after checking both lifetimes.
+func (g workerGuard) checkReaderStamp(ctx context.Context, hold readerHold, stamp string, readErr error) error {
+	if stopped := g.checkStorageContext(ctx); stopped != nil {
+		return stopped
+	}
+	if readErr != nil || !hold.valid() || stamp != hold.GroupSHA256 {
+		return ErrTransferBusy
+	}
+	return nil
 }
 
 // Reading the active checkpoint is distinct from selecting a settled
@@ -109,6 +119,13 @@ func (a activeReader) inspectReader(ctx context.Context) error {
 	return a.currentReader(ctx)
 }
 
+// Only an inspection by this owner may carry its local error through
+// the supervisor. The child sees no error data. Worker failures still
+// collapse to a custody conflict at the storage boundary.
+type readerRefusal struct{ inspectionErr error }
+
+func (readerRefusal) Error() string { return "recorded reader inspection refused" }
+
 func (a activeReader) CheckReaderClaim(ctx context.Context, attempt worker.ReaderAttempt) (worker.CheckedReaderClaim, error) {
 	var none worker.CheckedReaderClaim
 	check := func() (worker.CheckedReaderClaim, error) {
@@ -123,7 +140,7 @@ func (a activeReader) CheckReaderClaim(ctx context.Context, attempt worker.Reade
 		return none, err
 	}
 	if err := a.inspectReader(ctx); err != nil {
-		return none, err
+		return none, readerRefusal{inspectionErr: err}
 	}
 	return check()
 }
@@ -133,10 +150,7 @@ func (a activeReader) verifyLocalMatch(ctx context.Context, match worker.LocalMa
 		return err
 	}
 	stamp, err := a.localClaim.CheckLocalMatch(a.assignment.idleGroup, match, a.localRecord, a.assignment.volumeDevice)
-	if err != nil || stamp != a.committedReader.pendingHold.GroupSHA256 {
-		return ErrTransferBusy
-	}
-	return a.assignment.checkStorageContext(ctx)
+	return a.assignment.checkReaderStamp(ctx, a.committedReader.pendingHold, stamp, err)
 }
 
 func (a activeReader) compareRecorded(ctx context.Context, dir, marker *os.File, layout StageLayout) error {
@@ -150,6 +164,9 @@ func (a activeReader) compareRecorded(ctx context.Context, dir, marker *os.File,
 	if err != nil {
 		if stopped := g.checkStorageContext(ctx); stopped != nil {
 			return stopped
+		}
+		if refused, ok := errors.AsType[readerRefusal](err); ok && refused.inspectionErr != nil {
+			return refused.inspectionErr
 		}
 		return ErrTransferConflict
 	}
