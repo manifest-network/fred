@@ -72,6 +72,21 @@ func TestLeasePairRefusalIsAtomic(t *testing.T) {
 	require.Equal(t, LeasePairTargetBusy, outcome)
 	require.True(t, a.ReleaseLease(free.Claim()))
 	require.True(t, a.ReleaseLease(busy.Claim()))
+
+	tracked := requireStarted(t, a.registry, testTrackSpec("b"))
+	boundary = a.CaptureReconciliationBoundary()
+	for _, freeID := range []string{"a", "c"} {
+		pair, status := a.TryClaimLeasePairNow(freeID, "b")
+		require.Zero(t, pair)
+		require.Equal(t, LeasePairTargetBusy, status)
+		pair, status = a.TryClaimLeasePairNow("b", freeID)
+		require.Zero(t, pair)
+		require.Equal(t, LeasePairSourceBusy, status)
+		idle := a.TryClaimReconciliationLease(freeID, boundary)
+		require.True(t, idle.Acquired())
+		require.True(t, a.ReleaseLease(idle.Claim()))
+	}
+	requireSettled(t, a.registry, tracked)
 }
 
 func TestLeasePairFencesBothInventoriesAndStaleRelease(t *testing.T) {
@@ -79,11 +94,17 @@ func TestLeasePairFencesBothInventoriesAndStaleRelease(t *testing.T) {
 	foreign := pairAuthority(t)
 	before := a.CaptureReconciliationBoundary()
 	p := acquirePair(t, a, "b", "a")
-	during := a.CaptureReconciliationBoundary()
 	for _, id := range []string{"a", "b"} {
 		require.Equal(t, LeaseClaimBusy, a.TryClaimLeaseNow(id).Outcome())
 		require.Equal(t, LeaseClaimSnapshotStale, a.TryClaimReconciliationLease(id, before).Outcome())
 	}
+	// Replacing the boundary earlier would make every lease stale.
+	free := a.TryClaimReconciliationLease("c", before)
+	require.True(t, free.Acquired())
+	require.True(t, a.ReleaseLease(free.Claim()))
+	during := a.CaptureReconciliationBoundary()
+	require.True(t, during.WasInFlight("a"))
+	require.True(t, during.WasInFlight("b"))
 	other := acquirePair(t, a, "c", "d")
 	require.True(t, a.ReleaseLeasePair(other))
 	require.False(t, foreign.ReleaseLeasePair(p))
@@ -172,6 +193,8 @@ func TestLeasePairOwnsEveryPreparationStep(t *testing.T) {
 			if at == "return" {
 				require.True(t, a.BeginDispatchCall(d))
 			}
+			// HoldsRestorePair is only meaningful before binding.
+			require.Equal(t, at == "bind", a.HoldsRestorePair(i, "b", "a"))
 			require.True(t, a.ReleaseLeasePair(pair))
 			require.False(t, a.HoldsRestorePair(i, "b", "a"))
 			// The source can have a new owner while the target remains tracked.

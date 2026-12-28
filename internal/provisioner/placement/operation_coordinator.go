@@ -1412,8 +1412,14 @@ func (coordinator *OperationCoordinator) admitRestoreDispatch(
 	request BackendRequestSnapshot,
 	callbacks CallbackPair,
 ) (RestoreDispatch, string, error) {
-	if !coordinator.Valid() || !initiation.Valid() || !initiation.ID().Valid() {
+	if !coordinator.Valid() {
 		return RestoreDispatch{}, "", errors.New("valid restore admission authority is required")
+	}
+	// Admission replaces this exact reservation with a RestoreClaim on
+	// success. Only the still-pending pointer can be released here.
+	defer coordinator.store.releaseRestoreSource(source)
+	if !initiation.Valid() || !initiation.ID().Valid() {
+		return RestoreDispatch{}, "", errors.New("valid restore initiation is required")
 	}
 	// The source was reserved before reading the target. Check both
 	// roles again before recording the attempt.
