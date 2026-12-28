@@ -45,6 +45,19 @@ func (g workerGuard) checkReaderEntry(ctx context.Context) error {
 	return g.checkStorageContext(ctx)
 }
 
+// A refused wait can race cancellation just like a successful one.
+// Check the original caller and domain before returning either outcome.
+// A missing guard may still report a stale request, never success.
+func (g workerGuard) finishReaderWait(ctx context.Context, result error) error {
+	if result == nil {
+		return g.checkStorageContext(ctx)
+	}
+	if stopped := g.checkReaderEntry(ctx); stopped != nil {
+		return stopped
+	}
+	return result
+}
+
 func (g workerGuard) readerGroup(ctx context.Context, t migration.Transfer) (readerHold, error) {
 	if g.domainContext == nil {
 		return readerHold{}, ErrTransferBusy
@@ -102,23 +115,20 @@ func (g workerGuard) claimRecordedReader(ctx context.Context, v RecordedImport) 
 		r.importCheckpoint.Reading = hold
 		return r, nil
 	})
-	if err != nil {
+	if err := g.finishReaderWait(ctx, err); err != nil {
 		return none, err
 	}
 	// Obtain the committed checksum. Never predict it from a mutable
 	// projection or continue with a different reader after a lost reply.
 	r, err := s.recordedOwner(ctx, s, t.Source.Intent.Key(), t.DestinationFence)
 	if err != nil {
-		return none, err
+		return none, g.finishReaderWait(ctx, err)
 	}
 	pending, err := r.readerAt(s)
-	if err != nil {
-		return none, err
+	if err == nil && (pending.pendingHold != hold || pending.pendingScope != t || pending.pendingRevision != revision) {
+		err = ErrTransferConflict
 	}
-	if pending.pendingHold != hold || pending.pendingScope != t || pending.pendingRevision != revision {
-		return none, ErrTransferConflict
-	}
-	if err := g.checkStorageContext(ctx); err != nil {
+	if err := g.finishReaderWait(ctx, err); err != nil {
 		return none, err
 	}
 	return pending, nil
@@ -161,10 +171,7 @@ func (g workerGuard) retireRecordedReader(ctx context.Context, p pendingReader) 
 		r.importCheckpoint.Reading = readerHold{}
 		return r, nil
 	})
-	if err != nil {
-		return err
-	}
-	return g.checkStorageContext(ctx)
+	return g.finishReaderWait(ctx, err)
 }
 
 // ReconcileRetainedReader settles an interrupted local recheck for the

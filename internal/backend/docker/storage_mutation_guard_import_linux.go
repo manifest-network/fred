@@ -130,7 +130,7 @@ func newImportPreparer(ops storageMutationOperations) (importPreparer, error) {
 			sealAccess: &b.volumeAccess, sealSettlement: closeOwner, sealWriters: b.docker.ListVolumeWriters}
 		defer func() {
 			if closeErr := held.releasePrivateSet(); closeErr != nil {
-				err = errors.Join(err, closeErr)
+				result, err = privateSealReply(result, errors.Join(err, closeErr))
 			}
 		}()
 		return store.SealRecordedSet(ctx, target.assignedReader, held)

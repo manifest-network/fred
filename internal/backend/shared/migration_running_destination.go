@@ -90,7 +90,7 @@ func (s *RetentionStore) BindRunningDestination(receipt RunningDestinationReserv
 			}
 			record.Phase = destinationBound
 			return record, nil
-		case destinationBound, destinationSealed:
+		case destinationBound, destinationSealed, destinationFrozen:
 			observed, err := record.bindingCohort()
 			if err != nil || observed != stop {
 				return nil, errors.New("destination already bound to another stopped cohort")
@@ -122,7 +122,7 @@ func (s *RetentionStore) DestinationBinding(receipt BoundDestination) (migration
 // A lost reply can require a new binding receipt even after the private
 // set was sealed. Read the frozen cohort without reopening worker access.
 func (r destinationRecord) bindingCohort() (migration.StoppedSource, error) {
-	if r.Phase == destinationSealed {
+	if r.hasPrivateSeal() {
 		r.Phase = destinationBound
 	}
 	return r.stopped()

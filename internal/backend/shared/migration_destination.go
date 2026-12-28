@@ -59,8 +59,8 @@ func (s *RetentionStore) currentDestination(tx *bolt.Tx, key string) (*destinati
 	return stored, nil
 }
 
-// A signed command is checked inside this transaction while holding the
-// pool lock. Only its five typed entry points can request a journal change.
+// Each owner checks its command or local evidence inside the transaction
+// while holding the same pool lock as ordinary admission.
 // A nil change means exact replay, with no new fence or second debit.
 func (s *RetentionStore) changeDestination(change func(*bolt.Tx) (*destinationRecord, error)) error {
 	p, err := s.destinationPool()
@@ -175,7 +175,7 @@ func (s *RetentionStore) abortBooking(tx *bolt.Tx, origin destinationOrigin) (*d
 		}
 	case record.Phase == destinationCanceled:
 		return nil, nil
-	case record.Phase == destinationSealed:
+	case record.hasPrivateSeal():
 		return nil, ErrTransferBusy
 	case record.Phase == destinationHeld || record.Phase == destinationWaiting || record.Phase == destinationBound:
 		record.Booking = nil

@@ -311,6 +311,8 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 		}
 		cases := []edge{
 			{"domain-entry", 1, true, false},
+			{"domain-refused-write", 2, true, false},
+			{"caller-refused-write", 2, false, false},
 			{"domain-before-write", 2, true, false},
 			{"caller-before-write", 2, false, false},
 			{"domain-after-write", 3, true, true},
@@ -320,10 +322,10 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 		if retire {
 			name = "retire"
 		} else {
-			// recordedOwner checks the operation before and after the
-			// view. The final check follows the extracted hold comparison.
-			cases = append(cases, edge{"domain-after-read", 4, true, true},
-				edge{"domain-after-compare", 5, true, true}, edge{"caller-after-compare", 5, false, true})
+			// First reject a dead worker before readback. recordedOwner
+			// then checks the operation on both sides of the view.
+			cases = append(cases, edge{"domain-after-read", 5, true, true},
+				edge{"domain-after-compare", 6, true, true}, edge{"caller-after-compare", 6, false, true})
 		}
 		for _, c := range cases {
 			t.Run(name+"/"+c.name, func(t *testing.T) {
@@ -354,6 +356,11 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 					trip.cancel = cancelDomain
 				}
 				require.NoError(t, run(func(g workerGuard) error {
+					// Hold accounting through the change. Observe cancellation
+					// either before the attempted write or on its failed return.
+					if c.name == "domain-entry" || strings.HasSuffix(c.name, "-refused-write") {
+						defer f.b.pool.HoldUnaccountedFootprint().Release()
+					}
 					if retire {
 						require.ErrorIs(t, g.retireRecordedReader(trip, active), context.Canceled)
 					} else {
@@ -363,6 +370,9 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 					}
 					return nil
 				}))
+				if c.name == "domain-after-write" {
+					require.Zero(t, trip.remaining, "a canceled worker continued into readback")
+				}
 				if c.domain {
 					require.ErrorIs(t, domain.Err(), context.Canceled)
 					require.NoError(t, op.Err())
@@ -391,6 +401,90 @@ func TestIntegration_WorkerReaderContexts(t *testing.T) {
 				} else {
 					require.Equal(t, v.recordedChecksum, now.recordedChecksum)
 				}
+			})
+		}
+	}
+}
+
+// Cancel independently on the return from ReserveRecheck and from an
+// unsuccessful match check. A failed worker observation must not mask
+// cancellation. A committed hold is still authoritative on restart.
+func TestIntegration_WorkerReaderReturn(t *testing.T) {
+	for _, edge := range []string{"reserve", "failed-reserve", "match", "refused-read"} {
+		for _, parent := range []string{"caller", "domain"} {
+			t.Run(edge+"/"+parent, func(t *testing.T) {
+				f := newReceivedFixture(t)
+				f.dirty(t)
+				f.submit(t)
+				ctx := t.Context()
+				v, err := f.b.store.RecordedRetainedImport(ctx, f.receipt, 1)
+				require.NoError(t, err)
+				charge, budget := f.b.pool.destinations.total, f.b.pool.destinations.budget
+				domain, stop := context.WithCancel(ctx)
+				defer stop()
+				op, cancel := context.WithCancel(ctx)
+				defer cancel()
+				trip := &receiptDeadline{Context: op, cancel: cancel}
+				if parent == "domain" {
+					trip.cancel = stop
+				}
+				run := liveWorkerContext(t, domain, v.recordedScope.Source.Intent.Destination)
+				require.NoError(t, run(func(g workerGuard) error {
+					inspect := func(context.Context) error {
+						t.Fatal("a reservation alone cannot read storage")
+						return nil
+					}
+					if edge == "reserve" {
+						// Entry, six claim checks and the return from the
+						// one-use worker reservation.
+						trip.remaining = 8
+						got, err := g.startRecordedCheck(trip, v, inspect)
+						require.ErrorIs(t, err, context.Canceled)
+						require.Zero(t, got)
+						return nil
+					}
+					live, err := g.startRecordedCheck(op, v, inspect)
+					require.NoError(t, err)
+					switch edge {
+					case "failed-reserve":
+						// Use a real lease with the wrong device. Both parents
+						// remain live until the check of the failed kernel reply.
+						claim, stamp, failed := g.idleGroup.ReserveRecheck(live.localRecord, worker.Device{})
+						require.ErrorIs(t, failed, worker.ErrDomain)
+						require.Empty(t, stamp)
+						require.Zero(t, claim)
+						hold := live.committedReader.pendingHold
+						require.ErrorIs(t, g.checkReaderStamp(op, hold, stamp, failed), ErrTransferBusy)
+						trip.remaining = 1
+						require.ErrorIs(t, g.checkReaderStamp(trip, hold, stamp, failed), context.Canceled)
+						return nil
+					case "refused-read":
+						defer f.b.pool.HoldUnaccountedFootprint().Release()
+						require.ErrorIs(t, live.currentReader(op), ErrResourceAccountingIncomplete)
+						// Entry, view entry, then return from the refused view.
+						trip.remaining = 3
+						require.ErrorIs(t, live.currentReader(trip), context.Canceled)
+						return nil
+					}
+					require.ErrorIs(t, live.verifyLocalMatch(op, worker.LocalMatch{}), ErrTransferBusy)
+					trip.remaining = 2
+					require.ErrorIs(t, live.verifyLocalMatch(trip, worker.LocalMatch{}), context.Canceled)
+					return nil
+				}))
+				require.Zero(t, trip.remaining)
+				if parent == "domain" {
+					require.ErrorIs(t, domain.Err(), context.Canceled)
+					require.NoError(t, op.Err())
+				} else {
+					require.ErrorIs(t, op.Err(), context.Canceled)
+					require.NoError(t, domain.Err())
+				}
+				f.reopen(t)
+				pending := f.pendingRead(t)
+				require.Equal(t, v.recordedScope, pending.pendingScope)
+				require.Equal(t, uint64(1), pending.pendingRevision)
+				require.Equal(t, charge, f.b.pool.destinations.total)
+				require.Equal(t, budget, f.b.pool.destinations.budget)
 			})
 		}
 	}
