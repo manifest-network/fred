@@ -24,7 +24,7 @@ type privateImportMember struct {
 // launches can still reserve their own volumes. Only one private pair
 // needs to be open at a time, including during the final inspection.
 type privateImportSet struct {
-	sealInspection storageInspection
+	sealInspection *recordedStorage
 	sealPlan       transferPlan
 	sealAccess     *volumeAccessCoordinator
 	sealSettlement *shared.CloseSettlement
@@ -42,7 +42,7 @@ func (p importPreparer) sealRecordedSet(ctx context.Context, target plannedReade
 	if p.sealPrivate == nil {
 		return none, errImportSetup
 	}
-	err := p.withRecordedReader(ctx, func(work context.Context, v storageInspection) error {
+	err := p.withRecordedReader(ctx, func(work context.Context, v *recordedStorage) error {
 		var err error
 		result, err = p.sealPrivate(work, v, target)
 		return err
@@ -98,10 +98,10 @@ func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shar
 		return errImportSetup
 	}
 	v := p.sealInspection
-	x := v.stageManager
-	if x == nil || v.stillLocal == nil || v.refreshBackend == nil || v.currentMember == nil || v.compareMember == nil {
+	if v == nil {
 		return errImportSetup
 	}
+	x := v.stageManager
 	if err := v.stillLocal(ctx); err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func (p *privateImportSet) ComparePrivateMember(ctx context.Context, r shared.Re
 }
 
 func (p *privateImportSet) hasPrivateSet() bool {
-	return p != nil && p.sealAccess != nil && p.releaseLayout != nil && p.sealParent != nil &&
+	return p != nil && p.sealInspection != nil && p.sealAccess != nil && p.releaseLayout != nil && p.sealParent != nil &&
 		p.sealRoots != nil && p.sealRoots.owner == p.sealAccess && p.sealRoots.lifetime != nil && !p.sealRoots.lifetime.released.Load() &&
 		len(p.sealMembers) > 0 && len(p.sealMembers) == len(p.sealRoots.ids)
 }

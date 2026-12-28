@@ -46,6 +46,25 @@ func (f *receivedFixture) answerReader(t *testing.T, r RecordedReader) RecordedC
 	return RecordedComparison{comparedReading: r}
 }
 
+func TestRecordedComparisonRequiresExactRequest(t *testing.T) {
+	var missing RecordedComparison
+	require.False(t, missing.AnswersReader(RecordedReader{}))
+	f := recordedPair(t)
+	first := f.lookupReader(t, 1)
+	require.False(t, missing.AnswersReader(first))
+	assigned := first
+	assigned.recordedSequence = new(readerSequence)
+	reply := f.answerReader(t, assigned)
+	require.True(t, reply.AnswersReader(assigned))
+	require.False(t, reply.AnswersReader(first))
+	retry := assigned
+	retry.recordedSequence = new(readerSequence)
+	require.False(t, reply.AnswersReader(retry))
+	retry = assigned
+	retry.readerObservation = f.lookupReader(t, 1).Observation()
+	require.False(t, reply.AnswersReader(retry))
+}
+
 func TestRecordedSetSuccess(t *testing.T) {
 	for _, name := range []string{"retained", "retired", "bound"} {
 		t.Run(name, func(t *testing.T) {

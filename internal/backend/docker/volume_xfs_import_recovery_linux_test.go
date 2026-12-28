@@ -14,6 +14,17 @@ import (
 	"github.com/manifest-network/fred/internal/migration"
 )
 
+// Override only the lookup. The other methods must never be reached
+// before a successful storage refresh.
+type recordedLookup struct {
+	recordedJournal
+	lookup func(context.Context, shared.RecordedImport) (migration.Transfer, error)
+}
+
+func (v recordedLookup) CheckRecordedImport(ctx context.Context, record shared.RecordedImport) (migration.Transfer, error) {
+	return v.lookup(ctx, record)
+}
+
 func TestRecordedStageRejectsBeforeOpeningFiles(t *testing.T) {
 	fixture := planCase(t)
 	plan, err := fixture.layout()
@@ -27,17 +38,13 @@ func TestRecordedStageRejectsBeforeOpeningFiles(t *testing.T) {
 			calls = append(calls, "local")
 			return ctx.Err()
 		},
-		currentMember: func(context.Context, shared.RecordedImport) (migration.Transfer, error) {
+		stagePeer: scope.Source.Intent.Destination, stageJournal: recordedLookup{lookup: func(context.Context, shared.RecordedImport) (migration.Transfer, error) {
 			calls = append(calls, "journal")
 			return scope, nil
-		},
+		}},
 		refreshBackend: func(context.Context) error {
 			calls = append(calls, "refresh")
 			return rejected
-		},
-		compareMember: func(context.Context, shared.RecordedImport, shared.RecordedStageFacts) error {
-			t.Fatal("inspected files without custody")
-			return nil
 		},
 	}
 	// An ignored booking error must not let even a valid plan get
@@ -47,7 +54,7 @@ func TestRecordedStageRejectsBeforeOpeningFiles(t *testing.T) {
 	require.ErrorIs(t, err, shared.ErrTransferConflict)
 	require.Zero(t, record)
 	denied := v
-	denied.currentMember = store.CheckRecordedImport
+	denied.stageJournal = store
 	require.ErrorIs(t, denied.checkRecordedStage(t.Context(), plan, record), shared.ErrTransferConflict)
 	require.Equal(t, []string{"local"}, calls)
 	calls = nil
@@ -58,9 +65,10 @@ func TestRecordedStageRejectsBeforeOpeningFiles(t *testing.T) {
 	for _, remove := range []func(*storageInspection){
 		func(w *storageInspection) { w.stageManager = nil },
 		func(w *storageInspection) { w.stillLocal = nil },
-		func(w *storageInspection) { w.currentMember = nil },
+		func(w *storageInspection) { w.stageJournal = nil },
 		func(w *storageInspection) { w.refreshBackend = nil },
-		func(w *storageInspection) { w.compareMember = nil },
+		func(w *storageInspection) { w.stageJournal = (*shared.RetentionStore)(nil) },
+		func(w *storageInspection) { w.stagePeer = migration.Peer{} },
 	} {
 		incomplete := v
 		remove(&incomplete)
@@ -73,6 +81,11 @@ func TestRecordedStageRejectsBeforeOpeningFiles(t *testing.T) {
 	require.Equal(t, []string{"local"}, calls)
 	calls = nil
 	require.ErrorIs(t, v.checkRecordedStage(t.Context(), transferPlan{}, record), shared.ErrTransferConflict)
+	require.Equal(t, []string{"local", "journal"}, calls)
+	calls = nil
+	wrongPeer := v
+	wrongPeer.stagePeer = scope.Source.Intent.Source
+	require.ErrorIs(t, wrongPeer.checkRecordedStage(t.Context(), plan, record), shared.ErrTransferConflict)
 	require.Equal(t, []string{"local", "journal"}, calls)
 	calls = nil
 	require.ErrorIs(t, v.checkRecordedStage(t.Context(), plan, record), rejected)
@@ -145,14 +158,10 @@ func TestRecordedStageRejectsMissingScannedMount(t *testing.T) {
 	require.Nil(t, files.heldMarker)
 
 	v := storageInspection{
-		stageManager:   x,
-		stillLocal:     func(ctx context.Context) error { return ctx.Err() },
-		currentMember:  func(context.Context, shared.RecordedImport) (migration.Transfer, error) { return scope, nil },
+		stageManager: x,
+		stillLocal:   func(ctx context.Context) error { return ctx.Err() },
+		stagePeer:    scope.Source.Intent.Destination, stageJournal: recordedLookup{lookup: func(context.Context, shared.RecordedImport) (migration.Transfer, error) { return scope, nil }},
 		refreshBackend: func(context.Context) error { return nil },
-		compareMember: func(context.Context, shared.RecordedImport, shared.RecordedStageFacts) error {
-			t.Fatal("compared recorded stage without a scanned mount")
-			return nil
-		},
 	}
 	require.ErrorIs(t, v.checkRecordedStage(ctx, plan, shared.RecordedImport{}), errImportSetup)
 

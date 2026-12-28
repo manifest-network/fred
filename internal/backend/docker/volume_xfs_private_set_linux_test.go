@@ -41,7 +41,7 @@ func TestPrivateSealRequiresBoundOwner(t *testing.T) {
 	invalid.sealPrivate = nil
 	refused(invalid, ctx, errImportSetup)
 	invalid = p
-	invalid.importInspection.readMember = nil
+	invalid.importInspection.stageJournal = nil
 	refused(invalid, ctx, errImportSetup)
 	invalid = p
 	invalid.importShutdown = (*nilContext)(nil)
@@ -52,7 +52,7 @@ func TestPrivateSealRequiresBoundOwner(t *testing.T) {
 	refused(invalid, ctx, errImportSetup)
 
 	calls := 0
-	p.sealPrivate = func(work context.Context, v storageInspection, _ plannedReader) (shared.PrivateImportSeal, error) {
+	p.sealPrivate = func(work context.Context, v *recordedStorage, _ plannedReader) (shared.PrivateImportSeal, error) {
 		calls++
 		require.NoError(t, v.stillLocal(work))
 		return shared.PrivateImportSeal{}, nil

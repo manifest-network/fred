@@ -38,11 +38,19 @@ const (
 	importDelivered
 )
 
+// One journal owns every observation and comparison for the same store.
+// The storage adapter cannot open a transaction, reserve capacity or
+// advance the transfer through this interface.
+type recordedJournal interface {
+	CheckRecordedImport(context.Context, shared.RecordedImport) (migration.Transfer, error)
+	CheckRecordedStage(context.Context, shared.RecordedImport, shared.RecordedStageFacts) error
+	RecheckRecordedImport(context.Context, shared.RecordedReader, *os.File, *os.File, shared.StageLayout, func(context.Context) error) (shared.RecordedComparison, error)
+	RecheckRecordedSet(context.Context, shared.RecordedReader, func(context.Context, shared.RecordedReader) (shared.RecordedComparison, error)) error
+}
+
 type storageInspection struct {
-	currentMember  func(context.Context, shared.RecordedImport) (migration.Transfer, error)
-	compareMember  func(context.Context, shared.RecordedImport, shared.RecordedStageFacts) error
-	readMember     func(context.Context, shared.RecordedReader, *os.File, *os.File, shared.StageLayout, func(context.Context) error) (shared.RecordedComparison, error)
-	readSet        func(context.Context, shared.RecordedReader, func(context.Context, shared.RecordedReader) (shared.RecordedComparison, error)) error
+	stageJournal   recordedJournal
+	stagePeer      migration.Peer
 	stageManager   *xfsVolumeManager
 	refreshBackend func(context.Context) error
 	stillLocal     func(context.Context) error

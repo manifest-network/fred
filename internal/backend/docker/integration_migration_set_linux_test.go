@@ -4,15 +4,47 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/backend/shared/transfertest"
 	"github.com/manifest-network/fred/internal/migration"
 )
+
+// Intercept only the member comparison, preserving the real journal
+// and the original pair of pinned files for every other method.
+type memberProbe struct {
+	recordedJournal
+	read func(memberRead) (shared.RecordedComparison, error)
+}
+
+type memberRead struct {
+	journal     recordedJournal
+	ctx         context.Context
+	request     shared.RecordedReader
+	dir, marker *os.File
+	layout      shared.StageLayout
+	inspect     func(context.Context) error
+}
+
+func (m memberRead) compare() (shared.RecordedComparison, error) {
+	return m.journal.RecheckRecordedImport(m.ctx, m.request, m.dir, m.marker, m.layout, m.inspect)
+}
+
+func (p memberProbe) RecheckRecordedImport(ctx context.Context, r shared.RecordedReader, dir, marker *os.File, layout shared.StageLayout, inspect func(context.Context) error) (shared.RecordedComparison, error) {
+	return p.read(memberRead{p.recordedJournal, ctx, r, dir, marker, layout, inspect})
+}
+
+func (p *importPreparer) interceptMember(read func(memberRead) (shared.RecordedComparison, error)) {
+	p.importInspection.stageJournal = memberProbe{p.importInspection.stageJournal, read}
+}
 
 func (p transferTrial) drainClaimedSender(t *testing.T) {
 	t.Helper()
@@ -117,7 +149,8 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 			// Restart after the final write as well. Both stages must be
 			// reserved, neither visible or obtainable as a live setup.
 			b, booking := q.reopenDestination(t, tc.oldMB, tc.newMB)
-			s = b.backend.retentionStore
+			p.destination, p.booking = b, booking
+			s = p.destination.backend.retentionStore
 			x := importTestManager(t, rig.to, q.staging.dataPath)
 			b.backend.volumes = projectVolumeRead(x)
 			require.Len(t, x.importNames, 2)
@@ -150,10 +183,14 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 			firstRead := fresh(1)
 			require.ErrorIs(t, owner.recheckRecordedSet(p.ctx, fresh(2)), shared.ErrTransferConflict)
 			missing := owner
-			missing.importInspection.readSet = nil
+			missing.importInspection.stageJournal = nil
 			require.ErrorIs(t, missing.recheckRecordedSet(p.ctx, firstRead), errImportSetup)
-			for _, mode := range []string{"interleaved", "lost-reply", "complete"} {
+			checkSingleReaderReturn(t, p.ctx, owner, fresh, probe)
+			for _, mode := range []string{"interleaved", "lost-reply", "parent-drift", "interrupt-second", "complete"} {
 				pass := owner
+				ctx, cancel := context.WithCancel(p.ctx)
+				unmount := func() {}
+				interrupted := false
 				calls := 0
 				var last []*os.File
 				closed := func() {
@@ -162,14 +199,30 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 						require.ErrorIs(t, statErr, os.ErrClosed)
 					}
 				}
-				pass.importInspection.readMember = func(ctx context.Context, request shared.RecordedReader, dir, marker *os.File, layout shared.StageLayout, inspect func(context.Context) error) (shared.RecordedComparison, error) {
+				pass.interceptMember(func(m memberRead) (shared.RecordedComparison, error) {
 					closed()
-					last = []*os.File{dir, marker}
+					last = []*os.File{m.dir, m.marker}
 					calls++
-					got, checkErr := s.CheckRecordedImport(ctx, request.Observation())
+					got, checkErr := s.CheckRecordedImport(m.ctx, m.request.Observation())
 					require.NoError(t, checkErr)
 					require.Equal(t, calls, got.Volume)
-					proof, readErr := owner.importInspection.readMember(ctx, request, dir, marker, layout, inspect)
+					if calls == 2 && mode == "interrupt-second" {
+						check := m.inspect
+						m.inspect = func(c context.Context) error {
+							if err := check(c); err != nil {
+								return err
+							}
+							active, err := probe.Populated()
+							require.NoError(t, err)
+							if active {
+								interrupted = true
+								cancel()
+							}
+							return c.Err()
+						}
+						return m.compare()
+					}
+					proof, readErr := m.compare()
 					require.NoError(t, readErr)
 					require.NotZero(t, proof)
 					probe.RequireIdle(t)
@@ -181,15 +234,37 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 							return shared.RecordedComparison{}, nil
 						}
 					}
+					if calls == 2 && mode == "parent-drift" {
+						require.NoError(t, unix.Mount(x.dataPath, x.dataPath, "", unix.MS_BIND, ""))
+						unmount = sync.OnceFunc(func() { require.NoError(t, unix.Unmount(x.dataPath, 0)) })
+						t.Cleanup(unmount)
+					}
 					return proof, nil
-				}
+				})
 				start := fresh(1)
-				readErr := pass.recheckRecordedSet(p.ctx, start)
+				readErr := pass.recheckRecordedSet(ctx, start)
+				cancel()
+				unmount()
 				closed()
-				if mode == "complete" {
+				probe.RequireIdle(t)
+				switch mode {
+				case "interrupt-second":
+					require.True(t, interrupted)
+					require.ErrorIs(t, readErr, context.Canceled)
+					require.Equal(t, 2, calls)
+					for _, ordinal := range []int{1, 2} {
+						_, err := s.RecordedRetainedImport(p.ctx, p.booking, ordinal)
+						require.ErrorIs(t, err, shared.ErrTransferBusy)
+					}
+					require.NoError(t, s.ReconcileRetainedReader(p.ctx, p.booking, group))
+					require.ErrorIs(t, owner.recheckRecordedSet(p.ctx, fresh(2)), shared.ErrTransferConflict)
+				case "parent-drift":
+					require.ErrorIs(t, readErr, errImportSetup)
+					require.Equal(t, 2, calls)
+				case "complete":
 					require.NoError(t, readErr)
 					require.Equal(t, 2, calls)
-				} else {
+				default:
 					require.ErrorIs(t, readErr, shared.ErrTransferConflict)
 					require.Equal(t, 1, calls)
 				}
@@ -197,13 +272,22 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 				probe.RequireIdle(t)
 				require.Equal(t, charged, b.pool.Stats())
 			}
+			// Validate both durable members and the exhausted prefix through
+			// the reopened reservation, including the retired epoch gap.
+			for _, want := range []migration.Transfer{p.scope, next} {
+				member, err := s.RecordedRetainedImport(p.ctx, p.booking, want.Volume)
+				require.NoError(t, err)
+				got, err := s.CheckRecordedImport(p.ctx, member)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
 			for _, index := range []int{1, 2, 3} {
 				denied := next
 				denied.Volume = index
 				denied.Epoch++
 				grant, err := b.verifier.VerifyImport(b.signed(t, migration.ImportPath, denied))
 				require.NoError(t, err)
-				_, err = s.InspectRetainedImport(booking, grant)
+				_, err = s.InspectRetainedImport(p.booking, grant)
 				require.ErrorIs(t, err, shared.ErrTransferConflict)
 			}
 			visible, err := x.ListForProof(p.ctx)
@@ -218,4 +302,46 @@ func TestIntegration_XFS_RecordedVolumeSet(t *testing.T) {
 			p.checkRetained(t, true)
 		})
 	}
+}
+
+func checkSingleReaderReturn(t *testing.T, ctx context.Context, owner importPreparer, fresh func(int) plannedReader, probe transfertest.WorkerProbe) {
+	t.Helper()
+	// A successful storage return still needs the exact reply. Neither
+	// a lost result nor one from a prior reader answers this request.
+	var captured shared.RecordedComparison
+	firstPass := owner
+	firstPass.interceptMember(func(m memberRead) (shared.RecordedComparison, error) {
+		prior := captured
+		var err error
+		captured, err = m.compare()
+		require.NoError(t, err)
+		require.NotZero(t, captured)
+		return prior, nil
+	})
+	for range 2 {
+		require.ErrorIs(t, firstPass.recheckRecordedStage(ctx, fresh(1)), shared.ErrTransferConflict)
+		probe.RequireIdle(t)
+	}
+	// Check the owner while the pair is still pinned, even when
+	// the reader and the outer adapter both return normally.
+	lost := errors.New("storage changed after join")
+	lastPass := owner
+	var checked *os.File
+	lastPass.interceptMember(func(m memberRead) (shared.RecordedComparison, error) {
+		result, err := m.compare()
+		require.NoError(t, err)
+		checked = m.dir
+		return result, nil
+	})
+	lastPass.importInspection.stillLocal = func(c context.Context) error {
+		if checked != nil {
+			if _, err := checked.Stat(); err == nil {
+				return lost
+			}
+		}
+		return owner.importInspection.stillLocal(c)
+	}
+	require.ErrorIs(t, lastPass.recheckRecordedStage(ctx, fresh(1)), lost)
+	_, err := checked.Stat()
+	require.ErrorIs(t, err, os.ErrClosed)
 }
