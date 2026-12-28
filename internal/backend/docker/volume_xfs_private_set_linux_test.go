@@ -3,12 +3,15 @@ package docker
 import (
 	"context"
 	"log/slog"
+	"os"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/fsidentity"
 )
 
 func TestPrivateSealRequiresBoundOwner(t *testing.T) {
@@ -51,6 +54,26 @@ func TestPrivateSealRequiresBoundOwner(t *testing.T) {
 	invalid.importInspection.stageManager = nil
 	refused(invalid, ctx, errImportSetup)
 
+	oldSettlement := b.closeSettlement
+	b.closeSettlement = nil
+	refused(p, ctx, errImportSetup)
+	b.closeSettlement = &shared.CloseSettlement{}
+	refused(p, ctx, errImportSetup)
+	b.closeSettlement = oldSettlement
+	client := b.docker
+	b.docker = nil
+	refused(p, ctx, errImportSetup)
+	b.docker = client
+
+	shutdown, stop := context.WithCancel(t.Context())
+	defer stop()
+	losesReply := p
+	losesReply.importShutdown = shutdown
+	losesReply.sealPrivate = func(context.Context, *recordedStorage, plannedReader) (shared.PrivateImportSeal, error) {
+		stop()
+		return shared.PrivateImportSeal{}, nil
+	}
+	refused(losesReply, ctx, shared.ErrImportSealUnknown)
 	calls := 0
 	p.sealPrivate = func(work context.Context, v *recordedStorage, _ plannedReader) (shared.PrivateImportSeal, error) {
 		calls++
@@ -81,5 +104,71 @@ func TestPrivateSealEmptyReservations(t *testing.T) {
 		result, err := p.ComparePrivateMember(t.Context(), shared.RecordedReader{})
 		require.ErrorIs(t, err, errImportSetup)
 		require.Zero(t, result)
+	}
+}
+
+func TestPrivateSealRootIDs(t *testing.T) {
+	members := make([]privateImportMember, 2)
+	for i := range members {
+		name, err := newXFSImportName(uint32(i+1), [32]byte{1})
+		require.NoError(t, err)
+		members[i].sealIdentity = importIdentity{directoryName: name, directoryID: fsidentity.Identity{Device: 9, Inode: uint64(20 - i)}, importMarkerInode: uint64(i + 1)}
+	}
+	ids, err := privateRootIDs(members)
+	require.NoError(t, err)
+	require.Equal(t, []fsidentity.Identity{members[0].sealIdentity.directoryID, members[1].sealIdentity.directoryID}, ids)
+	for _, bad := range []func(*importIdentity){
+		func(id *importIdentity) { id.directoryName = xfsImportName{} },
+		func(id *importIdentity) { id.directoryName = members[0].sealIdentity.directoryName },
+		func(id *importIdentity) { id.directoryID = members[0].sealIdentity.directoryID },
+		func(id *importIdentity) { id.directoryID.Device = 0 },
+		func(id *importIdentity) { id.directoryID.Inode = 0 },
+		func(id *importIdentity) { id.importMarkerInode = 0 },
+	} {
+		broken := slices.Clone(members)
+		bad(&broken[1].sealIdentity)
+		got, err := privateRootIDs(broken)
+		require.ErrorIs(t, err, errImportSetup)
+		require.Empty(t, got)
+	}
+	got, err := privateRootIDs(nil)
+	require.ErrorIs(t, err, errImportSetup)
+	require.Empty(t, got)
+}
+
+func TestPrivateSealReleasesPartialReservation(t *testing.T) {
+	var empty *privateImportSet
+	require.NoError(t, empty.releasePrivateSet())
+	for _, broken := range []bool{false, true} {
+		var access volumeAccessCoordinator
+		parent, err := os.Open(t.TempDir())
+		require.NoError(t, err)
+		if broken {
+			require.NoError(t, parent.Close())
+		}
+		ids := []fsidentity.Identity{{Device: 2, Inode: 3}}
+		roots, err := access.reserve(t.Context(), ids)
+		require.NoError(t, err)
+		released := 0
+		p := &privateImportSet{sealAccess: &access, sealParent: parent, sealRoots: roots,
+			releaseLayout: func() {
+				released++
+				require.True(t, roots.lifetime.released.Load())
+				_, err := parent.Stat()
+				require.ErrorIs(t, err, os.ErrClosed)
+			}}
+		err = p.releasePrivateSet()
+		if broken {
+			require.ErrorIs(t, err, errImportSetup)
+		} else {
+			require.NoError(t, err)
+		}
+		require.NoError(t, p.releasePrivateSet())
+		require.Equal(t, 1, released)
+		require.False(t, p.hasPrivateSet())
+		require.Empty(t, access.active)
+		require.Nil(t, p.releaseLayout)
+		require.Nil(t, p.sealParent)
+		require.Nil(t, p.sealRoots)
 	}
 }

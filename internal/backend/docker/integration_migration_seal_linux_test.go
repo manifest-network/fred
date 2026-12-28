@@ -116,7 +116,7 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 				require.Equal(t, 1, count)
 				return
 			}
-			for _, mode := range []string{"wrong-first", "wrong-plan", "writer", "read-only-parent", "list-failure", "mount-before", "owner-before", "owner-after", "first-quota", "first-marker", "mount-after", "lost-reply", "late-caller", "late-shutdown"} {
+			for _, mode := range []string{"wrong-first", "wrong-plan", "writer", "read-only-parent", "read-only-alias", "list-failure", "list-shutdown", "mount-before", "owner-before", "owner-after", "first-quota", "first-marker", "mount-after", "lost-reply", "late-caller", "late-shutdown"} {
 				t.Run(mode, func(t *testing.T) {
 					start := fresh(1)
 					if mode == "wrong-first" {
@@ -145,6 +145,15 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 					if mode == "mount-before" {
 						bind()
 					}
+					var alias string
+					if mode == "read-only-alias" {
+						// An unrelated spelling that still pins the second
+						// root must pass through the physical mount check.
+						alias = t.TempDir()
+						require.False(t, (retainedWriterRoot{retainedPath: secondRoot, canonicalPath: secondRoot}).writerOverlaps(alias))
+						require.NoError(t, unix.Mount(secondRoot, alias, "", unix.MS_BIND, ""))
+						restore = func() { require.NoError(t, unix.Unmount(alias, 0)) }
+					}
 					b.docker = &mockDockerClient{ListVolumeWritersFn: func(context.Context) ([]ContainerInfo, error) {
 						lists++
 						b.volumeAccess.mu.Lock()
@@ -154,17 +163,24 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 						require.False(t, b.volumeAccess.namespaceGate().TryAcquire(volumeNamespaceExclusive))
 						if lists == 1 {
 							switch mode {
-							case "writer", "read-only-parent":
+							case "writer", "read-only-parent", "read-only-alias":
 								m := ContainerMount{Type: "bind", Source: secondRoot}
 								if mode == "read-only-parent" {
 									m.Source = x.dataPath
+									m.ReadOnly = true
+								}
+								if mode == "read-only-alias" {
+									m.Source = alias
 									m.ReadOnly = true
 								}
 								return []ContainerInfo{{ContainerID: "other", Mounts: []ContainerMount{m}}}, nil
 							case "owner-before":
 								later.Epoch++
 								q.retireUnusedMember(t, later)
-							case "list-failure":
+							case "list-failure", "list-shutdown":
+								if mode == "list-shutdown" {
+									stop()
+								}
 								return nil, errors.New("private Docker error")
 							}
 						} else {
@@ -205,7 +221,10 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 						restore = nil
 					}
 					denied(t, got, err)
-					if mode == "owner-before" || mode == "owner-after" {
+					if mode == "read-only-alias" {
+						require.ErrorIs(t, err, errExportStorage)
+					}
+					if mode == "owner-before" || mode == "owner-after" || mode == "list-shutdown" {
 						require.ErrorIs(t, err, shared.ErrTransferConflict)
 					}
 					require.NotContains(t, err.Error(), x.dataPath)
@@ -214,7 +233,7 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 					case "wrong-first", "wrong-plan", "mount-before":
 						require.Zero(t, lists)
 						require.Zero(t, calls)
-					case "owner-before", "writer", "read-only-parent", "list-failure":
+					case "owner-before", "writer", "read-only-parent", "read-only-alias", "list-failure", "list-shutdown":
 						require.Equal(t, 1, lists)
 						require.Zero(t, calls)
 					case "lost-reply":
@@ -253,6 +272,12 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			read, err := s.RetainedImportSeal(p.ctx, q.booking)
 			require.NoError(t, err)
 			require.NotZero(t, read)
+			// A real durable answer is unusable together with a release
+			// error. The next journal read must still recover the seal.
+			failed, releaseErr := privateSealReply(read, errImportSetup)
+			require.ErrorIs(t, releaseErr, errImportSetup)
+			require.ErrorIs(t, releaseErr, shared.ErrImportSealUnknown)
+			require.Zero(t, failed)
 			if tc.name == "upgrade" {
 				require.Equal(t, got, read)
 			}

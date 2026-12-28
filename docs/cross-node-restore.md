@@ -2414,12 +2414,18 @@ It grants no permission to launch, expose, discard or release storage.
 The [XFS owner](../internal/backend/docker/volume_xfs_private_set_linux.go)
 pins the startup mount and holds the layout gate. It reserves every
 recorded root on that device in physical order before opening the
-first directory. It checks for unsettled launches and the exact
-journal revision before and after listing Docker mounts. Even a
-read-only exposure blocks the seal. Reopen and inspect each private
-directory and marker under these reservations, one pair at a time.
+first directory. The journal checks for unsettled launches and a
+matching revision before and after each storage inspection. Even a
+read-only alias of a private root blocks the seal. Reopen and inspect
+each directory and marker under these reservations, one pair at a time.
 After the last reader finishes, repeat the checks against the new
-journal revision and revisit every project, quota and marker.
+revision and revisit every project, quota and marker.
+
+Both replies must identify the same reservation attempt and device.
+A retry must obtain new evidence even if the journal bytes are unchanged.
+A failed reservation releases partial holds. If a seal may have committed
+before a release error or a lost reply, recover its status from the
+journal before deciding what to do next.
 
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes
