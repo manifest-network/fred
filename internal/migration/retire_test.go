@@ -34,13 +34,18 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	}
 	src, dst := scope.Source.Intent.Source, scope.Source.Intent.Destination
 	for _, peer := range []Peer{src, dst} {
-		for _, action := range []string{ExportPath, ImportPath, RetireExportPath, RetireImportPath, DrainExportPath, DrainImportPath} {
+		for _, action := range []string{ExportPath, ImportPath, RetireExportPath, RetireImportPath, DrainExportPath, DrainImportPath, CloseExportsPath} {
 			r := request(peer, action)
 			if action != ExportPath && action != ImportPath {
 				_, err := v.VerifyExport(r, body)
 				require.Error(t, err)
 				_, err = v.VerifyImport(r, body)
 				require.Error(t, err)
+			}
+			if action != CloseExportsPath || peer != src {
+				none, err := v.VerifyCloseExports(r, body)
+				require.Error(t, err)
+				require.Zero(t, none)
 			}
 			if action != DrainExportPath || peer != src {
 				none, err := v.VerifyDrainExport(r, body)
@@ -64,6 +69,10 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 			}
 		}
 	}
+	stop, err := v.VerifyCloseExports(request(src, CloseExportsPath), body)
+	require.NoError(t, err)
+	_, err = (Verifier{}).VerifyCloseExports(request(src, CloseExportsPath), body)
+	require.Error(t, err)
 	out, err := v.VerifyRetireExport(request(src, RetireExportPath), body)
 	require.NoError(t, err)
 	in, err := v.VerifyRetireImport(request(dst, RetireImportPath), body)
@@ -78,6 +87,9 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	require.Error(t, err)
 	clear(body)
 	for range 2 {
+		closed, err := a.CloseExports(stop)
+		require.NoError(t, err)
+		require.Equal(t, scope, closed)
 		export, err := a.RetireExport(out)
 		require.NoError(t, err)
 		require.Equal(t, scope, export)
@@ -92,6 +104,8 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 		require.Equal(t, scope, di)
 	}
 	for _, wrong := range []Authority{{}, foreign} {
+		_, err = wrong.CloseExports(stop)
+		require.Error(t, err)
 		_, err = wrong.DrainExport(send)
 		require.Error(t, err)
 		_, err = wrong.DrainImport(recv)
@@ -101,6 +115,8 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 		_, err = wrong.RetireImport(in)
 		require.Error(t, err)
 	}
+	_, err = a.CloseExports(CloseExports{})
+	require.Error(t, err)
 	_, err = a.RetireExport(RetireExport{})
 	require.Error(t, err)
 	_, err = a.RetireImport(RetireImport{})
@@ -114,6 +130,7 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	// through every transfer command so other refusals cannot mask it.
 	unissued := authenticatedTransfer{scope: scope, expires: time.Now().Add(time.Minute)}
 	for _, check := range []func() (Transfer, error){
+		func() (Transfer, error) { return (Authority{}).CloseExports(CloseExports{closeExports: unissued}) },
 		func() (Transfer, error) { return (Authority{}).DrainExport(DrainExport{drainExport: unissued}) },
 		func() (Transfer, error) { return (Authority{}).DrainImport(DrainImport{drainImport: unissued}) },
 		func() (Transfer, error) { return (Authority{}).RetireExport(RetireExport{retireExport: unissued}) },
@@ -126,6 +143,9 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 		require.Zero(t, got)
 	}
 	out.retireExport.expires = time.Now().Add(-time.Second)
+	stop.closeExports.expires = out.retireExport.expires
+	_, err = a.CloseExports(stop)
+	require.Error(t, err)
 	send.drainExport.expires = out.retireExport.expires
 	recv.drainImport.expires = send.drainExport.expires
 	_, err = a.DrainExport(send)
@@ -140,6 +160,8 @@ func TestRetirementRequiresTheRightPeerRoleAndVerb(t *testing.T) {
 	scope.Epoch = 0
 	body, err = json.Marshal(scope)
 	require.NoError(t, err)
+	_, err = v.VerifyCloseExports(request(src, CloseExportsPath), body)
+	require.Error(t, err)
 	_, err = v.VerifyDrainExport(request(src, DrainExportPath), body)
 	require.Error(t, err)
 	_, err = v.VerifyDrainImport(request(dst, DrainImportPath), body)

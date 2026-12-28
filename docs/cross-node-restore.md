@@ -1358,6 +1358,20 @@ A late cancellation can hide a committed drain. Retry the same attempt
 with a fresh signature. This only settles the sender. It preserves the
 source pin and cannot attest a destination receipt.
 
+A [source export closure](../internal/backend/shared/migration_export_close_linux.go)
+prevents a delayed command from starting the next epoch. First settle
+the last local attempt. Then authenticate a separate command naming the
+exact transfer set, volume and epoch. Under the source command lock,
+check the held pin and replace only the phase of the settled checkpoint.
+Keep any worker stamp and bind the new row to its owner. New grants,
+advances and stale cancellations cannot overwrite the closure. A fresh
+abort still preserves the original data for recovery.
+
+After a lost reply, reacquire the pin and retry the same scope with a
+live command. The result is a historical fact about A. It cannot prove
+that B received a volume or authorize a placement change, activation or
+source deletion. The source and its billing record remain protected.
+
 For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
 identity in the launch claim. Place the child into that group at creation
 with [CLONE_INTO_CGROUP](https://man7.org/linux/man-pages/man2/clone.2.html).

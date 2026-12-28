@@ -20,7 +20,12 @@ func (e epochCheckpoint) epochSettled() bool {
 }
 
 func (e epochCheckpoint) workerSettled() bool {
-	return e.Phase == workerUnused || e.Phase == workerDrained || e.Phase == workerReceived || e.Phase == workerCleared
+	switch e.Phase {
+	case workerUnused, workerDrained, workerReceived, workerCleared, workerExportClosed:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *CloseSettlement) DrainExport(pin RetainedSourcePin, target migration.Target, command migration.DrainExport) error {

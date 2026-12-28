@@ -25,6 +25,8 @@ func (j epochJournal) validWorker(e epochCheckpoint) bool {
 	switch e.Phase {
 	case workerAdmitted, workerUnused:
 		return e.DomainSHA256 == ""
+	case workerExportClosed:
+		return j == exportEpochs && (e.DomainSHA256 == "" || validCheckpointDigest(e.DomainSHA256))
 	case workerDrained:
 		if e.DomainSHA256 == "" {
 			return true
@@ -60,6 +62,14 @@ func (j epochJournal) requirePreviousWorker(e epochCheckpoint, previous []byte) 
 		return errInvalidCheckpoint
 	}
 	switch e.Phase {
+	case workerExportClosed:
+		var prior epochCheckpoint
+		if err := decodeStrictAuthoritativeObject(previous, epochSlot, &prior); err != nil || !j.validWorker(prior) ||
+			(prior.Phase != workerUnused && prior.Phase != workerDrained) {
+			return errInvalidCheckpoint
+		}
+		// Keep the exact old stamp and checksum. Only the phase can change.
+		e.Phase = prior.Phase
 	case workerClaimed:
 		e.Phase, e.DomainSHA256 = workerAdmitted, ""
 	case workerReceived, workerCleared:
