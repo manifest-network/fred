@@ -185,6 +185,15 @@ func (p importPreparer) receiveAndRecord(ctx context.Context, target plannedRece
 		return shared.ErrTransferConflict
 	}
 	return withAdapterScope(ctx, p.importShutdown, local, func(work context.Context) error {
+		// A wiring mistake must not spend the only signed attempt.
+		// pinnedReceiver checks again against the actual dispatch.
+		scope, err := target.assignedReceiver.AssignedScope()
+		if err != nil {
+			return err
+		}
+		if _, err := target.receiverPlan.selectInstance(scope); err != nil {
+			return err
+		}
 		return withImportFiles(func(files *importFiles) error {
 			receive := p.pinnedReceiver(ctx, target.receiverPlan, files)
 			return target.assignedReceiver.ReceiveAndRecord(work, receive, func(call context.Context, scope migration.Transfer) (migration.DrainImport, error) {

@@ -155,6 +155,16 @@ func TestImportStageRefusesMissingEvidenceBeforeDisk(t *testing.T) {
 	}}
 	require.ErrorIs(t, h.CheckEmptyImport(t.Context(), zero), errImportSetup)
 	require.ErrorIs(t, h.CheckDeliveredImport(t.Context(), zero), errImportSetup)
+	h.holdDelivery = func(context.Context) (func(), error) {
+		calls++
+		return nil, nil
+	}
+	type missing struct{ context.Context }
+	for _, ctx := range []context.Context{t.Context(), nil, (*missing)(nil)} {
+		release, err := h.HoldDeliveredImport(ctx, zero)
+		require.ErrorIs(t, err, errImportSetup)
+		require.Nil(t, release)
+	}
 	require.Zero(t, calls)
 }
 
@@ -306,9 +316,11 @@ func TestImportJournalPinsExcludeClose(t *testing.T) {
 	release, err := files.holdForJournal(func() error { return failure })
 	require.ErrorIs(t, err, failure)
 	require.Nil(t, release)
+	requireJournalUnlocked(t, files)
 	require.PanicsWithValue(t, failure, func() {
 		_, _ = files.holdForJournal(func() error { panic(failure) })
 	})
+	requireJournalUnlocked(t, files)
 	ready := make(chan struct{})
 	closed := make(chan struct{})
 	func() {
@@ -348,4 +360,39 @@ func TestImportJournalPinsExcludeClose(t *testing.T) {
 	})
 	require.ErrorIs(t, err, errImportSetup)
 	require.Nil(t, release)
+}
+
+func TestImportJournalReleaseIsScoped(t *testing.T) {
+	dir, err := os.Open(t.TempDir())
+	require.NoError(t, err)
+	marker, err := os.CreateTemp(dir.Name(), "marker")
+	require.NoError(t, err)
+	p := &importFiles{heldDirectory: dir, heldMarker: marker}
+	defer p.releaseImportFiles()
+
+	old, err := p.holdForJournal(func() error { return nil })
+	require.NoError(t, err)
+	copied := old
+	old()
+	current, err := p.holdForJournal(func() error { return nil })
+	require.NoError(t, err)
+	// Reusing an earlier callback must never release the current hold.
+	// Probe the mutex directly so the negative case fails without a
+	// double unlock in the test itself.
+	copied()
+	if p.pinLock.TryLock() {
+		p.pinLock.Unlock()
+		t.Fatal("stale release unlocked the next journal holder")
+	}
+	current()
+	requireJournalUnlocked(t, p)
+}
+
+// Called synchronously with no competing pin user. Restore the lock
+// on failure so deferred file cleanup cannot hang the test.
+func requireJournalUnlocked(t *testing.T, p *importFiles) {
+	t.Helper()
+	unlocked := p.pinLock.TryLock()
+	p.pinLock.Unlock()
+	require.True(t, unlocked, "journal inspection leaked its pin lock")
 }

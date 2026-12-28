@@ -161,7 +161,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_release](migration_release.qnt) | Rotate the local worker configuration before and after taking a claim. Check one loader, role, runtime and reader revision per attempt. | 30 |
 | [migration_import_return](migration_import_return.qnt) | Follow the receiver and reader through cleanup and storage inspection. Permit an earlier journal change to survive both worker and file inspection. Require the original stage, borrow, session and live claim at the final journal check. | 90 |
 | [migration_opening](migration_opening.qnt) | Both roles can race storage exit or panic with one active call. Seal copies, cancel and join before returning the exclusive borrow. Distinguish a session lost during storage from delivery of cancellation. | 838 |
-| [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Recheck the storage caller and worker domain after the exclusive borrow ends. | 1,557 |
+| [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Recheck the storage caller and worker domain after the exclusive borrow ends. | 1,571 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance, journal confirmation and after releasing the worker domain. | 674 / 143 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
 | [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
@@ -174,6 +174,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_reader_checks](migration_reader_checks.qnt) | Demand a fresh answer to each of the three custody calls. Reject omitted and replayed answers and join a started child on refusal. | 301 |
 | [migration_recorded_set](migration_recorded_set.qnt) | Recheck all committed members in order. Require the same owner, the current pass and exactly two reader transitions per comparison. | 3,412 |
 | [migration_private_seal](migration_private_seal.qnt) | Seal only the freshly compared, excluded set at the current booking. Reconcile an interrupted write without exposing the data or refunding the booking. | 330 |
+| [migration_handoff_snapshot](migration_handoff_snapshot.qnt) | Preserve the exact layout under one private seal, spend prepaid journal bytes only once and recover a committed layout without A. | 1,284 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
@@ -401,6 +402,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_reader_checks` | One spent reader reservation | Each call completes or refuses and the supervisor joins a started child. | Weak fairness for owner response, callback return, the local check and wait. Dropping any one allows indefinite delay. |
 | `migration_recorded_set` | An ordered pass starts | It reports a local observation or refuses it. | Selection, the bounded reader call, journal inspection and reply each need weak fairness. |
 | `migration_private_seal` | A local seal attempt starts | It reports success, refusal or uncertainty. A recoverable restart under stable conditions succeeds. | Lookup, comparison, admission, commit and readback each require weak fairness. After restart the stronger property also requires successful operations and no interference. |
+| `migration_handoff_snapshot` | A snapshot caller begins, or B reopens a recoverable booking with no outstanding accounting hold | An attempt settles. After restart B recovers the exact saved layout, or writes it with fresh input and enough space. | Weak fairness for lookup, write admission, commit and readback. The stronger retry property assumes stable storage and no further interference. |
 | `cross_node_restore` | Commit | B owns the generation and A deletes its old copy after custody. A protected copy on B counts even after a failed start. | Both hosts eventually stay available. Controller resets eventually stop losing evidence. Decision reads, adoption, custody acknowledgments and cleanup are weakly fair. |
 | `cross_node_restore` | Abort | A can restore or has already admitted a rival restore. B discards staging. | Same availability and controller assumptions. Decision reads, source return and staging discard are weakly fair. |
 | `migration_reservation` | Cancellation begins | B revokes its booking independently. | Revocation is weakly fair, even if the client never answers. |
@@ -698,8 +700,10 @@ pin revocation before, during and after the postcheck. They also try
 copied callbacks from reservation through acceptance and exercise
 normal step cancellation after detachment. After journal confirmation,
 losing either the original storage caller or the worker domain forces
-a refusal on return from the exclusive borrow. Separate controls skip
-the caller check on each role and the shared domain check.
+a refusal on return from the exclusive borrow. Inspection and preparation
+can return with an unused command slot. Their controls lose the storage
+caller on retirement. The receiver also keeps the earlier step deadline
+after normal step cleanup. Separate faults skip each of these checks.
 
 ```sh
 quint test --backend=typescript --main=migrationStorageReturnTests migration_storage_return_test.qnt
@@ -845,6 +849,38 @@ progress property has five controls that remove one fairness assumption
 at a time. The [56 schedules](migration_private_seal_test.qnt) cover
 competing claims, a lost storage reservation, interruption on either
 side of commit, ambiguous readback and retry.
+
+The [handoff snapshot](migration_handoff_snapshot.qnt) starts at the
+private volume seal. B also needs the ordered layout to recover without
+A. The example uses two encoded bytes in a journal with four available.
+B can finish at exact fit even if another booking consumes all remaining
+space. A legacy booking and a request one byte too large both refuse.
+The caller freezes an immutable copy before the write. A competing
+writer can win the same seal first. Only the matching store, fence and
+checkpoint can admit the transition.
+
+The layout stands for canonical manifest bytes, source and destination
+profiles, ordered instances and image bindings. Equality abstracts a
+verified layout commitment. The returned digest covers the retained
+manifest alone. It may differ from the original upload after an update.
+A crash can interrupt either side of the transaction. A fresh local read
+can distinguish a missing snapshot from a durable one. An unavailable
+or conflicting answer after admission leaves the result unknown. Both
+copies stay charged and private throughout. No step binds a lease,
+transfers custody, releases storage or launches a workload.
+
+An accounting hold prevents both writes and reads. On restart the model
+retains this exclusion until reconciliation, which lies outside the model.
+An outstanding hold can force a refusal even if a write committed before
+the crash. Restart changes the local issuer. Cached observations and
+replays with a different layout cannot stand in for a fresh matching seal.
+
+TLC visits 1,284 states for safety and conditional termination, and 564
+for successful recovery with at most one restart. Each temporal property
+has four controls that omit one fairness assumption at a time. The
+[72 schedules](migration_handoff_snapshot_test.qnt) cover both commit
+outcomes, accounting holds, caller mutation, competing owners, stale
+replays, readback faults and recovery without a source.
 
 The [reader return model](migration_reader_return.qnt) follows the
 original owner from a submitted root through the final decision. A

@@ -27,7 +27,7 @@ import (
 func TestIntegration_WorkerDispatch(t *testing.T) {
 	from, to := testutil.SetupXFSLoopback(t), testutil.SetupXFSLoopback(t)
 	release := transfertest.Release(t)
-	for _, fault := range []string{"success", "detached", "longer", "shorter", "skip", "copy", "missing layout", "missing comparison", "over booking", "late-error", "deadline", "teardown-deadline", "teardown-channel", "borrow-canceled", "borrow-domain", "closed", "canceled", "delayed-caller"} {
+	for _, fault := range []string{"success", "detached", "longer", "shorter", "skip", "copy", "missing layout", "missing comparison", "over booking", "late-error", "deadline", "teardown-deadline", "teardown-channel", "borrow-canceled", "borrow-domain", "closed", "canceled", "delayed-caller", "cancel-on-release", "cancel-after-release"} {
 		t.Run(fault, func(t *testing.T) {
 			p := newAdmissionPair(t)
 			local := p.scope.Source.Intent
@@ -317,6 +317,22 @@ func (p admissionPair) checkDispatch(t *testing.T, a, b journalWorker, fault str
 
 	done := make(chan error, 1)
 	go func() { done <- x.RunSender(sendCtx, a.group, a.device, send) }()
+	if fault == "cancel-on-release" || fault == "cancel-after-release" {
+		err = p.checkReceiptReply(t, recvCtx, y.ReceiverOn(b.group, b.device), receive, fault)
+		require.NoError(t, <-done)
+		require.ErrorIs(t, err, context.Canceled)
+		row, err := p.b.store.heldDestination(p.b.store, p.scope.Source.Intent.Key(), p.scope.DestinationFence)
+		require.NoError(t, err)
+		require.Equal(t, workerReceived, row.importCheckpoint.Phase)
+		require.Equal(t, []receivedMember{{
+			Epoch: p.scope.Epoch, ProjectID: 127, RootInode: observed.RootInode,
+			MarkerInode: observed.MarkerInode, TreeSHA256: hex.EncodeToString(observed.TreeSHA256[:]),
+		}}, row.Received.Members)
+		require.Equal(t, 1, left)
+		require.Equal(t, 1, right)
+		require.Equal(t, charge, p.b.pool.destinations.total)
+		return PrivateImportReceipt{}, ComparedStage{}
+	}
 	got, recvErr := y.RunReceiver(recvCtx, b.group, b.device, receive)
 	sendErr := <-done
 	if fault == "teardown-deadline" || fault == "teardown-channel" {
