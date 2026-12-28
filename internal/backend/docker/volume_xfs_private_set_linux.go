@@ -91,59 +91,60 @@ func (p *privateImportSet) checkPrivateOwner(ctx context.Context) error {
 // Reserve the original journal inodes on the startup-scanned device
 // before opening any private pair. Only a fresh inspection under those
 // reservations can confirm that the current names still match.
-func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shared.PrivateInventory) error {
+func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shared.PrivateInventory) (shared.PrivateReservationCheck, error) {
+	var none shared.PrivateReservationCheck
 	count := inventory.PrivateCount()
 	if p == nil || util.IsNilInterface(ctx) || count == 0 || p.sealAccess == nil || p.sealWriters == nil ||
 		p.sealSettlement == nil || p.releaseLayout != nil {
-		return errImportSetup
+		return none, errImportSetup
 	}
 	v := p.sealInspection
 	if v == nil {
-		return errImportSetup
+		return none, errImportSetup
 	}
 	x := v.stageManager
 	if err := v.stillLocal(ctx); err != nil {
-		return err
+		return none, err
 	}
 	var err error
 	// The private names are outside every managed lease namespace.
 	p.releaseLayout, err = p.sealAccess.retainNamespace(ctx, nil)
 	if err != nil {
-		return err
+		return none, err
 	}
 	if err := v.refreshBackend(ctx); err != nil {
-		return err
+		return none, err
 	}
 	if err := v.stillLocal(ctx); err != nil {
-		return err
+		return none, err
 	}
 	p.sealParent, err = x.pinTransferParent()
 	if err != nil {
-		return errImportSetup
+		return none, errImportSetup
 	}
 	x.mu.Lock()
 	data := x.scannedVolumeRoot
 	x.mu.Unlock()
 	if !data.Valid() || data.Device == 0 {
-		return errImportSetup
+		return none, errImportSetup
 	}
 	roots := make([]fsidentity.Identity, count)
 	p.sealMembers = make([]privateImportMember, count)
 	for i := range count {
 		if err := v.stillLocal(ctx); err != nil {
-			return err
+			return none, err
 		}
 		scope, facts, err := inventory.PrivateMember(i + 1)
 		if err != nil {
-			return err
+			return none, err
 		}
 		selected, err := p.sealPlan.selectInstance(scope)
 		if err != nil || scope.Volume != i+1 || selected.durableCount != count || facts.Durable != count {
-			return shared.ErrTransferConflict
+			return none, shared.ErrTransferConflict
 		}
 		name, err := x.recordedImportName(selected)
 		if err != nil || name.importID != facts.ProjectID {
-			return errImportSetup
+			return none, errImportSetup
 		}
 		roots[i] = fsidentity.Identity{Device: data.Device, Inode: facts.RootInode}
 		p.sealMembers[i] = privateImportMember{
@@ -153,7 +154,7 @@ func (p *privateImportSet) ReservePrivateSet(ctx context.Context, inventory shar
 	}
 	p.sealRoots, err = p.sealAccess.reserve(ctx, roots)
 	if err != nil {
-		return err
+		return none, err
 	}
 	return p.inspectPrivateSet(ctx, inventory)
 }
@@ -191,23 +192,53 @@ func (p *privateImportSet) hasPrivateSet() bool {
 		len(p.sealMembers) > 0 && len(p.sealMembers) == len(p.sealRoots.ids)
 }
 
-func (p *privateImportSet) CheckPrivateSet(ctx context.Context, inventory shared.PrivateInventory) error {
+func (p *privateImportSet) CheckPrivateSet(ctx context.Context, inventory shared.PrivateInventory) (shared.PrivateReservationCheck, error) {
+	var none shared.PrivateReservationCheck
 	if !p.hasPrivateSet() || p.sealCompared != len(p.sealMembers) {
-		return errImportSetup
+		return none, errImportSetup
 	}
 	return p.inspectPrivateSet(ctx, inventory)
 }
 
-func (p *privateImportSet) inspectPrivateSet(ctx context.Context, inventory shared.PrivateInventory) error {
+func (p *privateImportSet) inspectPrivateSet(ctx context.Context, inventory shared.PrivateInventory) (shared.PrivateReservationCheck, error) {
+	var none shared.PrivateReservationCheck
 	if !p.hasPrivateSet() || util.IsNilInterface(ctx) || len(p.sealMembers) != inventory.PrivateCount() {
-		return errImportSetup
+		return none, errImportSetup
 	}
 	if err := p.checkPrivateOwner(ctx); err != nil {
-		return err
+		return none, err
 	}
-	if err := p.excludePrivateMounts(ctx, inventory); err != nil {
-		return err
+	x := p.sealInspection.stageManager
+	x.mu.Lock()
+	data, mount := x.scannedVolumeRoot, x.scannedVolumeMount
+	x.mu.Unlock()
+	if !data.Valid() || mount == 0 || !x.sameTransferMount(p.sealParent) {
+		return none, errImportSetup
 	}
+	roots := make([]fsidentity.Identity, len(p.sealMembers))
+	w := writerInventory{rootsByName: make(map[string]retainedWriterRoot, len(roots)), lease: p.sealMembers[0].sealInstance.instanceScope.Source.Intent.SourceLease, dataDevice: data.Device, dataMount: mount}
+	for i, member := range p.sealMembers {
+		id := member.sealIdentity
+		if p.sealRoots.entries[id.directoryID] == nil || id.directoryID.Device != data.Device {
+			return none, errImportSetup
+		}
+		roots[i] = id.directoryID
+		name := id.directoryName.value()
+		path := filepath.Join(x.dataPath, name)
+		w.rootsByName[name] = retainedWriterRoot{retainedPath: path, canonicalPath: path, physicalRoot: id.directoryID}
+	}
+	if len(w.rootsByName) != len(roots) {
+		return none, errImportSetup
+	}
+	return p.sealSettlement.CheckPrivateReservations(ctx, inventory, roots, func() error {
+		if err := p.excludePrivateMounts(ctx, w); err != nil {
+			return err
+		}
+		return p.inspectPrivateRoots(ctx)
+	})
+}
+
+func (p *privateImportSet) inspectPrivateRoots(ctx context.Context) error {
 	// Revisit every earlier quota and marker after the last reader.
 	// Only a bounded worker may walk below these private directories.
 	x := p.sealInspection.stageManager
@@ -232,35 +263,8 @@ func (p *privateImportSet) inspectPrivateSet(ctx context.Context, inventory shar
 	return p.checkPrivateOwner(ctx)
 }
 
-// A Docker request accepted before reservation can arrive after a
-// complete listing. Check unsettled launches on both sides. Private
-// roots have no canonical alias. Even a read-only exposure is forbidden.
-func (p *privateImportSet) excludePrivateMounts(ctx context.Context, inventory shared.PrivateInventory) error {
-	x := p.sealInspection.stageManager
-	x.mu.Lock()
-	data, mount := x.scannedVolumeRoot, x.scannedVolumeMount
-	x.mu.Unlock()
-	if !data.Valid() || mount == 0 || !x.sameTransferMount(p.sealParent) {
-		return errImportSetup
-	}
-	roots := make([]fsidentity.Identity, len(p.sealMembers))
-	w := writerInventory{rootsByName: make(map[string]retainedWriterRoot, len(roots)), lease: p.sealMembers[0].sealInstance.instanceScope.Source.Intent.SourceLease, dataDevice: data.Device, dataMount: mount}
-	for i, member := range p.sealMembers {
-		id := member.sealIdentity
-		if p.sealRoots.entries[id.directoryID] == nil || id.directoryID.Device != data.Device {
-			return errImportSetup
-		}
-		roots[i] = id.directoryID
-		name := id.directoryName.value()
-		path := filepath.Join(x.dataPath, name)
-		w.rootsByName[name] = retainedWriterRoot{retainedPath: path, canonicalPath: path, physicalRoot: id.directoryID}
-	}
-	if len(w.rootsByName) != len(roots) {
-		return errImportSetup
-	}
-	if err := p.sealSettlement.CheckPrivateReservations(ctx, inventory, roots); err != nil {
-		return err
-	}
+// Even a read-only exposure of a private root is forbidden.
+func (p *privateImportSet) excludePrivateMounts(ctx context.Context, w writerInventory) error {
 	writers, err := p.sealWriters(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -291,5 +295,5 @@ func (p *privateImportSet) excludePrivateMounts(ctx context.Context, inventory s
 	if err := w.checkWriters(ctx, all); err != nil {
 		return err
 	}
-	return p.sealSettlement.CheckPrivateReservations(ctx, inventory, roots)
+	return nil
 }

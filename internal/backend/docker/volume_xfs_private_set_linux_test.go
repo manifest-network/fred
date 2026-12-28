@@ -72,8 +72,12 @@ func TestPrivateSealRequiresBoundOwner(t *testing.T) {
 
 func TestPrivateSealEmptyReservations(t *testing.T) {
 	for _, p := range []*privateImportSet{nil, {}} {
-		require.ErrorIs(t, p.ReservePrivateSet(t.Context(), shared.PrivateInventory{}), errImportSetup)
-		require.ErrorIs(t, p.CheckPrivateSet(t.Context(), shared.PrivateInventory{}), errImportSetup)
+		checked, err := p.ReservePrivateSet(t.Context(), shared.PrivateInventory{})
+		require.ErrorIs(t, err, errImportSetup)
+		require.Zero(t, checked)
+		checked, err = p.CheckPrivateSet(t.Context(), shared.PrivateInventory{})
+		require.ErrorIs(t, err, errImportSetup)
+		require.Zero(t, checked)
 		result, err := p.ComparePrivateMember(t.Context(), shared.RecordedReader{})
 		require.ErrorIs(t, err, errImportSetup)
 		require.Zero(t, result)
