@@ -3,10 +3,7 @@ package imageexec
 import (
 	"fmt"
 	"maps"
-	"path"
 	"slices"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
@@ -74,36 +71,9 @@ func admitImageMetadata(labels map[string]string, volumes map[string]struct{}) (
 			return admittedImageMetadata{}, fmt.Errorf("image contains reserved label %q", key)
 		}
 	}
-	if len(volumes) > MaxImageVolumes {
-		return admittedImageMetadata{}, fmt.Errorf("image has more than %d VOLUME targets", MaxImageVolumes)
-	}
-	volumeBytes := 0
-	for target := range volumes {
-		if len(target) > MaxImageVolumePathBytes || len(target) > MaxImageVolumeBytes-volumeBytes {
-			return admittedImageMetadata{}, fmt.Errorf("image VOLUME metadata exceeds its path byte budget")
-		}
-		volumeBytes += len(target)
-		if !utf8.ValidString(target) || strings.ContainsRune(target, 0) || !path.IsAbs(target) || path.Clean(target) != target {
-			return admittedImageMetadata{}, fmt.Errorf("image VOLUME target must be a canonical absolute path: %q", target)
-		}
-		if target == "/" || target == "/tmp" || target == "/run" {
-			return admittedImageMetadata{}, fmt.Errorf("image VOLUME target %q masks a backend-managed root", target)
-		}
-		for _, reserved := range []string{"/proc", "/sys", "/dev", "/_wp"} {
-			if target == reserved || strings.HasPrefix(target, reserved+"/") {
-				return admittedImageMetadata{}, fmt.Errorf("image VOLUME target %q overlaps reserved path %q", target, reserved)
-			}
-		}
-	}
-	ordered := slices.Sorted(maps.Keys(volumes))
-	seen := make(map[string]struct{}, len(ordered))
-	for _, target := range ordered {
-		for parent := path.Dir(target); parent != "/"; parent = path.Dir(parent) {
-			if _, exists := seen[parent]; exists {
-				return admittedImageMetadata{}, fmt.Errorf("image VOLUME targets %q and %q overlap", parent, target)
-			}
-		}
-		seen[target] = struct{}{}
+	ordered, err := volumetree.ImageTargets(volumes)
+	if err != nil {
+		return admittedImageMetadata{}, err
 	}
 	return admittedImageMetadata{volumes: ordered, buildLabels: buildLabels}, nil
 }
