@@ -178,7 +178,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
 | [migration_creation_read](migration_creation_read.qnt) | Identify the new lease from one registered transaction, its creation event and the exact bytes on the expected chain. | 255 |
-| [migration_pending_read](migration_pending_read.qnt) | Read a terminal source, pending target and timeout at one current height with time left for activation. | 1,708 |
+| [migration_pending_read](migration_pending_read.qnt) | Read a terminal source, pending target and timeout at one current height with time left for activation. | 2,796 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
 | [cross_node_restore](cross_node_restore.qnt) | One provider, two independent hosts, one stopped generation and one target. Durable promises precede commit. A cannot revive after commit. Deletion requires custody on B, including after failure with newer writes. | 3,072 |
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
@@ -430,32 +430,43 @@ recovery under a stable retry.
 
 ### Checking the pending window
 
-The [pending reader](migration_pending_read.qnt) starts with a
-[creation observation](migration_creation_read.qnt) on the same client.
-It checks a terminal source and a clean PENDING target. Each lease and
-the effective timeout must be pinned to the first tip. Require the same
-chain, height, block ID and timestamp at confirmation. A changed tip
-discards the whole read. The trusted node supplies the facts. The model
-abstracts canonical item validation, headers, timestamps, terminal states
-and the individual RPC errors. The three height-pinned reads form one
-step because they have no effects and the caller gets no partial answer.
+The [pending reader](migration_pending_read.qnt) starts from creation
+evidence on the same client. The opening tip must belong to the same
+chain and be at least as recent as the creation block. At the creation
+height the block ID and timestamp must also match. Require a terminal
+source and a clean PENDING target. The timeout and both leases must
+use the opening height. Check the chain, height, block ID and timestamp
+again before returning. A moving tip discards the whole read.
 
-Use the earlier of the fixed cutoff and creation plus the current
-timeout. Require strictly more time than the positive sum for activation,
-readiness, callback, acknowledgment and safety margin. Count all elapsed
-time from the start, using the later of chain and local time. The
-fixtures use a four-second skew allowance and zero to three seconds of
-elapsed work per attempt. The retry reacquires creation evidence and
-carries elapsed time into the new reading of the local clock. It cannot
-move the original cutoff. The model assumes the clocks do not roll
-back across a reboot. An observation gives no right to launch a worker,
-commit placement, or release a hold.
+The trusted node supplies the facts. The model represents a failure at
+each of the five RPCs. It combines the three height-pinned replies in
+one step, in request order, because they have no effects and no partial
+reply escapes. Cancellation can interrupt each phase. An invalid request,
+a contradictory record, unavailable evidence, a lost caller and an
+exhausted budget have distinct outcomes. The model abstracts the wire
+format and item validation. It grants no placement or transfer authority.
 
-Two good fixtures use different heights and timeout parameters. The
-[110 schedules](migration_pending_read_test.qnt) include checks that
-one-sided mutations still reject each other’s faults. The 63 TLC cases
-cover safety, 41 mutations, 11 witnesses and ten temporal checks.
-TLC reaches 1,708 states for safety and termination and 1,097 for
+Each of activation, readiness, callback, acknowledgment and safety
+margin needs a positive reservation. The sum must be strictly below the
+timeout ceiling. Use the earlier of the operation cutoff and creation
+plus the current timeout. Require strictly more time than the full
+reservation. Count elapsed work from the later of the starting wall
+clock and chain time. Also charge any later reading of the wall clock.
+Independently bound the initial skew, elapsed read time and final skew
+by the margin. A backward clock step cannot earn time. The fixtures
+exercise jumps in both directions, two margins and up to three seconds
+of elapsed work per attempt.
+
+A retry reacquires the creation evidence and the complete query on
+a new client. It carries elapsed time into its new local clock and
+keeps the original cutoff. The retry fixtures assume no clock rollback
+across reboot. One schedule restarts at the new tip after it moved.
+
+The [186 schedules](migration_pending_read_test.qnt) include strict
+equality at the cutoff, faults isolated to one clock, and cross-checks
+that individual mutations still reject unrelated faults. The 104 TLC
+cases cover safety, 73 mutations, 20 witnesses and ten temporal checks.
+TLC reaches 2,796 states for safety and termination and 1,809 for
 stable retry.
 
 ### Conditional progress

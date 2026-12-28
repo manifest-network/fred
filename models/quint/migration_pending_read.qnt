@@ -1,16 +1,17 @@
-// ENG-2304. Read a lease pair and the pending window for an already
-// identified target. This observation cannot bind it or switch owners.
-// A caller must still compare the ordered items with the sealed plan
-// and obtain new evidence under the placement claims.
+// ENG-2304. Observe an already identified target at one trusted height.
+// A caller still compares the ordered items with the sealed plan and
+// obtains fresh evidence under the placement claims. No lease is bound.
 module migrationPendingRead {
-  type Phase = Open | Read | Confirm | Reply | Observed | Interrupted | Refused | Unavailable | Exhausted
+  type Phase = Open | Read | Confirm | Reply | Observed | Interrupted | InvalidQuery | Refused | Unavailable | Exhausted
   type Tip = { chain: int, height: int, block: int, now: int }
   type Source = { at: int, id: int, tenant: int, provider: int, stopped: bool }
   type Target = { at: int, id: int, tenant: int, provider: int, pending: bool, clean: bool,
                   manifest: int, count: int, created: int }
+  type Budget = { activate: int, ready: int, callback: int, ack: int, margin: int }
+  type Outage = Online | Opening | Parameters | OldLease | NewLease | FinalTip
   type Evidence = {
     first: Tip, last: Tip, paramsAt: int, timeout: int, source: Source, target: Target,
-    client: int, available: bool, cutoff: int, demand: int, wall: int,
+    client: int, outage: Outage, cutoff: int, cost: Budget, wall: int, jump: int,
   }
   type Fault = Sound | WrongChain | OldHeight | NoBlock | UnknownTime | TrustFuture | TrustStale
     | StaleParams | ShortTimeout | LongTimeout | StaleSource | OtherSource | SourceTenant | SourceProvider | LiveSource
@@ -19,89 +20,128 @@ module migrationPendingRead {
     | ChangedNetwork | ChangedHeight | ChangedBlock | ChangedTime
     | IgnoreCutoff | ResetTimeout | SkipDelay | IgnoreWall | EqualBudget | EmptyBudget
     | SkipCaller | ReuseRead | ExtendRetry | InventReply | ForeignClient | LargeBudget
+    | NoReady | NoCallback | NoAck | NoMargin | NoCutoff | BirthID | BirthTime | EarlierTip
+    | IgnoreChain | IgnoreJump | TrustFinalAge | TrustFinalFuture | TrustElapsed
+    | IgnoreParamsOutage | IgnoreSourceOutage | IgnoreTargetOutage | IgnoreTipOutage
+    | RejectSkew | RejectHeight | RejectOutage | RetryInvalid | RetryMismatch | RetryExpired
+    | ConflateCancel | SpendStale | StaleOrigin
+  type Caller = Active | Lost(Phase)
   type State = {
-    phase: Phase, facts: Evidence, live: bool, boot: int, delay: int, opened: int,
+    phase: Phase, facts: Evidence, caller: Caller, boot: int, delay: int, opened: int,
     sampled: int, confirmed: int, deadline: int, limit: int, retried: bool,
   }
   var s: State
 
-  // Time in seconds. Block 5 at time 1 created the known lease.
-  // Source and target are distinct UUIDs at the same provider.
-  pure val tip = { chain: 1, height: 6, block: 8, now: 50 }
+  // Whole seconds. Positive timestamps before creation are distinct
+  // from malformed timestamps. Block 5 is the inclusion evidence.
+  pure val birth = { chain: 1, height: 5, block: 7, now: 2 }
+  pure val tip = { chain: 1, height: 6, block: 8, now: 51 }
+  pure val nextTip = { chain: 1, height: 7, block: 9, now: 52 }
   pure val original = { at: 6, id: 1, tenant: 1, provider: 1, stopped: true }
   pure val candidate = { at: 6, id: 2, tenant: 1, provider: 1, pending: true, clean: true,
-                         manifest: 1, count: 2, created: 1 }
+                         manifest: 1, count: 2, created: 2 }
+  pure val work = { activate: 1, ready: 1, callback: 1, ack: 1, margin: 4 }
   pure val exact = {
     first: tip, last: tip, paramsAt: 6, timeout: 60, source: original, target: candidate,
-    client: 1, available: true, cutoff: 65, demand: 8, wall: 50,
+    client: 1, outage: Online, cutoff: 66, cost: work, wall: 51, jump: 0,
   }
-  // The trusted chain can advance between separate observations. This
-  // valid pair has a later height, a new block, and a different timeout.
-  pure val nextTip = { chain: 1, height: 7, block: 9, now: 51 }
+  pure val creation = {
+    ...exact, first: birth, last: birth, paramsAt: 5, wall: 2,
+    source: { ...original, at: 5 }, target: { ...candidate, at: 5 },
+  }
   pure val another = {
     ...exact, first: nextTip, last: nextTip, paramsAt: 7, timeout: 65,
     source: { ...original, at: 7 }, target: { ...candidate, at: 7 },
-    cutoff: 80, demand: 9,
+    cutoff: 81, cost: { ...work, ready: 2 },
   }
-  // The fixed ceiling already recorded by placement may be earlier than
-  // the chain deadline. Local elapsed time consumes the budget as well.
-  pure val tight = { ...exact, cutoff: 59 }
-  pure val skewed = { ...exact, wall: 51 }
-  pure val offline = { ...exact, available: false }
+  pure val tight = { ...exact, cutoff: 60 }
+  pure val behind = { ...tight, wall: 50 }
+  pure val skewed = { ...exact, wall: 52 }
+  pure val offline = { ...exact, outage: Opening }
+  pure val moving = { ...exact, last: nextTip }
+  pure val staleAtEnd = { ...exact, wall: 54, timeout: 65 }
+  pure val slow = { ...exact, wall: 50, timeout: 65, cost: { ...work, activate: 3, margin: 2 } }
+  pure val forward = { ...exact, jump: 3 }
+  pure val backward = { ...skewed, jump: -1 }
   pure def earliest(a: int, b: int): int = if (a < b) a else b
+  pure def later(a: int, b: int): int = if (a > b) a else b
+  pure def total(b: Budget): int = b.activate + b.ready + b.callback + b.ack + b.margin
   action start(e: Evidence): bool = s' = {
-    phase: Open, facts: e, live: true, boot: 1, delay: 0,
+    phase: Open, facts: e, caller: Active, boot: 1, delay: 0,
     opened: 0, sampled: 0, confirmed: 0, deadline: 0, limit: e.cutoff, retried: false,
   }
-  val finished = Set(Observed, Interrupted, Refused, Unavailable, Exhausted).contains(s.phase)
-  action cancel = all { not(finished), s.live, s' = { ...s, live: false } }
-  // Vary the time of the delay, including after the final chain check.
+  val live = s.caller == Active
+  val finished = Set(Observed, Interrupted, InvalidQuery, Refused, Unavailable, Exhausted).contains(s.phase)
+  action cancel = all { not(finished), live, s' = { ...s, caller: Lost(s.phase) } }
   action waitSome = all {
     not(finished), s.delay < 3,
     s' = { ...s, delay: s.delay + 1 },
   }
+
   action beginRead(f: Fault): bool = {
     val e = s.facts
     val h = e.first
-    val ok = and {
-      h.chain == 1 or f == WrongChain, h.height >= 5 or f == OldHeight,
-      h.block > 0 or f == NoBlock, h.now >= 1 or f == UnknownTime,
-      h.now - e.wall <= 4 or f == TrustFuture, e.wall - h.now <= 4 or f == TrustStale,
-      e.demand > 0 or f == EmptyBudget, e.demand < 86400 or f == LargeBudget,
-      e.client == s.boot or f == ForeignClient,
+    val c = e.cost
+    val query = and {
+      c.activate > 0 or f == EmptyBudget, c.ready > 0 or f == NoReady,
+      c.callback > 0 or f == NoCallback, c.ack > 0 or f == NoAck,
+      c.margin > 0 or f == NoMargin, total(c) < 86400 or f == LargeBudget,
+      e.cutoff > 0 or f == NoCutoff, e.client == s.boot or f == ForeignClient,
     }
+    val linked = and {
+      h.chain == birth.chain or f == WrongChain, h.height >= birth.height or f == OldHeight,
+      h.block > 0 or f == NoBlock,
+      if (h.now <= 0) f == UnknownTime else h.now >= birth.now or f == EarlierTip,
+      h.height != birth.height or h.block == birth.block or f == BirthID,
+      h.height != birth.height or h.now == birth.now or f == BirthTime,
+    }
+    val close = (h.now - e.wall <= c.margin or f == TrustFuture)
+      and (e.wall - h.now <= c.margin or f == TrustStale)
     all {
       s.phase == Open,
-      s' = if (not(s.live)) { ...s, phase: Interrupted }
-           else if (not(e.available) and f != InventReply) { ...s, phase: Unavailable }
-           else if (not(ok)) { ...s, phase: Refused }
+      s' = if (not(query)) { ...s, phase: if (f == RetryInvalid) Unavailable else InvalidQuery }
+           else if (not(live) and f != SkipCaller) { ...s, phase: Interrupted }
+           else if (e.outage == Opening and f != InventReply) { ...s, phase: Unavailable }
+           else if (not(linked)) { ...s, phase: Refused }
+           else if (not(close)) { ...s, phase: if (f == RejectSkew) Refused else Unavailable }
            else { ...s, phase: Read, opened: s.boot },
     }
   }
+  // Each height header is checked before the corresponding record.
+  // A bad response header or RPC error does not contradict a lease.
   action readPair(f: Fault): bool = {
     val e = s.facts
     val a = e.source
     val b = e.target
     val at = e.first.height
-    val ok = and {
-      e.paramsAt == at or f == StaleParams,
-      e.timeout >= 60 or f == ShortTimeout, e.timeout <= 86400 or f == LongTimeout,
-      a.at == at or f == StaleSource, a.id == 1 or f == OtherSource,
-      a.provider == 1 or f == SourceProvider, a.tenant == 1 or f == SourceTenant,
-      a.stopped or f == LiveSource,
-      b.at == at or f == StaleTarget, b.id == 2 or f == OtherTarget,
-      b.provider == 1 or f == TargetProvider, b.tenant == 1 or f == TargetTenant,
-      b.pending or f == NotPending, b.clean or f == PriorEffect,
+    val oldOK = and {
+      a.id == 1 or f == OtherSource, a.provider == 1 or f == SourceProvider,
+      a.tenant == 1 or f == SourceTenant, a.stopped or f == LiveSource,
+    }
+    val newOK = and {
+      b.id == 2 or f == OtherTarget, b.provider == 1 or f == TargetProvider,
+      b.tenant == 1 or f == TargetTenant, b.pending or f == NotPending, b.clean or f == PriorEffect,
       b.manifest == 1 or (b.manifest == 0 and f == TrustMissing)
         or (b.manifest != 0 and f == TrustWrong),
-      b.count == 2 or f == TrustCount,
-      b.created == 1 or f == TrustCreated,
+      b.count == 2 or f == TrustCount, b.created == birth.now or f == TrustCreated,
     }
+    val mismatch = if (f == RetryMismatch) Unavailable else Refused
+    val badHeader = if (f == RejectHeight) Refused else Unavailable
+    val result =
+      if (not(live) and f != SkipCaller) Interrupted
+      else if (e.outage == Parameters and f != IgnoreParamsOutage) Unavailable
+      else if (e.paramsAt != at and f != StaleParams) badHeader
+      else if ((e.timeout < 60 and f != ShortTimeout) or (e.timeout > 86400 and f != LongTimeout)) mismatch
+      else if (e.outage == OldLease and f != IgnoreSourceOutage) Unavailable
+      else if (a.at != at and f != StaleSource) badHeader
+      else if (not(oldOK)) mismatch
+      else if (e.outage == NewLease and f != IgnoreTargetOutage) Unavailable
+      else if (b.at != at and f != StaleTarget) badHeader
+      else if (not(newOK)) mismatch
+      else Confirm
     all {
       s.phase == Read,
-      s' = if (not(s.live)) { ...s, phase: Interrupted }
-           else if (not(ok)) { ...s, phase: Refused }
-           else { ...s, phase: Confirm, sampled: s.boot },
+      s' = { ...s, phase: result, sampled: if (result == Confirm) s.boot else 0 },
     }
   }
   action recheck(f: Fault): bool = {
@@ -115,34 +155,52 @@ module migrationPendingRead {
     }
     all {
       s.phase == Confirm,
-      s' = if (not(s.live)) { ...s, phase: Interrupted }
+      s' = if (not(live) and f != SkipCaller)
+             { ...s, phase: if (f == ConflateCancel) Refused else Interrupted }
+           else if (s.facts.outage == FinalTip and f != IgnoreTipOutage)
+             { ...s, phase: if (f == RejectOutage) Refused else Unavailable }
            else if (not(stable)) { ...s, phase: Unavailable }
            else { ...s, phase: Reply, confirmed: s.boot },
     }
   }
   action supply(f: Fault): bool = {
     val e = s.facts
-    val creation = if (f == ResetTimeout) e.first.now else e.target.created
-    val by = if (f == IgnoreCutoff) creation + e.timeout else earliest(s.limit, creation + e.timeout)
-    val later = if (e.wall > e.first.now and f != IgnoreWall) e.wall else e.first.now
-    val need = later + e.demand + (if (f == SkipDelay) 0 else s.delay)
+    val origin = if (f == ResetTimeout) e.first.now else e.target.created
+    val by = if (f == IgnoreCutoff) origin + e.timeout else earliest(s.limit, origin + e.timeout)
+    val base = if (f == IgnoreWall) e.first.now else if (f == IgnoreChain) e.wall else later(e.wall, e.first.now)
+    val now = e.wall + s.delay + e.jump
+    val accounted = base + (if (f == SkipDelay) 0 else s.delay)
+    val need = total(e.cost) + (if (f == IgnoreJump) accounted else later(accounted, now))
+    val staleClock = or {
+      s.delay > e.cost.margin and f != TrustElapsed,
+      now - e.first.now > e.cost.margin and f != TrustFinalAge,
+      e.first.now - now > e.cost.margin and f != TrustFinalFuture,
+    }
     all {
       s.phase == Reply or (s.phase == Confirm and f == BypassConfirm),
-      s' = if (not(s.live) and f != SkipCaller) { ...s, phase: Interrupted }
-           else if (need > by or (need == by and f != EqualBudget)) { ...s, phase: Exhausted }
+      s' = if (staleClock) { ...s, phase: if (f == SpendStale) Exhausted else Unavailable }
+           else if (need > by or (need == by and f != EqualBudget))
+             { ...s, phase: if (f == RetryExpired) Unavailable else Exhausted }
+           else if (not(live) and f != SkipCaller) { ...s, phase: Interrupted }
            else { ...s, phase: Observed, deadline: by },
     }
   }
 
-  // A retry uses a fresh observation. Time spent before restart is
-  // reflected by the new local clock, never by moving the cutoff.
-  action restart(f: Fault): bool = all {
-    s.boot == 1, Set(exact, offline, tight, skewed).contains(s.facts),
-    s' = if (f == ReuseRead) { ...s, boot: 2, live: true }
-         else { ...s, phase: Open, boot: 2, live: true, delay: 0,
-                facts: { ...s.facts, client: 2, available: true, wall: s.facts.wall + s.delay },
-                opened: 0, sampled: 0, confirmed: 0, deadline: 0,
-                retried: s.phase == Unavailable, limit: if (f == ExtendRetry) 100 else s.limit },
+  // Reacquire both historical inclusion and the entire query on a new
+  // client. Only a moving tip advances to the next reference snapshot.
+  // Preserve the operation cutoff and the elapsed work across restart.
+  action restart(f: Fault): bool = {
+    val e = s.facts
+    val source = if (e == moving) another else e
+    all {
+      s.boot == 1, Set(exact, offline, tight, skewed, moving).contains(e),
+      s' = if (f == ReuseRead) { ...s, boot: 2, caller: Active }
+           else { ...s, phase: Open, boot: 2, caller: Active, delay: 0,
+                  facts: { ...source, client: if (f == StaleOrigin) 1 else 2, outage: Online,
+                    wall: e.wall + s.delay, cutoff: e.cutoff, cost: e.cost },
+                  opened: 0, sampled: 0, confirmed: 0, deadline: 0,
+                  retried: s.phase == Unavailable, limit: if (f == ExtendRetry) 100 else s.limit },
+    }
   }
   action openTip = beginRead(Sound)
   action sample = readPair(Sound)
@@ -151,57 +209,100 @@ module migrationPendingRead {
   action reboot = restart(Sound)
   action step = any { openTip, sample, confirmTip, reply, waitSome, cancel, reboot, s' = s }
 
-  // The expected evidence comes from two complete reference snapshots.
-  // Restart reacquires historical inclusion on the new client.
-  val anchored = s.limit == s.facts.cutoff
-  val usable = s.facts == another or and {
-    s.facts.available, s.facts.client == s.boot, s.facts.first == tip,
-    s.facts.wall >= 46, s.facts.wall <= 54, s.facts.demand == 8,
+  // Reference records and expected failure classes are independent of
+  // the transition guards. All fixtures use one of three positive costs.
+  val anchored = s.limit == s.facts.cutoff and (s.boot == 2 implies s.facts.client == 2)
+  val validRequest = and {
+    s.facts.client == s.boot, s.facts.cutoff > 0,
+    Set(work, another.cost, slow.cost).contains(s.facts.cost),
   }
-  val matching = s.facts == another or and {
-    usable, s.facts.source == original, s.facts.target == candidate,
-    s.facts.paramsAt == 6, s.facts.timeout == 60,
+  val knownTip = Set(birth, tip, nextTip).contains(s.facts.first)
+  val openClock = and {
+    s.facts.wall >= s.facts.first.now - s.facts.cost.margin,
+    s.facts.wall <= s.facts.first.now + s.facts.cost.margin,
   }
-  val coherent = s.facts == another or (matching and s.facts.last == tip)
+  val usable = validRequest and s.facts.outage != Opening and knownTip and openClock
+  val sameHeight = and {
+    s.facts.paramsAt == s.facts.first.height,
+    s.facts.source.at == s.facts.first.height, s.facts.target.at == s.facts.first.height,
+  }
+  val joined = sameHeight and Set(Online, FinalTip).contains(s.facts.outage)
+  val matching = and {
+    usable, joined, Set(60, 65).contains(s.facts.timeout),
+    { ...s.facts.source, at: 6 } == original, { ...s.facts.target, at: 6 } == candidate,
+  }
+  val coherent = matching and s.facts.outage == Online and s.facts.last == s.facts.first
+  val attentive = finished or live or s.caller == Lost(s.phase)
   val opened = s.opened != 0 implies (s.opened == s.boot and usable)
-  val sampled = s.sampled != 0 implies and {
-    s.sampled == s.boot, s.opened == s.boot, matching,
+  val sampled = s.sampled != 0 implies (s.sampled == s.boot and s.opened == s.boot and matching)
+  val confirmed = s.confirmed != 0 implies (s.confirmed == s.boot and s.sampled == s.boot and coherent)
+  val expected = if (s.facts.cutoff == 60) 60
+    else if (s.facts.timeout == 60) 62 else if (s.facts.cutoff == 66) 66 else 67
+  val fresh = and {
+    s.delay <= s.facts.cost.margin,
+    s.facts.wall + s.delay + s.facts.jump >= s.facts.first.now - s.facts.cost.margin,
+    s.facts.wall + s.delay + s.facts.jump <= s.facts.first.now + s.facts.cost.margin,
   }
-  val confirmed = s.confirmed != 0 implies and {
-    s.confirmed == s.boot, s.sampled == s.boot, coherent,
-  }
-  val expected = if (s.facts == another) 66 else if (s.facts.cutoff == 59) 59 else 61
-  val enough = if (s.facts == another) 60 + s.delay < 66 else and {
-    58 + s.delay < expected, s.facts.wall + 8 + s.delay < expected,
+  val demand = if (s.facts.cost == another.cost) 9 else 8
+  val enough = and {
+    s.facts.first.now + s.delay + demand < expected,
+    s.facts.wall + s.delay + demand < expected,
+    s.facts.wall + s.delay + s.facts.jump + demand < expected,
   }
   val current = if (s.phase == Observed)
-    and { s.live, coherent, enough, s.confirmed == s.boot, s.deadline == expected }
+    and { live, coherent, fresh, enough, s.confirmed == s.boot, s.deadline == expected }
     else s.deadline == 0
-  val reason = and {
-    (s.phase == Exhausted) implies (s.live and coherent and not(enough)),
-    (s.phase == Unavailable) implies and {
-      s.live, not(s.facts.available) or (matching and not(coherent)),
-    },
-    (s.phase == Interrupted) implies not(s.live),
-    (s.phase == Refused) implies (s.live and s.facts.available and not(matching)),
-  }
-  val safe = and { anchored, opened, sampled, confirmed, current, reason }
+  // At the return boundary Go checks the window before the last caller
+  // check. The preceding RPCs check cancellation before the response.
+  val outcome =
+    if (not(validRequest)) InvalidQuery
+    else if (s.confirmed == s.boot and not(fresh)) Unavailable
+    else if (s.confirmed == s.boot and not(enough)) Exhausted
+    else if (not(live)) Interrupted
+    else if (s.facts.outage == Opening) Unavailable
+    else if (not(knownTip)) Refused
+    else if (not(openClock) or not(joined)) Unavailable
+    else if (not(matching)) Refused
+    else if (not(coherent)) Unavailable
+    else Observed
+  val reason = finished implies s.phase == outcome
+  val safe = and { anchored, attentive, opened, sampled, confirmed, current, reason }
 
   action init = any {
     start(another),
     start(exact),
+    start(creation),
     start(tight),
+    start(behind),
     start(skewed),
     start(offline),
+    start(moving),
+    start(staleAtEnd),
+    start(slow),
+    start(forward),
+    start(backward),
+    start({ ...exact, jump: -5 }),
+    start({ ...offline, cutoff: 0 }),
     start({ ...exact, first: { ...tip, chain: 2 } }),
     start({ ...exact, first: { ...tip, height: 4 } }),
     start({ ...exact, first: { ...tip, block: 0 } }),
     start({ ...exact, first: { ...tip, now: 0 }, wall: 1 }),
-    start({ ...exact, wall: 45 }),
-    start({ ...exact, wall: 55 }),
-    start({ ...exact, demand: 0 }),
-    start({ ...exact, demand: 86400 }),
+    start({ ...exact, wall: 46 }),
+    start({ ...exact, wall: 56 }),
+    start({ ...exact, first: { ...tip, now: 1 }, wall: 2 }),
+    start({ ...exact, first: { ...birth, block: 9 }, wall: 2 }),
+    start({ ...exact, first: { ...birth, now: 3 }, wall: 2 }),
+    start({ ...exact, cost: { ...work, activate: 0 } }),
+    start({ ...exact, cost: { ...work, ready: 0 } }),
+    start({ ...exact, cost: { ...work, callback: 0 } }),
+    start({ ...exact, cost: { ...work, ack: 0 } }),
+    start({ ...exact, cost: { ...work, margin: 0 } }),
+    start({ ...exact, cutoff: 0 }),
+    start({ ...exact, cost: { ...work, activate: 86393 } }),
     start({ ...exact, client: 0 }),
+    start({ ...exact, outage: Parameters }),
+    start({ ...exact, outage: OldLease }),
+    start({ ...exact, outage: NewLease }),
     start({ ...exact, paramsAt: 5 }),
     start({ ...exact, timeout: 59 }),
     start({ ...exact, timeout: 86401 }),
@@ -219,10 +320,11 @@ module migrationPendingRead {
     start({ ...exact, target: { ...candidate, manifest: 0 } }),
     start({ ...exact, target: { ...candidate, manifest: 2 } }),
     start({ ...exact, target: { ...candidate, count: 1 } }),
-    start({ ...exact, target: { ...candidate, created: 2 } }),
+    start({ ...exact, target: { ...candidate, created: 1 } }),
+    start({ ...exact, outage: FinalTip }),
     start({ ...exact, last: { ...tip, height: 7 } }),
     start({ ...exact, last: { ...tip, block: 9 } }),
-    start({ ...exact, last: { ...tip, now: 51 } }),
+    start({ ...exact, last: { ...tip, now: 52 } }),
     start({ ...exact, last: { ...tip, chain: 2 } }),
   }
 
@@ -233,9 +335,20 @@ module migrationPendingRead {
   action noTime = any { step, beginRead(UnknownTime) }
   action future = any { step, beginRead(TrustFuture) }
   action stale = any { step, beginRead(TrustStale) }
+  action beforeBirth = any { step, beginRead(EarlierTip) }
+  action wrongBirthBlock = any { step, beginRead(BirthID) }
+  action wrongBirthTime = any { step, beginRead(BirthTime) }
   action emptyDemand = any { step, beginRead(EmptyBudget) }
+  action noReady = any { step, beginRead(NoReady) }
+  action noCallback = any { step, beginRead(NoCallback) }
+  action noAck = any { step, beginRead(NoAck) }
+  action noMarginBudget = any { step, beginRead(NoMargin) }
+  action badCutoff = any { step, beginRead(NoCutoff) }
   action hugeDemand = any { step, beginRead(LargeBudget) }
   action oldClient = any { step, beginRead(ForeignClient) }
+  action noParams = any { step, readPair(IgnoreParamsOutage) }
+  action noSource = any { step, readPair(IgnoreSourceOutage) }
+  action noTarget = any { step, readPair(IgnoreTargetOutage) }
   action staleParameters = any { step, readPair(StaleParams) }
   action shortTimeout = any { step, readPair(ShortTimeout) }
   action overflow = any { step, readPair(LongTimeout) }
@@ -254,10 +367,31 @@ module migrationPendingRead {
   action wrongHash = any { step, readPair(TrustWrong) }
   action wrongCount = any { step, readPair(TrustCount) }
   action changedBirth = any { step, readPair(TrustCreated) }
+  action noConfirmation = any { step, recheck(IgnoreTipOutage) }
   action advanced = any { step, recheck(ChangedHeight) }
   action replaced = any { step, recheck(ChangedBlock) }
   action changedClock = any { step, recheck(ChangedTime) }
   action switchedChain = any { step, recheck(ChangedNetwork) }
+  action skipChain = any { step, supply(IgnoreChain) }
+  action skipFinalSkew = any { step, supply(TrustFinalAge) }
+  action skipFinalFuture = any { step, supply(TrustFinalFuture) }
+  action skipMargin = any { step, supply(TrustElapsed) }
+  action skipJump = any { step, supply(IgnoreJump) }
+  action conflateSkew = any { step, beginRead(RejectSkew) }
+  action conflateHeight = any { step, readPair(RejectHeight) }
+  action conflateOutage = any { step, recheck(RejectOutage) }
+  action conflateInvalid = any { step, beginRead(RetryInvalid) }
+  action conflateMismatch = any { step, readPair(RetryMismatch) }
+  action conflateExpired = any { step, supply(RetryExpired) }
+  action conflateCancel = any { step, recheck(ConflateCancel) }
+  action conflateStale = any { step, supply(SpendStale) }
+  action lateOpening = any { step, beginRead(SkipCaller) }
+  action latePair = any { step, readPair(SkipCaller) }
+  action lateConfirmation = any { step, recheck(SkipCaller) }
+  action staleOrigin = any { step, restart(StaleOrigin) }
+  action reuseTip = any { step, all { s.phase == Read, restart(ReuseRead) } }
+  action reuseConfirmed = any { step, all { s.phase == Reply, restart(ReuseRead) } }
+  action reuseObserved = any { step, all { s.phase == Observed, restart(ReuseRead) } }
   action outage = any { step, beginRead(InventReply) }
   action early = any { step, supply(BypassConfirm) }
   action late = any { step, supply(SkipCaller) }
@@ -270,15 +404,24 @@ module migrationPendingRead {
   action extend = any { step, restart(ExtendRetry) }
 
   // Reachable histories of the unmodified reader.
-  val noNewTip = not(s.phase == Observed and s.deadline == 66 and s.facts == another)
-  val noSuccess = not(s.phase == Observed and s.deadline == 61 and s.boot == 1)
-  val noTighterLimit = not(s.phase == Observed and s.deadline == 59)
-  val noTightRefusal = not(s.phase == Exhausted and s.facts.cutoff == 59 and s.delay == 1)
-  val noElapsedRefusal = not(s.phase == Exhausted and s.facts.wall == 50 and s.delay == 3)
-  val noSkewRefusal = not(s.phase == Exhausted and s.facts.wall == 51 and s.delay == 2)
+  val noMovedRetry = not(s.phase == Observed and s.boot == 2 and s.retried and s.facts.first == nextTip and s.deadline == 66)
+  val noCreationTip = not(s.phase == Observed and s.facts.first == birth)
+  val noLateSkew = not(s.phase == Unavailable and s.confirmed == s.boot and enough and s.facts == staleAtEnd)
+  val noLongRead = not(s.phase == Unavailable and s.confirmed == s.boot and enough and s.facts == slow)
+  val noLaggingClock = not(s.phase == Exhausted and s.facts == behind and s.delay == 1)
+  val noForwardJump = not(s.phase == Exhausted and s.facts == forward and s.delay == 0)
+  val noInvalid = not(s.phase == InvalidQuery and s.facts.outage == Opening)
+  val noMidReadOutage = not(s.phase == Unavailable and s.facts.outage == NewLease and s.opened == s.boot)
+  val noConfirmOutage = not(s.phase == Unavailable and s.facts.outage == FinalTip and s.sampled == s.boot)
+  val noNewTip = not(s.phase == Observed and s.deadline == 67 and s.facts == another)
+  val noSuccess = not(s.phase == Observed and s.deadline == 62 and s.boot == 1)
+  val noTighterLimit = not(s.phase == Observed and s.deadline == 60)
+  val noTightRefusal = not(s.phase == Exhausted and s.facts.cutoff == 60 and s.delay == 1)
+  val noElapsedRefusal = not(s.phase == Exhausted and s.facts.wall == 51 and s.delay == 3)
+  val noSkewRefusal = not(s.phase == Exhausted and s.facts.wall == 52 and s.delay == 2)
   val noLateCancel = not(s.phase == Interrupted and s.confirmed == s.boot)
-  val noMixedHeight = not(s.phase == Refused and s.facts.source.at == 5)
-  val noTipChange = not(s.phase == Unavailable and s.sampled == s.boot)
+  val noMixedHeight = not(s.phase == Unavailable and s.facts.first == tip and s.facts.source.at == 5)
+  val noTipChange = not(s.phase == Unavailable and s.sampled == s.boot and s.facts.last != s.facts.first)
   val noRetry = not(s.phase == Observed and s.boot == 2 and s.retried)
   val noExpiredRetry = not(s.phase == Exhausted and s.boot == 2 and s.delay == 0)
 
@@ -289,7 +432,7 @@ module migrationPendingRead {
     all { s.boot == 2, any { openTip, sample, confirmTip, reply, s' = s } },
   }
   temporal completes = not(finished) leadsTo finished
-  temporal resumes = (s.boot == 2 and coherent and enough and s.phase == Open) leadsTo (s.phase == Observed)
+  temporal resumes = (s.boot == 2 and coherent and fresh and enough and s.phase == Open) leadsTo (s.phase == Observed)
   temporal progress = (weakFair(openTip, s) and weakFair(sample, s) and weakFair(confirmTip, s) and weakFair(reply, s)) implies completes
   temporal progressWithoutOpenTip = (weakFair(sample, s) and weakFair(confirmTip, s) and weakFair(reply, s)) implies completes
   temporal progressWithoutSample = (weakFair(openTip, s) and weakFair(confirmTip, s) and weakFair(reply, s)) implies completes
