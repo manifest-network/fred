@@ -2272,6 +2272,9 @@ the pinned files. It checks the canonical directory, project marker,
 quota and local authority before entering the transaction. Keep the
 pins locked through commit. Release them on a refused write and inspect
 again on replay. Another caller cannot take the same pins concurrently.
+A copied release can end only its own hold, once. Check the caller
+again after release. Cancellation during release withholds the reply
+and preserves the committed member for an exact retry.
 
 The existing one-shot receive adapter closes the originals before the
 outer dispatch returns. Its result cannot be used for commit. A caller
