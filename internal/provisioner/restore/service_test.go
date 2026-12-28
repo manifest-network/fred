@@ -21,6 +21,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/metrics"
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
@@ -62,6 +63,10 @@ type targetReader struct {
 
 type restoreReconciliationChain struct {
 	*targetReader
+}
+
+func (restoreReconciliationChain) MigrationReader() chain.MigrationReader {
+	return chain.MigrationReader{}
 }
 
 func (restoreReconciliationChain) GetPendingLeases(

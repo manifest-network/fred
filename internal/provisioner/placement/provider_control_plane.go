@@ -8,6 +8,7 @@ import (
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/util"
 )
@@ -17,6 +18,7 @@ import (
 // bound once to the Store/Registry/backend aggregate before any application is
 // constructed; downstream code receives only narrow typed coordinators.
 type ProviderControlPlane interface {
+	MigrationReader() chain.MigrationReader
 	GetLease(context.Context, string) (*billingtypes.Lease, error)
 	GetPendingLeases(context.Context, string) ([]billingtypes.Lease, error)
 	GetActiveLeasesByProvider(context.Context, string) ([]billingtypes.Lease, error)
@@ -67,6 +69,8 @@ type boundProviderControlPlane struct {
 	execution    *ExecutionCoordinator
 	providerUUID string
 	control      ProviderControlPlane
+	// Pinned once at composition. A retry cannot substitute a new reader.
+	migration chain.MigrationReader
 }
 
 func cloneProviderLease(lease *billingtypes.Lease) billingtypes.Lease {

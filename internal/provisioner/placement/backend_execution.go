@@ -114,6 +114,9 @@ func (coordinator *OperationCoordinator) BindBackendRuntime(
 	if err := coordinator.store.VerifyBackendTopology(names); err != nil {
 		return nil, fmt.Errorf("verify backend runtime topology: %w", err)
 	}
+	// Obtaining the concrete reader does not issue a chain query. Keep the
+	// composition call outside the bind lock.
+	reader := control.MigrationReader()
 	coordinator.bindMu.Lock()
 	defer coordinator.bindMu.Unlock()
 	if coordinator.execution != nil {
@@ -127,6 +130,7 @@ func (coordinator *OperationCoordinator) BindBackendRuntime(
 	}
 	execution.controlPlane = &boundProviderControlPlane{
 		execution: execution, providerUUID: coordinator.store.providerUUID, control: control,
+		migration: reader,
 	}
 	execution.deprovision = newDeprovisionCoordinator(execution)
 	coordinator.execution = execution
