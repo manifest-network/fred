@@ -2396,9 +2396,14 @@ plan. It keeps the original directory and marker descriptors until the
 worker and journal checks return. The storage inspection observes the
 same mount, allocator entries, project, marker, quota and usage while
 the reader owns the journal. It cannot use a new lookup in place of
-that active claim. After retirement, close the pair before opening
-the next member. Caller cancellation or backend shutdown interrupts
-the check even when propagation to the worker is delayed.
+that active claim. Check the exact reply and storage owner while the
+pair is still open, including for a single member. After retirement,
+close the pair before opening the next member. Keep the parent mount
+pinned across the entire ordered read and check it again at return.
+An interruption on a later volume requires reconciliation of any
+pending reader followed by a new pass from volume one. Caller
+cancellation or backend shutdown interrupts the check even when
+propagation to the worker is delayed.
 
 The [private seal](../internal/backend/shared/migration_private_seal_linux.go)
 requires a new ordered comparison while the storage owner holds the
