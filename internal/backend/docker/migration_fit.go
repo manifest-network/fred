@@ -3,7 +3,6 @@ package docker
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -61,60 +60,61 @@ func (layout migrationLayout) volumes() []migrationVolume {
 func planMigrationVolumes(
 	source shared.RetentionEntry, images admittedLaunchImages,
 	items []backend.LeaseItem, sizing shared.DestinationSizing,
-) (migrationLayout, error) {
+) (migrationLayout, shared.TransferLayout, error) {
+	var empty shared.TransferLayout
 	var none migrationLayout
 	if !backend.IsCanonicalLeaseUUID(source.OriginalLeaseUUID) ||
 		source.Tenant == "" || !backend.IsCanonicalLeaseUUID(source.ProviderUUID) || source.Generation < 0 ||
 		!source.HoldsRetainedDisk() || source.StackManifest == nil {
-		return none, fmt.Errorf("%w: migration requires an active retained source", backend.ErrInvalidState)
+		return none, empty, fmt.Errorf("%w: migration requires an active retained source", backend.ErrInvalidState)
 	}
 	if err := validateComposeServiceNames(source.Items); err != nil {
-		return none, fmt.Errorf("%w: invalid retained topology: %w", backend.ErrInvalidState, err)
+		return none, empty, fmt.Errorf("%w: invalid retained topology: %w", backend.ErrInvalidState, err)
 	}
 	if err := validateComposeServiceNames(items); err != nil {
-		return none, fmt.Errorf("%w: invalid target topology: %w", backend.ErrValidation, err)
+		return none, empty, fmt.Errorf("%w: invalid target topology: %w", backend.ErrValidation, err)
 	}
 	if err := source.StackManifest.ValidateStored(); err != nil {
-		return none, fmt.Errorf("%w: invalid retained manifest: %w", backend.ErrInvalidState, err)
+		return none, empty, fmt.Errorf("%w: invalid retained manifest: %w", backend.ErrInvalidState, err)
 	}
 	if err := manifest.ValidateStackAgainstItems(source.StackManifest, source.Items); err != nil {
-		return none, fmt.Errorf("%w: retained topology: %w", backend.ErrInvalidState, err)
+		return none, empty, fmt.Errorf("%w: retained topology: %w", backend.ErrInvalidState, err)
 	}
 	if err := manifest.ValidateStackAgainstItems(source.StackManifest, items); err != nil {
-		return none, fmt.Errorf("%w: target topology: %w", backend.ErrValidation, err)
+		return none, empty, fmt.Errorf("%w: target topology: %w", backend.ErrValidation, err)
 	}
 	if err := itemsShapeMatch(source.Items, items); err != nil {
-		return none, fmt.Errorf("%w: %w", backend.ErrValidation, err)
+		return none, empty, fmt.Errorf("%w: %w", backend.ErrValidation, err)
 	}
 	oldProfiles, err := retainedResourceProfiles(source)
 	if err != nil {
-		return none, fmt.Errorf("%w: %w", backend.ErrInvalidState, err)
+		return none, empty, fmt.Errorf("%w: %w", backend.ErrInvalidState, err)
 	}
 	newProfiles, err := resourceSnapshotMap(items, sizing.Profiles)
 	if err != nil {
-		return none, fmt.Errorf("%w: %w", backend.ErrValidation, err)
+		return none, empty, fmt.Errorf("%w: %w", backend.ErrValidation, err)
 	}
 	// The destination priced and persisted both dimensions together.
 	// A's inode policy may differ, and B's may change after booking.
 	// Repricing here could authorize more inodes than B charged for.
 	if len(sizing.Profiles) != len(sizing.InodesPerSKU) {
-		return none, fmt.Errorf("%w: missing frozen project limits", backend.ErrValidation)
+		return none, empty, fmt.Errorf("%w: missing frozen project limits", backend.ErrValidation)
 	}
 	inodes := make(map[string]int64, len(sizing.Profiles))
 	for i, profile := range sizing.Profiles {
 		if sizing.InodesPerSKU[i] <= 0 {
-			return none, fmt.Errorf("%w: nonpositive frozen project limit", backend.ErrValidation)
+			return none, empty, fmt.Errorf("%w: nonpositive frozen project limit", backend.ErrValidation)
 		}
 		inodes[profile.SKU] = sizing.InodesPerSKU[i]
 	}
 	if len(images.services) != len(source.Items) || len(source.RetainedVolumeNames) == 0 ||
 		len(source.RetainedVolumeNames) > backend.MaxOperationQuantity {
-		return none, fmt.Errorf("%w: migration requires complete images and retained volumes", backend.ErrInvalidState)
+		return none, empty, fmt.Errorf("%w: migration requires complete images and retained volumes", backend.ErrInvalidState)
 	}
 	remaining := make(map[string]struct{}, len(source.RetainedVolumeNames))
 	for _, name := range source.RetainedVolumeNames {
 		if _, duplicate := remaining[name]; duplicate {
-			return none, fmt.Errorf("%w: duplicate retained volume", backend.ErrInvalidState)
+			return none, empty, fmt.Errorf("%w: duplicate retained volume", backend.ErrInvalidState)
 		}
 		remaining[name] = struct{}{}
 	}
@@ -122,48 +122,44 @@ func planMigrationVolumes(
 	for _, item := range items {
 		byService[item.ServiceName] = newProfiles[item.SKU]
 	}
-	type imageLayout struct {
-		ID    string
-		Paths []string
-	}
-	bindings := make([]imageLayout, 0, len(source.Items))
+	bindings := make([]shared.LayoutImage, 0, len(source.Items))
 	volumes := make([]migrationVolume, 0, len(remaining))
 	for _, item := range source.Items {
 		svc := item.ServiceName
 		image := images.services[svc].image
 		if image.ID() == "" || image.Reference() != source.StackManifest.Services[svc].Image {
-			return none, fmt.Errorf("%w: missing admitted image for service %q", backend.ErrInvalidState, svc)
+			return none, empty, fmt.Errorf("%w: missing admitted image for service %q", backend.ErrInvalidState, svc)
 		}
 		paths := image.Volumes()
-		bindings = append(bindings, imageLayout{ID: image.ID(), Paths: paths})
+		bindings = append(bindings, shared.LayoutImage{ID: image.ID(), Paths: paths})
 		old, ok := shared.LookupSKUResourceSnapshot(oldProfiles, item.SKU)
 		if !ok {
-			return none, fmt.Errorf("%w: missing source profile for service %q", backend.ErrInvalidState, svc)
+			return none, empty, fmt.Errorf("%w: missing source profile for service %q", backend.ErrInvalidState, svc)
 		}
 		if old.DiskMB == 0 || len(paths) == 0 {
 			continue
 		}
 		bindingsForService, err := volumetree.Parse(paths)
 		if err != nil {
-			return none, fmt.Errorf("%w: ambiguous durable paths for service %q", backend.ErrInvalidState, svc)
+			return none, empty, fmt.Errorf("%w: ambiguous durable paths for service %q", backend.ErrInvalidState, svc)
 		}
 		diskMB := byService[svc].DiskMB
 		if diskMB == 0 {
-			return none, fmt.Errorf("%w: service %q: cannot restore stateful data into an ephemeral (disk_mb=0) tier",
+			return none, empty, fmt.Errorf("%w: service %q: cannot restore stateful data into an ephemeral (disk_mb=0) tier",
 				backend.ErrDemoteDataExceedsTier, svc)
 		}
 		limit, ok := volumeByteLimit(diskMB)
 		if !ok {
-			return none, fmt.Errorf("%w: service %q: disk_mb cap overflows byte accounting", backend.ErrValidation, svc)
+			return none, empty, fmt.Errorf("%w: service %q: disk_mb cap overflows byte accounting", backend.ErrValidation, svc)
 		}
 		for index := range item.Quantity {
 			name := retainedName(canonicalVolumeName(source.OriginalLeaseUUID, svc, index))
 			parsed, err := parseManagedVolumeName(name)
 			if err != nil {
-				return none, fmt.Errorf("%w: invalid retained instance", backend.ErrInvalidState)
+				return none, empty, fmt.Errorf("%w: invalid retained instance", backend.ErrInvalidState)
 			}
 			if _, present := remaining[name]; !present {
-				return none, fmt.Errorf("%w: missing retained instance of service %q", backend.ErrInvalidState, svc)
+				return none, empty, fmt.Errorf("%w: missing retained instance of service %q", backend.ErrInvalidState, svc)
 			}
 			delete(remaining, name)
 			volumes = append(volumes, migrationVolume{
@@ -173,34 +169,19 @@ func planMigrationVolumes(
 		}
 	}
 	if len(remaining) != 0 || len(volumes) == 0 {
-		return none, fmt.Errorf("%w: ambiguous or empty durable volume set", backend.ErrInvalidState)
+		return none, empty, fmt.Errorf("%w: ambiguous or empty durable volume set", backend.ErrInvalidState)
 	}
 
-	// Hash only data that defines the layout. The exact volume set follows
-	// from the ordered items and images above. Neither bbolt iteration order
-	// nor local callbacks, paths or project numbers belong on the wire.
-	binding, err := json.Marshal(struct {
-		Version                            int
-		Lease, Tenant, Provider, Partition string
-		Generation                         int
-		Manifest                           *manifest.StackManifest
-		Images                             []imageLayout
-		Source, Target                     []backend.LeaseItem
-		Old                                []shared.SKUResourceSnapshot
-		New                                shared.DestinationSizing
-	}{
-		Version: 2, Lease: source.OriginalLeaseUUID, Tenant: source.Tenant,
-		Provider: source.ProviderUUID, Partition: source.Partition, Generation: source.Generation,
-		Manifest: source.StackManifest, Images: bindings, Source: source.Items, Target: items,
-		Old: oldProfiles, New: sizing,
-	})
+	// The description owns the exact canonical v2 bytes. Ordinary
+	// worker plans carry only their digest.
+	binding, err := shared.DescribeTransferLayout(source, bindings, items, sizing)
 	if err != nil {
-		return none, fmt.Errorf("%w: encode migration layout: %w", backend.ErrInvalidState, err)
+		return none, empty, fmt.Errorf("%w: encode migration layout: %w", backend.ErrInvalidState, err)
 	}
 	return migrationLayout{
-		layoutDigest:         sha256.Sum256(binding),
+		layoutDigest:         binding.Digest(),
 		copyMigrationVolumes: func() []migrationVolume { return slices.Clone(volumes) },
-	}, nil
+	}, binding, nil
 }
 
 // A measurement is never a seal, a transfer grant or a right to launch.

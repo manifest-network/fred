@@ -2381,6 +2381,25 @@ that active claim. After retirement, close the pair before opening
 the next member. Caller cancellation or backend shutdown interrupts
 the check even when propagation to the worker is delayed.
 
+### Space for the verified layout
+
+A new [target](../internal/migration/destination.go) can reserve a byte
+limit for the exact layout on B. Include the limit in the signed intent
+before requesting a close. Size for the final retained generation, even
+when the running source has yet to stop. Both the per-row limit and the
+aggregate journal budget must cover the field and its framing in addition
+to all volume receipts. Reserve the charge through restart. A transfer-only
+intent that omits the limit buys no snapshot space.
+
+The [planner](../internal/backend/docker/migration_fit.go) encodes the v2
+layout once. Both hosts check its digest. The [detached description](../internal/backend/shared/migration_layout.go)
+keeps the exact canonical bytes for the destination journal. It includes
+the stack manifest, ordered source and destination items, immutable
+image IDs, container volume declarations and frozen sizing. No host
+volume name or callback is part of this encoding. An ordinary transfer
+plan keeps only the digest and the locally derived volume mapping.
+Neither description permits storage access or activation.
+
 The [private seal](../internal/backend/shared/migration_private_seal_linux.go)
 requires a new ordered comparison while the storage owner holds the
 entire destination set. A completed comparison from a previous call

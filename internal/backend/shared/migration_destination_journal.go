@@ -200,6 +200,15 @@ func (r destinationRecord) growth() (int, error) {
 	if r.Phase == destinationWaiting {
 		extra += stoppedExtensionAllowance
 	}
+	// Reserve the complete field separately from the per-member
+	// allowance. Unused member slots cannot pay for a larger layout.
+	limit := r.Booking.Target.LayoutBytes
+	if limit < 0 || limit > maxAuthoritativeRecordBytes {
+		return 0, errors.New("invalid destination layout reservation")
+	}
+	if limit > 0 {
+		extra += len(`,"snapshot":`) + limit
+	}
 	return extra, nil
 }
 
