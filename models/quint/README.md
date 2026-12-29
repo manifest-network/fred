@@ -178,6 +178,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_handoff_snapshot](migration_handoff_snapshot.qnt) | Preserve the exact layout under one private seal, spend prepaid journal bytes only once and recover a committed layout without A. | 1,540 |
 | [migration_fit](migration_fit.qnt) | Two volumes. Exact byte and inode boundaries pass. One excess, expansion on B, unreadable usage or a durable-to-scratch transition blocks the whole seal. | 5 for exact fit, 2 per refusal |
 | [migration_target](migration_target.qnt) | Two possible signed transaction identities and one competing uploader. Restart permits replay of the same signed bytes. Only one distinct broadcast and one creation can reach the chain. Cancellation resolves outstanding work and target binding excludes uploads. | 710 |
+| [migration_lease_pair](migration_lease_pair.qnt) | Acquire both lease claims or neither, fence inventory and check ownership before each restore transition. | 184 for inventory, 142 for dispatch, 736 combined |
 | [migration_creation_read](migration_creation_read.qnt) | Identify the new lease from one registered transaction, its creation event and the exact bytes on the expected chain. | 255 |
 | [migration_pending_read](migration_pending_read.qnt) | Read a terminal source, pending target and timeout at one current height with time left for activation. | 2,796 |
 | [migration_recovery](migration_recovery.qnt) | Two imports, eight disk units, one recovery allowance and a full five-entry history rolling down to three. Reaping stays charged. A failed activation keeps its protected set even at the ordinary retention cap. | 50 |
@@ -395,6 +396,40 @@ a competing close, an interrupted retry and a delayed abort. TLC reaches
 The suite includes 32 safety mutations, 15 reachability witnesses and
 four controls that each drop a fairness assumption.
 
+### Acquiring both lifecycle claims
+
+The [lease pair model](migration_lease_pair.qnt) covers one registry
+with two UUIDs in lexical order and at most two successful pair issues.
+Either lease can be the source. A failed acquisition reports the first
+busy UUID in lexical order and changes neither slot nor inventory fence.
+A copied pair from another registry or a previous issue releases nothing.
+
+`inventory` interleaves single claims, pairs and an observation taken
+between any two operations. Track which leases changed since that
+observation separately from the fences installed by the registry.
+`dispatch` checks the current pair at registration, durable admission,
+join, backend binding and call entry. A lost pair can still unwind.
+`together` allows the source to be reused after release while the tracked
+target remains busy. Installing or removing an operation fences the
+target again, including when inventory ran during the call.
+
+A registry lock makes each slot change atomic. The model abstracts a
+store admission and its subsequent join as separate steps. It checks
+the ownership needed to progress between them. It does not model a
+shared lock with storage, durable recovery, remote activation or a
+migration decision. A return includes eventual settlement of an
+accepted call. Drain progress assumes no further recovery traffic or
+independent single-lease work. An unreturned call can hold drain open.
+
+The [61 schedules](migration_lease_pair_test.qnt) include both conflict
+orders, opposing claims, old tokens, mismatched source records, release
+at each preparation boundary, drain during a call and inventory before
+settlement. A replay encounters free slots, an ordinary claim or another
+pair. A stale initiation test changes only the generation. Each schedule
+keeps earlier failed comparisons visible through subsequent actions.
+The 49 exhaustive cases cover three safety checks, 26 mutations, 16
+reachability witnesses and four temporal checks.
+
 ### Reading a registered creation
 
 The [creation read](migration_creation_read.qnt) refines the observation
@@ -501,6 +536,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
 | `migration_export_drain` | Drain requested, with at most one lost response | Return success or refusal under weak fairness for request, transaction, reply and reopen. | Removing any one obligation permits indefinite stuttering. No fairness on worker exit is assumed. |
 | `migration_export_close` | A close command arrives, or a matching closed owner reopens | A request settles. A fresh command after restart can recover the same stop. | Weak fairness for the write and the answer. Successful replay requires a stable closed owner and a fresh matching command and caller that stay live through the reply. |
+| `migration_lease_pair` | A registry closes during a restore | Both claims and the operation eventually leave the registry. | Weak fairness for releasing the pair, aborting a remaining preparation and completing a started call. No new recovery traffic. |
 | `migration_creation_read` | One registered lookup, with at most one restart | The call settles. On retry the reader can recover the UUID from complete matching evidence. | Weak fairness for the result, block and reply separately. A successful retry also needs a live caller and the trusted node to return both exact records. |
 | `migration_pending_read` | A bounded read of one lease pair, with one optional retry | Each read settles. A retry can return a new observation while the full budget still fits. | Weak fairness for the initial tip, paired reads, tip confirmation and reply separately. Successful retry also requires a live caller, matching records, a stable tip and enough time. |
 | `migration_recovery_reader` | Reader supervisor lost | The reader hold is eventually retired without restoring a result. | The original group and ledger become available, any pending creation resolves, an orphan exits and reconciliation runs. |
