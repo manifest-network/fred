@@ -139,14 +139,14 @@ func planMigrationVolumes(
 		if !ok {
 			return none, empty, fmt.Errorf("%w: missing source profile for service %q", backend.ErrInvalidState, svc)
 		}
-		if old.DiskMB == 0 || len(paths) == 0 {
+		diskMB := byService[svc].DiskMB
+		if len(paths) == 0 || (old.DiskMB == 0 && diskMB == 0) {
 			continue
 		}
 		bindingsForService, err := volumetree.Parse(paths)
 		if err != nil {
 			return none, empty, fmt.Errorf("%w: ambiguous durable paths for service %q", backend.ErrInvalidState, svc)
 		}
-		diskMB := byService[svc].DiskMB
 		if diskMB == 0 {
 			return none, empty, fmt.Errorf("%w: service %q: cannot restore stateful data into an ephemeral (disk_mb=0) tier",
 				backend.ErrDemoteDataExceedsTier, svc)
@@ -154,6 +154,10 @@ func planMigrationVolumes(
 		limit, ok := volumeByteLimit(diskMB)
 		if !ok {
 			return none, empty, fmt.Errorf("%w: service %q: disk_mb cap overflows byte accounting", backend.ErrValidation, svc)
+		}
+		// A new disk must be usable on B, but has no retained source.
+		if old.DiskMB == 0 {
+			continue
 		}
 		for index := range item.Quantity {
 			name := retainedName(canonicalVolumeName(source.OriginalLeaseUUID, svc, index))

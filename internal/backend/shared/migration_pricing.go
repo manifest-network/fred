@@ -82,6 +82,13 @@ type destinationCharge struct {
 	recoveryDiskMB int64
 }
 
+// The project limit must be representable in bytes, including for
+// scratch and new disks that have no retained instance to measure.
+func migrationProjectMB(row SKUResourceSnapshot, inodes int64) (int64, bool) {
+	disk, err := row.EffectiveDiskMB()
+	return disk, err == nil && disk > 0 && disk <= math.MaxInt64/(1<<20) && inodes > 0
+}
+
 // charge derives every total from the durable sizing, including conservative
 // scratch per diskless instance. There is no retained-disk credit on B.
 func (q DestinationQuote) charge(items []backend.LeaseItem) (destinationCharge, error) {
@@ -99,8 +106,8 @@ func (q DestinationQuote) charge(items []backend.LeaseItem) (destinationCharge, 
 	}
 	costs := make(map[string]destinationCharge, len(q.Sizing.Profiles))
 	for i, row := range q.Sizing.Profiles {
-		disk, err := row.EffectiveDiskMB()
-		if err != nil || disk <= 0 || disk > math.MaxInt64/(1<<20) || q.Sizing.InodesPerSKU[i] <= 0 {
+		disk, ok := migrationProjectMB(row, q.Sizing.InodesPerSKU[i])
+		if !ok {
 			return none, fmt.Errorf("invalid destination project limits for %q", row.SKU)
 		}
 		costs[row.SKU] = destinationCharge{

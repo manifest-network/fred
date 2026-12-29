@@ -2534,9 +2534,11 @@ Validate the canonical ordered container paths of every image on
 admission and recovery, including services without durable storage.
 Every service with a durable target disk needs paths that satisfy the
 XFS rules for project markers and component lengths. This includes an
-upgrade from scratch. Only existing durable source volumes contribute
-members to the sealed transfer. Recover the committed order exactly. A duplicate or overlapping declaration cannot be repaired by
-sorting the stored description.
+upgrade from scratch. Check project byte and inode limits against the
+frozen sizing, including new disks. Only existing durable source volumes
+contribute members to the sealed transfer, which must have at least one.
+Recover the committed order exactly. Sorting the stored description
+cannot repair duplicate or overlapping declarations.
 
 The [private seal](../internal/backend/shared/migration_private_seal_linux.go)
 requires a new ordered comparison while the storage owner holds the

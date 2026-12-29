@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -151,6 +153,17 @@ func TestMigrationLayoutDescriptionRequiresCompleteInputs(t *testing.T) {
 	badSizing.InodesPerSKU[0] = 0
 	refuse(f.source, images, f.target, badSizing)
 	refuse(f.source, images, f.target, shared.DestinationSizing{})
+	// All other fields are valid, but no source member can be sealed.
+	mountless := slices.Clone(images)
+	mountless[0].Paths = nil
+	refuse(f.source, mountless, f.target, sizing)
+	scratch := migrationFitCase(t)
+	scratch.source.ResourceProfiles[0].DiskMB = 0
+	scratch.source.ResourceProfiles[0].ScratchDiskMB = 256
+	refuse(scratch.source, images, scratch.target, scratch.sizing())
+	overflow := migrationFitCase(t)
+	overflow.profiles[0].DiskMB = math.MaxInt64/bytesPerMiB + 1
+	refuse(overflow.source, images, overflow.target, overflow.sizing())
 	row := f.source
 	row.ResourceProfiles = nil
 	refuse(row, images, f.target, sizing)
