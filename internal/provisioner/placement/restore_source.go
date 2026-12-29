@@ -100,7 +100,8 @@ func (s *Store) releaseRestoreSource(source *restoreSourceReservation) {
 
 // reservedSourceLocked rechecks a live reservation against the exact
 // placement, principal and storage identity it fenced. Both ordinary
-// restore and cross-node inspection need this comparison. Caller holds s.mu.
+// restore and cross-node inspection need this comparison.
+// Caller holds at least s.mu.RLock.
 func (s *Store) reservedSourceLocked(reserved *restoreSourceReservation) (Placement, error) {
 	if !reserved.validFor(s) || s.restoreClaims[reserved.revision.leaseUUID] != reserved {
 		return Placement{}, ErrInvalidRestoreClaim

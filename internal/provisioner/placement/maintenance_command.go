@@ -546,6 +546,9 @@ func rejectPendingMaintenanceTx(tx *bolt.Tx, leaseUUID string) error {
 	if err != nil {
 		return err
 	}
+	if pending.Bucket([]byte(leaseUUID)) != nil {
+		return fmt.Errorf("%w: pending command must be a value", ErrMaintenanceJournalCorrupt)
+	}
 	if pending.Get([]byte(leaseUUID)) != nil {
 		return fmt.Errorf(
 			"%w: lease %q has a pending maintenance command",

@@ -228,6 +228,16 @@ A fitting tier change may reorder services and change SKUs while preserving
 every named instance. Placement still needs the sealed layout, billing
 policy and exclusion under both claims before any effect.
 
+The placement [pending inspection](../internal/provisioner/placement/migration_pending.go)
+uses the historical creation to choose the target for the ordered pair
+of registry claims. It reserves the original source under that pair,
+repeats the creation lookup and reads both current leases. The original
+request and absence of a target placement, lifecycle or maintenance claim
+must survive a second local check. No store lock spans those queries.
+The result contains only the observed height and cutoff. The source
+reservation and both claims are released before return. A later admission
+needs its own exclusion and fresh evidence.
+
 The deadline is the earlier of the operation cutoff and creation time
 plus the timeout observed at the pinned height. The owner must keep
 that earlier bound on retry. Reject an unknown or excessive clock skew,
