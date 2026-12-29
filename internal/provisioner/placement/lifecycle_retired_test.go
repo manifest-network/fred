@@ -7,7 +7,9 @@ import (
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
+	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
 // A deprovision callback can consume a generation while the placement
@@ -46,6 +48,7 @@ func TestStoreReopenRetiredConfirmedGeneration(t *testing.T) {
 				saved.principal.tenant = "changed"
 			case "provider":
 				saved.principal.providerUUID = "7508b050-ad62-41a5-8484-79270ffa36e6"
+				require.NotEqual(t, s.providerUUID, saved.principal.providerUUID)
 			case "attempt":
 				saved.attemptBackend = "backend-a"
 				saved.attemptID = other
@@ -74,9 +77,13 @@ func TestStoreReopenRetiredConfirmedGeneration(t *testing.T) {
 			require.Zero(t, claim)
 			value := reopened.lifecycleCache[lease]
 			require.False(t, maintenanceAuthorityAvailable(after, value, saved.principal.providerUUID))
+			require.False(t, maintenanceAuthorityAvailable(after, value, reopened.providerUUID))
 			if fault != "exact" {
 				requireLifecycleVerdict(t, reopened, lease, id, LifecycleVerdictUnusable)
 				require.False(t, value.usable())
+				require.Error(t, adoptableQuarantine(after, value, "backend-a", reopened.providerUUID))
+				requireLifecycleVerdict(t, reopened, lease, lifecycle.ID{}, LifecycleVerdictUnusable)
+				require.Equal(t, "unusable", authorityLifecycleVerdict(value, true))
 				return
 			}
 			requireLifecycleVerdict(t, reopened, lease, id, LifecycleVerdictRetired)
@@ -96,6 +103,81 @@ func TestStoreReopenRetiredConfirmedGeneration(t *testing.T) {
 			require.Equal(t, saved, reopened.lifecycleCache[lease])
 			requireDeleteRecord(t, reopened, lease)
 			requireLifecycleVerdict(t, reopened, lease, id, LifecycleVerdictMissing)
+		})
+	}
+}
+
+// Only the single-reporter conflict may be removed. Even an exact,
+// live-looking report cannot turn a consumed generation into authority.
+func TestRetiredReaffirmationDoesNotReviveGeneration(t *testing.T) {
+	const lease = reconciliationSweepLease
+	for _, reopen := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before", true: "reopened"}[reopen], func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "placements.db")
+			store, err := newStoreForTest(path)
+			require.NoError(t, err)
+			requireAdmissionBaseline(t, store, "backend-a", "backend-b")
+			op := requireOperationID(t, "8660")
+			id := lifecycleIDFromOperation(t, op)
+			token := requireTypedAttempt(t, store, lease, "backend-a", op)
+			ok, err := confirmAttemptForTest(store, token)
+			require.NoError(t, err)
+			require.True(t, ok)
+			v, err := store.retireLifecycle(lease, id)
+			require.NoError(t, err)
+			require.True(t, v.RetiredNow())
+			saved := store.lifecycleCache[lease]
+			bind := func() quarantineReaffirmationFixture {
+				c, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
+				require.NoError(t, err)
+				exec := bindExecutionForTest(t, c, executionRuntime("backend-a", "backend-b"))
+				reconciliation, err := reconciliationCoordinatorWithReaderForTest(t, exec, &reconciliationSweepReader{})
+				require.NoError(t, err)
+				return quarantineReaffirmationFixture{
+					coordinatorFixture: coordinatorFixture{store: store, coordinator: c},
+					reconciliation:     reconciliation,
+					row: backend.ProvisionInfo{
+						LeaseUUID: lease, BackendName: "backend-a", Tenant: saved.principal.tenant, ProviderUUID: saved.principal.providerUUID,
+						Status:              backend.ProvisionStatusReady,
+						LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: op.String()},
+					},
+				}
+			}
+			f := bind()
+			sweep, err := f.reconciliation.BeginSweep()
+			require.NoError(t, err)
+			require.NoError(t, sweep.collection.RecordUntrusted("backend-a", []string{lease}))
+			require.NoError(t, sweep.SealInventory())
+			_, err = sweep.Project(ReconciliationProjection{UntrustedPositives: map[string][]string{lease: {"backend-a"}}})
+			require.NoError(t, err)
+			sweep.End()
+			require.True(t, store.Lookup(lease).Conflict)
+			if reopen {
+				require.NoError(t, store.Close())
+				store, err = newStoreForTest(path)
+				require.NoError(t, err)
+				names := []string{"backend-a", "backend-b"}
+				require.NoError(t, store.ConfigureBackendTopologyWithStorageIdentities(names, testBackendStorageIDs(names...)))
+				f = bind()
+			}
+			t.Cleanup(func() { require.NoError(t, store.Close()) })
+			before := store.Lookup(lease)
+			require.True(t, before.Conflict)
+			hold := f.coordinator.operations.TryClaimLeaseNow(lease)
+			require.True(t, hold.Acquired())
+			exact := f.collect(t, "exact")
+			_, err = exact.Project(ReconciliationProjection{})
+			require.NoError(t, err)
+			exact.End()
+			require.True(t, f.coordinator.operations.ReleaseLease(hold.Claim()))
+			after := store.Lookup(lease)
+			require.False(t, after.Conflict)
+			require.Equal(t, saved, store.lifecycleCache[lease])
+			require.Equal(t, op, after.attemptOperationID)
+			requireLifecycleVerdict(t, store, lease, id, LifecycleVerdictRetired)
+			require.False(t, maintenanceAuthorityAvailable(after, saved, store.providerUUID))
+			require.False(t, f.coordinator.tryClaimCallback(lease, op).Claimed())
+			require.True(t, store.CurrentLifecycle(lease).Retired())
 		})
 	}
 }
