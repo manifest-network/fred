@@ -116,6 +116,7 @@ class CaseSelectionTests(unittest.TestCase):
             ("migration_adapters.qnt", "migrationAdaptersTests", "migration_adapters_test.qnt"),
             ("migration_adapter_commit.qnt", "migrationAdapterCommitTests", "migration_adapter_commit_test.qnt"),
             ("migration_verification.qnt", "migrationVerificationTests", "migration_verification_test.qnt"),
+            ("migration_restore_admission.qnt", "migrationRestoreAdmissionTests", "migration_restore_admission_test.qnt"),
             ("migration_command_claim.qnt", "migrationCommandClaimTests", "migration_command_claim_test.qnt"),
             ("migration_export_drain.qnt", "migrationExportDrainTests", "migration_export_drain_test.qnt"),
             ("migration_export_close.qnt", "migrationExportCloseTests", "migration_export_close_test.qnt"),
