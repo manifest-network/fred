@@ -2485,6 +2485,12 @@ func (s *Store) releaseAttemptClaim(claim AttemptClaim) bool {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.releaseAttemptClaimLocked(claim)
+}
+
+// Caller holds s.mu. Only the live ticket can release its slot, even
+// after lifecycle retirement invalidates the confirmed generation.
+func (s *Store) releaseAttemptClaimLocked(claim AttemptClaim) bool {
 	current, exists := s.attemptClaims[claim.leaseUUID]
 	if !exists || current != claim {
 		return false
@@ -2508,10 +2514,9 @@ func (s *Store) confirmClaimedAttempt(claim AttemptClaim) (bool, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.matchAttemptClaimLocked(claim) {
+	if !s.consumeAttemptClaimLocked(claim) {
 		return false, nil
 	}
-	defer delete(s.attemptClaims, claim.leaseUUID)
 	if claim.kind == attemptClaimConfirmedGeneration {
 		return true, nil
 	}
@@ -2533,10 +2538,9 @@ func (s *Store) refuseClaimedAttempt(claim AttemptClaim) (bool, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.matchAttemptClaimLocked(claim) {
+	if !s.consumeAttemptClaimLocked(claim) {
 		return false, nil
 	}
-	defer delete(s.attemptClaims, claim.leaseUUID)
 	if claim.kind == attemptClaimConfirmedGeneration {
 		return true, nil
 	}
@@ -2561,12 +2565,21 @@ func (claim AttemptClaim) attemptToken() AttemptToken {
 	}
 }
 
-// Caller holds s.mu.
+// Settlement always consumes the exact reservation. Retirement can
+// revoke its authority to settle while leaving the reservation intact.
+// The caller holds s.mu through validation and any placement write.
+func (s *Store) consumeAttemptClaimLocked(claim AttemptClaim) bool {
+	return s.releaseAttemptClaimLocked(claim) && s.matchesClaimGenerationLocked(claim)
+}
+
+// Caller holds at least s.mu.RLock. Observation leaves the claim live.
 func (s *Store) matchAttemptClaimLocked(claim AttemptClaim) bool {
 	current, exists := s.attemptClaims[claim.leaseUUID]
-	if !exists || current != claim {
-		return false
-	}
+	return exists && current == claim && s.matchesClaimGenerationLocked(claim)
+}
+
+// Caller holds at least s.mu.RLock and has checked the exact ticket.
+func (s *Store) matchesClaimGenerationLocked(claim AttemptClaim) bool {
 	if claim.kind == attemptClaimUnresolved {
 		_, matches := s.matchAttemptTokenLocked(claim.attemptToken())
 		return matches
