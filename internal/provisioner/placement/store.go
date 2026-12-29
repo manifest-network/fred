@@ -1052,11 +1052,10 @@ type Store struct {
 	db                           *bolt.DB
 	cache                        map[string]Placement
 	lifecycleCache               map[string]lifecycleCapability
-	// deleteRevisions fences stale inventory from recreating an exact key that
-	// was deleted after its snapshot began. Entries exist only while at least one
-	// registered inventory snapshot could still need them, so unrelated keys do
-	// not share a global fence and tombstones do not grow for the process lifetime.
-	deleteRevisions map[string]uint64
+	// inventoryRevisions holds per-lease changes with no new placement
+	// revision (deletion or lifecycle retirement). They matter only to
+	// snapshots already in flight. A later placement write supersedes them.
+	inventoryRevisions map[string]uint64
 	// activeSnapshots counts registered inventory cutoffs. More than one caller
 	// may begin at the same revision, so a refcount is required before tombstones
 	// at that cutoff can be pruned.
@@ -1414,7 +1413,7 @@ func loadStoreWithExpectedAuthority(
 		db:                    db,
 		cache:                 cache,
 		lifecycleCache:        lifecycleCache,
-		deleteRevisions:       make(map[string]uint64),
+		inventoryRevisions:    make(map[string]uint64),
 		activeSnapshots:       make(map[uint64]uint64),
 		unprojectedPositives:  make(map[string]map[uint64]map[inventoryPositiveObservation]struct{}),
 		now:                   time.Now,
@@ -2328,7 +2327,7 @@ func (s *Store) endInventorySnapshotLocked(revision uint64) {
 	default:
 		s.activeSnapshots[revision] = count - 1
 	}
-	s.pruneDeleteRevisionsLocked()
+	s.pruneInventoryRevisionsLocked()
 }
 
 func validateTypedAttempt(
@@ -3468,7 +3467,7 @@ func (s *Store) projectInventory(
 		if lifecycleMutation, ok := lifecycleMutations[leaseUUID]; ok {
 			s.cacheWrittenLifecycleLocked(leaseUUID, lifecycleMutation.capability)
 		}
-		delete(s.deleteRevisions, leaseUUID)
+		delete(s.inventoryRevisions, leaseUUID)
 	}
 	s.revision = nextRevision
 	s.pendingInventorySweepID = nextMetadata.PendingInventorySweepID
@@ -4392,15 +4391,11 @@ func (s *Store) nextRevision() (uint64, error) {
 	return s.revision + 1, nil
 }
 
-// mutationRevisionLocked returns the per-record revision for a present key or
-// the exact key's deletion revision while an older registered inventory remains
-// active. Unrelated deletions never fence this lease.
+// mutationRevisionLocked returns the newest change an inventory must
+// respect, including retirement while the placement remains attached.
 // Caller holds at least s.mu.RLock.
 func (s *Store) mutationRevisionLocked(leaseUUID string) uint64 {
-	if p, exists := s.cache[leaseUUID]; exists {
-		return p.revision
-	}
-	return s.deleteRevisions[leaseUUID]
+	return max(s.cache[leaseUUID].revision, s.inventoryRevisions[leaseUUID])
 }
 
 func verifyAuthorityBuckets(tx *bolt.Tx) error {
@@ -4460,26 +4455,26 @@ func (s *Store) deleteLocked(leaseUUID, operation string) error {
 		return err
 	}
 	delete(s.cache, leaseUUID)
-	s.recordDeletionLocked(leaseUUID, revision)
+	s.recordInventoryRevisionLocked(leaseUUID, revision)
 	return nil
 }
 
-// recordDeletionLocked fences the exact lease against older inventories.
-// A detached capability can outlive its placement, so deleting that final
-// row needs its own revision. Call only after commit, with s.mu held.
-func (s *Store) recordDeletionLocked(leaseUUID string, revision uint64) {
+// recordInventoryRevisionLocked fences a committed change that does not
+// issue a placement revision. Leave existing attempt tokens and unrelated
+// leases alone. Caller holds s.mu and has committed the durable change.
+func (s *Store) recordInventoryRevisionLocked(leaseUUID string, revision uint64) {
 	if len(s.activeSnapshots) > 0 {
-		s.deleteRevisions[leaseUUID] = revision
+		s.inventoryRevisions[leaseUUID] = revision
 	}
 	s.revision = revision
 }
 
-// pruneDeleteRevisionsLocked drops tombstones that are no newer than every
-// active inventory cutoff. Such inventories already observed the key absent.
+// pruneInventoryRevisionsLocked forgets changes already included in
+// the cutoff of every active inventory.
 // Caller holds s.mu.
-func (s *Store) pruneDeleteRevisionsLocked() {
+func (s *Store) pruneInventoryRevisionsLocked() {
 	if len(s.activeSnapshots) == 0 {
-		clear(s.deleteRevisions)
+		clear(s.inventoryRevisions)
 		return
 	}
 	oldest := uint64(math.MaxUint64)
@@ -4488,9 +4483,9 @@ func (s *Store) pruneDeleteRevisionsLocked() {
 			oldest = revision
 		}
 	}
-	for leaseUUID, revision := range s.deleteRevisions {
+	for leaseUUID, revision := range s.inventoryRevisions {
 		if revision <= oldest {
-			delete(s.deleteRevisions, leaseUUID)
+			delete(s.inventoryRevisions, leaseUUID)
 		}
 	}
 }
