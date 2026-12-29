@@ -766,6 +766,12 @@ func (s *Store) retireLifecycle(
 	}
 
 	if _, placementExists := s.cache[leaseUUID]; !placementExists {
+		// A sweep can begin after placement deletion, observe the old
+		// generation, then project it after this teardown has completed.
+		revision, err := s.nextRevision()
+		if err != nil {
+			return LifecycleAuthorization{}, err
+		}
 		if err := s.updateRuntimeAuthority(func(tx *bolt.Tx) error {
 			if err := rejectPendingMaintenanceTx(tx, leaseUUID); err != nil {
 				return err
@@ -782,6 +788,7 @@ func (s *Store) retireLifecycle(
 			return LifecycleAuthorization{}, mutationFailure("retire detached lifecycle capability", err)
 		}
 		delete(s.lifecycleCache, leaseUUID)
+		s.recordDeletionLocked(leaseUUID, revision)
 		return LifecycleAuthorization{
 			backend: capability.backend,
 			id:      capability.id,
