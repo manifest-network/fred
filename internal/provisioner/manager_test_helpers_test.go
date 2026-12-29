@@ -17,6 +17,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
@@ -481,6 +482,10 @@ type testProviderControlPlane struct {
 		RejectLeases(context.Context, []string, string) (uint64, []string, error)
 	}
 	ack Acknowledger
+}
+
+func (*testProviderControlPlane) MigrationReader() chain.MigrationReader {
+	return chain.MigrationReader{}
 }
 
 func (control *testProviderControlPlane) set(

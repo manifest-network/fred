@@ -22,6 +22,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/callbackurl"
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/provisioner"
@@ -55,6 +56,10 @@ func (a *integrationAcknowledger) Acknowledge(ctx context.Context, leaseUUID str
 type integrationProviderControlPlane struct {
 	provisioner.ReconcilerChainClient
 	placement.CallbackAcknowledger
+}
+
+func (integrationProviderControlPlane) MigrationReader() chain.MigrationReader {
+	return chain.MigrationReader{}
 }
 
 // testReconcilerTracker adapts the shared operation registry and payload store

@@ -10,6 +10,9 @@ import (
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/chain"
+	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
 type forgedNotFoundReadError struct{}
@@ -170,6 +173,56 @@ func TestProviderControlPlaneInventoryRequiresExactProviderStateAndIdentity(t *t
 			leases, err := control.inventoryLeases(t.Context(), billingtypes.LEASE_STATE_PENDING)
 			assert.Nil(t, leases)
 			require.Error(t, err)
+		})
+	}
+}
+
+type readerBindingControl struct {
+	*testProviderControlPlane
+	issuer *chain.Client
+	reads  int
+}
+
+func (c *readerBindingControl) MigrationReader() chain.MigrationReader {
+	c.reads++
+	return c.issuer.MigrationReader()
+}
+
+func TestBindBackendRuntimePinsMigrationReader(t *testing.T) {
+	for _, available := range []bool{true, false} {
+		t.Run(fmt.Sprintf("available=%t", available), func(t *testing.T) {
+			store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
+			require.NoError(t, store.ConfigureBackendTopologyWithStorageIdentities(
+				[]string{"backend-a"}, testBackendStorageIDs("backend-a"),
+			))
+			base, err := newOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
+			require.NoError(t, err)
+			runtime := newExecutionTestRuntime(&executionTestBackend{name: "backend-a"})
+			control := &readerBindingControl{testProviderControlPlane: &testProviderControlPlane{provider: store.providerUUID}}
+			if available {
+				control.issuer = &chain.Client{}
+			}
+			pinned := control.issuer.MigrationReader()
+			_, err = base.BindBackendRuntime(runtime, control, nil)
+			require.Error(t, err)
+			require.Zero(t, control.reads)
+			execution, err := base.BindBackendRuntime(runtime, control, NoBillingOnlySKUs())
+			require.NoError(t, err)
+			require.True(t, execution.Valid())
+			control.issuer = &chain.Client{}
+			bound, err := execution.providerControlPlane()
+			require.NoError(t, err)
+			require.Equal(t, 1, control.reads)
+			require.True(t, bound.migration == pinned)
+			require.False(t, bound.migration == control.issuer.MigrationReader())
+			require.Equal(t, !available, bound.migration == (chain.MigrationReader{}))
+
+			_, err = base.BindBackendRuntime(runtime, control, NoBillingOnlySKUs())
+			require.ErrorContains(t, err, "already bound")
+			again, err := execution.providerControlPlane()
+			require.NoError(t, err)
+			require.Same(t, bound, again)
+			require.True(t, again.migration == pinned)
 		})
 	}
 }

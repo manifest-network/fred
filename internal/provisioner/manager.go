@@ -102,6 +102,7 @@ type Manager struct {
 // ChainClient.
 type ManagerChainClient interface {
 	ChainClient
+	MigrationReader() chain.MigrationReader
 	GetActiveLeasesByProvider(context.Context, string) ([]billingtypes.Lease, error)
 }
 
@@ -122,6 +123,12 @@ func newManagerProviderControlPlane(
 	}
 	ackBatcher := NewAckBatcher(chainClient, cfg)
 	return &managerProviderControlPlane{chain: chainClient, ack: ackBatcher}, ackBatcher, nil
+}
+
+// MigrationReader derives historical and pending observations from the
+// same client as ordinary provider queries and acknowledgments.
+func (control *managerProviderControlPlane) MigrationReader() chain.MigrationReader {
+	return control.chain.MigrationReader()
 }
 
 func (control *managerProviderControlPlane) GetLease(

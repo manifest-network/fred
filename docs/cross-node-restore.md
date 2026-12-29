@@ -161,6 +161,13 @@ the first query, even if the node agrees with the request. A second client on
 the same connection cannot consume the original observations. A restart
 requires fresh reads even if the registration and deadline are unchanged.
 
+The manager derives the read-only migration client from the same client
+used for ordinary lease reads and acknowledgments. Placement stores that
+concrete reader once when binding the backend runtime. Binding performs
+no chain requests. A missing reader leaves ordinary operations available
+and cannot issue a migration observation. Individual requests and retries
+have no reader parameter.
+
 The internal [creation reader](../internal/chain/lease_creation.go) makes
 two bounded reads from the same trusted node. It matches the transaction
 result and its single creation event, then checks the raw bytes in the

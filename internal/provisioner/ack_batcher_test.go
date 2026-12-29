@@ -26,6 +26,8 @@ type mockAckChainClient struct {
 	pendingLeases []string
 }
 
+func (*mockAckChainClient) MigrationReader() chain.MigrationReader { return chain.MigrationReader{} }
+
 func (m *mockAckChainClient) AcknowledgeLeases(ctx context.Context, leaseUUIDs []string) (uint64, []string, error) {
 	if m.acknowledgeFunc != nil {
 		return m.acknowledgeFunc(ctx, leaseUUIDs)
