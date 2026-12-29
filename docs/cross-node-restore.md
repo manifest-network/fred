@@ -1443,6 +1443,11 @@ Keep any worker stamp and bind the new row to its owner. New grants,
 advances and stale cancellations cannot overwrite the closure. A fresh
 abort still preserves the original data for recovery.
 
+An error after the transaction has staged the closed checkpoint can mean
+the write committed. In that case the caller gets `ErrExportClosureUnknown`.
+A rejected write or a failed replay of an existing stop returns the error
+without that marker. Neither case returns a usable result on error.
+
 After a lost reply, reacquire the pin and retry the same scope with a
 live command. The result is a historical fact about A. It cannot prove
 that B received a volume or authorize a placement change, activation or

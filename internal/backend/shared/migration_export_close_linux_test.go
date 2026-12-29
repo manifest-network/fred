@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/manifest-network/fred/internal/backend/shared/internal/stream"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -154,6 +155,65 @@ func TestTransferCloseExportsLostReply(t *testing.T) {
 			require.Equal(t, observed, epochRows(t, f.stores.retentions, exportEpochs))
 		}
 	}
+}
+
+func TestTransferCloseExportsCanceledReplay(t *testing.T) {
+	f, pin, target, scope := newEpochSource(t)
+	a := runningFixture{stores: f.stores, verifier: f.verifier}
+	s := f.settlement
+	require.NoError(t, s.RetireExport(pin, target, a.retire(t, scope)))
+	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	cmd := a.closeExports(t, scope)
+	want, err := s.CloseExports(ctx, pin, target, cmd)
+	require.NoError(t, err)
+	require.NotZero(t, want)
+	before := epochRows(t, f.stores.retentions, exportEpochs)
+	for _, at := range []int{1, 2, 3} {
+		replay, cancel := context.WithCancel(ctx)
+		got, err := s.CloseExports(&receiptDeadline{Context: replay, remaining: at, cancel: cancel}, pin, target, cmd)
+		cancel()
+		require.Zero(t, got)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrExportClosureUnknown)
+		require.Equal(t, before, epochRows(t, f.stores.retentions, exportEpochs))
+	}
+	got, err := s.CloseExports(ctx, pin, target, cmd)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+func TestTransferCloseExportsDelayedCommands(t *testing.T) {
+	p := newAdmissionPair(t)
+	s, target, a := p.a.settlement, p.booking.Target, p.signer()
+	last := p.scope
+	next := last
+	next.Epoch++
+	require.NoError(t, s.RetireExport(p.pin, target, a.retire(t, last)))
+	// Authenticate both delayed channels before the close. The session
+	// is still live when admission encounters the terminal checkpoint.
+	current, _ := p.connect(t, last)
+	future, _ := p.connect(t, next)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	closed, err := s.CloseExports(ctx, p.pin, target, a.closeExports(t, last))
+	require.NoError(t, err)
+	check := p.unchanged(t)
+	for _, channel := range []stream.ExportSession{current, future} {
+		attempt, err := s.AdmitExport(p.pin, target, channel)
+		require.ErrorIs(t, err, ErrTransferConflict)
+		require.Zero(t, attempt)
+	}
+	for _, scope := range []migration.Transfer{last, next} {
+		_, err := s.InspectExport(p.pin, target, a.export(t, scope))
+		require.ErrorIs(t, err, ErrTransferConflict)
+		require.ErrorIs(t, s.RetireExport(p.pin, target, a.retire(t, scope)), ErrTransferConflict)
+		require.ErrorIs(t, s.DrainExport(p.pin, target, a.drain(t, scope)), ErrTransferConflict)
+	}
+	check()
+	got, err := s.CloseExports(ctx, p.pin, target, a.closeExports(t, last))
+	require.NoError(t, err)
+	require.Equal(t, closed, got)
 }
 
 func TestTransferCloseExportsUnspent(t *testing.T) {
