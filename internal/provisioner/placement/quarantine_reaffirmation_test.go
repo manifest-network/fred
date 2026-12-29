@@ -17,6 +17,13 @@ type quarantineReaffirmationFixture struct {
 
 func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Kind) quarantineReaffirmationFixture {
 	t.Helper()
+	f := newReaffirmationFixture(t, confirmed, kinds...)
+	f.quarantine(t)
+	return f
+}
+
+func newReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Kind) quarantineReaffirmationFixture {
+	t.Helper()
 	store := newTestStore(t)
 	requireAdmissionBaseline(t, store, "backend-a", "backend-b")
 	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
@@ -83,21 +90,6 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 	execution := bindExecutionForTest(t, coordinator, executionRuntime("backend-a", "backend-b"))
 	reconciliation, err := reconciliationCoordinatorWithReaderForTest(t, execution, &reconciliationSweepReader{})
 	require.NoError(t, err)
-	quarantine, err := reconciliation.BeginSweep()
-	require.NoError(t, err)
-	// A failed retention endpoint leaves the successfully read provision as
-	// conservative rejected membership, exactly as the collector adapter does.
-	require.NoError(t, quarantine.collection.RecordUntrusted("backend-a", []string{reconciliationSweepLease}))
-	require.NoError(t, quarantine.SealInventory())
-	_, err = quarantine.Project(ReconciliationProjection{
-		UntrustedPositives: map[string][]string{reconciliationSweepLease: {"backend-a"}},
-	})
-	require.NoError(t, err)
-	quarantine.End()
-	require.Equal(t, StateUnusable, store.Lookup(reconciliationSweepLease).State())
-	blocked := coordinator.tryClaimCallback(reconciliationSweepLease, initiation.ID())
-	require.False(t, blocked.Claimed())
-	require.ErrorIs(t, blocked.Err(), ErrOperationSettlementGenerationUnavailable)
 	return quarantineReaffirmationFixture{
 		coordinatorFixture: coordinatorFixture{store: store, coordinator: coordinator, initiation: initiation},
 		reconciliation:     reconciliation,
@@ -111,12 +103,39 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 	}
 }
 
+func (fixture quarantineReaffirmationFixture) quarantine(t *testing.T) {
+	t.Helper()
+	store, coordinator, initiation := fixture.store, fixture.coordinator, fixture.initiation
+	quarantine, err := fixture.reconciliation.BeginSweep()
+	require.NoError(t, err)
+	defer quarantine.End()
+	// A failed retention endpoint leaves the successfully read provision as
+	// conservative rejected membership, exactly as the collector adapter does.
+	require.NoError(t, quarantine.collection.RecordUntrusted("backend-a", []string{reconciliationSweepLease}))
+	require.NoError(t, quarantine.SealInventory())
+	_, err = quarantine.Project(ReconciliationProjection{
+		UntrustedPositives: map[string][]string{reconciliationSweepLease: {"backend-a"}},
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, StateUnusable, store.Lookup(reconciliationSweepLease).State())
+	blocked := coordinator.tryClaimCallback(reconciliationSweepLease, initiation.ID())
+	require.False(t, blocked.Claimed())
+	require.ErrorIs(t, blocked.Err(), ErrOperationSettlementGenerationUnavailable)
+}
+
 func (fixture quarantineReaffirmationFixture) collect(t *testing.T, scenario string) *ReconciliationSweep {
+	t.Helper()
+	sweep := fixture.observe(t, scenario)
+	require.True(t, sweep.WasInFlight(reconciliationSweepLease))
+	return sweep
+}
+
+func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario string) *ReconciliationSweep {
 	t.Helper()
 	sweep, err := fixture.reconciliation.BeginSweep()
 	require.NoError(t, err)
 	t.Cleanup(sweep.End)
-	require.True(t, sweep.WasInFlight(reconciliationSweepLease))
 	row := fixture.row
 	switch scenario {
 	case "wrong generation":
