@@ -168,6 +168,14 @@ no chain requests. A missing reader leaves ordinary operations available
 and cannot issue a migration observation. Individual requests and retries
 have no reader parameter.
 
+The [placement lookup](../internal/provisioner/placement/migration_creation.go)
+checks the target plan against the intent and takes the new UUID only
+from the creation event. Its private observation binds the exact runtime,
+transfer and creation query. Matching it requires the ordered plan again.
+The lookup alone cannot prove registration by the tenant, reserve the
+target, persist a binding, or establish the current lease states.
+The coordinator must check the journal and both leases separately.
+
 The internal [creation reader](../internal/chain/lease_creation.go) makes
 two bounded reads from the same trusted node. It matches the transaction
 result and its single creation event, then checks the raw bytes in the

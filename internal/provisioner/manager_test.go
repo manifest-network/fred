@@ -80,11 +80,12 @@ func TestManagerProviderControlPlaneReaderIssuer(t *testing.T) {
 }
 
 func TestManagerProviderControlPlaneRejectsTypedNilChain(t *testing.T) {
-	var chainClient *chaintest.MockClient
-	control, batcher, err := newManagerProviderControlPlane(chainClient, AckBatcherConfig{})
-	require.Error(t, err)
-	assert.Nil(t, control)
-	assert.Nil(t, batcher)
+	for _, client := range []ManagerChainClient{(*chaintest.MockClient)(nil), (*chain.Client)(nil)} {
+		control, batcher, err := newManagerProviderControlPlane(client, AckBatcherConfig{})
+		require.Error(t, err)
+		assert.Nil(t, control)
+		assert.Nil(t, batcher)
+	}
 }
 
 // requireManagerProvisionCallbackOperation arranges an active operation only

@@ -2,6 +2,8 @@ package migration
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -141,5 +143,19 @@ func TestIntentKeyAndPeerSeparation(t *testing.T) {
 		modified := input
 		modify(&modified)
 		require.Error(t, modified.Validate())
+	}
+}
+
+func TestDecodeDigest(t *testing.T) {
+	expected := sha256.Sum256([]byte("ordered manifest"))
+	canonical := hex.EncodeToString(expected[:])
+	got, ok := DecodeDigest(canonical)
+	require.True(t, ok)
+	require.Equal(t, expected, got)
+	for _, bad := range []string{"", canonical[:62], canonical + "00", strings.Repeat("0", 64),
+		strings.ToUpper(canonical), canonical[:63] + "z"} {
+		got, ok := DecodeDigest(bad)
+		require.False(t, ok)
+		require.Zero(t, got)
 	}
 }

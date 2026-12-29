@@ -18,13 +18,15 @@ import (
 // bound once to the Store/Registry/backend aggregate before any application is
 // constructed; downstream code receives only narrow typed coordinators.
 type ProviderControlPlane interface {
+	providerLeaseOperations
 	MigrationReader() chain.MigrationReader
-	GetLease(context.Context, string) (*billingtypes.Lease, error)
-	GetPendingLeases(context.Context, string) ([]billingtypes.Lease, error)
-	GetActiveLeasesByProvider(context.Context, string) ([]billingtypes.Lease, error)
-	RejectLeases(context.Context, []string, string) (uint64, []string, error)
-	CloseLeases(context.Context, []string, string) (uint64, []string, error)
-	Acknowledge(context.Context, string) (bool, string, error)
+}
+
+// After binding, only the pinned reader can perform migration reads.
+// Keep the ordinary lease port free of the composition-time getter.
+type providerLeaseOperations interface {
+	ReconciliationChain
+	CallbackAcknowledger
 }
 
 // The following narrow read ports remain useful to adapters and tests, but no
@@ -68,7 +70,7 @@ func (observedLeaseUnknown) exactLeaseObservation()      {}
 type boundProviderControlPlane struct {
 	execution    *ExecutionCoordinator
 	providerUUID string
-	control      ProviderControlPlane
+	control      providerLeaseOperations
 	// Pinned once at composition. A retry cannot substitute a new reader.
 	migration chain.MigrationReader
 }
