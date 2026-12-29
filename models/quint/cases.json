@@ -17136,6 +17136,360 @@
     "temporal": "noCleanup"
   },
   {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "distinct_states": 295
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverOldAttached",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverOldDetached",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverHeldLive",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverHeldReopened",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverIdleMismatch",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverIdleRetention",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverRouted",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverMixedReport",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverSpent",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverDrained",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "missAttached",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "missDetached",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "staleProjection",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "globalCutoff",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "lostHistory",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "restartShortcut",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "retentionProof",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "unknownProof",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "partialProof",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "foreignTenant",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "foreignProvider",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "otherGeneration",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "allowLegacy",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "partialIdentity",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "retentionWins",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "stuckQuarantine",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "failedRevision",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "invalidatedToken",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "volatileHold",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "unsafeReservation",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "newCallback",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "leakedClaim",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "acceptRevoked",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "stealNew",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "progress",
+    "sample": false,
+    "distinct_states": 295
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noCommit",
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noSeal",
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noProject",
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noReturn",
+    "sample": false
+  },
+  {
     "model": "migration_retained_placement.qnt",
     "variant": "migrationRetainedPlacement",
     "invariant": "safe",

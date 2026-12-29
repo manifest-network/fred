@@ -164,6 +164,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Recheck the storage caller and worker domain after the exclusive borrow ends. | 1,571 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance, journal confirmation and after releasing the worker domain. | 674 / 143 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
+| [migration_retirement_inventory](migration_retirement_inventory.qnt) | Retire a confirmed or detached generation while an inventory or callback holds an older observation. Require exact evidence before restoring a disputed source. | 295 |
 | [migration_retained_placement](migration_retained_placement.qnt) | Reopen a confirmed typed placement with its lifecycle active or consumed. Distinguish a terminal callback from inconsistent rows and forbid a second publication. | 146 with faults, 21 for progress |
 | [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
 | [migration_durable_receipt](migration_durable_receipt.qnt) | Distinguish delayed writer errors from independent reader and barrier errors. Check private metadata ordering, original handles, the last storage observation and single-use dispatch. | 443 |
@@ -220,6 +221,32 @@ above. To inspect one group, run
 `python3 models/quint/verify.py --model cross_node_restore` and read the
 per-case logs in `results/exhaustive/`.
 The cases that require a specific long interleaving run only under TLC.
+
+### Retiring during inventory or callback settlement
+
+The [retirement model](migration_retirement_inventory.qnt) follows one
+generation and an unrelated lease through one inventory. A teardown can
+consume the attached row or remove its last detached capability after a
+sweep starts. The oracle remembers whether collection began before
+retirement. The implementation checks the inventory cutoff independently.
+Only a committed change may advance it. The placement token survives.
+
+A rejected endpoint can leave a single known owner under dispute. The
+registry can remain busy or go idle on restart. A complete, matching
+provision can restore the original routing in both cases. Retention
+alone preserves healthy history and cannot lift a hold. A mixed report
+includes retention and a conflicting provision. Source availability
+here means only the placement and ticket checks for reservation. Other
+eligibility checks and authorization of any transfer are separate.
+
+A second interleaving lets a callback hold a ticket across retirement.
+The exact owner must give it back even when settlement fails. A stale
+return cannot release a successor. The model excludes a new generation,
+a new sweep after detached deletion, crashes during an open sweep and
+actual I/O. The [73 schedules](migration_retirement_inventory_test.qnt)
+include both orders of seal and retirement, identity faults and late
+settlement. The 40 exhaustive checks cover safety, 24 mutations, ten
+reachability witnesses and five temporal checks.
 
 ### Reopening a retained placement
 
@@ -572,6 +599,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migrationStorageReturn` | The journal confirms the local storage result | The owner accepts it or refuses it after retiring the opening. | The exclusive borrower returns and the final decision runs under weak fairness. |
 | `migrationDispatchDeadline` | The journal confirms the exact adapter result | Dispatch accepts it or refuses it after the join. | Weak fairness for the final check after worker release. A late timer cannot keep an expired result live. |
 | `migration_adapters` | Caller cancellation or backend shutdown during a live receive | The receiver refuses the result and closes its pins. | Weak fairness for delivery of cancellation and for cleanup. Pending storage and journal calls must eventually return. |
+| `migration_retirement_inventory` | A sweep starts or a ticket is held | The sweep finishes and the ticket is released. | Weak fairness for a successful teardown commit, sealing, projection and exact ticket return. |
 | `migration_retained_placement` | One confirmed generation awaits deprovision | Its publication right is consumed exactly once. | At most two restarts, no competing deletion or inconsistent row, weak fairness for recovery and the exact callback. |
 | `migration_adapter_commit` | Waiting at the journal with the stage pinned | The adapter returns a result or a refusal and releases its pins. | Weak fairness for the writer check, write, detach and answer. Cancellation callbacks can remain pending forever. |
 | `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |

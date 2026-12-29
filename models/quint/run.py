@@ -39,6 +39,7 @@ SCHEDULES = (
     ("migration_opening.qnt", "migrationOpeningTests", "migration_opening_test.qnt"),
     ("migration_storage_return.qnt", "migrationStorageReturnTests", "migration_storage_return_test.qnt"),
     ("migration_adapters.qnt", "migrationAdaptersTests", "migration_adapters_test.qnt"),
+    ("migration_retirement_inventory.qnt", "migrationRetirementInventoryTests", "migration_retirement_inventory_test.qnt"),
     ("migration_retained_placement.qnt", "migrationRetainedPlacementTests", "migration_retained_placement_test.qnt"),
     ("migration_adapter_commit.qnt", "migrationAdapterCommitTests", "migration_adapter_commit_test.qnt"),
     ("migration_verification.qnt", "migrationVerificationTests", "migration_verification_test.qnt"),
