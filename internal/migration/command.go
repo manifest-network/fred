@@ -86,13 +86,24 @@ type Intent struct {
 	IntentSHA256      string `json:"intent_sha256"`
 }
 
-func validDigest(value string) bool {
+// DecodeDigest accepts the canonical nonzero SHA-256 representation
+// used by migration commands and local observations. Invalid inputs
+// never return partially decoded bytes.
+func DecodeDigest(value string) ([sha256.Size]byte, bool) {
 	var digest [sha256.Size]byte
 	if len(value) != hex.EncodedLen(len(digest)) {
-		return false
+		return digest, false
 	}
 	_, err := hex.Decode(digest[:], []byte(value))
-	return err == nil && digest != ([sha256.Size]byte{}) && value == hex.EncodeToString(digest[:])
+	if err != nil || digest == ([sha256.Size]byte{}) || value != hex.EncodeToString(digest[:]) {
+		return [sha256.Size]byte{}, false
+	}
+	return digest, true
+}
+
+func validDigest(value string) bool {
+	_, ok := DecodeDigest(value)
+	return ok
 }
 
 func (i Intent) Validate() error {

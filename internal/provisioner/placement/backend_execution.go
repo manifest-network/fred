@@ -115,7 +115,8 @@ func (coordinator *OperationCoordinator) BindBackendRuntime(
 		return nil, fmt.Errorf("verify backend runtime topology: %w", err)
 	}
 	// Obtaining the concrete reader does not issue a chain query. Keep the
-	// composition call outside the bind lock.
+	// composition call outside the bind lock. Concurrent or duplicate
+	// attempts may call the getter. Only the successful bind publishes it.
 	reader := control.MigrationReader()
 	coordinator.bindMu.Lock()
 	defer coordinator.bindMu.Unlock()
