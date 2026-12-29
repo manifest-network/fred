@@ -175,6 +175,8 @@ func sealSnapshotWith(t *testing.T, running bool, spare int, variant snapshotVar
 	return f
 }
 
+// Reopen with the standard resolver even for promoted fixtures. Recovery
+// must honor the booked limits if the operator has changed current sizing.
 func (f *snapshotFixture) recoverSeal(t *testing.T) PrivateImportSeal {
 	t.Helper()
 	if f.bound == (BoundDestination{}) {
@@ -482,7 +484,9 @@ func (f *snapshotFixture) checkClosedReadback(t *testing.T, ctx context.Context,
 	}}
 	got, err := s.SaveImportSnapshot(trip, seal, f.layout)
 	require.True(t, closed)
-	require.Error(t, err)
+	require.ErrorIs(t, err, errDestinationLedgerUnavailable)
+	require.NotErrorIs(t, err, ErrTransferConflict)
+	require.NotErrorIs(t, err, ErrImportSnapshotAbsent)
 	require.NoError(t, ctx.Err())
 	require.NotErrorIs(t, err, context.Canceled)
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
@@ -577,11 +581,19 @@ func rejectDamagedSnapshot(t *testing.T, running bool) {
 			require.Len(t, over, r.Booking.Target.LayoutBytes+1)
 			require.True(t, r.FrozenLayout.matchesMembers(r.Received.Durable))
 		},
+		"unpriced-target": func(r *destinationRecord) {
+			row := &r.FrozenLayout.New.Profiles[0]
+			row.DiskMB, row.ScratchDiskMB = 0, 0
+			r.Booking.Quote.Sizing.Profiles[0] = *row
+			require.False(t, r.FrozenLayout.completeDescription())
+		},
 		"ephemeral-target": func(r *destinationRecord) {
 			l := r.FrozenLayout
 			for i := range l.New.Profiles {
-				l.New.Profiles[i].DiskMB = 0
-				r.Booking.Quote.Sizing.Profiles[i].DiskMB = 0
+				// Preserve valid project limits. Only the stateful-to-scratch
+				// transition should invalidate this member mapping.
+				l.New.Profiles[i].DiskMB, l.New.Profiles[i].ScratchDiskMB = 0, 256
+				r.Booking.Quote.Sizing.Profiles[i] = l.New.Profiles[i]
 			}
 			require.True(t, l.completeDescription())
 			require.False(t, l.matchesMembers(r.Received.Durable))
@@ -781,6 +793,7 @@ func TestImportSnapshotScratchToDurable(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, f.layout, got)
 				require.True(t, l.matchesMembers(2))
+				require.False(t, l.matchesMembers(1))
 				require.False(t, l.matchesMembers(3))
 				ctx, stop := context.WithTimeout(t.Context(), time.Minute)
 				defer stop()

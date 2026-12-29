@@ -52,7 +52,7 @@ func (r destinationRecord) validateSnapshot() error {
 // its identity. Docker still owns image admission and the mapping to XFS.
 func (l transferLayoutV2) matchesMembers(want int) bool {
 	count, ok := l.durableMembers()
-	return ok && want > 0 && count == want
+	return ok && count == want
 }
 
 // Inside the transaction compare a separate decode of the old owner.

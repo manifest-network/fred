@@ -79,8 +79,8 @@ func (l transferLayoutV2) completeDescription() bool {
 			return false
 		}
 	}
-	for _, limit := range l.New.InodesPerSKU {
-		if limit <= 0 {
+	for i, row := range l.New.Profiles {
+		if _, ok := migrationProjectMB(row, l.New.InodesPerSKU[i]); !ok {
 			return false
 		}
 	}
@@ -127,7 +127,8 @@ func (l transferLayoutV2) durableMembers() (int, bool) {
 			count += item.Quantity
 		}
 	}
-	return count, true
+	// Neither encoding nor recovery can produce an empty transfer.
+	return count, count > 0
 }
 
 func (l TransferLayout) Digest() [sha256.Size]byte {

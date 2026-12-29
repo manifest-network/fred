@@ -231,7 +231,7 @@ func TestReceiptRecordedChecksExactMemberAndOwner(t *testing.T) {
 	require.Equal(t, rows, epochRows(t, s, importEpochs))
 	f.reopen(t)
 	closed, err := s.CheckRecordedImport(t.Context(), v)
-	require.EqualError(t, err, "destination ledger unavailable")
+	require.ErrorIs(t, err, errDestinationLedgerUnavailable)
 	require.Zero(t, closed)
 	refuse(f.b.store, v, ErrTransferConflict)
 }
