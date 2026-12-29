@@ -189,7 +189,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_sync_guard](migration_sync_guard.qnt) | One owner check around a locked read. A contended closer cancels work before joining the holder. | 528 |
 | [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. Distinguish failed start, failed publication after the loan and failed teardown after publication. | 460 |
 | [migration_export_drain](migration_export_drain.qnt) | Settle a claimed sender under the original vacant group. Retain the source pin across a lost reply, replay and a later epoch. | 588 |
-| [migration_export_close](migration_export_close.qnt) | End exports at the exact last settled epoch. Hold the protected source through abort, lost replies and restart. | 580 |
+| [migration_export_close](migration_export_close.qnt) | End exports at the exact last settled epoch. Hold the protected source through abort, lost replies and restart. | 690 |
 | [migration_generation](migration_generation.qnt) | Two reusable slots, four generations and repeatable retirement commands. A delayed command for an earlier visit cannot delete the latest data. | 7 |
 
 The capacity example uses two CPUs and a 3:2 ratio on the elastic pool
@@ -417,12 +417,18 @@ epoch for this pin. An abort can still leave the source in protected
 recovery. An earlier success reports a historical stop. It cannot decide
 custody or prove delivery on B.
 
+The outcome tracks this invocation separately from the owner row.
+If staging succeeds, a lost reply can leave a committed close. Failure
+inside the write helper rolls the transaction back. A replay can only
+observe the prior close. Neither a rollback nor a failed replay reports
+an uncertain write, even if a peer commits or aborts before the reply.
+
 The model covers two epochs, one restart and one competing close. It
-abstracts authentication and atomic owner updates. The [67 schedules](migration_export_close_test.qnt)
+abstracts authentication and atomic owner updates. The [78 schedules](migration_export_close_test.qnt)
 include worker substitution, stamp loss, both sides of a lost reply,
 a competing close, an interrupted retry and a delayed abort. TLC reaches
-580 states for safety and termination, and 320 for stable recovery.
-The suite includes 32 safety mutations, 15 reachability witnesses and
+690 states for safety and termination, and 373 for stable recovery.
+The suite includes 35 safety mutations, 19 reachability witnesses and
 four controls that each drop a fairness assumption.
 
 ### Acquiring both lifecycle claims
@@ -578,7 +584,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_sync_guard` | Contended close | The holder returns before the window closes. | A scheduled closer signals cancellation, canceled work returns and the closer joins. Each assumption is checked separately. |
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
 | `migration_export_drain` | Drain requested, with at most one lost response | Return success or refusal under weak fairness for request, transaction, reply and reopen. | Removing any one obligation permits indefinite stuttering. No fairness on worker exit is assumed. |
-| `migration_export_close` | A close command arrives, or a matching closed owner reopens | A request settles. A fresh command after restart can recover the same stop. | Weak fairness for the write and the answer. Successful replay requires a stable closed owner and a fresh matching command and caller that stay live through the reply. |
+| `migration_export_close` | A close command arrives, or a matching closed owner reopens | A request settles. A fresh command after restart can recover the same stop. | Weak fairness for the write and the answer. Successful replay requires a stable closed owner, successful readback and a fresh matching command and caller that stay live through the reply. |
 | `migration_lease_pair` | A registry closes during a restore | Both claims and the operation eventually leave the registry. | Weak fairness for releasing the pair, aborting a remaining preparation and completing a started call. No new recovery traffic. |
 | `migration_creation_read` | One registered lookup, with at most one restart | The call settles. On retry the reader can recover the UUID from complete matching evidence. | Weak fairness for the result, block and reply separately. A successful retry also needs a live caller and the trusted node to return both exact records. |
 | `migration_pending_read` | A bounded read of one lease pair, with one optional retry and a consumer | Each read settles. An observation is checked or discarded on restart. A retry can return a fresh observation. | Weak fairness for the initial tip, paired reads, tip confirmation and reply separately. The consumer needs its own fairness assumption. Successful retry also requires a live caller, matching records, a stable tip and enough time. |
