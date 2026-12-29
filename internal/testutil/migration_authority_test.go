@@ -3094,9 +3094,11 @@ func bypass(v Verifier,a AbortSource) {
 			"newClosePhysicalSubject":         {"newClosePhysicalSubject", "CloseSettlement.startCloseGeneration", "CloseSettlement.inspectStartedClose"},
 			"recordProtectedClose":            {"CloseSettlement.recordProtectedClose", "CloseSettlement.RecordRetention"},
 			"proveCloseRetentionLocked":       {"RetentionStore.proveCloseRetentionLocked", "RetentionStore.requireActiveProofLocked", "RetentionStore.proveActiveLocked", "CloseSettlement.ProveRetention"},
-			"resolveCloseIntentLocked":        {"CallbackStore.resolveCloseIntentLocked", "CloseSettlement.completeTerminal"},
+			"completeTerminal":                {"CloseSettlement.CompleteClose", "CloseSettlement.completeTerminal"},
+			"commitTerminalLocked":            {"CloseSettlement.completeTerminal", "CloseSettlement.commitTerminalLocked"},
+			"resolveCloseIntentLocked":        {"CallbackStore.resolveCloseIntentLocked", "CloseSettlement.commitTerminalLocked"},
 			"newCompleteCloseLeaseMutation":   {"CallbackStore.resolveCloseIntentLocked", "newCompleteCloseLeaseMutation"},
-			"closeProtectionFor":              {"CloseSettlement.closeProtectionFor", "CloseSettlement.RecordRetention", "CloseSettlement.ProveRetention", "CloseSettlement.completeTerminal", "newClosePhysicalSubject", "CloseSettlement.ProtectedVolumeNames"},
+			"closeProtectionFor":              {"CloseSettlement.closeProtectionFor", "CloseSettlement.RecordRetention", "CloseSettlement.ProveRetention", "CloseSettlement.commitTerminalLocked", "newClosePhysicalSubject", "CloseSettlement.ProtectedVolumeNames"},
 			"pinRetainedSource":               {"CloseSettlement.PinRetainedSource", "RetentionStore.pinRetainedSource"},
 			"writeMigrationSource":            {"writeMigrationSource", "RetentionStore.pinRetainedSource", "CloseSettlement.AbortRetainedSource", "CloseSettlement.recordProtectedClose", "CloseSettlement.BindStoppedSource", "RetentionStore.abortClosedRunning", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "workerGuard.drainExport", "workerGuard.claimExport", "CloseSettlement.CloseExports"},
 			"sourceClaim":                     {"type RetainedSourcePin", "RetainedSourcePin.Fence", "RetentionStore.pinRetainedSource", "RetentionStore.PinnedSource", "CloseSettlement.BindStoppedSource", "CloseSettlement.ObserveExportSource", "CloseSettlement.InspectExport", "CloseSettlement.currentExportLocked", "RetainedSourcePin.checkExportScope", "RetainedSourcePin.exportOwner", "CloseSettlement.RetireExport", "CloseSettlement.AdmitExport", "ExportAttempt.Current", "workerGuard.drainExport", "workerGuard.claimExport", "exportLaunch.withExportOwner", "CloseSettlement.ReconcileExportWorker", "CloseSettlement.CloseExports"},
@@ -3613,6 +3615,8 @@ func bypass(store *RetentionStore) {
     _=CloseSettlement{}.recordProtectedClose
     _=CloseSettlement{}.closeProtectionFor
     _=store.proveCloseRetentionLocked
+    _=CloseSettlement{}.completeTerminal
+    _=CloseSettlement{}.commitTerminalLocked
     _=CallbackStore{}.resolveCloseIntentLocked
     _=newCompleteCloseLeaseMutation
     _=store.pinRetainedSource

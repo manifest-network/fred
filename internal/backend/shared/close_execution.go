@@ -10,6 +10,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
+	"github.com/manifest-network/fred/internal/util"
 )
 
 // CloseExecutionClaim is the irreversible-effect capability returned only
@@ -325,12 +326,24 @@ func (s *CloseSettlement) inspectStartedClose(
 	return s.closeOutcomeForResult(subject, result), nil
 }
 
+// CloseInventory removes a lease from the live provision inventory. Delete
+// must be an infallible in-memory operation, including for a missing lease.
+// It runs with that lease's delivery gate held and must not call the journals.
+type CloseInventory interface {
+	Delete(leaseUUID string) bool
+}
+
 // CompleteClose accepts only executor-minted terminal variants. It re-attests
 // the exact close generation before touching release history, then validates
 // the corresponding durable retention fact under the per-lease gate.
+// Delivery of the new close callback cannot start until the live provision
+// has disappeared from the inventory served to a fresh provider sweep.
 func (s *CloseSettlement) CompleteClose(
-	outcome CloseTerminalOutcome,
+	outcome CloseTerminalOutcome, inventory CloseInventory,
 ) (CallbackEntry, error) {
+	if util.IsNilInterface(inventory) {
+		return CallbackEntry{}, errors.New("close requires a live provision inventory")
+	}
 	if s == nil || outcome == nil {
 		return CallbackEntry{}, errors.New("close terminal outcome is invalid")
 	}
@@ -354,13 +367,14 @@ func (s *CloseSettlement) CompleteClose(
 	default:
 		return CallbackEntry{}, fmt.Errorf("unknown close terminal outcome %T", outcome)
 	}
-	return s.completeTerminal(subject.state.claim, completion, retention)
+	return s.completeTerminal(subject.state.claim, completion, retention, inventory)
 }
 
 func (s *CloseSettlement) completeTerminal(
 	claim CloseIntentClaim,
 	outcome closeCompletion,
 	retention ActiveRetentionProof,
+	inventory CloseInventory,
 ) (CallbackEntry, error) {
 	if err := s.requireClaim(claim); err != nil {
 		return CallbackEntry{}, err
@@ -368,6 +382,20 @@ func (s *CloseSettlement) completeTerminal(
 	unlock := s.lockLease(claim.LeaseUUID())
 	defer unlock()
 
+	// Committing the outbox wakes replay independently of the actor's
+	// notification. Keep only the delivery gate across projection removal,
+	// after both the journal transactions and retention read lock have ended.
+	entry, err := s.commitTerminalLocked(claim, outcome, retention)
+	if err != nil {
+		return CallbackEntry{}, err
+	}
+	inventory.Delete(claim.LeaseUUID())
+	return entry, nil
+}
+
+func (s *CloseSettlement) commitTerminalLocked(
+	claim CloseIntentClaim, outcome closeCompletion, retention ActiveRetentionProof,
+) (CallbackEntry, error) {
 	// This check precedes release retirement. A stale execution generation must
 	// never delete the still-live release and fail only at the later callback CAS.
 	if err := s.callbacks.view(func(tx *bolt.Tx) error { return verifyCloseTerminalTx(tx, claim) }); err != nil {

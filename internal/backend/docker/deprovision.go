@@ -486,10 +486,9 @@ func (b *Backend) completeCloseOutcome(
 	if err := b.failureDiagnostics.PublishCloseFailure(outcome); err != nil {
 		return fmt.Errorf("publish interrupted close diagnostics: %w", err)
 	}
-	if _, err := b.closeSettlement.CompleteClose(outcome); err != nil {
+	if _, err := b.closeSettlement.CompleteClose(outcome, b.provisionStore); err != nil {
 		return fmt.Errorf("complete durable close: %w", err)
 	}
-	b.provisionStore.Delete(outcome.LeaseUUID())
 	b.releaseLeaseAllocations(outcome.LeaseUUID(), outcome.Items())
 	if b.callbackSender != nil {
 		b.callbackSender.NotifyPendingCallbacks()

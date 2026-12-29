@@ -134,7 +134,7 @@ func completeDestroyedCloseForTest(
 		require.FailNowf(t, "close outcome remained pending", "%s", pending.Error())
 	}
 	require.True(t, ok, "close outcome = %T, want destroyed", outcome)
-	_, err = settlement.CompleteClose(destroyed)
+	_, err = settlement.CompleteClose(destroyed, b.provisionStore)
 	require.NoError(t, err)
 }
 

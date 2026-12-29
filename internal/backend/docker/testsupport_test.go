@@ -1208,7 +1208,7 @@ func putActiveRetentionViaSettlement(
 	outcome := fixtureClose.ExecuteClose(context.Background(), execution)
 	retained, ok := outcome.(shared.CloseExecutionRetained)
 	require.Truef(t, ok, "fixture retention close remained nonterminal: %T", outcome)
-	_, err = fixtureClose.CompleteClose(retained)
+	_, err = fixtureClose.CompleteClose(retained, &backendProvisionStore{backend: &Backend{}})
 	require.NoError(t, err)
 	acknowledgePendingCallbacksForTest(t, authority.callbacks)
 	entry, err := store.Get(desired.OriginalLeaseUUID)

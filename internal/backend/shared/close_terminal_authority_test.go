@@ -107,14 +107,14 @@ func TestCloseTerminalAuthorityReattestsBeforeReleaseRetirement(t *testing.T) {
 	require.True(t, ok, "unrelated valid debt does not block this namespace")
 	invalid := outcome
 	invalid.authority = closeTerminalAuthority{}
-	_, err := settlement.CompleteClose(invalid)
+	_, err := settlement.CompleteClose(invalid, &testCloseInventory{})
 	require.Error(t, err, "physical evidence without journal authority cannot settle")
 	otherSpec := seedCloseSettlementRelease(t, stores, "close-proof-other")
 	otherExecution := startTestCloseExecution(t, settlement, admitSettlementClose(t, settlement, otherSpec.LeaseUUID, false))
 	other, ok := settlement.ExecuteClose(t.Context(), otherExecution).(CloseExecutionDestroyed)
 	require.True(t, ok)
 	invalid.authority = other.authority
-	_, err = settlement.CompleteClose(invalid)
+	_, err = settlement.CompleteClose(invalid, &testCloseInventory{})
 	require.Error(t, err, "another exact subject's quiescence proof cannot settle")
 
 	// Simulate durable evidence changing after observation. Production Begin
@@ -127,7 +127,7 @@ func TestCloseTerminalAuthorityReattestsBeforeReleaseRetirement(t *testing.T) {
 	require.NoError(t, stores.callbacks.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(volumeLaunchDebtBucketName).Put([]byte(volumeLaunchKey(changed)), data)
 	}))
-	_, err = settlement.CompleteClose(outcome)
+	_, err = settlement.CompleteClose(outcome, &testCloseInventory{})
 	require.ErrorIs(t, err, ErrVolumeLaunchUnsettled)
 	active, err := stores.releases.LatestActive(claim.LeaseUUID())
 	require.NoError(t, err)

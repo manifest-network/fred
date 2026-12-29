@@ -75,7 +75,7 @@ func completeDestroyedForTest(
 	settlement *CloseSettlement,
 	claim CloseIntentClaim,
 ) (CallbackEntry, error) {
-	return settlement.completeTerminal(claim, closeCompletionDestroyed, ActiveRetentionProof{})
+	return settlement.completeTerminal(claim, closeCompletionDestroyed, ActiveRetentionProof{}, &testCloseInventory{})
 }
 
 func completeRetainedForTest(
@@ -83,7 +83,7 @@ func completeRetainedForTest(
 	claim CloseIntentClaim,
 	proof ActiveRetentionProof,
 ) (CallbackEntry, error) {
-	return settlement.completeTerminal(claim, closeCompletionRetained, proof)
+	return settlement.completeTerminal(claim, closeCompletionRetained, proof, &testCloseInventory{})
 }
 
 func advanceCloseGenerationForTest(

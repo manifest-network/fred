@@ -12,6 +12,45 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
 )
 
+type testCloseInventory struct {
+	removed []string
+	observe func(string)
+}
+
+func (i *testCloseInventory) Delete(lease string) bool {
+	if i.observe != nil {
+		i.observe(lease)
+	}
+	i.removed = append(i.removed, lease)
+	return true
+}
+
+func watchCloseInventory(t *testing.T, s *CloseSettlement, expected string) *testCloseInventory {
+	t.Helper()
+	return &testCloseInventory{observe: func(lease string) {
+		t.Helper()
+		require.Equal(t, expected, lease)
+		// Replay has a committed entry, but cannot select it yet. Another
+		// lease can still make progress and retention is no longer locked.
+		if release, ok := s.callbacks.tryLockDeliveryLease(lease); ok {
+			release()
+			t.Fatal("replay could select the close before inventory removal")
+		}
+		release, ok := s.callbacks.tryLockDeliveryLease("11111111-1111-4111-8111-111111111111")
+		require.True(t, ok)
+		release()
+		require.True(t, s.retentions.mu.TryLock())
+		s.retentions.mu.Unlock()
+		pending, err := s.callbacks.listPending(lease)
+		require.NoError(t, err)
+		require.NotEmpty(t, pending)
+		require.Equal(t, "deprovisioned", string(pending[len(pending)-1].Status))
+		_, found, err := s.callbacks.getCloseIntentLocked(lease)
+		require.NoError(t, err)
+		require.False(t, found)
+	}}
+}
+
 type testCloseMutation struct {
 	run func(context.Context) error
 }
@@ -83,11 +122,23 @@ func TestCloseExecutionDestroyedCrossesDurableGenerationAndSettlesOnce(t *testin
 	outcome := settlement.ExecuteClose(context.Background(), execution)
 	destroyed, ok := outcome.(CloseExecutionDestroyed)
 	require.True(t, ok)
-	entry, err := settlement.CompleteClose(destroyed)
+	for _, missing := range []CloseInventory{nil, (*testCloseInventory)(nil)} {
+		_, err = settlement.CompleteClose(destroyed, missing)
+		require.ErrorContains(t, err, "inventory")
+		_, found, err = settlement.GetCloseIntent(spec.LeaseUUID)
+		require.NoError(t, err)
+		require.True(t, found)
+	}
+	inventory := watchCloseInventory(t, settlement, spec.LeaseUUID)
+	entry, err := settlement.CompleteClose(destroyed, inventory)
 	require.NoError(t, err)
 	assert.Equal(t, "deprovisioned", string(entry.Status))
 	assert.False(t, entry.Retained)
-	_, err = settlement.CompleteClose(destroyed)
+	release, ok := settlement.callbacks.tryLockDeliveryLease(spec.LeaseUUID)
+	require.True(t, ok)
+	release()
+	_, err = settlement.CompleteClose(destroyed, inventory)
+	require.Equal(t, []string{spec.LeaseUUID}, inventory.removed)
 	require.Error(t, err, "a copied terminal result must not settle twice")
 }
 
@@ -167,7 +218,9 @@ func TestCloseExecutionRetainedRequiresExactActiveRetention(t *testing.T) {
 	outcome := settlement.ExecuteClose(context.Background(), execution)
 	retained, ok := outcome.(CloseExecutionRetained)
 	require.True(t, ok)
-	entry, err := settlement.CompleteClose(retained)
+	inventory := watchCloseInventory(t, settlement, spec.LeaseUUID)
+	entry, err := settlement.CompleteClose(retained, inventory)
+	require.Equal(t, []string{spec.LeaseUUID}, inventory.removed)
 	require.NoError(t, err)
 	assert.True(t, entry.Retained)
 }
@@ -208,7 +261,9 @@ func TestCloseExecutionStaleGenerationCannotRetireRelease(t *testing.T) {
 	second, err := settlement.RetryCloseExecution(pending)
 	require.NoError(t, err)
 	incomplete = false
-	_, err = settlement.CompleteClose(firstOutcome)
+	inventory := watchCloseInventory(t, settlement, spec.LeaseUUID)
+	_, err = settlement.CompleteClose(firstOutcome, inventory)
+	require.Empty(t, inventory.removed)
 	require.ErrorContains(t, err, "changed before precise mutation")
 	releases, err := stores.releases.List(spec.LeaseUUID)
 	require.NoError(t, err)
@@ -216,7 +271,8 @@ func TestCloseExecutionStaleGenerationCannotRetireRelease(t *testing.T) {
 
 	secondOutcome, ok := settlement.ExecuteClose(context.Background(), second).(CloseExecutionDestroyed)
 	require.True(t, ok)
-	_, err = settlement.CompleteClose(secondOutcome)
+	_, err = settlement.CompleteClose(secondOutcome, inventory)
+	require.Equal(t, []string{spec.LeaseUUID}, inventory.removed)
 	require.NoError(t, err)
 }
 
@@ -277,10 +333,10 @@ func TestCloseExecutionRecoveryAfterStartedCrash(t *testing.T) {
 	require.True(t, acquired)
 	destroyed, ok := recovered.(CloseExecutionDestroyed)
 	require.True(t, ok)
-	_, err = secondSettlement.CompleteClose(destroyed)
+	_, err = secondSettlement.CompleteClose(destroyed, &testCloseInventory{})
 	require.NoError(t, err)
 
-	_, err = secondSettlement.CompleteClose(staleDestroyed)
+	_, err = secondSettlement.CompleteClose(staleDestroyed, &testCloseInventory{})
 	require.ErrorContains(t, err, "another settlement")
 }
 
@@ -302,7 +358,7 @@ func TestCloseExecutionCopiedTerminalOutcomeSettlesAtMostOnce(t *testing.T) {
 		go func(copy CloseExecutionDestroyed) {
 			defer wg.Done()
 			<-start
-			_, err := settlement.CompleteClose(copy)
+			_, err := settlement.CompleteClose(copy, &testCloseInventory{})
 			errs <- err
 		}(destroyed)
 	}
