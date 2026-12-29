@@ -3266,7 +3266,11 @@ func (s *Store) projectInventory(
 
 		case projection.Placements[leaseUUID] != "":
 			backendName := projection.Placements[leaseUUID]
-			if exists && existing.Conflict &&
+			if retained, handled := s.projectRetiredOwnerLocked(
+				fence, projection.AbsenceEvidence, leaseUUID, backendName, now,
+			); handled {
+				candidate = retained
+			} else if exists && existing.Conflict &&
 				!s.canResolveInventoryQuarantineLocked(projection, leaseUUID, existing, backendName) {
 				// Inventory is not an operator conflict-resolution capability. Preserve
 				// and enlarge an ordinary or multi-candidate quarantine rather than
