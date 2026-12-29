@@ -1853,7 +1853,7 @@ func bypass() {
 			"withAdapterLifetime":   {"withAdapterLifetime", "newExportReader", "importPreparer.receiverFor"},
 			"withAdapterScope":      {"withAdapterScope", "withAdapterLifetime", "importPreparer.receiveAndRecord", "importPreparer.withRecordedReader", "importPreparer.saveRecordedLayout"},
 			"adapterWork":           {"type adapterWork", "withAdapterScope", "adapterWork.Err"},
-			"checkAdapterLifetime":  {"checkAdapterLifetime", "withAdapterScope", "adapterWork.Err", "importPreparer.pinnedReceiver", "importPreparer.receiveAndRecord", "importPreparer.withRecordedReader"},
+			"checkAdapterLifetime":  {"checkAdapterLifetime", "withAdapterScope", "adapterWork.Err", "importPreparer.pinnedReceiver", "importPreparer.receiveAndRecord", "importPreparer.withRecordedReader", "importPreparer.saveRecordedLayout"},
 			"observeImport":         {"type heldImport", "importPreparer.prepareStage", "heldImport.inspectStorage"},
 			"checkHeldImport":       {"storageInspection.checkHeldImport", "importPreparer.prepareStage"},
 			"sameTransferMount":     {"xfsVolumeManager.sameTransferMount", "xfsVolumeManager.openTransferDevice", "retainedReservation.openSourceFiles", "retainedReservation.measureSource", "storageInspection.syncPinnedImport", "privateImportSet.checkPrivateOwner", "privateImportSet.inspectPrivateSet", "recordedStorage.compareSet", "transferParent.currentTransferParent"},

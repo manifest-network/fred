@@ -53,6 +53,7 @@ SCHEDULES = (
     ("migration_handoff_snapshot.qnt", "migrationHandoffSnapshotTests", "migration_handoff_snapshot_test.qnt"),
     ("migration_creation_read.qnt", "migrationCreationReadTests", "migration_creation_read_test.qnt"),
     ("migration_pending_read.qnt", "migrationPendingReadTests", "migration_pending_read_test.qnt"),
+    ("migration_lease_pair.qnt", "migrationLeasePairTests", "migration_lease_pair_test.qnt"),
     ("migration_receipt_commit.qnt", "migrationReceiptCommitTests", "migration_receipt_commit_test.qnt"),
     ("migration_receipt_recovery.qnt", "migrationReceiptRecoveryTests", "migration_receipt_recovery_test.qnt"),
 )

@@ -26,6 +26,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/maintenanceid"
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
@@ -65,6 +66,10 @@ var maintenanceCallbackFixtures sync.Map
 
 type maintenanceReconciliationChain struct {
 	placement.MaintenanceLeaseReader
+}
+
+func (maintenanceReconciliationChain) MigrationReader() chain.MigrationReader {
+	return chain.MigrationReader{}
 }
 
 func (maintenanceReconciliationChain) GetPendingLeases(

@@ -54,6 +54,15 @@ of the intent. Use an ordered schema, reject duplicates and ambiguous encodings,
 and compare the complete identity on reuse. Resolve profiles on the owning
 hosts. B need not serve the old SKU. Reject a changed profile before reservation.
 
+During planning, placement can read the original request of a confirmed
+provision or restore under its exact source reservation. It checks both
+durable rows against the cache and binds the request to the lifecycle ID,
+tenant, provider, placement revision and storage identities. A consumed
+callback generation can still identify the request. It cannot authorize a
+callback or prove that storage was retained. Legacy inventory alone cannot
+supply the request. The result is informational. Recheck it under the claims
+at admission and obtain independent chain and backend evidence.
+
 There are two write-once additions to the intent.
 
 1. A running source has no retention row yet. Pin its exact active release,
@@ -152,6 +161,21 @@ the lease to check provider, tenant, ordered items and sealed manifest hash.
 Ambiguous or unavailable evidence keeps the operation pending. Bind the
 observed UUID once, including on the cancellation path for
 reconciliation only. Creating a new target cannot reset an expired deadline.
+
+Placement can receive a concrete `chain.MigrationReader` from the bound
+chain client. Its two methods read creation and pending evidence. It never
+exposes the client's transaction or signing methods. The registered
+chain ID must match the primary signer's configured network before
+the first query, even if the node agrees with the request. A second client on
+the same connection cannot consume the original observations. A restart
+requires fresh reads even if the registration and deadline are unchanged.
+
+The manager derives the read-only migration client from the same client
+used for ordinary lease reads and acknowledgments. Placement stores that
+concrete reader once when binding the backend runtime. Binding performs
+no chain requests. A missing reader leaves ordinary operations available
+and cannot issue a migration observation. Individual requests and retries
+have no reader parameter.
 
 The internal [creation reader](../internal/chain/lease_creation.go) makes
 two bounded reads from the same trusted node. It matches the transaction
@@ -1419,6 +1443,11 @@ Keep any worker stamp and bind the new row to its owner. New grants,
 advances and stale cancellations cannot overwrite the closure. A fresh
 abort still preserves the original data for recovery.
 
+An error after the transaction has staged the closed checkpoint can mean
+the write committed. In that case the caller gets `ErrExportClosureUnknown`.
+A rejected write or a failed replay of an existing stop returns the error
+without that marker. Neither case returns a usable result on error.
+
 After a lost reply, reacquire the pin and retry the same scope with a
 live command. The result is a historical fact about A. It cannot prove
 that B received a volume or authorize a placement change, activation or
@@ -2495,9 +2524,10 @@ Neither description permits storage access or activation.
 
 Validate the canonical ordered container paths of every image on
 admission and recovery, including services without durable storage.
-Only paths mapped to retained volumes need the additional XFS rules
-for project markers and component lengths. Recover the committed order
-exactly. A duplicate or overlapping declaration cannot be repaired by
+Every service with a durable target disk needs paths that satisfy the
+XFS rules for project markers and component lengths. This includes an
+upgrade from scratch. Only existing durable source volumes contribute
+members to the sealed transfer. Recover the committed order exactly. A duplicate or overlapping declaration cannot be repaired by
 sorting the stored description.
 
 The [private seal](../internal/backend/shared/migration_private_seal_linux.go)

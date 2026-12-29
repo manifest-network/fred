@@ -33,6 +33,20 @@ var (
 	ErrCreationMismatch = errors.New("lease creation evidence does not match")
 )
 
+// MigrationReader exposes only creation and pending observations. Its
+// zero value cannot read. Reacquiring it from the same client preserves
+// the issuer even when the caller no longer holds that client.
+type MigrationReader struct {
+	client *Client
+}
+
+// MigrationReader gives placement a read-only view of this exact client.
+// A narrow interface over *Client would still expose its other methods
+// through a type assertion.
+func (c *Client) MigrationReader() MigrationReader {
+	return MigrationReader{client: c}
+}
+
 // LeaseCreationQuery describes one registered transaction. It has no
 // target UUID. Only the chain's creation event can supply that identity.
 // Compare the count of ordered items, not the sum of their quantities.
@@ -50,7 +64,7 @@ type LeaseCreationQuery struct {
 // It gives no evidence of current pending state, time remaining, the
 // target's exact items, placement, or authorization to activate a lease.
 type LeaseCreation struct {
-	reader *Client
+	reader MigrationReader
 	query  LeaseCreationQuery
 	block  leaseBlock
 	lease  string
@@ -62,10 +76,18 @@ func (o LeaseCreation) LeaseUUID() string { return o.lease }
 // BlockHeight identifies the block containing the registered bytes.
 func (o LeaseCreation) BlockHeight() int64 { return o.block.height }
 
+// The primary signer fixes the provider network for the client lifetime.
+// A query or a response from a different chain cannot choose it.
+func (r MigrationReader) accepts(q LeaseCreationQuery) bool {
+	c := r.client
+	return c != nil && c.signerPool != nil && c.signerPool.primary != nil &&
+		q.ChainID == c.signerPool.primary.chainID && q.valid()
+}
+
 // Matches checks the exact observation before it can be used for another
 // read. A serialized UUID and height cannot reconstruct this observation.
-func (o LeaseCreation) Matches(c *Client, q LeaseCreationQuery) bool {
-	return c != nil && o.reader == c && o.query == q && q.valid() && o.block.valid() &&
+func (o LeaseCreation) Matches(r MigrationReader, q LeaseCreationQuery) bool {
+	return o.reader == r && o.query == q && r.accepts(q) && o.block.valid() &&
 		canonicalCreationUUID(o.lease) && o.lease != q.SourceLease
 }
 
@@ -86,9 +108,10 @@ func (q LeaseCreationQuery) valid() bool {
 // LookupLeaseCreation queries the configured trusted node once for the
 // result and once for its block, within one bounded read. A timeout or a
 // missing index entry must be reconciled against the same signed bytes.
-func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) (LeaseCreation, error) {
+func (r MigrationReader) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) (LeaseCreation, error) {
 	var none LeaseCreation
-	if c == nil || c.conn == nil || util.IsNilInterface(c.txService) || util.IsNilInterface(ctx) || !q.valid() {
+	c := r.client
+	if !r.accepts(q) || c.conn == nil || util.IsNilInterface(c.txService) || util.IsNilInterface(ctx) {
 		return none, ErrInvalidCreationQuery
 	}
 	work, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -131,7 +154,7 @@ func (c *Client) LookupLeaseCreation(ctx context.Context, q LeaseCreationQuery) 
 	if !matched {
 		return none, ErrCreationMismatch
 	}
-	return LeaseCreation{reader: c, query: q, block: included, lease: lease}, nil
+	return LeaseCreation{reader: r, query: q, block: included, lease: lease}, nil
 }
 
 // Check the caller directly and last. Its deadline may already have

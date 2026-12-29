@@ -9,6 +9,8 @@ import (
 
 	sdktypes "github.com/cosmos/cosmos-sdk/types"
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
+
+	"github.com/manifest-network/fred/internal/chain"
 )
 
 // MockClient is a mock implementation of chain client methods for testing.
@@ -25,6 +27,9 @@ type MockClient struct {
 	GetCreditAccountFunc          func(ctx context.Context, tenant string) (*billingtypes.CreditAccount, sdktypes.Coins, error)
 	PingFunc                      func(ctx context.Context) error
 }
+
+// MigrationReader supplies no migration authority to ordinary client tests.
+func (*MockClient) MigrationReader() chain.MigrationReader { return chain.MigrationReader{} }
 
 // GetLease calls the mock function if set, otherwise returns nil.
 func (m *MockClient) GetLease(ctx context.Context, leaseUUID string) (*billingtypes.Lease, error) {

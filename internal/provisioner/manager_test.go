@@ -67,6 +67,18 @@ func (reader managerTestLeaseReader) GetLease(
 	return &lease, nil
 }
 
+func TestManagerProviderControlPlaneReaderIssuer(t *testing.T) {
+	primary, second := &chain.Client{}, &chain.Client{}
+	control, _, err := newManagerProviderControlPlane(primary, AckBatcherConfig{})
+	require.NoError(t, err)
+	// Compare the sealed reader by identity. Two zero-valued clients
+	// look identical to a deep structural comparison.
+	reader := control.MigrationReader()
+	require.True(t, reader == primary.MigrationReader())
+	require.False(t, reader == second.MigrationReader())
+	require.False(t, reader == (chain.MigrationReader{}))
+}
+
 func TestManagerProviderControlPlaneRejectsTypedNilChain(t *testing.T) {
 	var chainClient *chaintest.MockClient
 	control, batcher, err := newManagerProviderControlPlane(chainClient, AckBatcherConfig{})

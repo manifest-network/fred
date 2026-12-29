@@ -74,10 +74,10 @@ func (p PendingPair) Deadline() time.Time { return p.deadline }
 // CheckedLeases returns detached records for comparison with the sealed
 // plan. Supplying the same UUID on a different client cannot renew them.
 // The owner still needs fresh observations at each decision.
-func (p PendingPair) CheckedLeases(c *Client, origin LeaseCreation, budget PendingBudget) (billingtypes.Lease, billingtypes.Lease, error) {
+func (p PendingPair) CheckedLeases(r MigrationReader, origin LeaseCreation, budget PendingBudget) (billingtypes.Lease, billingtypes.Lease, error) {
 	var none billingtypes.Lease
 	budget.Cutoff = budget.Cutoff.UTC()
-	if !origin.Matches(c, origin.query) || p.origin != origin || p.budget != budget {
+	if !origin.Matches(r, origin.query) || p.origin != origin || p.budget != budget {
 		return none, none, ErrInvalidPendingQuery
 	}
 	source, target := copyPendingLease(p.source), copyPendingLease(p.target)
@@ -117,11 +117,12 @@ func (p PendingPair) checkBudget(now time.Time, elapsed time.Duration) error {
 // identical chain tips. All five RPCs share a single deadline. The
 // observation alone says nothing about item fit, billing policy,
 // placement exclusion or physical custody.
-func (c *Client) ObservePendingPair(ctx context.Context, origin LeaseCreation, budget PendingBudget) (PendingPair, error) {
+func (r MigrationReader) ObservePendingPair(ctx context.Context, origin LeaseCreation, budget PendingBudget) (PendingPair, error) {
 	var none PendingPair
+	c := r.client
 	budget.Cutoff = budget.Cutoff.UTC()
 	needed, valid := budget.total()
-	if !valid || util.IsNilInterface(ctx) || !origin.Matches(c, origin.query) || c.conn == nil {
+	if !valid || util.IsNilInterface(ctx) || !origin.Matches(r, origin.query) || c.conn == nil {
 		return none, ErrInvalidPendingQuery
 	}
 	md, _ := metadata.FromOutgoingContext(ctx)

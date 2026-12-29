@@ -59,12 +59,8 @@ func Parse(paths []string) (Bindings, error) {
 		if first == ProjectMarker || first == WritablePaths {
 			return Bindings{}, errBindings
 		}
-		// A previously admitted target cannot be an ancestor. A
-		// lexicographically intervening sibling may separate the two.
-		for _, prior := range names {
-			if strings.HasPrefix(rel, prior+"/") {
-				return Bindings{}, errBindings
-			}
+		if _, overlaps := declaredAncestor(names, rel); overlaps {
+			return Bindings{}, errBindings
 		}
 		names = append(names, rel)
 	}
