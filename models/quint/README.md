@@ -471,11 +471,14 @@ request. Charge all elapsed time up to delivery, including the copy, and
 recheck both directions of wall clock skew. Require strict room against
 the original deadline. The model checks one invocation per observed read
 because checking a copy leaves the underlying evidence unchanged. It
-represents a restart by discarding the previous read.
+allows a restart to discard an unconsumed observation. A completed
+probe ends this trace. Reboot cannot erase the consumer's elapsed time.
+Separate controls expose skipping the initial read time, accepting an
+over-age result and relying on an old block despite ample budget.
 
-The [233 schedules](migration_pending_read_test.qnt) include equality at
+The [240 schedules](migration_pending_read_test.qnt) include equality at
 the cutoff, independent clock jumps, competing errors and a restart
-before use. The 134 TLC cases include two safety checks, 89 mutations,
+before use. The 135 TLC cases include two safety checks, 90 mutations,
 31 witnesses and 12 temporal checks. TLC reaches 2,896 states for a read,
 1,909 for stable retry and 3,901 through delivery.
 

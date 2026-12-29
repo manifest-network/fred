@@ -7325,6 +7325,15 @@
     "variant": "migrationPendingRead",
     "invariant": "delivered",
     "expect_violation": true,
+    "step": "forgetReadAge",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_pending_read.qnt",
+    "variant": "migrationPendingRead",
+    "invariant": "delivered",
+    "expect_violation": true,
     "step": "useOverAge",
     "exhaustive": true,
     "sample": false

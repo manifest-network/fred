@@ -26,8 +26,9 @@ module migrationPendingRead {
     | RejectSkew | RejectHeight | RejectOutage | RetryInvalid | RetryMismatch | RetryExpired
     | ConflateCancel | SpendStale | StaleOrigin
     | PreferOutage | PreferMismatch | RejectMoved
-    | SkipClient | SkipQuery | SkipOrigin | SkipCutoff | TotalOnly | TrustReply
-    | SkipAge | SkipPast | SkipFuture | RefundTime | SkipForward | RenewWindow
+  // Consumer failures are independent of the RPC phase.
+  type UseFault = CheckAll | SkipClient | SkipQuery | SkipOrigin | SkipCutoff | TotalOnly | TrustReply
+    | SkipReadAge | SkipAge | SkipPast | SkipFuture | RefundTime | SkipForward | RenewWindow
   type Request = { client: int, query: int, block: int, cost: Budget, cutoff: int }
   type Delivery = { request: Request, pause: int, shift: int, result: Phase }
   type Inspection = Waiting | Checked(Delivery)
@@ -201,11 +202,15 @@ module migrationPendingRead {
   // Reacquire both historical inclusion and the entire query on a new
   // client. Only a moving tip advances to the next reference snapshot.
   // Preserve the operation cutoff and the elapsed work across restart.
+  // Check exactly one use of a reply. Reboot can discard an unconsumed
+  // observation, but must not rewind time after the consumer's probe.
+  val canRestart = s.delivery == Waiting and s.boot == 1 and
+    Set(exact, offline, tight, skewed, moving).contains(s.facts)
   action restart(f: Fault): bool = {
     val e = s.facts
     val source = if (e == moving) another else e
     all {
-      s.boot == 1, Set(exact, offline, tight, skewed, moving).contains(e),
+      canRestart,
       s' = if (f == ReuseRead) { ...s, boot: 2, caller: Active }
            else { ...s, phase: Open, boot: 2, caller: Active, delay: 0,
                   facts: { ...source, client: if (f == StaleOrigin) 1 else 2, outage: Online,
@@ -291,15 +296,15 @@ module migrationPendingRead {
   val otherBudget = { ...issued, cost: redistributed }
   val otherCutoff = { ...issued, cutoff: s.limit + 1 }
 
-  action inspect(q: Request, pause: int, shift: int, f: Fault): bool = {
+  action inspect(q: Request, pause: int, shift: int, f: UseFault): bool = {
     val e = s.facts
     val bound = and {
       q.client == e.client or f == SkipClient, q.query == 1 or f == SkipQuery,
       q.block == birth.block or f == SkipOrigin, q.cutoff == e.cutoff or f == SkipCutoff,
       q.cost == e.cost or (f == TotalOnly and total(q.cost) == total(e.cost)),
     }
-    val elapsed = s.delay + pause
-    val wall = e.wall + e.jump + elapsed + shift
+    val elapsed = if (f == SkipReadAge) pause else s.delay + pause
+    val wall = e.wall + e.jump + s.delay + pause + shift
     val accounted = later(e.first.now, e.wall) + elapsed
     val at = if (f == RefundTime) wall else if (f == SkipForward) accounted else later(wall, accounted)
     val stale = or {
@@ -336,21 +341,21 @@ module migrationPendingRead {
     | Checked(d) => s.phase == Observed and d.result == deliveryOutcome(d)
   }
   action checkDelivery = any {
-    inspect(issued, 0, 0, Sound),
-    inspect(issued, 1, 0, Sound),
-    inspect(issued, 3, -3, Sound),
-    inspect(issued, 0, 3, Sound),
-    inspect(issued, 4, 0, Sound),
-    inspect(issued, 5, 0, Sound),
-    inspect(issued, 5, -5, Sound),
-    inspect(issued, 0, 5, Sound),
-    inspect(issued, 0, -5, Sound),
-    inspect(foreign, 0, 0, Sound),
-    inspect(otherQuery, 0, 0, Sound),
-    inspect(otherBlock, 0, 0, Sound),
-    inspect(otherBudget, 0, 0, Sound),
-    inspect(otherCutoff, 0, 0, Sound),
-    inspect(otherBudget, 5, 0, Sound),
+    inspect(issued, 0, 0, CheckAll),
+    inspect(issued, 1, 0, CheckAll),
+    inspect(issued, 3, -3, CheckAll),
+    inspect(issued, 0, 3, CheckAll),
+    inspect(issued, 4, 0, CheckAll),
+    inspect(issued, 5, 0, CheckAll),
+    inspect(issued, 5, -5, CheckAll),
+    inspect(issued, 0, 5, CheckAll),
+    inspect(issued, 0, -5, CheckAll),
+    inspect(foreign, 0, 0, CheckAll),
+    inspect(otherQuery, 0, 0, CheckAll),
+    inspect(otherBlock, 0, 0, CheckAll),
+    inspect(otherBudget, 0, 0, CheckAll),
+    inspect(otherCutoff, 0, 0, CheckAll),
+    inspect(otherBudget, 5, 0, CheckAll),
   }
   action consume = any { step, checkDelivery }
   temporal checked = (s.phase == Observed) leadsTo (s.phase != Observed or s.delivery != Waiting)
@@ -508,6 +513,7 @@ module migrationPendingRead {
   action useEquivalentTotal = any { step, inspect(otherBudget, 0, 0, TotalOnly) }
   action useLaterCutoff = any { step, inspect(otherCutoff, 0, 0, SkipCutoff) }
   action useInitialReply = any { step, inspect(issued, 5, -5, TrustReply) }
+  action forgetReadAge = any { step, inspect(issued, 3, -3, SkipReadAge) }
   action useOverAge = any { step, inspect(issued, 5, -5, SkipAge) }
   action useOldBlock = any { step, inspect(issued, 0, 5, SkipPast) }
   action useFutureBlock = any { step, inspect(issued, 0, -5, SkipFuture) }
