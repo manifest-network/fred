@@ -164,7 +164,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Recheck the storage caller and worker domain after the exclusive borrow ends. | 1,571 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance, journal confirmation and after releasing the worker domain. | 674 / 143 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
-| [migration_retained_placement](migration_retained_placement.qnt) | Reopen a confirmed typed placement with its lifecycle active or consumed. Distinguish a terminal callback from inconsistent rows and forbid a second publication. | 155 with faults, 21 for progress |
+| [migration_retained_placement](migration_retained_placement.qnt) | Reopen a confirmed typed placement with its lifecycle active or consumed. Distinguish a terminal callback from inconsistent rows and forbid a second publication. | 146 with faults, 21 for progress |
 | [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
 | [migration_durable_receipt](migration_durable_receipt.qnt) | Distinguish delayed writer errors from independent reader and barrier errors. Check private metadata ordering, original handles, the last storage observation and single-use dispatch. | 443 |
 | [migration_prefix](migration_prefix.qnt) | Two durable volumes and three epochs. Reinspect recorded members. Require fresh drain evidence for the exact interrupted attempt before reclamation, even after another restart. Check drain and physical removal separately. Require an empty recorded prefix and no remaining trees at refund. | 3,008 normally, 7,668 with a missed removal, 3,296 with a pending record |
@@ -227,7 +227,10 @@ with one confirmed typed operation and allows two restarts. A deprovision
 callback consumes the right to publish once. The placement can still refer
 to that generation while the source holds retained data. Reopening must
 preserve the tombstone and reject maintenance and operation recovery.
-Deleting that placement also removes its consumed lifecycle row.
+Deletion here covers cleanup after retirement. This also removes the
+consumed lifecycle row. Explicit deletion of a live placement can leave
+detached teardown authority in Go. That flow and explicit deletion of
+quarantined rows are outside this model.
 
 The model permits one inconsistent row during downtime. It distinguishes
 an unknown legacy principal from a contradictory one. Reading the
@@ -238,10 +241,12 @@ this model. The progress run excludes inconsistent rows and deletion.
 It assumes eventual reopen and delivery of an exact terminal callback.
 It makes no delivery promise after consumption.
 
-The [42 schedules](migration_retained_placement_test.qnt) exercise
+The [51 schedules](migration_retained_placement_test.qnt) exercise
 duplicate and stale callbacks, mismatched generations, explicit
-quarantine and reopening after deletion. The 32 exhaustive checks include
-19 mutations, eight reachability witnesses and three temporal checks.
+quarantine and reopening after deletion. A later success cannot erase a
+failed authority check. A refusal after deletion must come from a new
+callback. The 34 exhaustive checks include 21 mutations, eight
+reachability witnesses and three temporal checks.
 
 ### Retained source inspections
 

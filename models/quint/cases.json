@@ -16861,7 +16861,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 155
+    "distinct_states": 146
   },
   {
     "model": "migration_retained_placement.qnt",
@@ -17078,6 +17078,24 @@
     "invariant": "safe",
     "expect_violation": true,
     "step": "unboundSource",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retained_placement.qnt",
+    "variant": "migrationRetainedPlacement",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "staleReplay",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retained_placement.qnt",
+    "variant": "migrationRetainedPlacement",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "unboundMaintenance",
     "exhaustive": true,
     "sample": false
   },

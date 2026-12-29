@@ -12,8 +12,8 @@ module migrationRetainedPlacement {
   type Use = Maintain | RecoverCallback | ReadOriginal
   type Fault = Correct | RejectRetired | IgnoreBackend | IgnoreID | IgnoreTenant | IgnoreProvider
              | IgnoreAttempt | IgnoreHold | IgnoreDamage | Revive | ForgetDelete
-             | RepeatNotice | Stale | FailToPersist | UseRetired | RetryRetired | TrustAbsent
-             | DropRetained | ReopenQuarantine | DestroyOnMismatch
+             | RepeatNotice | Stale | StaleReplay | FailToPersist | UseRetired | RetryRetired | TrustAbsent
+             | MaintainAbsent | DropRetained | ReopenQuarantine | DestroyOnMismatch
   type State = { row: Row, removed: bool, damage: Change, view: View, restart: int,
                  consumed: int, reply: Outcome, unsafe: bool }
   var s: State
@@ -78,7 +78,7 @@ module migrationRetainedPlacement {
   action deprovision(id: int, f: Fault): bool = {
     val eligible = (s.view == Live or (f == RepeatNotice and s.view == Consumed)) and
       (s.row.id == id or f == Stale)
-    val replay = s.view == Consumed and s.row.id == id
+    val replay = s.view == Consumed and (s.row.id == id or f == StaleReplay)
     val answer = if (eligible) First else if (replay) Duplicate else Refusal
     val expected = if (not(coherent) or s.removed or id != 1) Refusal
       else if (s.consumed == 0) First else Duplicate
@@ -86,8 +86,8 @@ module migrationRetainedPlacement {
       open,
       s' = if (eligible) { ...s, row: { ...s.row, retired: f != FailToPersist },
              view: Consumed, reply: answer, consumed: s.consumed + 1,
-             unsafe: answer != expected }
-           else { ...s, reply: answer, unsafe: answer != expected },
+             unsafe: s.unsafe or (answer != expected) }
+           else { ...s, reply: answer, unsafe: s.unsafe or (answer != expected) },
     }
   }
   action retire = deprovision(1, Correct)
@@ -95,7 +95,7 @@ module migrationRetainedPlacement {
   // row. Keep the old bytes only as history to detect resurrection.
   action discard(f: Fault): bool = all {
     s.view == Consumed or (s.view == Live and f == DropRetained),
-    s' = { ...s, view: Missing, removed: true },
+    s' = { ...s, view: Missing, removed: true, reply: Untried },
   }
 
   // Hold all independent checks fixed. Reading original typed metadata
@@ -104,16 +104,16 @@ module migrationRetainedPlacement {
     val live = s.view == Live
     val named = s.row.tenant == 1 and s.row.provider == 1
     val permitted = match kind {
-      | Maintain => named and (live or (s.view == Consumed and f == UseRetired))
+      | Maintain => (named or f == MaintainAbsent) and (live or (s.view == Consumed and f == UseRetired))
       | RecoverCallback => live or (s.view == Consumed and f == RetryRetired)
       | ReadOriginal => (live or s.view == Consumed) and (named or f == TrustAbsent)
     }
     val expected = not(s.removed) and coherent and (kind == ReadOriginal or s.consumed == 0)
       and (kind == RecoverCallback or s.damage == Exact)
-    all { open, s' = { ...s, unsafe: permitted != expected } }
+    all { open, s' = { ...s, unsafe: s.unsafe or (permitted != expected) } }
   }
   action request = any { ask(Maintain, Correct), ask(RecoverCallback, Correct), ask(ReadOriginal, Correct) }
-  action normal = any { stop, recover, retire, deprovision(2, Correct), request, s' = s }
+  action normal = any { stop, recover, retire, deprovision(0, Correct), deprovision(2, Correct), request, s' = s }
   action step = any { normal, discrepancy, discard(Correct) }
 
   val safe = and {
@@ -150,10 +150,12 @@ module migrationRetainedPlacement {
   action forgetDelete = any { step, load(ForgetDelete) }
   action secondNotice = any { step, deprovision(1, RepeatNotice) }
   action staleNotice = any { step, deprovision(2, Stale) }
+  action staleReplay = any { step, deprovision(2, StaleReplay) }
   action volatileStop = any { step, deprovision(1, FailToPersist) }
   action retiredMaintenance = any { step, ask(Maintain, UseRetired) }
   action retiredCallback = any { step, ask(RecoverCallback, RetryRetired) }
   action unboundSource = any { step, ask(ReadOriginal, TrustAbsent) }
+  action unboundMaintenance = any { step, ask(Maintain, MaintainAbsent) }
   action dropActive = any { step, discard(DropRetained) }
   action reopenBad = any { step, load(ReopenQuarantine) }
   action removeQuarantine = any { step, load(DestroyOnMismatch) }
