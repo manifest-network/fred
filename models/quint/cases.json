@@ -18158,5 +18158,36 @@
     "exhaustive": true,
     "sample": false,
     "temporal": "noReturn"
+  },
+  {
+    "model": "migration_lease_pair.qnt",
+    "variant": "migrationLeasePair",
+    "invariant": "safe",
+    "expect_violation": false,
+    "step": "together",
+    "exhaustive": true,
+    "sample": false,
+    "temporal": "jointDrain",
+    "distinct_states": 736
+  },
+  {
+    "model": "migration_lease_pair.qnt",
+    "variant": "migrationLeasePair",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "together",
+    "exhaustive": true,
+    "sample": false,
+    "temporal": "noReturnA"
+  },
+  {
+    "model": "migration_lease_pair.qnt",
+    "variant": "migrationLeasePair",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "together",
+    "exhaustive": true,
+    "sample": false,
+    "temporal": "noReturnB"
   }
 ]

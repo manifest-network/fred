@@ -9,7 +9,7 @@ module migrationLeasePair {
   pure val empty = { source: A, generation: 0, registry: 0 }
   type Phase = Absent | Preparing | Admitted | Joined | Bound | Calling
   type Answer = Invalid | SourceBusy | TargetBusy | Acquired
-  type Fault = Correct | SourceFirst | ClaimOne | FoulSnapshot | MissFirst | MissLast
+  type Fault = Correct | SourceFirst | ClaimOne | FoulSnapshot | MissSourceFence | MissTargetFence
     | StealBusy | ForgetOperation | DuringDrain | IgnoreIssuer | IgnoreGeneration
     | HalfRelease | AllowStale | BeginDuringDrain | WrongTarget | LoneClaim
     | AdmitWrong | JoinWrong | AdmitLost | JoinLost | BindLost | CallLost
@@ -54,7 +54,7 @@ module migrationLeasePair {
       fenced: if (partial and f == FoulSnapshot) s.fenced.union(Set(first)) else s.fenced,
     }
     val accepted = { ...s, held: token, firstTicket: if (gen == 1) token else s.firstTicket, issued: gen, slots: Map(A -> gen, B -> gen),
-      fenced: if (f == MissFirst) s.fenced.union(Set(other(source))) else both, changed: both,
+      fenced: if (f == MissSourceFence) s.fenced.union(Set(other(source))) else both, changed: both,
     }
     val after = if (answer == Acquired) accepted else rejected
     all {
@@ -71,7 +71,7 @@ module migrationLeasePair {
     val accepted = current(c, f)
     val freed = { ...s, held: empty,
       slots: if (f == HalfRelease) s.slots.set(c.source, 0) else unused,
-      fenced: if (f == MissLast) s.fenced.union(Set(c.source)) else both, changed: both,
+      fenced: if (f == MissTargetFence) s.fenced.union(Set(c.source)) else both, changed: both,
     }
     val after = if (accepted) freed else s
     all {
@@ -174,12 +174,21 @@ module migrationLeasePair {
     else s.slots.get(A) == s.held.generation and s.slots.get(B) == s.held.generation
   val safe = s.agreed and exclusive and s.changed == s.fenced and
     (s.phase == Absent or s.slots.get(other(s.op.source)) != -1)
-  val idle = s.phase == Absent and s.held == empty
+  val idle = s.phase == Absent and s.slots == unused
   temporal drained = s.closing leadsTo idle
   temporal progress = (weakFair(drop, s) and weakFair(abort, s) and weakFair(finish, s)) implies drained
   temporal noRelease = (weakFair(abort, s) and weakFair(finish, s)) implies drained
   temporal noAbort = (weakFair(drop, s) and weakFair(finish, s)) implies drained
   temporal noReturn = (weakFair(drop, s) and weakFair(abort, s)) implies drained
+
+  // Independent claims taken before closure also keep the registry
+  // nonempty. Each holder must eventually return its own slot.
+  temporal jointDrain = (weakFair(drop, s) and weakFair(abort, s) and weakFair(finish, s)
+    and weakFair(giveBack(A), s) and weakFair(giveBack(B), s)) implies drained
+  temporal noReturnA = (weakFair(drop, s) and weakFair(abort, s) and weakFair(finish, s)
+    and weakFair(giveBack(B), s)) implies drained
+  temporal noReturnB = (weakFair(drop, s) and weakFair(abort, s) and weakFair(finish, s)
+    and weakFair(giveBack(A), s)) implies drained
 
   // Reachability of useful interleavings under the actual protocol.
   val noBothBusy = not(s.slots.get(A) == -1 and s.slots.get(B) == -1)
@@ -203,8 +212,8 @@ module migrationLeasePair {
   action preferSource = any { inventory, acquire(B, SourceFirst) }
   action partialClaim = any { inventory, acquire(A, ClaimOne) }
   action failedFence = any { inventory, acquire(A, FoulSnapshot) }
-  action skipAcquireFence = any { inventory, acquire(A, MissFirst) }
-  action skipReleaseFence = any { inventory, release(s.held, MissLast) }
+  action skipAcquireFence = any { inventory, acquire(A, MissSourceFence) }
+  action skipReleaseFence = any { inventory, release(s.held, MissTargetFence) }
   action steal = any { inventory, acquire(B, StealBusy) }
   action ignoreDrain = any { inventory, acquire(A, DuringDrain) }
   action releaseForeign = any { inventory, alien(IgnoreIssuer) }
