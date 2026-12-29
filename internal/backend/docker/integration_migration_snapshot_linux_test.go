@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend/shared"
+	"github.com/manifest-network/fred/internal/migration"
 )
 
 type snapshotLoss uint8
@@ -24,7 +25,7 @@ const (
 	snapshotShutdown
 )
 
-func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q transferTrial, read shared.PrivateImportSeal, loss snapshotLoss) string {
+func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q transferTrial, read shared.PrivateImportSeal, last migration.Transfer, loss snapshotLoss) string {
 	t.Helper()
 	// Preserve the exact stack before A can ever retire. An answer
 	// lost after the journal returns needs local recovery on B.
@@ -88,7 +89,7 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 		require.Zero(t, saved)
 	} else {
 		require.NoError(t, err)
-		require.Equal(t, want, saved.ManifestSHA256())
+		require.Equal(t, want, saved.ManifestSHA256(last))
 	}
 	stale, err := owner.saveRecordedLayout(p.ctx, read, p.destLayout)
 	require.ErrorIs(t, err, shared.ErrTransferConflict)
@@ -143,7 +144,7 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 				called++
 				saved, err := owner.persistLayout(ctx, v, layout)
 				require.NoError(t, err)
-				require.Equal(t, want, saved.ManifestSHA256())
+				require.Equal(t, want, saved.ManifestSHA256(last))
 				require.True(t, saved.ReplaysSeal(v))
 				switch tc.name {
 				case "shutdown-after":
@@ -154,6 +155,9 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 				return saved, nil
 			}
 			result, err := probe.saveRecordedLayout(caller, current, p.destLayout)
+			if tc.name == "shutdown-during-refresh" {
+				require.ErrorIs(t, err, context.Canceled)
+			}
 			if tc.name == "caller-after" {
 				require.ErrorIs(t, err, context.Canceled)
 				require.NotErrorIs(t, err, shared.ErrTransferConflict)
@@ -170,7 +174,7 @@ func (p transferTrial) checkSnapshot(t *testing.T, owner importPreparer, q trans
 			}
 			replay, err := owner.saveRecordedLayout(p.ctx, current, p.destLayout)
 			require.NoError(t, err)
-			require.Equal(t, want, replay.ManifestSHA256())
+			require.Equal(t, want, replay.ManifestSHA256(last))
 			after, err := store.RetainedImportSeal(p.ctx, q.booking)
 			require.NoError(t, err)
 			require.Equal(t, current, after)

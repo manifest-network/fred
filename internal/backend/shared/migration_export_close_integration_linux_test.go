@@ -76,7 +76,7 @@ func TestIntegration_WorkerCloseExports(t *testing.T) {
 	}
 	closed, err := s.CloseExports(ctx, p.pin, p.booking.Target, p.signer().closeExports(t, p.scope))
 	require.NoError(t, err)
-	require.Equal(t, p.scope, closed.finalExport)
+	require.True(t, closed.ClosesTransfer(p.scope))
 	after := read()
 	require.Equal(t, workerExportClosed, after.Phase)
 	require.Equal(t, closed.closingChecksum, after.Checksum)

@@ -41,14 +41,14 @@ func (p importPreparer) saveRecordedLayout(ctx context.Context, seal shared.Priv
 		if err := check(v.stillLocal); err != nil {
 			return err
 		}
-		var err error
-		result, err = p.persistLayout(work, seal, layout)
+		saved, err := p.persistLayout(work, seal, layout)
 		if err != nil {
 			return err
 		}
-		if result.ManifestSHA256() == "" {
+		if !saved.MatchesSealedBooking(seal) {
 			return shared.ErrImportSnapshotUnknown
 		}
+		result = saved
 		if err := check(v.stillLocal); err != nil {
 			return err
 		}

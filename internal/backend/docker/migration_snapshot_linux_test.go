@@ -12,6 +12,7 @@ import (
 )
 
 func TestImportSnapshotAdapterRefusals(t *testing.T) {
+	identityErr := errors.New("identity refresh failed")
 	for _, test := range []struct {
 		name   string
 		want   error
@@ -26,6 +27,8 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 		{"missing-refresh", errImportSetup, 0},
 		{"lost-between-checks", shared.ErrTransferConflict, 0},
 		{"shutdown-in-refresh", shared.ErrTransferConflict, 0},
+		{"blocked-refresh", shared.ErrTransferConflict, 0},
+		{"identity-error", identityErr, 0},
 		{"journal-refusal", shared.ErrTransferConflict, 1},
 		{"journal-unknown", shared.ErrImportSnapshotUnknown, 1},
 		{"lost-and-stopped", shared.ErrImportSnapshotUnknown, 1},
@@ -49,9 +52,20 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 						return nil
 					},
 					refreshBackend: func(ctx context.Context) error {
-						if test.name == "shutdown-in-refresh" {
+						switch test.name {
+						case "shutdown-in-refresh":
 							halt()
 							return context.Canceled
+						case "identity-error":
+							return identityErr
+						case "blocked-refresh":
+							halt()
+							select {
+							case <-ctx.Done():
+								return errors.Join(ctx.Err(), identityErr)
+							case <-time.After(2 * time.Second):
+								t.Fatal("shutdown did not wake the first snapshot refresh")
+							}
 						}
 						return ctx.Err()
 					},
@@ -71,6 +85,8 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 			}
 			caller := ctx
 			switch test.name {
+			case "blocked-refresh":
+				p.importShutdown = shutdown
 			case "missing-caller":
 				caller = nil
 			case "unbounded":
@@ -94,7 +110,12 @@ func TestImportSnapshotAdapterRefusals(t *testing.T) {
 			}
 			require.Equal(t, test.writes, writes)
 			switch test.name {
-			case "shutdown-in-refresh":
+			case "identity-error":
+				require.NotErrorIs(t, err, shared.ErrTransferConflict)
+			case "shutdown-in-refresh", "blocked-refresh":
+				if test.name == "blocked-refresh" {
+					require.ErrorIs(t, err, identityErr)
+				}
 				require.NoError(t, caller.Err())
 				require.ErrorIs(t, err, context.Canceled)
 				require.Equal(t, 1, checks)

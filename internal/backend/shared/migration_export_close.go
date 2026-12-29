@@ -13,8 +13,7 @@ import (
 const workerExportClosed workerPhase = "stop"
 
 func (e epochCheckpoint) closeExportSet(last migration.Transfer) (epochCheckpoint, error) {
-	set, err := transferSet(last)
-	if err != nil || e.Epoch != last.Epoch || e.Volume != last.Volume || e.SetSHA256 != set ||
+	if !e.transferPosition().matchesTransfer(last) ||
 		!validCheckpointDigest(e.Checksum) || !exportEpochs.validWorker(e) {
 		return epochCheckpoint{}, ErrTransferConflict
 	}
