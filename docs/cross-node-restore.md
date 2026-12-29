@@ -279,8 +279,23 @@ does not close a lease by inference from matching items or a shared tenant.
    A crash during partial work resumes only against the identical generation
    in private staging. A crash after sealing cannot reopen a write stream.
 4. **Bind late.** Only after verification, authorize target creation. This
-   keeps transfer time out of PENDING. Under the existing UUID-ordered lifecycle
-   claims, verify the registered transaction's creation event, re-read both
+   keeps transfer time out of PENDING. Ordinary restore already acquires
+   source and target together under one registry lock. A busy pair leaves
+   both inventory revisions untouched and reports the first busy UUID in
+   lexical order. The issued pair keeps the roles distinct. Admission,
+   dispatch join, backend binding and call entry require the same live pair.
+   Before recording the attempt, the registry exchanges the initiation
+   for one admission ticket. Joining and refusal compete for that same
+   ticket. A join passes cleanup to the dispatch. A refusal keeps the
+   target tracked through placement rollback, outside the registry lock.
+   The pending reservation records which pair issued it. A lost pair
+   can clean up its own pending source but cannot revoke a successor's
+   reservation. Releasing the pair cannot prevent settlement of an
+   existing call.
+   This exclusion lasts only within one process.
+
+   For cross-node restore, hold both lifecycle claims while verifying the
+   registered transaction's creation event. Re-read both
    leases and compare the target's nonempty `meta_hash` to the sealed
    manifest digest. Check eligibility, provider, tenant, shape, sealed
    profiles, exact source fence, target absence, payload exclusion and the
