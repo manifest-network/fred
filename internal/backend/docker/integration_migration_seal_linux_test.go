@@ -14,6 +14,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/fsidentity"
+	"github.com/manifest-network/fred/internal/migration"
 )
 
 // Stop at the real second physical reservation. The first root is
@@ -376,7 +377,7 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			require.Zero(t, again)
 			require.Equal(t, 2, listed)
 			private(t)
-			want := p.checkSnapshot(t, owner, q, read, tc.loss)
+			want := p.checkSnapshot(t, owner, q, read, later, tc.loss)
 			private(t)
 			reopened, booking := q.reopenDestination(t, tc.oldMB, tc.newMB)
 			recovered := reopened.backend.retentionStore
@@ -387,7 +388,13 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			require.NotZero(t, confirmed)
 			snapshot, err := recovered.ReadImportSnapshot(p.ctx, confirmed)
 			require.NoError(t, err)
-			require.Equal(t, want, snapshot.ManifestSHA256())
+			require.Equal(t, want, snapshot.ManifestSHA256(later))
+			require.False(t, snapshot.MatchesSealedBooking(read))
+			require.True(t, snapshot.MatchesSealedBooking(confirmed))
+			require.Empty(t, snapshot.ManifestSHA256(p.scope))
+			if later != next {
+				require.Empty(t, snapshot.ManifestSHA256(next))
+			}
 			scanned := importTestManager(t, rig.to, q.staging.dataPath)
 			reopened.backend.volumes = projectVolumeRead(scanned)
 			current, err := newImportPreparer(storageMutationOperations{backend: reopened.backend, volumes: scanned})
@@ -398,7 +405,7 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			replay, err := current.saveRecordedLayout(p.ctx, confirmed, p.destLayout)
 			require.NoError(t, err)
 			require.True(t, replay.ReplaysSeal(confirmed))
-			require.Equal(t, want, replay.ManifestSHA256())
+			require.Equal(t, want, replay.ManifestSHA256(later))
 			after, err := recovered.RetainedImportSeal(p.ctx, booking)
 			require.NoError(t, err)
 			require.Equal(t, confirmed, after)
@@ -406,6 +413,18 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			_, err = recovered.RecordedRetainedImport(p.ctx, booking, 1)
 			require.ErrorIs(t, err, shared.ErrTransferConflict)
 			require.NoError(t, recovered.Healthy())
+			// Close A independently. A later unused epoch retired at both
+			// stores must match both observations after B has reopened.
+			a := p.source
+			cmd, err := a.verifier.VerifyCloseExports(a.signed(t, migration.CloseExportsPath, later))
+			require.NoError(t, err)
+			closed, err := a.backend.closeSettlement.CloseExports(p.ctx, p.sourcePin, p.bookedTarget, cmd)
+			require.NoError(t, err)
+			require.True(t, closed.ClosesTransfer(later))
+			require.False(t, closed.ClosesTransfer(p.scope))
+			if later != next {
+				require.False(t, closed.ClosesTransfer(next))
+			}
 			p.checkRetained(t, true)
 		})
 	}

@@ -14,8 +14,14 @@ import (
 // grants no file access, ownership, deletion or activation rights.
 type ClosedExportSet struct {
 	closingStore    *RetentionStore
-	finalExport     migration.Transfer
+	finalExport     transferPosition
 	closingChecksum string
+}
+
+// ClosesTransfer compares an observed stop with A's exact final scope.
+// It does not check current ownership or any fact about B.
+func (v ClosedExportSet) ClosesTransfer(last migration.Transfer) bool {
+	return v.closingStore != nil && validCheckpointDigest(v.closingChecksum) && v.finalExport.matchesTransfer(last)
 }
 
 var ErrExportClosureUnknown = errors.New("source export closure requires reconciliation")
@@ -92,7 +98,7 @@ func (s *CloseSettlement) CloseExports(ctx context.Context, pin RetainedSourcePi
 			if _, err := got.closeExportSet(last); err != nil || got.Phase != workerExportClosed {
 				return errInvalidCheckpoint
 			}
-			result = ClosedExportSet{closingStore: store, finalExport: last, closingChecksum: got.Checksum}
+			result = ClosedExportSet{closingStore: store, finalExport: got.transferPosition(), closingChecksum: got.Checksum}
 			return nil
 		})
 	}()

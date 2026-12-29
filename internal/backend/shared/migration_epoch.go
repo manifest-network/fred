@@ -52,6 +52,27 @@ type epochCheckpoint struct {
 	Reading      readerHold  `json:"reading,omitzero"`
 }
 
+// A terminal observation needs both the set and the exact last local
+// position. An unused retirement can follow the last recorded member.
+// Keep the worker state and the owner's checksum in their own journal.
+type transferPosition struct {
+	set    string
+	volume int
+	epoch  uint64
+}
+
+func (e epochCheckpoint) transferPosition() transferPosition {
+	return transferPosition{set: e.SetSHA256, volume: e.Volume, epoch: e.Epoch}
+}
+
+func (p transferPosition) matchesTransfer(last migration.Transfer) bool {
+	if p.epoch != last.Epoch || p.volume != last.Volume {
+		return false
+	}
+	set, err := transferSet(last)
+	return err == nil && p.set == set
+}
+
 func transferSet(scope migration.Transfer) (string, error) {
 	if err := scope.Validate(); err != nil {
 		return "", err
