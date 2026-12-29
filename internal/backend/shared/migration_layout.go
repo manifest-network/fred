@@ -54,7 +54,7 @@ func DescribeTransferLayout(source RetentionEntry, images []LayoutImage, target 
 		Manifest: source.StackManifest, Images: images, Source: source.Items, Target: target,
 		Old: source.ResourceProfiles, New: sizing,
 	}
-	if !layout.completeDescription() {
+	if _, ok := layout.durableMembers(); !ok {
 		return TransferLayout{}, ErrTransferConflict
 	}
 	body, err := json.Marshal(layout)
@@ -86,6 +86,49 @@ func (l transferLayoutV2) completeDescription() bool {
 		}
 	}
 	return true
+}
+
+// durableMembers validates the destination bindings at description and
+// on readback. A new disk needs legal XFS paths even when the old SKU
+// supplied only scratch. Only existing disks contribute source members.
+func (l transferLayoutV2) durableMembers() (int, bool) {
+	// This checks the service sets and quantities and admits every image
+	// path before any additional managed-root restrictions apply.
+	if !l.completeDescription() {
+		return 0, false
+	}
+	durable := make(map[string]bool, len(l.Target))
+	for _, item := range l.Target {
+		row, ok := LookupSKUResourceSnapshotRow(l.New.Profiles, item.SKU)
+		if !ok {
+			return 0, false
+		}
+		durable[item.ServiceName] = row.DiskMB > 0
+	}
+	count := 0
+	for i, item := range l.Source {
+		paths := l.Images[i].Paths
+		if len(paths) == 0 {
+			continue
+		}
+		old, ok := LookupSKUResourceSnapshotRow(l.Old, item.SKU)
+		if !ok {
+			return 0, false
+		}
+		if !durable[item.ServiceName] {
+			if old.DiskMB > 0 {
+				return 0, false
+			}
+			continue
+		}
+		if _, err := volumetree.Parse(paths); err != nil {
+			return 0, false
+		}
+		if old.DiskMB > 0 {
+			count += item.Quantity
+		}
+	}
+	return count, true
 }
 
 func (l TransferLayout) Digest() [sha256.Size]byte {
