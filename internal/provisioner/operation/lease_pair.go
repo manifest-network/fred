@@ -8,6 +8,12 @@ type LeasePair struct {
 	source, target LeaseClaim
 }
 
+// LeasePairID binds a pending source to the exact pair that reserved it.
+// It carries no authority to start a restore or release either lease.
+type LeasePairID struct{ issuingPair LeasePair }
+
+func (pair LeasePair) ID() LeasePairID { return LeasePairID{issuingPair: pair} }
+
 // LeasePairOutcome identifies the first refusal in UUID order.
 type LeasePairOutcome uint8
 
@@ -81,6 +87,13 @@ type RestoreAdmission struct {
 
 func (admission RestoreAdmission) ID() OperationID { return admission.initiation.ID() }
 
+// OwnsSourceReservation compares issuance even after pair loss. This only
+// identifies whose reservation to release. Dispatch also requires both leases.
+func (admission RestoreAdmission) OwnsSourceReservation(owner LeasePairID) bool {
+	pair := admission.initiation.restore
+	return pair != nil && pair.ID() == owner
+}
+
 // moveRestoreLocked exchanges one preparing ticket for its successor.
 // The pointer to the immutable pair identifies the issuance, independently
 // of the two lease nonces. Copies of the previous ticket lose all rights
@@ -97,25 +110,40 @@ func (r *Registry) moveRestoreLocked(tracked trackedOperation) Initiation {
 // touches either record. Ownership of cleanup survives losing the pair.
 // HoldsRestorePair must still succeed before admission and again at join.
 func (authority SettlementAuthority) TakeRestoreAdmission(i Initiation) (RestoreAdmission, bool) {
+	next, ok := authority.takeRestorePreparation(i)
+	return RestoreAdmission{initiation: next}, ok
+}
+
+func (authority SettlementAuthority) takeRestorePreparation(i Initiation) (Initiation, bool) {
 	if !authority.valid() || !i.Valid() || i.restore == nil || i.token.registry != authority.registry.identity {
-		return RestoreAdmission{}, false
+		return Initiation{}, false
 	}
 	r := authority.registry
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	tracked, ok := r.exactPreparationLocked(i)
 	if !ok || tracked.record.Kind != KindRestore || tracked.record.Backend != "" {
-		return RestoreAdmission{}, false
+		return Initiation{}, false
 	}
-	return RestoreAdmission{initiation: r.moveRestoreLocked(tracked)}, true
+	return r.moveRestoreLocked(tracked), true
 }
 
-// AbortRestoreAdmission returns true only to the caller retiring a
-// current preparation. An already-finished operation confers no rights
-// over a placement claim.
-func (authority SettlementAuthority) AbortRestoreAdmission(admission RestoreAdmission) bool {
-	return authority.valid() && admission.initiation.restore != nil &&
-		authority.registry.abortInitiation(admission.initiation) == InitiationAborted
+// RefuseRestoreAdmission consumes the same ticket as JoinRestoreAdmission.
+// The exclusive successor never leaves this method. Keep the target visible
+// to drain and reconciliation until placement returns, without holding the
+// registry lock during rollback. Report any rollback error to the caller.
+func (authority SettlementAuthority) RefuseRestoreAdmission(
+	admission RestoreAdmission, rollback func() error,
+) (bool, error) {
+	if rollback == nil {
+		return false, nil
+	}
+	owned, ok := authority.takeRestorePreparation(admission.initiation)
+	if !ok {
+		return false, nil
+	}
+	err := rollback()
+	return authority.registry.abortInitiation(owned) == InitiationAborted, err
 }
 
 func (admission RestoreAdmission) matches(a SettlementAuthority, source, target string) bool {

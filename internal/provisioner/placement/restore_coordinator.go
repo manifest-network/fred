@@ -228,7 +228,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	// Select and reserve the exact source before the target chain read. A
 	// Registry claim excludes lifecycle commands, while the Store reservation
 	// also fences inventory captured before those Registry claims existed.
-	source, err := authority.coordinator.store.reserveRestoreSource(request.sourceLeaseUUID)
+	source, err := authority.coordinator.store.reserveRestoreSourceFor(request.sourceLeaseUUID, claims.ID())
 	if err != nil {
 		// A restore consumes its source, so a repeat of it can find none. It
 		// is answered as the restore it repeats, not as a missing source.
@@ -330,6 +330,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	}
 	initiation := initiated.Capability()
 	abortBeforePlacement := func(cause error) RestoreApplicationResult {
+		authority.coordinator.store.releaseRestoreSource(source)
 		completion := authority.coordinator.operations.AbortInitiation(initiation)
 		if completion != operation.InitiationAborted && completion != operation.InitiationFinished {
 			slog.Error("failed to abort restore initiation before placement admission",

@@ -1416,22 +1416,19 @@ func (coordinator *OperationCoordinator) admitRestoreDispatch(
 	if !coordinator.Valid() {
 		return RestoreDispatch{}, "", errors.New("valid restore admission authority is required")
 	}
-	if !initiation.Valid() {
-		coordinator.store.releaseRestoreSource(source)
-		return RestoreDispatch{}, "", errors.New("valid restore initiation is required")
-	}
 	admission, taken := coordinator.operations.TakeRestoreAdmission(initiation)
 	if !taken {
 		// A replay has no cleanup rights over the winning admission.
 		return RestoreDispatch{}, "", ErrOperationSettlementGenerationUnavailable
 	}
-	// The exact pending pointer is replaced by a RestoreClaim on success.
-	defer coordinator.store.releaseRestoreSource(source)
+	// Reject a replacement owner's pending pointer even when it names
+	// the same source. A lost pair still owns its own original cleanup.
+	owned := source != nil && admission.OwnsSourceReservation(source.owner)
 	// The source was reserved before reading the target. Check both
 	// roles again before recording the attempt.
 	var claim RestoreClaim
 	var err error
-	if source == nil || !coordinator.operations.HoldsRestorePair(admission, source.revision.leaseUUID, targetLeaseUUID) {
+	if !owned || !coordinator.operations.HoldsRestorePair(admission, source.revision.leaseUUID, targetLeaseUUID) {
 		err = ErrOperationSettlementGenerationUnavailable
 	} else {
 		claim, err = coordinator.store.beginReservedRestore(
@@ -1439,8 +1436,14 @@ func (coordinator *OperationCoordinator) admitRestoreDispatch(
 		)
 	}
 	if err != nil {
-		if !coordinator.operations.AbortRestoreAdmission(admission) {
-			err = errors.Join(err, ErrOperationSettlementGenerationUnavailable)
+		refused, cleanupErr := coordinator.operations.RefuseRestoreAdmission(admission, func() error {
+			if owned {
+				coordinator.store.releaseRestoreSource(source)
+			}
+			return nil
+		})
+		if !refused {
+			return RestoreDispatch{}, "", errors.Join(err, cleanupErr, ErrOperationSettlementGenerationUnavailable)
 		}
 		return RestoreDispatch{}, "", err
 	}
@@ -1468,11 +1471,10 @@ func (coordinator *OperationCoordinator) joinRestoreDispatch(
 	)
 	if !joined {
 		joinErr := fmt.Errorf("%w: exact preparation cannot join restore dispatch", ErrOperationSettlementGenerationUnavailable)
-		if !coordinator.operations.AbortRestoreAdmission(admission) {
-			// A foreign or already joined admission does not own cleanup.
-			return RestoreDispatch{}, joinErr
-		}
-		return RestoreDispatch{}, errors.Join(joinErr, coordinator.refuseUnjoinedRestore(claim))
+		_, cleanupErr := coordinator.operations.RefuseRestoreAdmission(admission, func() error {
+			return coordinator.refuseUnjoinedRestore(claim)
+		})
+		return RestoreDispatch{}, errors.Join(joinErr, cleanupErr)
 	}
 	metadata := dispatch.Metadata()
 	if metadata.Kind() != operation.KindRestore || metadata.Backend() != "" ||

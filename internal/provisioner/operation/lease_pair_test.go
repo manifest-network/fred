@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -185,7 +186,22 @@ func TestLeasePairOwnsEveryPreparationStep(t *testing.T) {
 			require.False(t, a.HoldsRestorePair(admission, "a", "b"))
 			require.False(t, a.HoldsRestorePair(admission, "c", "a"))
 			require.False(t, foreign.HoldsRestorePair(admission, "b", "a"))
-			require.False(t, foreign.AbortRestoreAdmission(admission))
+			require.True(t, admission.OwnsSourceReservation(pair.ID()))
+			require.False(t, admission.OwnsSourceReservation(LeasePairID{}))
+			require.False(t, RestoreAdmission{}.OwnsSourceReservation(pair.ID()))
+			foreignPair := acquirePair(t, foreign, "b", "a")
+			require.False(t, admission.OwnsSourceReservation(foreignPair.ID()))
+			require.True(t, foreign.ReleaseLeasePair(foreignPair))
+			never := func() error { t.Fatal("rollback by a non-owner"); return nil }
+			refused, err := foreign.RefuseRestoreAdmission(admission, never)
+			require.False(t, refused)
+			require.NoError(t, err)
+			refused, err = a.RefuseRestoreAdmission(RestoreAdmission{}, never)
+			require.False(t, refused)
+			require.NoError(t, err)
+			refused, err = a.RefuseRestoreAdmission(admission, nil)
+			require.False(t, refused)
+			require.NoError(t, err)
 			_, ok = foreign.JoinRestoreAdmission(admission, "b", "a")
 			require.False(t, ok)
 			_, ok = a.JoinRestoreAdmission(admission, "a", "b")
@@ -195,15 +211,32 @@ func TestLeasePairOwnsEveryPreparationStep(t *testing.T) {
 				require.True(t, a.ReleaseLeasePair(pair))
 				_, ok := a.JoinRestoreAdmission(admission, "b", "a")
 				require.False(t, ok)
-				require.True(t, a.AbortRestoreAdmission(admission))
-				require.False(t, a.AbortRestoreAdmission(admission))
+				rollbackErr := errors.New("rollback failed")
+				refused, err := a.RefuseRestoreAdmission(admission, func() error {
+					require.True(t, a.Contains("a"))
+					require.Equal(t, 1, a.registry.pendingWorkCount())
+					_, joined := a.JoinRestoreAdmission(admission, "b", "a")
+					require.False(t, joined)
+					replay, err := a.RefuseRestoreAdmission(admission, never)
+					require.NoError(t, err)
+					require.False(t, replay)
+					return rollbackErr
+				})
+				require.True(t, refused)
+				require.ErrorIs(t, err, rollbackErr)
+				require.Zero(t, a.registry.pendingWorkCount())
+				refused, err = a.RefuseRestoreAdmission(admission, never)
+				require.False(t, refused)
+				require.NoError(t, err)
 				return
 			}
 			d, ok := a.JoinRestoreAdmission(admission, "b", "a")
 			require.True(t, ok)
 			_, replay = a.JoinRestoreAdmission(admission, "b", "a")
 			require.False(t, replay)
-			require.False(t, a.AbortRestoreAdmission(admission))
+			refused, err = a.RefuseRestoreAdmission(admission, never)
+			require.False(t, refused)
+			require.NoError(t, err)
 			if at != "bind" {
 				require.True(t, a.BindDispatchBackend(d, "backend-a"))
 			}
