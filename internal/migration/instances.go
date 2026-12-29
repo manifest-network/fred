@@ -2,6 +2,7 @@ package migration
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"github.com/manifest-network/fred/internal/backend"
 )
@@ -18,10 +19,11 @@ func SameServiceInstances(source, target []backend.LeaseItem) bool {
 	}
 	counts := make(map[string]int, len(target))
 	for _, item := range target {
-		if item.ServiceName == "" || strings.TrimSpace(item.ServiceName) != item.ServiceName || counts[item.ServiceName] != 0 {
+		name := item.ServiceName
+		if name == "" || !utf8.ValidString(name) || strings.TrimSpace(name) != name || counts[name] != 0 {
 			return false
 		}
-		counts[item.ServiceName] = item.Quantity
+		counts[name] = item.Quantity
 	}
 	// Each positive match consumes a distinct target name. Equal lengths
 	// then imply complete coverage and the same bounded total on both sides.

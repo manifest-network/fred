@@ -170,7 +170,15 @@ func TestMigrationItemBindings(t *testing.T) {
 			f.record(t)
 		},
 		"duplicate-source": func(t *testing.T, f *migrationItemFixture) { f.from.Items[0].ServiceName = "db"; f.record(t) },
-		"mixed-legacy":     func(t *testing.T, f *migrationItemFixture) { f.from.Items[0].ServiceName = ""; f.record(t) },
+		"two-unnamed": func(t *testing.T, f *migrationItemFixture) {
+			f.from.Items[0].ServiceName, f.from.Items[1].ServiceName = "", ""
+			f.record(t)
+		},
+		"unnamed-target": func(_ *testing.T, f *migrationItemFixture) {
+			f.to.Items[0].ServiceName = ""
+			f.plan.Target.Items[0].ServiceName = ""
+		},
+		"mixed-legacy": func(t *testing.T, f *migrationItemFixture) { f.from.Items[0].ServiceName = ""; f.record(t) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := itemFixture(t)
@@ -204,8 +212,22 @@ func TestMigrationItemLegacySource(t *testing.T) {
 	f.from.Items[0].CustomDomain = "new.example"
 	original := f.plan.Original
 	require.NoError(t, f.check())
+	require.Empty(t, f.plan.Original.Items()[0].ServiceName)
 	require.Equal(t, original, f.plan.Original)
 	require.Empty(t, f.from.Items[0].ServiceName)
+	// Only the source can use the legacy alias. A new target must
+	// carry an explicit name both on chain and in its commitment.
+	f.to.Items[0].ServiceName = ""
+	require.ErrorIs(t, f.check(), ErrMigrationItems)
+	f.plan.Target.Items[0].ServiceName = ""
+	_, err := f.plan.Target.Digest()
+	require.Error(t, err)
+	require.ErrorIs(t, f.check(), ErrMigrationItems)
+	f.to.Items[0].ServiceName = "web"
+	f.record(t)
+	require.ErrorIs(t, f.check(), ErrMigrationItems)
+	f.to.Items[0].ServiceName = "app"
+	f.record(t)
 	f.from.Items[0].ServiceName = "app"
 	require.ErrorIs(t, f.check(), ErrMigrationItems)
 }
