@@ -13005,7 +13005,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 72
+    "distinct_states": 91
   },
   {
     "model": "migration_restore_admission.qnt",
@@ -13074,6 +13074,42 @@
     "model": "migration_restore_admission.qnt",
     "variant": "migrationRestoreAdmission",
     "invariant": "neverDeniedWrite",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "neverPendingRollback",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "neverAttemptRollback",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "neverRolledBack",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "neverLaterSource",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
@@ -13187,7 +13223,51 @@
     "invariant": "safe",
     "expect_violation": true,
     "step": "forgetOperation",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "useZero",
     "exhaustive": true
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "untrackPending",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "untrackAttempt",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "keepRefusal",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "revokeReplacement",
+    "exhaustive": true,
+    "sample": false
   },
   {
     "model": "migration_restore_admission.qnt",
@@ -13269,7 +13349,7 @@
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 72
+    "distinct_states": 91
   },
   {
     "model": "migration_restore_admission.qnt",
@@ -13289,6 +13369,16 @@
     "step": "step",
     "exhaustive": true,
     "temporal": "noAnswer",
+    "sample": false
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "temporal": "noRollback",
     "sample": false
   },
   {
