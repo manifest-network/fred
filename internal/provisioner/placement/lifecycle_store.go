@@ -765,13 +765,13 @@ func (s *Store) retireLifecycle(
 		return result, nil
 	}
 
+	// A sweep may have sealed its rows before retirement. Neither a
+	// deletion nor an attached tombstone updates the placement revision.
+	revision, err := s.nextRevision()
+	if err != nil {
+		return LifecycleAuthorization{}, err
+	}
 	if _, placementExists := s.cache[leaseUUID]; !placementExists {
-		// A sweep can begin after placement deletion, observe the old
-		// generation, then project it after this teardown has completed.
-		revision, err := s.nextRevision()
-		if err != nil {
-			return LifecycleAuthorization{}, err
-		}
 		if err := s.updateRuntimeAuthority(func(tx *bolt.Tx) error {
 			if err := rejectPendingMaintenanceTx(tx, leaseUUID); err != nil {
 				return err
@@ -788,7 +788,7 @@ func (s *Store) retireLifecycle(
 			return LifecycleAuthorization{}, mutationFailure("retire detached lifecycle capability", err)
 		}
 		delete(s.lifecycleCache, leaseUUID)
-		s.recordDeletionLocked(leaseUUID, revision)
+		s.recordInventoryRevisionLocked(leaseUUID, revision)
 		return LifecycleAuthorization{
 			backend: capability.backend,
 			id:      capability.id,
@@ -815,6 +815,7 @@ func (s *Store) retireLifecycle(
 		return LifecycleAuthorization{}, mutationFailure("retire lifecycle capability", err)
 	}
 	s.cacheWrittenLifecycleLocked(leaseUUID, capability)
+	s.recordInventoryRevisionLocked(leaseUUID, revision)
 	return LifecycleAuthorization{
 		backend: capability.backend,
 		id:      capability.id,
@@ -1053,6 +1054,6 @@ func (s *Store) putPlacementWithLifecycleLocked(
 	}
 	s.cache[leaseUUID] = placement
 	s.cacheWrittenLifecycleLocked(leaseUUID, capability)
-	delete(s.deleteRevisions, leaseUUID)
+	delete(s.inventoryRevisions, leaseUUID)
 	return nil
 }
