@@ -1,53 +1,51 @@
-// ENG-2304. Focus on the gap between registry and placement, one local
-// operation ID, two callers with copies, and a second registry. The
-// ordinary pair model handles the individual claims and inventory.
+// ENG-2304. One registry operation, two callers with copies, and a
+// second registry. The pair model covers individual lease acquisition.
 module migrationRestoreAdmission {
   type Caller = Nobody | First | Second
+  type Presented = Local | Foreign | Zero
   type Ticket = Initial | Admission | Refusal | Dispatch | Provision | Spent
   type Phase = Preparing | Checking | Checked | Written | UndoPending | UndoAttempt | Unwound
-    | Joined | Bound | Calling | Done
+    | Joined | Bound | Calling | UndoDispatch | DispatchUnwound | Done
   type Source = Reserved | Claimed | Released | Replacement
   type Target = Absent | Attempt | Confirmed
   type Fault = Correct | SkipTake | SkipJoin | TakeForeign | JoinForeign
+    | TakeZero | AcceptZeroPair | JoinZero | RefuseZero | RefuseForeign | SkipOwnership
     | TakeProvision | CancelProvision | CancelWinner | ReleasePending
-    | RetirePending | RetireAttempt | CopyRefusal | DropReplacement | ReleaseZero
-    | ReleaseConverted | UndoJoined | SkipAbort | ForgetClaim | IgnoreLoss
-    | SkipCheck | SkipBind | SkipCall | DropPositive | SkipReturn | DuplicateCall
+    | RetirePending | RetireAttempt | CopyRefusal | DropReplacement | RetireDispatch
+    | ReleaseConverted | UndoJoined | UndoRolledBack | UndoRetired | UndoReturned
+    | SkipAbort | ForgetClaim | IgnoreLoss | SkipCheck | SkipBind | SkipCall
+    | DropPositive | SkipReturn | DuplicateCall
   type State = {
     phase: Phase, ticket: Ticket, provision: bool, held: bool,
     owner: Caller, joiner: Caller, source: Source, target: Target,
-    calls: int, agreed: bool, replaced: bool,
+    calls: int, agreed: bool, replaced: bool, written: bool,
   }
   var s: State
   pure val start = {
     phase: Preparing, ticket: Initial, provision: false, held: true,
     owner: Nobody, joiner: Nobody, source: Reserved, target: Absent,
-    calls: 0, agreed: true, replaced: false,
+    calls: 0, agreed: true, replaced: false, written: false,
   }
   action init = s' = start
-
-  // A wrong-kind call presents a real provision initiation to the restore
-  // boundary. The pending pointer still belongs to the reserving caller.
+  action stay = s' = s
   action provision(busy: bool): bool = all {
     s == start,
     s' = { ...s, provision: true, ticket: Provision, phase: if (busy) Calling else Preparing },
   }
   action release = all { s.held, not(s.provision), s' = { ...s, held: false } }
-  // The old caller can present a later owner's pending pointer after losing
-  // the source lease. The new target is distinct and outside this registry slot.
-  action replace = all {
-    not(s.held), s.source == Reserved, s.phase == Preparing or s.phase == Checking,
+  // A caller presents a reservation not issued for this pair. It may
+  // belong to a later pair after release, or have no pair owner at all.
+  action substitute = all {
+    not(s.provision), s.source == Reserved, s.phase == Preparing or s.phase == Checking,
     s' = { ...s, source: Replacement, replaced: true },
   }
-  action zeroTicket(f: Fault): bool = all {
-    s.phase == Checking, s.source == Reserved,
-    s' = if (f == ReleaseZero) { ...s, source: Released } else s,
-  }
-  action stay = s' = s
-  action take(who: Caller, local: bool, f: Fault): bool = {
+  action replace = all { not(s.held), substitute }
+
+  action take(who: Caller, p: Presented, f: Fault): bool = {
     val issued = s.ticket == Initial or (s.ticket == Provision and f == TakeProvision)
-    val allowed = issued and (local or f == TakeForeign)
-    val expected = local and not(s.provision) and s.phase == Preparing
+    val allowed = issued and (p == Local or (p == Foreign and f == TakeForeign)
+      or (p == Zero and f == TakeZero))
+    val expected = p == Local and not(s.provision) and s.phase == Preparing
     val entered = { ...s, phase: Checking, owner: who,
       ticket: if (f == SkipTake) s.ticket else Admission }
     val cancel = (s.provision and f == CancelProvision) or
@@ -57,78 +55,90 @@ module migrationRestoreAdmission {
     val result = if (allowed) entered else refused
     all {
       who != Nobody,
-      s' = { ...result, agreed: s.agreed and (allowed == expected) },
+      s' = { ...result, agreed: s.agreed and (allowed == expected) and (expected or result == s) },
     }
   }
 
-  // Refusal consumes the admission before touching placement. While the
-  // rollback is outstanding, neither pair loss nor a replay can untrack it.
-  pure def refuse(before: State, f: Fault): State = {
+  // Refusal consumes exactly the same admission as join. Pair loss
+  // revokes dispatch, but does not revoke the obligation to clean up.
+  pure def refuse(before: State, p: Presented, f: Fault): State = {
+    val valid = p == Local or (p == Zero and f == RefuseZero) or (p == Foreign and f == RefuseForeign)
     val pending = before.target == Absent
-    val early = not(before.held) and
-      (if (pending) f == RetirePending else f == RetireAttempt)
-    { ...before, phase: if (pending) UndoPending else UndoAttempt,
-      ticket: if (early) Spent else if (f == CopyRefusal) Admission else Refusal }
+    val early = not(before.held) and (if (pending) f == RetirePending else f == RetireAttempt)
+    if (valid and before.ticket == Admission)
+      { ...before, phase: if (pending) UndoPending else UndoAttempt,
+        ticket: if (early) Spent else if (f == CopyRefusal) Admission else Refusal }
+    else before
   }
-  val undoing = s.phase == UndoPending or s.phase == UndoAttempt
-  action rollback(f: Fault): bool = all {
-    undoing, s.ticket == Refusal,
-    s' = { ...s, phase: Unwound, target: Absent,
-      source: if (s.source == Replacement and f != DropReplacement) Replacement
-              else if (s.source == Claimed and f == ForgetClaim) Claimed else Released },
-  }
-  action retire(f: Fault): bool = all {
-    s.phase == Unwound,
-    s' = { ...s, phase: Done, ticket: if (f == SkipAbort) s.ticket else Spent },
-  }
-  action unwind = any { rollback(Correct), retire(Correct) }
 
-  // Once joined, the dispatch owns the existing synchronous return path.
-  pure def clean(before: State, f: Fault): State = {
-    { ...before, phase: Done, ticket: Spent, source: Released,
-      target: if (before.target == Confirmed and f != DropPositive) Confirmed else Absent }
+  // The owner's valid refusals are on the failed check, write and join
+  // paths below. A stale copy or invalid input must never run rollback.
+  action decline(p: Presented, f: Fault): bool = {
+    val result = refuse(s, p, f)
+    all {
+      p != Local or (s.owner != Nobody and s.ticket != Admission),
+      s' = { ...result, agreed: s.agreed and result == s },
+    }
+  }
+  pure def holds(before: State, p: Presented, f: Fault): bool =
+    before.ticket == Admission and (p == Local or (p == Zero and f == AcceptZeroPair))
+      and (before.held or f == SkipCheck)
+
+  action probePair(p: Presented, f: Fault): bool = all {
+    p != Local,
+    s' = { ...s, agreed: s.agreed and not(holds(s, p, f)) },
   }
   action check(f: Fault): bool = {
-    val allowed = (s.held and s.source == Reserved) or f == SkipCheck
-    val result = if (allowed) { ...s, phase: Checked } else refuse(s, f)
+    val allowed = holds(s, Local, f) and (s.source == Reserved or f == SkipOwnership)
+    val result = if (allowed) { ...s, phase: Checked } else refuse(s, Local, f)
     all {
       s.phase == Checking,
-      s' = { ...result, agreed: s.agreed and (allowed == s.held) },
+      s' = { ...result, agreed: s.agreed and (allowed == (s.held and not(s.replaced))) },
     }
   }
-  // No cross-store lock: pair loss can follow the check. Placement can
-  // still write, so a join must check the pair again or unwind the claim.
+  // No cross-store lock. Pair loss can follow the check. A copy of
+  // the resulting claim can outlive both rollback and retirement.
   action record(accepted: bool, f: Fault): bool = all {
     s.phase == Checked,
-    s' = if (accepted) { ...s, phase: Written, source: Claimed, target: Attempt }
-      else refuse(s, f),
+    s' = if (accepted) { ...s, phase: Written, source: Claimed, target: Attempt, written: true }
+      else refuse(s, Local, f),
   }
-  action join(who: Caller, local: bool, f: Fault): bool = {
-    val owns = (local or f == JoinForeign) and s.ticket == Admission
-    val allowed = owns and (s.held or f == IgnoreLoss)
-    val expected = local and s.phase == Written and s.held
+  action join(who: Caller, p: Presented, f: Fault): bool = {
+    val valid = p == Local or (p == Foreign and f == JoinForeign) or (p == Zero and s.written and f == JoinZero)
+    val allowed = valid and s.ticket == Admission and (s.held or f == IgnoreLoss)
+    val expected = p == Local and s.phase == Written and s.held
     val current = { ...s, joiner: who, phase: Joined,
       ticket: if (f == SkipJoin) s.ticket else Dispatch }
-    val refused = if (owns or f == UndoJoined) refuse(s, f) else s
-    val result = if (allowed) current else refused
+    val staleUndo = p == Local and or {
+      f == UndoJoined and s.phase == Joined,
+      f == UndoRolledBack and s.phase == Unwound,
+      f == UndoRetired and s.phase == Done and s.calls == 0,
+      f == UndoReturned and s.phase == Done and s.calls == 1 and s.target == Absent,
+    }
+    val rejected = if (staleUndo) { ...s, phase: UndoAttempt, ticket: Refusal } else refuse(s, p, f)
+    val result = if (allowed) current else rejected
     all {
-      who != Nobody, s.target != Absent,
+      who != Nobody, s.written or p == Zero,
       s' = { ...result, agreed: s.agreed and (allowed == expected)
-        and (local or result == s) and (s.phase == Written or result == s) },
+        and ((p == Local and s.phase == Written) or result == s) },
     }
   }
-  // Only the old pending pointer reaches deferred release. It must never
-  // consume its durable successor, even if the operation ID is the same.
   action deferredRelease(f: Fault): bool = all {
     s.source == Claimed,
     s' = if (f == ReleaseConverted) { ...s, source: Released } else s,
   }
+
+  // Refusal after join keeps the dispatch tracked across the store
+  // call. Include a metadata or store mismatch even with a live pair.
+  pure def dispose(before: State, f: Fault): State =
+    { ...before, phase: UndoDispatch, ticket: if (f == RetireDispatch) Spent else Dispatch }
+  action mismatch = all { s.phase == Joined, s' = dispose(s, Correct) }
   action advance(f: Fault): bool = {
     val nextPhase = if (s.phase == Joined) Bound else Calling
     val bypass = (s.phase == Joined and f == SkipBind) or (s.phase == Bound and f == SkipCall)
     val allowed = s.held or bypass
     val result = if (allowed) { ...s, phase: nextPhase,
-      calls: if (nextPhase == Calling) s.calls + 1 else s.calls } else clean(s, f)
+      calls: if (nextPhase == Calling) s.calls + 1 else s.calls } else dispose(s, f)
     all {
       s.phase == Joined or s.phase == Bound,
       s' = { ...result, agreed: s.agreed and (allowed == s.held) },
@@ -138,38 +148,64 @@ module migrationRestoreAdmission {
     not(s.provision), s.phase == Calling,
     s' = if (f == DuplicateCall) { ...s, calls: s.calls + 1 } else s,
   }
-  // An exact callback can confirm before the synchronous reply returns.
+  // The callback releases the source. The dispatch remains visible
+  // until synchronous return, even if the caller reports refusal.
   action confirm = all {
     s.phase == Calling, not(s.provision), s.target == Attempt,
-    s' = { ...s, target: Confirmed },
+    s' = { ...s, source: Released, target: Confirmed },
   }
   action finish(f: Fault): bool = {
-    val result = clean(s, f)
+    val result = if (s.target == Confirmed)
+      { ...s, phase: Done, ticket: Spent, target: if (f == DropPositive) Absent else Confirmed }
+      else dispose(s, f)
     all {
       s.phase == Calling, not(s.provision),
-      s' = { ...result, source: if (f == SkipReturn) s.source else result.source,
-        agreed: s.agreed and (s.target != Confirmed or result.target == Confirmed) },
+      s' = { ...result, agreed: s.agreed and (s.target != Confirmed or result.target == Confirmed) },
     }
   }
-  action compete = any {
-    take(First, true, Correct), take(Second, true, Correct),
-    take(Second, false, Correct), join(Second, false, Correct),
-    join(Second, true, Correct), deferredRelease(Correct), again(Correct),
+  val undoing = Set(UndoPending, UndoAttempt, UndoDispatch).contains(s.phase)
+  val unwound = s.phase == Unwound or s.phase == DispatchUnwound
+  action rollback(f: Fault): bool = {
+    val forget = (s.phase == UndoAttempt and f == ForgetClaim) or (s.calls == 1 and f == SkipReturn)
+    all {
+      undoing, s.ticket == Refusal or s.ticket == Dispatch,
+      s' = { ...s, phase: if (s.ticket == Dispatch) DispatchUnwound else Unwound,
+        target: Absent, source: if (s.source == Replacement and f != DropReplacement) Replacement
+          else if (s.source == Claimed and forget) Claimed else Released },
+    }
   }
-  action claim = take(First, true, Correct)
-  action prepare = any { check(Correct), record(true, Correct), record(false, Correct) }
-  action dispatch = any { join(First, true, Correct), advance(Correct) }
+  action retire(f: Fault): bool = all {
+    unwound,
+    s' = { ...s, phase: Done, ticket: if (f == SkipAbort) s.ticket else Spent },
+  }
+  action zero = any {
+    take(Second, Zero, Correct), probePair(Zero, Correct),
+    join(Second, Zero, Correct), decline(Zero, Correct),
+  }
+  action compete = any {
+    take(First, Local, Correct), take(Second, Local, Correct),
+    take(Second, Foreign, Correct), join(Second, Foreign, Correct),
+    join(Second, Local, Correct), join(First, Local, Correct),
+    decline(Foreign, Correct), decline(Local, Correct), probePair(Foreign, Correct),
+    deferredRelease(Correct), again(Correct), zero,
+  }
+  action claim = take(First, Local, Correct)
+  action move = any {
+    check(Correct), record(true, Correct), record(false, Correct),
+    all { s.phase == Written, join(s.owner, Local, Correct) },
+  }
+  action dispatch = any { advance(Correct), mismatch }
   action answer = finish(Correct)
+  action restorePlacement = rollback(Correct)
+  action untrack = retire(Correct)
   action step = any {
-    provision(false), provision(true), compete, claim, release,
-    prepare, dispatch, confirm, answer, stay, unwind, replace, zeroTicket(Correct),
+    provision(false), provision(true), compete, release, substitute, stay,
+    move, dispatch, confirm, answer, restorePlacement, untrack,
   }
   val beforeWrite = Set(Preparing, Checking, Checked).contains(s.phase)
   val completed = s.phase == Done
   val preJoin = beforeWrite or s.phase == Written
-  val refusing = undoing or s.phase == Unwound
-  // Observe only the original operation and pair. A later owner may
-  // separately keep the registry busy but cannot mask an early removal.
+  val refusing = Set(UndoPending, UndoAttempt, Unwound).contains(s.phase)
   val tracked = s.ticket != Spent
   val canAdmitTarget = not(s.held) and not(tracked)
   val expectedTicket = if (s.phase == Preparing) Initial
@@ -183,33 +219,43 @@ module migrationRestoreAdmission {
       s.ticket == expectedTicket,
       (s.owner == Nobody) == (s.phase == Preparing),
       (preJoin or refusing) implies s.joiner == Nobody,
-      Set(Joined, Bound, Calling).contains(s.phase) implies s.joiner != Nobody,
+      Set(Joined, Bound, Calling, UndoDispatch, DispatchUnwound).contains(s.phase) implies s.joiner != Nobody,
       s.replaced == (s.source == Replacement),
-      s.replaced implies (not(s.held) and s.target == Absent and s.calls == 0),
+      s.replaced implies (not(s.written) and s.target == Absent and s.calls == 0),
       (s.source == Reserved or s.source == Replacement)
         == (beforeWrite or s.phase == UndoPending or s.replaced),
-      (s.source == Released) == ((completed or s.phase == Unwound) and not(s.replaced)),
-      (s.target == Attempt) implies s.source == Claimed,
-      not(completed) implies ((s.target == Absent) == (beforeWrite or s.phase == UndoPending or s.phase == Unwound)),
+      (s.source == Released) == ((completed or unwound or s.target == Confirmed) and not(s.replaced)),
+      (s.target == Attempt) == (s.source == Claimed),
+      s.written or (s.joiner == Nobody and s.target == Absent),
+      not(completed) implies ((s.target == Absent) == (beforeWrite or s.phase == UndoPending or unwound)),
       completed implies s.target != Attempt,
-      undoing implies tracked,
+      (undoing or unwound) implies tracked,
       canAdmitTarget implies (completed and s.target != Attempt and s.source != Reserved and s.source != Claimed),
       s.target == Confirmed implies s.calls == 1,
       s.phase == Calling implies s.calls == 1,
     },
   }
-  // Select actual progress actions. A rejected replay that stutters at
-  // join must not meet the fairness assumption for the next boundary.
-  action move = any {
-    all { s.phase == Preparing, not(s.provision), claim },
-    prepare, all { s.phase == Written, join(First, true, Correct) },
-    advance(Correct),
-  }
+  // Progress starts with the winner. A refused replay cannot discharge
+  // fairness at a later boundary. Rollback and untracking are independent.
   temporal settles = (not(s.provision) and s.owner != Nobody) leadsTo completed
-  temporal progress = (weakFair(move, s) and weakFair(answer, s) and weakFair(unwind, s)) implies settles
-  temporal noMove = (weakFair(answer, s) and weakFair(unwind, s)) implies settles
-  temporal noRollback = (weakFair(move, s) and weakFair(answer, s)) implies settles
-  temporal noAnswer = (weakFair(move, s) and weakFair(unwind, s)) implies settles
+  temporal progress = (
+    weakFair(move, s) and weakFair(dispatch, s) and weakFair(answer, s)
+    and weakFair(restorePlacement, s) and weakFair(untrack, s)) implies settles
+  temporal noMove = (
+    weakFair(dispatch, s) and weakFair(answer, s) and weakFair(restorePlacement, s)
+    and weakFair(untrack, s)) implies settles
+  temporal noDispatch = (
+    weakFair(move, s) and weakFair(answer, s) and weakFair(restorePlacement, s)
+    and weakFair(untrack, s)) implies settles
+  temporal noAnswer = (
+    weakFair(move, s) and weakFair(dispatch, s) and weakFair(restorePlacement, s)
+    and weakFair(untrack, s)) implies settles
+  temporal noRollback = (
+    weakFair(move, s) and weakFair(dispatch, s) and weakFair(answer, s)
+    and weakFair(untrack, s)) implies settles
+  temporal noRetire = (
+    weakFair(move, s) and weakFair(dispatch, s) and weakFair(answer, s)
+    and weakFair(restorePlacement, s)) implies settles
 
   // Existence is checked by violating each negated witness.
   val neverOtherProvision = not(s.provision and s.phase == Preparing)
@@ -225,31 +271,47 @@ module migrationRestoreAdmission {
   val neverRolledBack = not(tracked and s.phase == Unwound and s.target == Absent)
   val neverLaterSource = not(completed and s.source == Replacement and s.replaced)
   val neverLatePositive = not(completed and not(s.held) and s.target == Confirmed)
+  val neverOtherOwner = not(completed and s.replaced and s.held)
+  val neverOtherWinner = not(s.owner == Second and s.joiner == Second)
+  val neverInline = not(s.phase == Calling and s.source == Released and tracked)
+  val neverDisposing = not(s.phase == UndoDispatch and tracked and s.held and s.calls == 0)
+  val neverAwaitAbort = not(s.phase == DispatchUnwound and tracked and not(s.held))
+  val neverAborted = not(completed and s.written and s.joiner == Nobody and s.target == Absent)
   val neverReturned = not(completed and s.calls == 1 and s.target == Absent)
 
   // The unmodified step relation remains available in each control.
-  action keepInitial = any { step, take(First, true, SkipTake) }
-  action keepAdmission = any { step, join(First, true, SkipJoin) }
-  action ignoreIssuer = any { step, take(First, false, TakeForeign) }
-  action ignoreJoinIssuer = any { step, join(First, false, JoinForeign) }
-  action useProvision = any { step, take(First, true, TakeProvision) }
-  action dropProvision = any { step, take(Second, true, CancelProvision) }
-  action dropWinner = any { step, take(Second, true, CancelWinner) }
-  action releaseOwner = any { step, take(Second, true, ReleasePending) }
+  action keepInitial = any { step, take(First, Local, SkipTake) }
+  action keepAdmission = any { step, join(First, Local, SkipJoin) }
+  action ignoreIssuer = any { step, take(First, Foreign, TakeForeign) }
+  action ignoreJoinIssuer = any { step, join(First, Foreign, JoinForeign) }
+  action useProvision = any { step, take(First, Local, TakeProvision) }
+  action dropProvision = any { step, take(Second, Local, CancelProvision) }
+  action dropWinner = any { step, take(Second, Local, CancelWinner) }
+  action releaseOwner = any { step, take(Second, Local, ReleasePending) }
   action dropConverted = any { step, deferredRelease(ReleaseConverted) }
-  action staleJoin = any { step, join(Second, true, UndoJoined) }
+  action staleJoin = any { step, join(Second, Local, UndoJoined) }
   action forgetOperation = any { step, retire(SkipAbort) }
-  action useZero = any { step, zeroTicket(ReleaseZero) }
+  action takeZero = any { step, take(First, Zero, TakeZero) }
+  action holdZero = any { step, probePair(Zero, AcceptZeroPair) }
+  action joinZero = any { step, join(Second, Zero, JoinZero) }
+  action refuseZero = any { step, decline(Zero, RefuseZero) }
+  action foreignRefusal = any { step, decline(Foreign, RefuseForeign) }
+  action trustSubstitute = any { step, check(SkipOwnership) }
+  action reuseOnFailure = any { step, record(false, CopyRefusal) }
+  action untrackDispatch = any { step, advance(RetireDispatch) }
+  action revisitRollback = any { step, join(Second, Local, UndoRolledBack) }
+  action revisitRetired = any { step, join(Second, Local, UndoRetired) }
+  action revisitReturned = any { step, join(Second, Local, UndoReturned) }
   action untrackPending = any { step, check(RetirePending) }
-  action untrackAttempt = any { step, join(First, true, RetireAttempt) }
-  action keepRefusal = any { step, join(First, true, CopyRefusal) }
+  action untrackAttempt = any { step, join(First, Local, RetireAttempt) }
+  action keepRefusal = any { step, join(First, Local, CopyRefusal) }
   action revokeReplacement = any { step, rollback(DropReplacement) }
   action leakSource = any { step, rollback(ForgetClaim) }
   action admitWithoutPair = any { step, check(SkipCheck) }
-  action joinWithoutPair = any { step, join(First, true, IgnoreLoss) }
+  action joinWithoutPair = any { step, join(First, Local, IgnoreLoss) }
   action bindWithoutPair = any { step, advance(SkipBind) }
   action callWithoutPair = any { step, advance(SkipCall) }
   action eraseCallback = any { step, finish(DropPositive) }
-  action keepClaim = any { step, finish(SkipReturn) }
+  action keepClaim = any { step, rollback(SkipReturn) }
   action callTwice = any { step, again(DuplicateCall) }
 }
