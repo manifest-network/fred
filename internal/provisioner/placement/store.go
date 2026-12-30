@@ -4460,11 +4460,18 @@ func (s *Store) deleteLocked(leaseUUID, operation string) error {
 		return err
 	}
 	delete(s.cache, leaseUUID)
+	s.recordDeletionLocked(leaseUUID, revision)
+	return nil
+}
+
+// recordDeletionLocked fences the exact lease against older inventories.
+// A detached capability can outlive its placement, so deleting that final
+// row needs its own revision. Call only after commit, with s.mu held.
+func (s *Store) recordDeletionLocked(leaseUUID string, revision uint64) {
 	if len(s.activeSnapshots) > 0 {
 		s.deleteRevisions[leaseUUID] = revision
 	}
 	s.revision = revision
-	return nil
 }
 
 // pruneDeleteRevisionsLocked drops tombstones that are no newer than every
