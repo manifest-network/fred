@@ -13005,7 +13005,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 140
+    "distinct_states": 171
   },
   {
     "model": "migration_restore_admission.qnt",
@@ -13301,6 +13301,14 @@
     "variant": "migrationRestoreAdmission",
     "invariant": "safe",
     "expect_violation": true,
+    "step": "holdForeign",
+    "exhaustive": true
+  },
+  {
+    "model": "migration_restore_admission.qnt",
+    "variant": "migrationRestoreAdmission",
+    "invariant": "safe",
+    "expect_violation": true,
     "step": "joinZero",
     "exhaustive": true,
     "sample": false
@@ -13489,7 +13497,7 @@
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 140
+    "distinct_states": 171
   },
   {
     "model": "migration_restore_admission.qnt",

@@ -185,7 +185,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
 | [migration_sync_window](migration_sync_window.qnt) | One comparison and one callback. Join in-flight storage work and accept only the original result after successful sync. | 2649 |
 | [migration_sync_guard](migration_sync_guard.qnt) | One owner check around a locked read. A contended closer cancels work before joining the holder. | 528 |
-| [migration_restore_admission](migration_restore_admission.qnt) | One restore, two copies and a foreign registry. Track placement rollback until it returns. Only the issuing pair may release the pending source. | 140 |
+| [migration_restore_admission](migration_restore_admission.qnt) | One restore, two copies and a foreign registry. Track placement rollback until it returns. Only the issuing pair may release the pending source. | 171 |
 | [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. Distinguish failed start, failed publication after the loan and failed teardown after publication. | 460 |
 | [migration_export_drain](migration_export_drain.qnt) | Settle a claimed sender under the original vacant group. Retain the source pin across a lost reply, replay and a later epoch. | 588 |
 | [migration_export_close](migration_export_close.qnt) | End exports at the exact last settled epoch. Hold the protected source through abort, lost replies and restart. | 580 |
@@ -305,7 +305,9 @@ copies of the same preparation or admission. A zero value and a ticket
 from another registry go through the same take, pair check, join and
 refusal predicates as a local ticket. A live pair alone cannot authorize
 an unrelated source reservation. The owner of an admission can still
-unwind after losing either lease.
+unwind after losing either lease. A provision ticket can be presented
+to restore admission. The separate provision dispatch path that rejects
+a restore ticket is outside this model.
 
 Placement can record a target between the pair check and a failed join.
 A successful write leaves a copyable claim even after rollback removes
@@ -316,12 +318,18 @@ ticket while undoing placement. Both paths retire the tracked operation
 only after the store returns. A positive inline callback releases the
 source immediately while the synchronous call still blocks drain.
 
+The model records when a reservation changes, whether a write was
+denied or accepted, and whether the pair was still held at write and
+confirmation. A mismatch while the pair is held cannot witness a
+replacement after release, even if the pair is released later. Cleaning
+up a pending reservation cannot witness rollback of a written attempt.
+
 The model covers successful local rollback. It assumes the same source
 and target except for the explicit reservation substitution. Ambiguous
 backend results, failed storage updates, restart and cross-node custody
-have separate obligations. The [101 schedules](migration_restore_admission_test.qnt)
-include replays during and after both cleanup paths. The 61 TLC cases
-cover safety, 34 mutations, 20 reachability witnesses and six temporal
+have separate obligations. The [107 schedules](migration_restore_admission_test.qnt)
+include replays during and after both cleanup paths. The 62 TLC cases
+cover safety, 35 mutations, 20 reachability witnesses and six temporal
 checks. Fairness begins after a winning take. A refused replay cannot
 satisfy the progress assumption at a later phase.
 

@@ -7,9 +7,13 @@ module migrationRestoreAdmission {
   type Phase = Preparing | Checking | Checked | Written | UndoPending | UndoAttempt | Unwound
     | Joined | Bound | Calling | UndoDispatch | DispatchUnwound | Done
   type Source = Reserved | Claimed | Released | Replacement
-  type Target = Absent | Attempt | Confirmed
+  type Target = Absent | Attempt | Confirmed | ConfirmedAfterLoss
+  // Record the observation at each boundary. A later release changes
+  // neither the original mismatch nor the result of the store write.
+  type Substitution = Original | OtherOwner | LaterOwner
+  type Write = NotTried | Denied | WithPair | AfterLoss
   type Fault = Correct | SkipTake | SkipJoin | TakeForeign | JoinForeign
-    | TakeZero | AcceptZeroPair | JoinZero | RefuseZero | RefuseForeign | SkipOwnership
+    | TakeZero | AcceptZeroPair | AcceptForeignPair | JoinZero | RefuseZero | RefuseForeign | SkipOwnership
     | TakeProvision | CancelProvision | CancelWinner | ReleasePending
     | RetirePending | RetireAttempt | CopyRefusal | DropReplacement | RetireDispatch
     | ReleaseConverted | UndoJoined | UndoRolledBack | UndoRetired | UndoReturned
@@ -18,14 +22,17 @@ module migrationRestoreAdmission {
   type State = {
     phase: Phase, ticket: Ticket, provision: bool, held: bool,
     owner: Caller, joiner: Caller, source: Source, target: Target,
-    calls: int, agreed: bool, replaced: bool, written: bool,
+    calls: int, agreed: bool, substitution: Substitution, write: Write,
   }
   var s: State
   pure val start = {
     phase: Preparing, ticket: Initial, provision: false, held: true,
     owner: Nobody, joiner: Nobody, source: Reserved, target: Absent,
-    calls: 0, agreed: true, replaced: false, written: false,
+    calls: 0, agreed: true, substitution: Original, write: NotTried,
   }
+  val replaced = s.substitution != Original
+  val written = s.write == WithPair or s.write == AfterLoss
+  val confirmed = s.target == Confirmed or s.target == ConfirmedAfterLoss
   action init = s' = start
   action stay = s' = s
   action provision(busy: bool): bool = all {
@@ -35,11 +42,12 @@ module migrationRestoreAdmission {
   action release = all { s.held, not(s.provision), s' = { ...s, held: false } }
   // A caller presents a reservation not issued for this pair. It may
   // belong to a later pair after release, or have no pair owner at all.
-  action substitute = all {
+  action changeSource = all {
     not(s.provision), s.source == Reserved, s.phase == Preparing or s.phase == Checking,
-    s' = { ...s, source: Replacement, replaced: true },
+    s' = { ...s, source: Replacement, substitution: if (s.held) OtherOwner else LaterOwner },
   }
-  action replace = all { not(s.held), substitute }
+  action substitute = all { s.held, changeSource }
+  action replace = all { not(s.held), changeSource }
 
   action take(who: Caller, p: Presented, f: Fault): bool = {
     val issued = s.ticket == Initial or (s.ticket == Provision and f == TakeProvision)
@@ -81,11 +89,12 @@ module migrationRestoreAdmission {
     }
   }
   pure def holds(before: State, p: Presented, f: Fault): bool =
-    before.ticket == Admission and (p == Local or (p == Zero and f == AcceptZeroPair))
+    before.ticket == Admission and (p == Local or (p == Zero and f == AcceptZeroPair)
+      or (p == Foreign and f == AcceptForeignPair))
       and (before.held or f == SkipCheck)
 
   action probePair(p: Presented, f: Fault): bool = all {
-    p != Local,
+    p != Local or (s.owner != Nobody and s.ticket != Admission),
     s' = { ...s, agreed: s.agreed and not(holds(s, p, f)) },
   }
   action check(f: Fault): bool = {
@@ -93,18 +102,19 @@ module migrationRestoreAdmission {
     val result = if (allowed) { ...s, phase: Checked } else refuse(s, Local, f)
     all {
       s.phase == Checking,
-      s' = { ...result, agreed: s.agreed and (allowed == (s.held and not(s.replaced))) },
+      s' = { ...result, agreed: s.agreed and (allowed == (s.held and not(replaced))) },
     }
   }
   // No cross-store lock. Pair loss can follow the check. A copy of
   // the resulting claim can outlive both rollback and retirement.
   action record(accepted: bool, f: Fault): bool = all {
     s.phase == Checked,
-    s' = if (accepted) { ...s, phase: Written, source: Claimed, target: Attempt, written: true }
-      else refuse(s, Local, f),
+    s' = if (accepted) { ...s, phase: Written, source: Claimed, target: Attempt,
+        write: if (s.held) WithPair else AfterLoss }
+      else refuse({ ...s, write: Denied }, Local, f),
   }
   action join(who: Caller, p: Presented, f: Fault): bool = {
-    val valid = p == Local or (p == Foreign and f == JoinForeign) or (p == Zero and s.written and f == JoinZero)
+    val valid = p == Local or (p == Foreign and f == JoinForeign) or (p == Zero and f == JoinZero)
     val allowed = valid and s.ticket == Admission and (s.held or f == IgnoreLoss)
     val expected = p == Local and s.phase == Written and s.held
     val current = { ...s, joiner: who, phase: Joined,
@@ -118,7 +128,7 @@ module migrationRestoreAdmission {
     val rejected = if (staleUndo) { ...s, phase: UndoAttempt, ticket: Refusal } else refuse(s, p, f)
     val result = if (allowed) current else rejected
     all {
-      who != Nobody, s.written or p == Zero,
+      who != Nobody, written or p == Zero,
       s' = { ...result, agreed: s.agreed and (allowed == expected)
         and ((p == Local and s.phase == Written) or result == s) },
     }
@@ -152,15 +162,15 @@ module migrationRestoreAdmission {
   // until synchronous return, even if the caller reports refusal.
   action confirm = all {
     s.phase == Calling, not(s.provision), s.target == Attempt,
-    s' = { ...s, source: Released, target: Confirmed },
+    s' = { ...s, source: Released, target: if (s.held) Confirmed else ConfirmedAfterLoss },
   }
   action finish(f: Fault): bool = {
-    val result = if (s.target == Confirmed)
-      { ...s, phase: Done, ticket: Spent, target: if (f == DropPositive) Absent else Confirmed }
+    val result = if (confirmed)
+      { ...s, phase: Done, ticket: Spent, target: if (f == DropPositive) Absent else s.target }
       else dispose(s, f)
     all {
       s.phase == Calling, not(s.provision),
-      s' = { ...result, agreed: s.agreed and (s.target != Confirmed or result.target == Confirmed) },
+      s' = { ...result, agreed: s.agreed and (not(confirmed) or result.target == s.target) },
     }
   }
   val undoing = Set(UndoPending, UndoAttempt, UndoDispatch).contains(s.phase)
@@ -186,7 +196,7 @@ module migrationRestoreAdmission {
     take(First, Local, Correct), take(Second, Local, Correct),
     take(Second, Foreign, Correct), join(Second, Foreign, Correct),
     join(Second, Local, Correct), join(First, Local, Correct),
-    decline(Foreign, Correct), decline(Local, Correct), probePair(Foreign, Correct),
+    decline(Foreign, Correct), decline(Local, Correct), probePair(Foreign, Correct), probePair(Local, Correct),
     deferredRelease(Correct), again(Correct), zero,
   }
   action claim = take(First, Local, Correct)
@@ -199,7 +209,7 @@ module migrationRestoreAdmission {
   action restorePlacement = rollback(Correct)
   action untrack = retire(Correct)
   action step = any {
-    provision(false), provision(true), compete, release, substitute, stay,
+    provision(false), provision(true), compete, release, substitute, replace, stay,
     move, dispatch, confirm, answer, restorePlacement, untrack,
   }
   val beforeWrite = Set(Preparing, Checking, Checked).contains(s.phase)
@@ -220,18 +230,21 @@ module migrationRestoreAdmission {
       (s.owner == Nobody) == (s.phase == Preparing),
       (preJoin or refusing) implies s.joiner == Nobody,
       Set(Joined, Bound, Calling, UndoDispatch, DispatchUnwound).contains(s.phase) implies s.joiner != Nobody,
-      s.replaced == (s.source == Replacement),
-      s.replaced implies (not(s.written) and s.target == Absent and s.calls == 0),
+      replaced == (s.source == Replacement),
+      (s.substitution == LaterOwner or s.write == AfterLoss or s.target == ConfirmedAfterLoss) implies not(s.held),
+      (beforeWrite or replaced) implies s.write == NotTried,
+      s.write == Denied implies (s.phase == UndoPending or s.phase == Unwound or completed),
+      replaced implies (not(written) and s.target == Absent and s.calls == 0),
       (s.source == Reserved or s.source == Replacement)
-        == (beforeWrite or s.phase == UndoPending or s.replaced),
-      (s.source == Released) == ((completed or unwound or s.target == Confirmed) and not(s.replaced)),
+        == (beforeWrite or s.phase == UndoPending or replaced),
+      (s.source == Released) == ((completed or unwound or confirmed) and not(replaced)),
       (s.target == Attempt) == (s.source == Claimed),
-      s.written or (s.joiner == Nobody and s.target == Absent),
+      written or (s.joiner == Nobody and s.target == Absent),
       not(completed) implies ((s.target == Absent) == (beforeWrite or s.phase == UndoPending or unwound)),
       completed implies s.target != Attempt,
       (undoing or unwound) implies tracked,
       canAdmitTarget implies (completed and s.target != Attempt and s.source != Reserved and s.source != Claimed),
-      s.target == Confirmed implies s.calls == 1,
+      confirmed implies s.calls == 1,
       s.phase == Calling implies s.calls == 1,
     },
   }
@@ -261,22 +274,24 @@ module migrationRestoreAdmission {
   val neverOtherProvision = not(s.provision and s.phase == Preparing)
   val neverOtherCall = not(s.provision and s.phase == Calling)
   val neverSecondWins = not(s.owner == Second and s.phase == Checking)
-  val neverLostAtWrite = not(s.phase == Written and not(s.held))
+  val neverLostAtWrite = not(s.phase == Written and s.write == AfterLoss)
   val neverSecondJoins = not(s.owner == First and s.joiner == Second and s.phase == Joined)
   val neverLostAfterJoin = not(s.phase == Joined and not(s.held))
   val neverLostInCall = not(s.phase == Calling and not(s.held))
-  val neverDeniedWrite = not(completed and s.held and s.joiner == Nobody)
-  val neverPendingRollback = not(tracked and not(s.held) and s.phase == UndoPending and s.source == Reserved)
-  val neverAttemptRollback = not(tracked and not(s.held) and s.phase == UndoAttempt and s.target == Attempt)
-  val neverRolledBack = not(tracked and s.phase == Unwound and s.target == Absent)
-  val neverLaterSource = not(completed and s.source == Replacement and s.replaced)
-  val neverLatePositive = not(completed and not(s.held) and s.target == Confirmed)
-  val neverOtherOwner = not(completed and s.replaced and s.held)
+  val neverDeniedWrite = not(completed and s.held and s.write == Denied and s.source == Released)
+  val neverPendingRollback = not(tracked and not(s.held) and s.phase == UndoPending
+    and s.write == NotTried and s.source == Reserved)
+  val neverAttemptRollback = not(tracked and not(s.held) and s.phase == UndoAttempt
+    and s.write == WithPair and s.target == Attempt)
+  val neverRolledBack = not(tracked and written and s.phase == Unwound and s.target == Absent)
+  val neverLaterSource = not(completed and s.source == Replacement and s.substitution == LaterOwner)
+  val neverLatePositive = not(completed and s.target == ConfirmedAfterLoss)
+  val neverOtherOwner = not(completed and s.substitution == OtherOwner and s.held)
   val neverOtherWinner = not(s.owner == Second and s.joiner == Second)
   val neverInline = not(s.phase == Calling and s.source == Released and tracked)
   val neverDisposing = not(s.phase == UndoDispatch and tracked and s.held and s.calls == 0)
   val neverAwaitAbort = not(s.phase == DispatchUnwound and tracked and not(s.held))
-  val neverAborted = not(completed and s.written and s.joiner == Nobody and s.target == Absent)
+  val neverAborted = not(completed and written and s.joiner == Nobody and s.target == Absent)
   val neverReturned = not(completed and s.calls == 1 and s.target == Absent)
 
   // The unmodified step relation remains available in each control.
@@ -293,6 +308,7 @@ module migrationRestoreAdmission {
   action forgetOperation = any { step, retire(SkipAbort) }
   action takeZero = any { step, take(First, Zero, TakeZero) }
   action holdZero = any { step, probePair(Zero, AcceptZeroPair) }
+  action holdForeign = any { step, probePair(Foreign, AcceptForeignPair) }
   action joinZero = any { step, join(Second, Zero, JoinZero) }
   action refuseZero = any { step, decline(Zero, RefuseZero) }
   action foreignRefusal = any { step, decline(Foreign, RefuseForeign) }
