@@ -39,6 +39,7 @@ type creationNode struct {
 	raw      []byte
 	created  time.Time
 	requests atomic.Int32
+	pending  *pendingNode
 }
 
 func newCreationNode(t *testing.T) *creationNode {
@@ -58,16 +59,20 @@ func newCreationNode(t *testing.T) *creationNode {
 	}
 }
 
-func (n *creationNode) rpc(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
-	n.requests.Add(1)
+func (n *creationNode) rpc(ctx context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+	request := n.requests.Add(1)
 	l := n.lookup
 	switch r := req.(type) {
 	case *tx.GetTxRequest:
 		if r.Hash != strings.ToUpper(l.transactionSHA256) {
 			return nil, status.Error(codes.NotFound, "unindexed")
 		}
+		target := n.target
+		if request > 2 && n.pending != nil && n.pending.repeatTarget != "" {
+			target = n.pending.repeatTarget
+		}
 		event := abci.Event{Type: billingtypes.EventTypeLeaseCreated, Attributes: []abci.EventAttribute{
-			{Key: billingtypes.AttributeKeyLeaseUUID, Value: n.target},
+			{Key: billingtypes.AttributeKeyLeaseUUID, Value: target},
 			{Key: billingtypes.AttributeKeyTenant, Value: l.final.Source.Intent.Tenant},
 			{Key: billingtypes.AttributeKeyProviderUUID, Value: freshTestProviderUUID},
 			{Key: billingtypes.AttributeKeyMetaHash, Value: l.manifestSHA256},
@@ -83,6 +88,9 @@ func (n *creationNode) rpc(_ context.Context, req any, _ *grpc.UnaryServerInfo, 
 		h := sha256.Sum256([]byte("creation block"))
 		return &cmtservice.GetBlockByHeightResponse{SdkBlock: b, BlockId: &cmtproto.BlockID{Hash: h[:]}}, nil
 	default:
+		if n.pending != nil {
+			return n.pending.rpc(ctx, req)
+		}
 		return nil, status.Error(codes.Unimplemented, "unexpected method")
 	}
 }
@@ -96,6 +104,7 @@ func (n *creationNode) client(t *testing.T) *chain.Client {
 	server := grpc.NewServer(grpc.UnaryInterceptor(n.rpc))
 	tx.RegisterServiceServer(server, &tx.UnimplementedServiceServer{})
 	cmtservice.RegisterServiceServer(server, &cmtservice.UnimplementedServiceServer{})
+	billingtypes.RegisterQueryServer(server, &billingtypes.UnimplementedQueryServer{})
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(lis) }()
 	t.Cleanup(func() { server.Stop(); require.NoError(t, <-done) })

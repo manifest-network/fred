@@ -25,7 +25,7 @@ type migrationPlacementFixture struct {
 func newMigrationPlacement(t *testing.T) migrationPlacementFixture {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "placements.db")
-	s, err := newStoreForTest(path)
+	s, err := newStoreForTest(path, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 	baseline := requireAdmissionBaseline(t, s, "backend-a", "backend-b", "backend-c")
@@ -34,8 +34,8 @@ func newMigrationPlacement(t *testing.T) migrationPlacementFixture {
 	op := requireOperationID(t, "2319")
 	lease := uuid.NewString()
 	request, err := newBackendRequestSnapshot("tenant", freshTestProviderUUID, []backend.LeaseItem{
-		{ServiceName: "web", SKU: uuid.NewString(), Quantity: 2, CustomDomain: "a.example"},
-		{ServiceName: "db", SKU: uuid.NewString(), Quantity: 1},
+		{ServiceName: "web", SKU: uuid.Must(uuid.NewV7()).String(), Quantity: 2, CustomDomain: "a.example"},
+		{ServiceName: "db", SKU: uuid.Must(uuid.NewV7()).String(), Quantity: 1},
 	})
 	require.NoError(t, err)
 	token, applied, err := s.beginNewAttempt(scope, lease, "backend-a", op, PayloadFingerprint{}, request, testCallbackPair(op))
@@ -122,6 +122,7 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 		"record", "source-replaced", "lost", "pending-attempt", "claimed", "principal",
 		"missing-generation", "quarantine", "moved-source", "moved-destination",
 		"fence", "inventory", "pending-maintenance", "disk-placement", "disk-lifecycle", "closed",
+		"changed-placement", "changed-lifecycle", "released-claimed", "released-inventory",
 	} {
 		t.Run(what, func(t *testing.T) {
 			f := newMigrationPlacement(t)
@@ -142,8 +143,14 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 				i.SourceLease = f.held.revision.leaseUUID
 				i.PlacementRevision = f.held.revision.value
 				s.restoreClaims[i.SourceLease] = f.held
-			case "released":
+			case "released", "released-claimed", "released-inventory":
 				s.releaseRestoreSource(f.held)
+				if what == "released-claimed" {
+					s.attemptClaims[lease] = AttemptClaim{}
+				}
+				if what == "released-inventory" {
+					s.unprojectedPositives = map[string]map[uint64]map[inventoryPositiveObservation]struct{}{lease: {42: {}}}
+				}
 			case "zero-baseline":
 				f.baseline = AdmissionBaseline{}
 			case "bad-intent":
@@ -159,11 +166,11 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 			case "source-backend":
 				i.Source.Backend = "backend-c"
 			case "source-storage":
-				i.Source.StorageID = uuid.NewString()
+				i.Source.StorageID = testBackendStorageID("other").String()
 			case "destination-backend":
 				i.Destination.Backend = "backend-c"
 			case "destination-storage":
-				i.Destination.StorageID = uuid.NewString()
+				i.Destination.StorageID = testBackendStorageID("other").String()
 			case "foreign-destination":
 				i.Destination = migration.Peer{Backend: "removed", StorageID: testBackendStorageID("removed").String()}
 				s.backendStorageIDs["removed"] = testBackendStorageID("removed")
@@ -191,9 +198,25 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 				s.unprojectedFencedReporters = map[string]struct{}{"removed": {}}
 			case "inventory":
 				s.unprojectedPositives = map[string]map[uint64]map[inventoryPositiveObservation]struct{}{lease: {42: {}}}
-			case "pending-maintenance", "disk-placement", "disk-lifecycle":
+			case "pending-maintenance", "disk-placement", "disk-lifecycle", "changed-placement", "changed-lifecycle":
 				require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
 					switch what {
+					case "changed-placement":
+						altered := p
+						altered.revision++
+						b, err := encodePlacement(altered)
+						if err != nil {
+							return err
+						}
+						return tx.Bucket(bucketName).Put([]byte(lease), b)
+					case "changed-lifecycle":
+						altered := c
+						altered.retired = true
+						b, err := encodeLifecycleCapability(altered)
+						if err != nil {
+							return err
+						}
+						return tx.Bucket(lifecycleCapabilityBucketName).Put([]byte(lease), b)
 					case "disk-placement":
 						return tx.Bucket(bucketName).Delete([]byte(lease))
 					case "disk-lifecycle":
@@ -213,13 +236,29 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 			}
 			s.cache[lease] = p
 			s.lifecycleCache[lease] = c
+			if what != "bad-intent" {
+				require.NoError(t, i.Validate())
+			}
 			got, err := f.read()
 			require.Error(t, err)
 			require.Zero(t, got)
 			switch what {
-			case "foreign-hold", "copied-hold", "released", "nil-store", "nil-hold":
+			case "foreign-hold", "copied-hold", "released", "nil-store", "nil-hold",
+				"bad-intent", "source", "revision", "released-claimed", "released-inventory":
 				require.ErrorIs(t, err, ErrInvalidRestoreClaim)
-			case "record", "source-replaced", "lost", "pending-attempt", "principal", "missing-generation", "quarantine":
+			case "zero-baseline":
+				require.ErrorIs(t, err, ErrInvalidAdmissionBaseline)
+			case "claimed":
+				require.ErrorIs(t, err, ErrAttemptClaimed)
+			case "foreign-destination":
+				require.ErrorIs(t, err, ErrBackendNotInTopology)
+			case "changed-placement", "disk-placement":
+				require.ErrorContains(t, err, "durable placement row differs")
+			case "changed-lifecycle", "disk-lifecycle":
+				require.ErrorContains(t, err, "durable lifecycle row differs")
+			case "record", "source-replaced", "lost", "pending-attempt", "principal", "missing-generation", "quarantine",
+				"source-backend", "destination-backend", "tenant", "provider", "source-storage",
+				"destination-storage", "moved-source", "moved-destination":
 				require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
 			case "pending-maintenance":
 				require.ErrorIs(t, err, ErrMaintenanceCommandConflict)
@@ -229,6 +268,8 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 				require.ErrorIs(t, err, ErrUnprojectedInventoryPositive)
 			case "fence":
 				require.ErrorIs(t, err, ErrRecordlessAdmissionWithheld)
+			default:
+				t.Fatal("missing refusal assertion")
 			}
 		})
 	}
