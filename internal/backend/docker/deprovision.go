@@ -489,7 +489,6 @@ func (b *Backend) completeCloseOutcome(
 	if _, err := b.closeSettlement.CompleteClose(outcome); err != nil {
 		return fmt.Errorf("complete durable close: %w", err)
 	}
-	b.provisionStore.Delete(outcome.LeaseUUID())
 	b.releaseLeaseAllocations(outcome.LeaseUUID(), outcome.Items())
 	if b.callbackSender != nil {
 		b.callbackSender.NotifyPendingCallbacks()

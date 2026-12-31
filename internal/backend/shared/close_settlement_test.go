@@ -20,6 +20,8 @@ func newCloseSettlementForTest(
 	t.Helper()
 	settlement, err := NewCloseSettlement(stores.callbacks, stores.releases, stores.retentions)
 	require.NoError(t, err)
+	// Journal-only tests call completeTerminal directly without a physical executor.
+	settlement.closeInventory = &testCloseInventory{}
 	return settlement
 }
 
@@ -251,6 +253,7 @@ func TestCloseSettlementRejectsReleaseAppearingAfterFailedOperationWithoutPredec
 func TestCloseSettlementCleanupConsumesFailedOperationWithExactReleaseAbsence(t *testing.T) {
 	stores := openOperationHandoffStores(t, "docker-a")
 	settlement := newCloseSettlementForTest(t, stores)
+	bindTestCloseMutation(t, settlement, nil, nil)
 	spec := testOperationIntentSpec(t, "close-initial-failure-cleanup")
 	operation := beginHandoffOperation(t, stores.settlement, spec)
 	uncommitted := commitHandoffRefusal(t, stores.settlement, operation)
@@ -285,9 +288,20 @@ func TestCloseSettlementCleanupConsumesFailedOperationWithExactReleaseAbsence(t 
 	require.Len(t, receipts, 1)
 	assert.Equal(t, operation.OperationID(), receipts[0].OperationID())
 
-	callback, err := completeDestroyedForTest(settlement, claim)
+	wake := newCallbackReplayMailbox()
+	t.Cleanup(stores.callbacks.subscribeReplayWake(wake))
+	execution := startTestCloseExecution(t, settlement, claim)
+	destroyed, ok := settlement.ExecuteClose(t.Context(), execution).(CloseExecutionDestroyed)
+	require.True(t, ok)
+	callback, err := settlement.CompleteClose(destroyed)
 	require.NoError(t, err)
 	assert.Empty(t, callback.DeliveryID, "cleanup-only close must stay callbackless")
+	assert.Equal(t, []string{spec.LeaseUUID}, settlement.closeInventory.(*testCloseInventory).removed)
+	select {
+	case <-wake.ready:
+		t.Fatal("cleanup without a callback woke replay")
+	default:
+	}
 	closed, err := stores.callbacks.LookupClosedLeaseReceipts([]string{spec.LeaseUUID})
 	require.NoError(t, err)
 	require.Len(t, closed, 1)

@@ -1703,8 +1703,10 @@ func newBackend(
 	if err != nil {
 		return nil, fmt.Errorf("bind maintenance substrate mutation authority: %w", err)
 	}
+	// Close must remove the same in-memory provision served by ListProvisions.
+	b.provisionStore = &backendProvisionStore{backend: b}
 	err = shared.BindCloseSubstrateExecutor(
-		closeSettlement,
+		closeSettlement, b.provisionStore,
 		b.authorizeStorageMutation,
 		b.completeStorageMutation,
 		buildCloseSubstrate(b, mutationOperations),
@@ -1773,7 +1775,6 @@ func newBackend(
 	// reaching back through *Backend at the seam.
 	b.inspector = &dockerInstanceInspector{docker: b.docker}
 	b.gatherer = &dockerDiagnosticsGatherer{backend: b}
-	b.provisionStore = &backendProvisionStore{backend: b}
 	b.projidAudit = newProjidAuditor(b.volumes, xfsProjectAttributeGetter{}, b.logger)
 
 	// Gate custom-domain HTTP-01 issuance on the domain being resolvable
