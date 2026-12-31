@@ -1057,11 +1057,10 @@ type Store struct {
 	db                           *bolt.DB
 	cache                        map[string]Placement
 	lifecycleCache               map[string]lifecycleCapability
-	// deleteRevisions fences stale inventory from recreating an exact key that
-	// was deleted after its snapshot began. Entries exist only while at least one
-	// registered inventory snapshot could still need them, so unrelated keys do
-	// not share a global fence and tombstones do not grow for the process lifetime.
-	deleteRevisions map[string]uint64
+	// inventoryRevisions holds per-lease changes with no new placement
+	// revision (deletion or lifecycle retirement). They matter only to
+	// snapshots already in flight. A later placement write supersedes them.
+	inventoryRevisions map[string]uint64
 	// activeSnapshots counts registered inventory cutoffs. More than one caller
 	// may begin at the same revision, so a refcount is required before tombstones
 	// at that cutoff can be pruned.
@@ -1419,7 +1418,7 @@ func loadStoreWithExpectedAuthority(
 		db:                    db,
 		cache:                 cache,
 		lifecycleCache:        lifecycleCache,
-		deleteRevisions:       make(map[string]uint64),
+		inventoryRevisions:    make(map[string]uint64),
 		activeSnapshots:       make(map[uint64]uint64),
 		unprojectedPositives:  make(map[string]map[uint64]map[inventoryPositiveObservation]struct{}),
 		now:                   time.Now,
@@ -2333,7 +2332,7 @@ func (s *Store) endInventorySnapshotLocked(revision uint64) {
 	default:
 		s.activeSnapshots[revision] = count - 1
 	}
-	s.pruneDeleteRevisionsLocked()
+	s.pruneInventoryRevisionsLocked()
 }
 
 func validateTypedAttempt(
@@ -2490,6 +2489,12 @@ func (s *Store) releaseAttemptClaim(claim AttemptClaim) bool {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.releaseAttemptClaimLocked(claim)
+}
+
+// Caller holds s.mu. Only the live ticket can release its slot, even
+// after lifecycle retirement invalidates the confirmed generation.
+func (s *Store) releaseAttemptClaimLocked(claim AttemptClaim) bool {
 	current, exists := s.attemptClaims[claim.leaseUUID]
 	if !exists || current != claim {
 		return false
@@ -2513,10 +2518,9 @@ func (s *Store) confirmClaimedAttempt(claim AttemptClaim) (bool, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.matchAttemptClaimLocked(claim) {
+	if !s.consumeAttemptClaimLocked(claim) {
 		return false, nil
 	}
-	defer delete(s.attemptClaims, claim.leaseUUID)
 	if claim.kind == attemptClaimConfirmedGeneration {
 		return true, nil
 	}
@@ -2538,10 +2542,9 @@ func (s *Store) refuseClaimedAttempt(claim AttemptClaim) (bool, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.matchAttemptClaimLocked(claim) {
+	if !s.consumeAttemptClaimLocked(claim) {
 		return false, nil
 	}
-	defer delete(s.attemptClaims, claim.leaseUUID)
 	if claim.kind == attemptClaimConfirmedGeneration {
 		return true, nil
 	}
@@ -2566,12 +2569,21 @@ func (claim AttemptClaim) attemptToken() AttemptToken {
 	}
 }
 
-// Caller holds s.mu.
+// Settlement always consumes the exact reservation. Retirement can
+// revoke its authority to settle while leaving the reservation intact.
+// The caller holds s.mu through validation and any placement write.
+func (s *Store) consumeAttemptClaimLocked(claim AttemptClaim) bool {
+	return s.releaseAttemptClaimLocked(claim) && s.matchesClaimGenerationLocked(claim)
+}
+
+// Caller holds at least s.mu.RLock. Observation leaves the claim live.
 func (s *Store) matchAttemptClaimLocked(claim AttemptClaim) bool {
 	current, exists := s.attemptClaims[claim.leaseUUID]
-	if !exists || current != claim {
-		return false
-	}
+	return exists && current == claim && s.matchesClaimGenerationLocked(claim)
+}
+
+// Caller holds at least s.mu.RLock and has checked the exact ticket.
+func (s *Store) matchesClaimGenerationLocked(claim AttemptClaim) bool {
 	if claim.kind == attemptClaimUnresolved {
 		_, matches := s.matchAttemptTokenLocked(claim.attemptToken())
 		return matches
@@ -3486,7 +3498,7 @@ func (s *Store) projectInventory(
 		if lifecycleMutation, ok := lifecycleMutations[leaseUUID]; ok {
 			s.cacheWrittenLifecycleLocked(leaseUUID, lifecycleMutation.capability)
 		}
-		delete(s.deleteRevisions, leaseUUID)
+		delete(s.inventoryRevisions, leaseUUID)
 	}
 	s.revision = nextRevision
 	s.pendingInventorySweepID = nextMetadata.PendingInventorySweepID
@@ -4377,15 +4389,11 @@ func (s *Store) nextRevision() (uint64, error) {
 	return s.revision + 1, nil
 }
 
-// mutationRevisionLocked returns the per-record revision for a present key or
-// the exact key's deletion revision while an older registered inventory remains
-// active. Unrelated deletions never fence this lease.
+// mutationRevisionLocked returns the newest change an inventory must
+// respect, including retirement while the placement remains attached.
 // Caller holds at least s.mu.RLock.
 func (s *Store) mutationRevisionLocked(leaseUUID string) uint64 {
-	if p, exists := s.cache[leaseUUID]; exists {
-		return p.revision
-	}
-	return s.deleteRevisions[leaseUUID]
+	return max(s.cache[leaseUUID].revision, s.inventoryRevisions[leaseUUID])
 }
 
 func verifyAuthorityBuckets(tx *bolt.Tx) error {
@@ -4445,19 +4453,26 @@ func (s *Store) deleteLocked(leaseUUID, operation string) error {
 		return err
 	}
 	delete(s.cache, leaseUUID)
-	if len(s.activeSnapshots) > 0 {
-		s.deleteRevisions[leaseUUID] = revision
-	}
-	s.revision = revision
+	s.recordInventoryRevisionLocked(leaseUUID, revision)
 	return nil
 }
 
-// pruneDeleteRevisionsLocked drops tombstones that are no newer than every
-// active inventory cutoff. Such inventories already observed the key absent.
+// recordInventoryRevisionLocked fences a committed change that does not
+// issue a placement revision. Leave existing attempt tokens and unrelated
+// leases alone. Caller holds s.mu and has committed the durable change.
+func (s *Store) recordInventoryRevisionLocked(leaseUUID string, revision uint64) {
+	if len(s.activeSnapshots) > 0 {
+		s.inventoryRevisions[leaseUUID] = revision
+	}
+	s.revision = revision
+}
+
+// pruneInventoryRevisionsLocked forgets changes already included in
+// the cutoff of every active inventory.
 // Caller holds s.mu.
-func (s *Store) pruneDeleteRevisionsLocked() {
+func (s *Store) pruneInventoryRevisionsLocked() {
 	if len(s.activeSnapshots) == 0 {
-		clear(s.deleteRevisions)
+		clear(s.inventoryRevisions)
 		return
 	}
 	oldest := uint64(math.MaxUint64)
@@ -4466,9 +4481,9 @@ func (s *Store) pruneDeleteRevisionsLocked() {
 			oldest = revision
 		}
 	}
-	for leaseUUID, revision := range s.deleteRevisions {
+	for leaseUUID, revision := range s.inventoryRevisions {
 		if revision <= oldest {
-			delete(s.deleteRevisions, leaseUUID)
+			delete(s.inventoryRevisions, leaseUUID)
 		}
 	}
 }

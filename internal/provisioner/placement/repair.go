@@ -1508,15 +1508,12 @@ func (repair *AttemptRepair) refuseAttemptContextLocked(
 			return false, mutationFailure(operationName, err)
 		}
 		delete(store.cache, candidate.leaseUUID)
-		if len(store.activeSnapshots) > 0 {
-			store.deleteRevisions[candidate.leaseUUID] = next
-		}
 		if candidate.retainLifecycle {
 			store.cacheWrittenLifecycleLocked(candidate.leaseUUID, candidate.lifecycleAfter)
 		} else {
 			delete(store.lifecycleCache, candidate.leaseUUID)
 		}
-		store.revision = next
+		store.recordInventoryRevisionLocked(candidate.leaseUUID, next)
 		return true, nil
 	}
 
@@ -1559,7 +1556,7 @@ func (repair *AttemptRepair) refuseAttemptContextLocked(
 	}
 	store.cache[candidate.leaseUUID] = p
 	store.cacheWrittenLifecycleLocked(candidate.leaseUUID, candidate.lifecycleAfter)
-	delete(store.deleteRevisions, candidate.leaseUUID)
+	delete(store.inventoryRevisions, candidate.leaseUUID)
 	store.revision = next
 	return true, nil
 }
@@ -1767,7 +1764,7 @@ func (repair *AttemptRepair) ResolveConflictContext(
 	}
 	store.cache[candidate.leaseUUID] = resolved
 	store.cacheWrittenLifecycleLocked(candidate.leaseUUID, capability)
-	delete(store.deleteRevisions, candidate.leaseUUID)
+	delete(store.inventoryRevisions, candidate.leaseUUID)
 	store.revision = next
 	if err := repair.verifySourcePathAfterMutation("resolve exact placement conflict"); err != nil {
 		return ConflictRepairResult{}, err

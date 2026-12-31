@@ -187,6 +187,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
 | [migration_sync_window](migration_sync_window.qnt) | One comparison and one callback. Join in-flight storage work and accept only the original result after successful sync. | 2649 |
 | [migration_sync_guard](migration_sync_guard.qnt) | One owner check around a locked read. A contended closer cancels work before joining the holder. | 528 |
+| [migration_restore_admission](migration_restore_admission.qnt) | One restore, two copies and a foreign registry. Track placement rollback until it returns. Only the issuing pair may release the pending source. | 171 |
 | [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. Distinguish failed start, failed publication after the loan and failed teardown after publication. | 460 |
 | [migration_export_drain](migration_export_drain.qnt) | Settle a claimed sender under the original vacant group. Retain the source pin across a lost reply, replay and a later epoch. | 588 |
 | [migration_export_close](migration_export_close.qnt) | End exports at the exact last settled epoch. Hold the protected source through abort, lost replies and restart. | 690 |
@@ -326,6 +327,42 @@ allows one lifetime loss, one owner change and one borrower. It
 assumes that cancellation can unwind the borrower. Omitting the
 signal or permitting an early release violates the protocol.
 
+### Consuming restore admission once
+
+The [admission model](migration_restore_admission.qnt) follows one local
+restore from reservation to refusal or return. Two callers can present
+copies of the same preparation or admission. A zero value and a ticket
+from another registry go through the same take, pair check, join and
+refusal predicates as a local ticket. A live pair alone cannot authorize
+an unrelated source reservation. The owner of an admission can still
+unwind after losing either lease. A provision ticket can be presented
+to restore admission. The separate provision dispatch path that rejects
+a restore ticket is outside this model.
+
+Placement can record a target between the pair check and a failed join.
+A successful write leaves a copyable claim even after rollback removes
+the target. Replaying it cannot undo a dispatch or restart cleanup. An
+admission refusal takes its own ticket before releasing the pending
+source or rolling back the attempt. A joined dispatch instead keeps its
+ticket while undoing placement. Both paths retire the tracked operation
+only after the store returns. A positive inline callback releases the
+source immediately while the synchronous call still blocks drain.
+
+The model records when a reservation changes, whether a write was
+denied or accepted, and whether the pair was still held at write and
+confirmation. A mismatch while the pair is held cannot witness a
+replacement after release, even if the pair is released later. Cleaning
+up a pending reservation cannot witness rollback of a written attempt.
+
+The model covers successful local rollback. It assumes the same source
+and target except for the explicit reservation substitution. Ambiguous
+backend results, failed storage updates, restart and cross-node custody
+have separate obligations. The [107 schedules](migration_restore_admission_test.qnt)
+include replays during and after both cleanup paths. The 62 TLC cases
+cover safety, 35 mutations, 20 reachability witnesses and six temporal
+checks. Fairness begins after a winning take. A refused replay cannot
+satisfy the progress assumption at a later phase.
+
 ### Competing launch claims
 
 The [command claim model](migration_command_claim.qnt) bounds one open
@@ -446,24 +483,28 @@ observation separately from the fences installed by the registry.
 join, backend binding and call entry. A lost pair can still unwind.
 `together` allows the source to be reused after release while the tracked
 target remains busy. Installing or removing an operation fences the
-target again, including when inventory ran during the call.
+target again, including when inventory ran during the call. Skipping
+the installation fence is visible in the history at installation. A
+later release or retirement could otherwise mask that missed fence.
 
 A registry lock makes each slot change atomic. The model abstracts a
 store admission and its subsequent join as separate steps. It checks
 the ownership needed to progress between them. It does not model a
 shared lock with storage, durable recovery, remote activation or a
 migration decision. A return includes eventual settlement of an
-accepted call. Drain progress assumes no further recovery traffic or
-independent single-lease work. An unreturned call can hold drain open.
+accepted call. Drain progress assumes no further recovery traffic.
+In the combined model independent claims admitted before closure must
+also return. Either occupied slot alone can delay drain, even after the
+pair and the tracked operation are gone.
 
-The [61 schedules](migration_lease_pair_test.qnt) include both conflict
+The [70 schedules](migration_lease_pair_test.qnt) include both conflict
 orders, opposing claims, old tokens, mismatched source records, release
 at each preparation boundary, drain during a call and inventory before
 settlement. A replay encounters free slots, an ordinary claim or another
-pair. A stale initiation test changes only the generation. Each schedule
+pair. Stale release and initiation tests change only the generation. Each schedule
 keeps earlier failed comparisons visible through subsequent actions.
-The 49 exhaustive cases cover three safety checks, 26 mutations, 16
-reachability witnesses and four temporal checks.
+The 52 exhaustive cases cover three safety checks, 26 mutations, 16
+reachability witnesses and seven temporal checks.
 
 ### Reading a registered creation
 
@@ -582,10 +623,11 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_adapter_commit` | Waiting at the journal with the stage pinned | The adapter returns a result or a refusal and releases its pins. | Weak fairness for the writer check, write, detach and answer. Cancellation callbacks can remain pending forever. |
 | `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |
 | `migration_sync_guard` | Contended close | The holder returns before the window closes. | A scheduled closer signals cancellation, canceled work returns and the closer joins. Each assumption is checked separately. |
+| `migration_restore_admission` | A caller consumes the preparation ticket | The restore unwinds or finishes. | Independent weak fairness for the winner's preparation and join, dispatch, call return, placement rollback and retirement. |
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
 | `migration_export_drain` | Drain requested, with at most one lost response | Return success or refusal under weak fairness for request, transaction, reply and reopen. | Removing any one obligation permits indefinite stuttering. No fairness on worker exit is assumed. |
 | `migration_export_close` | A close command arrives, or a matching closed owner reopens | A request settles. A fresh command after restart can recover the same stop. | Weak fairness for the write and the answer. Successful replay requires a stable closed owner, successful readback and a fresh matching command and caller that stay live through the reply. |
-| `migration_lease_pair` | A registry closes during a restore | Both claims and the operation eventually leave the registry. | Weak fairness for releasing the pair, aborting a remaining preparation and completing a started call. No new recovery traffic. |
+| `migration_lease_pair` | A registry closes during a restore | Both claims and the operation eventually leave the registry. | Weak fairness for releasing the pair, aborting a remaining preparation and completing a started call. Combined drain also requires each independent slot to return. No new recovery traffic. |
 | `migration_creation_read` | One registered lookup, with at most one restart | The call settles. On retry the reader can recover the UUID from complete matching evidence. | Weak fairness for the result, block and reply separately. A successful retry also needs a live caller and the trusted node to return both exact records. |
 | `migration_pending_read` | A bounded read of one lease pair, with one optional retry and a consumer | Each read settles. An observation is checked or discarded on restart. A retry can return a fresh observation. | Weak fairness for the initial tip, paired reads, tip confirmation and reply separately. The consumer needs its own fairness assumption. Successful retry also requires a live caller, matching records, a stable tip and enough time. |
 | `migration_recovery_reader` | Reader supervisor lost | The reader hold is eventually retired without restoring a result. | The original group and ledger become available, any pending creation resolves, an orphan exits and reconciliation runs. |
