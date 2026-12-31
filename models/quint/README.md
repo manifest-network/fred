@@ -187,6 +187,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_export_inspection](migration_export_inspection.qnt) | Refuse unrelated pins without consuming the owner’s view. Retire all copies on matched failure and drain live checks before a private final read. | 99 |
 | [migration_sync_window](migration_sync_window.qnt) | One comparison and one callback. Join in-flight storage work and accept only the original result after successful sync. | 2649 |
 | [migration_sync_guard](migration_sync_guard.qnt) | One owner check around a locked read. A contended closer cancels work before joining the holder. | 528 |
+| [migration_restore_admission](migration_restore_admission.qnt) | One restore, two copies and a foreign registry. Track placement rollback until it returns. Only the issuing pair may release the pending source. | 171 |
 | [migration_command_claim](migration_command_claim.qnt) | Two claims on one open Idle lease and up to two births. Reject already-bound claims before entering `withBirth` so fresh borrows stay unspent. Require a read-only binding check after custody returns nil, failing before `cmd.Start`, `submitLoan` and `publishReport`. Distinguish failed start, failed publication after the loan and failed teardown after publication. | 460 |
 | [migration_export_drain](migration_export_drain.qnt) | Settle a claimed sender under the original vacant group. Retain the source pin across a lost reply, replay and a later epoch. | 588 |
 | [migration_export_close](migration_export_close.qnt) | End exports at the exact last settled epoch. Hold the protected source through abort, lost replies and restart. | 690 |
@@ -325,6 +326,42 @@ borrow. The outer window discards any racing result. This model
 allows one lifetime loss, one owner change and one borrower. It
 assumes that cancellation can unwind the borrower. Omitting the
 signal or permitting an early release violates the protocol.
+
+### Consuming restore admission once
+
+The [admission model](migration_restore_admission.qnt) follows one local
+restore from reservation to refusal or return. Two callers can present
+copies of the same preparation or admission. A zero value and a ticket
+from another registry go through the same take, pair check, join and
+refusal predicates as a local ticket. A live pair alone cannot authorize
+an unrelated source reservation. The owner of an admission can still
+unwind after losing either lease. A provision ticket can be presented
+to restore admission. The separate provision dispatch path that rejects
+a restore ticket is outside this model.
+
+Placement can record a target between the pair check and a failed join.
+A successful write leaves a copyable claim even after rollback removes
+the target. Replaying it cannot undo a dispatch or restart cleanup. An
+admission refusal takes its own ticket before releasing the pending
+source or rolling back the attempt. A joined dispatch instead keeps its
+ticket while undoing placement. Both paths retire the tracked operation
+only after the store returns. A positive inline callback releases the
+source immediately while the synchronous call still blocks drain.
+
+The model records when a reservation changes, whether a write was
+denied or accepted, and whether the pair was still held at write and
+confirmation. A mismatch while the pair is held cannot witness a
+replacement after release, even if the pair is released later. Cleaning
+up a pending reservation cannot witness rollback of a written attempt.
+
+The model covers successful local rollback. It assumes the same source
+and target except for the explicit reservation substitution. Ambiguous
+backend results, failed storage updates, restart and cross-node custody
+have separate obligations. The [107 schedules](migration_restore_admission_test.qnt)
+include replays during and after both cleanup paths. The 62 TLC cases
+cover safety, 35 mutations, 20 reachability witnesses and six temporal
+checks. Fairness begins after a winning take. A refused replay cannot
+satisfy the progress assumption at a later phase.
 
 ### Competing launch claims
 
@@ -586,6 +623,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migration_adapter_commit` | Waiting at the journal with the stage pinned | The adapter returns a result or a refusal and releases its pins. | Weak fairness for the writer check, write, detach and answer. Cancellation callbacks can remain pending forever. |
 | `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |
 | `migration_sync_guard` | Contended close | The holder returns before the window closes. | A scheduled closer signals cancellation, canceled work returns and the closer joins. Each assumption is checked separately. |
+| `migration_restore_admission` | A caller consumes the preparation ticket | The restore unwinds or finishes. | Independent weak fairness for the winner's preparation and join, dispatch, call return, placement rollback and retirement. |
 | `migration_command_claim` | Birth starts or exclusive borrow opens | A birth settles to `Returned` with weakly fair `advance`. Release to `Idle` also requires weakly fair `closeBorrow`. Bindings persist unconditionally. | Re-entering `Birth` on refusal can starve release. Clearing a bound claim on close violates `bindingSticky` without violating state invariants. |
 | `migration_export_drain` | Drain requested, with at most one lost response | Return success or refusal under weak fairness for request, transaction, reply and reopen. | Removing any one obligation permits indefinite stuttering. No fairness on worker exit is assumed. |
 | `migration_export_close` | A close command arrives, or a matching closed owner reopens | A request settles. A fresh command after restart can recover the same stop. | Weak fairness for the write and the answer. Successful replay requires a stable closed owner, successful readback and a fresh matching command and caller that stay live through the reply. |
