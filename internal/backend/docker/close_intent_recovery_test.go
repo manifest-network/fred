@@ -94,7 +94,7 @@ func openCloseRecoveryBackend(
 		t, b, operationSettlement, maintenanceSettlement,
 	))
 	require.NoError(t, shared.BindCloseSubstrateExecutor(
-		closeSettlement,
+		closeSettlement, &backendProvisionStore{backend: b},
 		b.authorizeStorageMutation,
 		b.completeStorageMutation,
 		buildCloseSubstrate(b, ops),

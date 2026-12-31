@@ -16,6 +16,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend/shared/manifest"
 	"github.com/manifest-network/fred/internal/backend/shared/substratemutation"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/util"
 )
 
 // ErrCloseAuthorityMissing means neither release history nor an operation
@@ -50,6 +51,7 @@ type CloseSettlement struct {
 	journalPair
 	recoveryCoordinator *RecoveryCoordinator
 	retentions          *RetentionStore
+	closeInventory      CloseInventory
 	mutation            *substratemutation.Protocol[ClosePhysicalSubject]
 	recovery            *substratemutation.RecoveryAttestor[ClosePhysicalSubject, ClosePhysicalEvidence]
 	execute             func(context.Context, substratemutation.LiveExecution[ClosePhysicalSubject]) substratemutation.Result[ClosePhysicalSubject, ClosePhysicalEvidence]
@@ -94,11 +96,12 @@ func (s *CloseSettlement) valid() bool {
 }
 
 // BindCloseSubstrateExecutor atomically binds the only live close workflow and
-// its restart classifier to this exact journal set. The builder alone receives
+// its restart classifier and live inventory to this journal set. The builder receives
 // Runner, and both functions receive the journal-minted subject, so callers can
 // neither inject a mutator nor substitute physical targets at execution time.
 func BindCloseSubstrateExecutor[T any](
 	s *CloseSettlement,
+	inventory CloseInventory,
 	authorize substratemutation.Authorize,
 	complete substratemutation.Complete,
 	build func(substratemutation.Runner, ClosePhysicalSubject) T,
@@ -107,6 +110,9 @@ func BindCloseSubstrateExecutor[T any](
 ) error {
 	if !s.valid() || s.mutation == nil {
 		return errors.New("close settlement is invalid")
+	}
+	if util.IsNilInterface(inventory) {
+		return errors.New("close requires a live provision inventory")
 	}
 	binding, err := s.mutation.NewGuardBinding()
 	if err != nil {
@@ -118,6 +124,7 @@ func BindCloseSubstrateExecutor[T any](
 	if err != nil {
 		return err
 	}
+	s.closeInventory = inventory
 	s.recovery = recovery
 	s.execute = func(
 		ctx context.Context,
