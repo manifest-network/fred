@@ -2,6 +2,7 @@ package placement
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -706,6 +707,83 @@ func TestNewSweepRevokesOlderProjectedActionMintingAndFencesHeldActions(t *testi
 		assert.True(t, coordinator.ReleaseAction(action),
 			"epoch revocation must not strand the exact held lease claim")
 	})
+}
+
+func projectWithPostCommitChange(t *testing.T, change func(*Store, Placement)) (*ProjectedReconciliationSweep, error) {
+	t.Helper()
+	store, _, coordinator := newReconciliationSweepFixture(
+		t, &executionTestBackend{name: "backend-a"}, &reconciliationSweepReader{},
+	)
+	sweep, err := coordinator.BeginSweep()
+	require.NoError(t, err)
+	t.Cleanup(sweep.End)
+	storage := testBackendStorageID("backend-a")
+	require.NoError(t, sweep.RecordProvision("backend-a", storage, []backend.ProvisionInfo{{
+		LeaseUUID: reconciliationSweepLease, BackendName: "backend-a",
+	}}))
+	require.NoError(t, sweep.RecordRetention("backend-a", storage, nil))
+	require.NoError(t, sweep.SealInventory())
+
+	// The clock runs under the Store write lock. Block the subsequent
+	// diagnostic pass so a writer can run after commit, before Project returns.
+	staging := make(chan struct{})
+	store.now = sync.OnceValue(func() time.Time {
+		close(staging)
+		return time.Now()
+	})
+	var projected *ProjectedReconciliationSweep
+	var projectErr error
+	done := make(chan struct{})
+	func() {
+		coordinator.absenceMu.Lock()
+		defer coordinator.absenceMu.Unlock()
+		go func() {
+			defer close(done)
+			projected, projectErr = sweep.Project()
+		}()
+		select {
+		case <-staging:
+		case <-done:
+			t.Fatalf("projection finished before staging records: %v", projectErr)
+		}
+		committed := store.Lookup(reconciliationSweepLease)
+		require.True(t, committed.RecordRevision().Valid())
+		change(store, committed)
+	}()
+	<-done
+	return projected, projectErr
+}
+
+func TestReconciliationSweepReturnsRecordsAtProjectionCommit(t *testing.T) {
+	var committed Placement
+	projected, err := projectWithPostCommitChange(t, func(store *Store, record Placement) {
+		committed = record
+		deleted, err := store.deleteRecord(record.RecordRevision())
+		require.NoError(t, err)
+		require.True(t, deleted)
+		require.Equal(t, StateAbsent, store.Lookup(reconciliationSweepLease).State())
+	})
+	require.NoError(t, err)
+	require.Equal(t, committed, projected.Record(reconciliationSweepLease))
+	require.True(t, projected.AdmissionBaseline().Valid())
+	require.True(t, projected.Complete())
+	require.Equal(t, []string{"backend-a"}, projected.EligibleBackends())
+
+	_, disposition, err := projected.ObserveLiveAction(t.Context(), reconciliationSweepLease)
+	require.NoError(t, err)
+	require.Equal(t, ReconciliationObservationStale, disposition)
+}
+
+func TestReconciliationSweepWithholdsProjectionAfterAuthorityLoss(t *testing.T) {
+	var withdrawn *Store
+	projected, err := projectWithPostCommitChange(t, func(store *Store, _ Placement) {
+		withdrawn = store
+		require.NoError(t, os.Chmod(store.db.Path(), 0o640))
+	})
+	require.ErrorIs(t, err, ErrRuntimeAuthorityUnavailable)
+	require.Nil(t, projected)
+	require.NoError(t, os.Chmod(withdrawn.db.Path(), 0o600))
+	require.ErrorIs(t, withdrawn.Healthy(), ErrRuntimeAuthorityUnavailable)
 }
 
 func TestReconciliationPlacementViewsDoNotAliasConflictCandidates(t *testing.T) {

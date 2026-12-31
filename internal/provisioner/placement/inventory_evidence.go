@@ -32,6 +32,8 @@ const (
 	rejectedReport
 	multipleReporters
 	overlapReport
+	unpairedProvisionReport
+	unpairedRetentionReport
 	retentionReport
 	provisionReport
 )
@@ -46,6 +48,7 @@ type inventoryReport struct {
 	storageID  backendidentity.ID
 	identity   ownerEvidence
 	sole       bool
+	untrusted  bool
 }
 
 // An inventoryOwner contains one pre-transaction view. Comparisons never
@@ -63,7 +66,7 @@ func (owner inventoryOwner) compare(report inventoryReport, priorTenant string) 
 	}
 	record, c, name := owner.record, owner.capability, report.name
 	switch report.kind {
-	case provisionReport, retentionReport, overlapReport, rejectedReport:
+	case provisionReport, retentionReport, overlapReport, unpairedProvisionReport, unpairedRetentionReport, rejectedReport:
 	default:
 		return ownerRejected
 	}
@@ -83,7 +86,7 @@ func (owner inventoryOwner) compare(report inventoryReport, priorTenant string) 
 			return ownerContradiction
 		}
 	}
-	if report.kind == retentionReport {
+	if report.kind == retentionReport || report.kind == unpairedRetentionReport {
 		return owner.compareRetention(report.principal)
 	}
 	identity := owner.compareProvision(report)
@@ -91,6 +94,15 @@ func (owner inventoryOwner) compare(report inventoryReport, priorTenant string) 
 	// owner, but cannot establish one, even with a damaged attempt marker.
 	if identity != ownerContradiction && !report.principal.validOptional() {
 		identity = ownerRejected
+	}
+	if report.kind == unpairedProvisionReport && report.retention != (runtimePrincipal{}) && identity != ownerContradiction {
+		other := owner.compareRetention(report.retention)
+		if other == ownerContradiction || incompatibleTenants(report.principal, report.retention) {
+			return ownerContradiction
+		}
+		if other == ownerRejected {
+			return ownerRejected
+		}
 	}
 	if report.kind != overlapReport || identity == ownerContradiction {
 		return identity

@@ -63,3 +63,49 @@ func (lease LeaseObservation) Retention(backendName string) (RetentionObservatio
 func (lease LeaseObservation) PairedOverlap(backendName string, storageID backendidentity.ID) (PairedOverlapObservation, bool) {
 	return lease.snapshot.PairedOverlap(lease.binding, backendName, lease.leaseUUID, storageID)
 }
+
+// UnpairedProvision exposes a sealed, storage-pinned provision half solely for
+// refutation and tenant-narrowing checks when the paired endpoint was missing
+// or rejected. It never authorizes ownership, settlement, or hold release.
+func (lease LeaseObservation) UnpairedProvision(backendName string, storageID backendidentity.ID) (ProvisionObservation, bool) {
+	if !lease.snapshot.ValidFor(lease.binding) || !storageID.Valid() || lease.leaseUUID == "" {
+		return ProvisionObservation{}, false
+	}
+	if endpoint, ok := lease.snapshot.untrustedProvisions[backendName]; ok && endpoint.storageID == storageID {
+		row, present := endpoint.rows[lease.leaseUUID]
+		return row, present
+	}
+	if lease.snapshot.TrustedReporter(lease.binding, backendName, lease.leaseUUID) ||
+		lease.snapshot.UntrustedReporter(lease.binding, backendName, lease.leaseUUID) {
+		return ProvisionObservation{}, false
+	}
+	endpoint, recorded := lease.snapshot.provision[backendName]
+	if !recorded || endpoint.storageID != storageID {
+		return ProvisionObservation{}, false
+	}
+	row, ok := endpoint.provisions[lease.leaseUUID]
+	return row, ok
+}
+
+// UnpairedRetention exposes a sealed, storage-pinned retention half solely for
+// refutation and tenant-narrowing checks when the paired provision endpoint was
+// missing or rejected. It never authorizes ownership, settlement, or hold release.
+func (lease LeaseObservation) UnpairedRetention(backendName string, storageID backendidentity.ID) (RetentionObservation, bool) {
+	if !lease.snapshot.ValidFor(lease.binding) || !storageID.Valid() || lease.leaseUUID == "" {
+		return RetentionObservation{}, false
+	}
+	if endpoint, ok := lease.snapshot.untrustedRetentions[backendName]; ok && endpoint.storageID == storageID {
+		row, present := endpoint.rows[lease.leaseUUID]
+		return row, present
+	}
+	if lease.snapshot.TrustedReporter(lease.binding, backendName, lease.leaseUUID) ||
+		lease.snapshot.UntrustedReporter(lease.binding, backendName, lease.leaseUUID) {
+		return RetentionObservation{}, false
+	}
+	endpoint, recorded := lease.snapshot.retention[backendName]
+	if !recorded || endpoint.storageID != storageID {
+		return RetentionObservation{}, false
+	}
+	row, ok := endpoint.retentions[lease.leaseUUID]
+	return row, ok
+}

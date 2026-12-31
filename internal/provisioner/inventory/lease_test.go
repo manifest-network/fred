@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backendidentity"
 )
 
 func TestLeaseObservationRetainsExactFieldsAndExpiresWithCollector(t *testing.T) {
@@ -138,4 +139,53 @@ func TestMalformedRetentionsCannotPartiallyRecordEndpoint(t *testing.T) {
 		require.True(t, found)
 		require.Equal(t, "tenant", row.Tenant())
 	}
+}
+
+func TestLeaseObservationUnpairedHalvesRequireStoragePinAndStayUntrusted(t *testing.T) {
+	storage := testStorageID(t, "418f47a2-8b1c-4def-8123-456789abcdef")
+	other := testStorageID(t, "418f47a2-8b1c-4def-8123-456789abcdee")
+	collector, err := NewCollector([]string{"backend-a"})
+	require.NoError(t, err)
+	session := collector.Begin()
+	require.NoError(t, session.RecordRejectedProvision("backend-a", storage, []backend.ProvisionInfo{{
+		LeaseUUID: "prov", BackendName: "backend-a", Tenant: "tenant-p", ProviderUUID: "provider-p",
+	}}))
+	require.NoError(t, session.RecordRejectedRetention("backend-a", storage, []backend.RetainedLease{{
+		LeaseUUID: "ret", Tenant: "tenant-r", ProviderUUID: "provider-r",
+	}}))
+	snapshot, err := session.Seal()
+	require.NoError(t, err)
+	binding := collector.Binding()
+
+	// Trusted getters stay closed; pinned unpaired getters expose sealed identity.
+	provView := snapshot.Lease(binding, "prov")
+	_, ok := provView.Provision("backend-a")
+	require.False(t, ok)
+	require.True(t, snapshot.UntrustedReporter(binding, "backend-a", "prov"))
+	_, ok = provView.UnpairedProvision("backend-a", other)
+	require.False(t, ok)
+	_, ok = provView.UnpairedProvision("backend-a", backendidentity.ID{})
+	require.False(t, ok)
+	gotProv, ok := provView.UnpairedProvision("backend-a", storage)
+	require.True(t, ok)
+	require.Equal(t, "tenant-p", gotProv.Tenant())
+	require.Equal(t, "provider-p", gotProv.ProviderUUID())
+
+	retView := snapshot.Lease(binding, "ret")
+	_, ok = retView.Retention("backend-a")
+	require.False(t, ok)
+	require.True(t, snapshot.UntrustedReporter(binding, "backend-a", "ret"))
+	_, ok = retView.UnpairedRetention("backend-a", other)
+	require.False(t, ok)
+	gotRet, ok := retView.UnpairedRetention("backend-a", storage)
+	require.True(t, ok)
+	require.Equal(t, "tenant-r", gotRet.Tenant())
+	require.Equal(t, "provider-r", gotRet.ProviderUUID())
+
+	// Starting a new epoch revokes unpaired getters too.
+	collector.Begin()
+	_, ok = provView.UnpairedProvision("backend-a", storage)
+	require.False(t, ok)
+	_, ok = retView.UnpairedRetention("backend-a", storage)
+	require.False(t, ok)
 }

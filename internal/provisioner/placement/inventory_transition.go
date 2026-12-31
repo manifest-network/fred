@@ -49,13 +49,17 @@ type inventoryInput struct {
 
 func (input inventoryInput) decide() inventoryDecision {
 	owner, report := input.owner, input.report
-	if input.protection < inventoryWritable || input.protection > inventorySuperseded {
-		return nil
-	}
 	switch report.kind {
-	case noReport, rejectedReport, multipleReporters, overlapReport, retentionReport, provisionReport:
+	case noReport, rejectedReport, multipleReporters, overlapReport,
+		unpairedProvisionReport, unpairedRetentionReport, retentionReport, provisionReport:
 	default:
 		return nil // Unknown evidence must abort the whole batch.
+	}
+	switch input.protection {
+	case inventoryWritable, inventoryOperationActive, inventoryMaintenancePending,
+		inventoryClaimed, inventorySuperseded:
+	default:
+		return nil
 	}
 	record, c := owner.record, owner.capability
 	if _, lost := record.LostBackend(); lost {
@@ -64,6 +68,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	report.identity = owner.compare(report, input.prior.RestrictTenant)
 	denial := owner.reconcileDispute(input.prior, report)
 	pending := input.prior.Revision != 0
+	var inFlight bool
 	switch input.protection {
 	case inventorySuperseded:
 		if !pending && !denial.stronger() && input.represented(report) {
@@ -79,9 +84,13 @@ func (input inventoryInput) decide() inventoryDecision {
 		return input.deferObservation(report, denial)
 	case inventoryClaimed:
 		return input.deferObservation(report, denial)
+	case inventoryOperationActive:
+		inFlight = true
+	case inventoryWritable:
+	default:
+		return nil
 	}
-	inFlight := input.protection == inventoryOperationActive
-	if (!pending || denial.RestrictTenant != "") && (inFlight || c.retired) && report.canReaffirm(owner.lease, record, c) {
+	if (!pending || denial.RestrictTenant != "") && (inFlight || (c.retired && record.Attempt == "")) && report.canReaffirm(owner.lease, record, c) {
 		record.Conflict, record.ConflictOwnersUnknown, record.untrustedPositive = false, false, false
 		record.ConflictBackends = nil
 		return owner.restrictTenant(&inventoryChange{placement: record}, denial.RestrictTenant)
@@ -146,20 +155,26 @@ func (owner inventoryOwner) restrictTenant(change *inventoryChange, tenant strin
 // tenantForOwner excludes an observation of the new attempt itself.
 // It can narrow only the generation that survives a refusal.
 func (report inventoryReport) tenantForOwner(record Placement) string {
-	if report.kind != retentionReport && report.kind != provisionReport {
+	switch report.kind {
+	case retentionReport, unpairedRetentionReport:
+		if record.Attempt != "" {
+			return ""
+		}
+	case provisionReport, unpairedProvisionReport:
+		if record.Attempt != "" &&
+			(report.identity == ownerMatching ||
+				report.generation.Kind == LifecycleObservationUnknown || !report.principal.valid()) {
+			return ""
+		}
+	default:
 		return ""
 	}
 	switch report.identity {
 	case ownerNeutral, ownerMatching, ownerEarlier:
+		return report.principal.tenant
 	default:
 		return ""
 	}
-	if record.Attempt != "" && report.kind == provisionReport &&
-		(report.identity == ownerMatching ||
-			report.generation.Kind == LifecycleObservationUnknown || !report.principal.valid()) {
-		return ""
-	}
-	return report.principal.tenant
 }
 
 func (report inventoryReport) newTenant(record Placement, c lifecycleCapability) string {
@@ -189,7 +204,12 @@ func (owner inventoryOwner) project(report inventoryReport, complete bool, now t
 			return nil
 		}
 		return hold()
-	case rejectedReport:
+	case rejectedReport, unpairedProvisionReport:
+		return hold()
+	case unpairedRetentionReport:
+		if !report.untrusted && report.identity == ownerNeutral && record.representsRetention(report.reporters) {
+			return nil
+		}
 		return hold()
 	case retentionReport:
 		known := record.Backend == report.name && record.CanResolveUntrustedPositive(report.name) && report.sole
@@ -334,6 +354,12 @@ func (input inventoryInput) represented(report inventoryReport) bool {
 		return false
 	}
 	switch report.kind {
+	case unpairedRetentionReport:
+		if report.untrusted {
+			return false
+		}
+		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveRetention})
+		return seen && record.representsRetention(report.reporters)
 	case retentionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveRetention})
 		return seen && (held || record.representsRetention(report.reporters))

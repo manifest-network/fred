@@ -136,19 +136,35 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 		report.kind = provisionReport
 	case retained:
 		report.kind = retentionReport
-	case projection.AbsenceEvidence.RetentionReporter(s.inventoryEvidence, name, lease) &&
-		!projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease):
-		// A retention half without its peer has membership only. It
-		// cannot establish or change an owner, identity or generation.
-		report.kind = retentionReport
 	default:
-		pair, ok := rows.PairedOverlap(name, s.backendStorageIDs[name])
-		if !ok {
-			report.kind = rejectedReport
+		if pair, ok := rows.PairedOverlap(name, s.backendStorageIDs[name]); ok {
+			report.kind = overlapReport
+			provision, retention = pair.Provision(), pair.Retention()
+			break
+		}
+		report.untrusted = projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease)
+		unpairedProv, hasProv := rows.UnpairedProvision(name, s.backendStorageIDs[name])
+		unpairedRet, hasRet := rows.UnpairedRetention(name, s.backendStorageIDs[name])
+		switch {
+		case hasProv && hasRet:
+			report.kind = unpairedProvisionReport
+			report.generation = sealedLifecycleObservation(unpairedProv.LifecycleGeneration())
+			report.principal = runtimePrincipal{tenant: unpairedProv.Tenant(), providerUUID: unpairedProv.ProviderUUID()}
+			report.retention = runtimePrincipal{tenant: unpairedRet.Tenant(), providerUUID: unpairedRet.ProviderUUID()}
+			return report
+		case hasProv:
+			report.kind = unpairedProvisionReport
+			report.generation = sealedLifecycleObservation(unpairedProv.LifecycleGeneration())
+			report.principal = runtimePrincipal{tenant: unpairedProv.Tenant(), providerUUID: unpairedProv.ProviderUUID()}
+			return report
+		case hasRet:
+			report.kind = unpairedRetentionReport
+			report.retention = runtimePrincipal{tenant: unpairedRet.Tenant(), providerUUID: unpairedRet.ProviderUUID()}
+			report.principal = report.retention
 			return report
 		}
-		report.kind = overlapReport
-		provision, retention = pair.Provision(), pair.Retention()
+		report.kind = rejectedReport
+		return report
 	}
 	report.storageID = projection.backendStorageIdentities[name]
 	report.retention = runtimePrincipal{tenant: retention.Tenant(), providerUUID: retention.ProviderUUID()}

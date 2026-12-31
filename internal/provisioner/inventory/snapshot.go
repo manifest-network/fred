@@ -92,15 +92,27 @@ func (collector *Collector) Binding() Binding {
 // are recorded independently so success from one endpoint can never stand in
 // for the other. Seal returns detached immutable maps.
 type Session struct {
-	mu        sync.Mutex
-	collector *Collector
-	issuer    *sessionMarker
-	epoch     uint64
-	sealed    bool
-	provision map[string]endpointObservation
-	retention map[string]endpointObservation
-	untrusted map[string]map[string]struct{}
-	overlaps  map[string]map[string]PairedOverlapObservation
+	mu                  sync.Mutex
+	collector           *Collector
+	issuer              *sessionMarker
+	epoch               uint64
+	sealed              bool
+	provision           map[string]endpointObservation
+	retention           map[string]endpointObservation
+	untrusted           map[string]map[string]struct{}
+	overlaps            map[string]map[string]PairedOverlapObservation
+	untrustedProvisions map[string]untrustedProvisionEndpoint
+	untrustedRetentions map[string]untrustedRetentionEndpoint
+}
+
+type untrustedProvisionEndpoint struct {
+	storageID backendidentity.ID
+	rows      map[string]ProvisionObservation
+}
+
+type untrustedRetentionEndpoint struct {
+	storageID backendidentity.ID
+	rows      map[string]RetentionObservation
 }
 
 type endpointObservation struct {
@@ -167,10 +179,12 @@ func (collector *Collector) Begin() *Session {
 	collector.mu.Unlock()
 	return &Session{
 		collector: collector, issuer: issuer, epoch: epoch,
-		provision: make(map[string]endpointObservation, len(collector.topology)),
-		retention: make(map[string]endpointObservation, len(collector.topology)),
-		untrusted: make(map[string]map[string]struct{}),
-		overlaps:  make(map[string]map[string]PairedOverlapObservation),
+		provision:           make(map[string]endpointObservation, len(collector.topology)),
+		retention:           make(map[string]endpointObservation, len(collector.topology)),
+		untrusted:           make(map[string]map[string]struct{}),
+		overlaps:            make(map[string]map[string]PairedOverlapObservation),
+		untrustedProvisions: make(map[string]untrustedProvisionEndpoint),
+		untrustedRetentions: make(map[string]untrustedRetentionEndpoint),
 	}
 }
 
@@ -414,6 +428,126 @@ func (session *Session) RecordUntrusted(backendName string, leaseUUIDs []string)
 	for _, leaseUUID := range leaseUUIDs {
 		present[leaseUUID] = struct{}{}
 		delete(session.overlaps[backendName], leaseUUID)
+		if endpoint, ok := session.untrustedProvisions[backendName]; ok {
+			delete(endpoint.rows, leaseUUID)
+		}
+		if endpoint, ok := session.untrustedRetentions[backendName]; ok {
+			delete(endpoint.rows, leaseUUID)
+		}
+	}
+	return nil
+}
+
+// RecordRejectedProvision seals an unmatched provision half as untrusted
+// membership while preserving its exact per-lease identity for refutation
+// checks when the response has a valid storage identity and unique rows.
+// It never establishes ownership, absence, or a paired observation.
+func (session *Session) RecordRejectedProvision(
+	backendName string,
+	storageID backendidentity.ID,
+	provisions []backend.ProvisionInfo,
+) error {
+	if session == nil {
+		return ErrInvalidSession
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.sealed || session.collector == nil || session.issuer == nil {
+		return ErrInvalidSession
+	}
+	if _, configured := session.collector.known[backendName]; !configured {
+		return fmt.Errorf("%w: backend %q is outside collector topology", ErrInvalidSession, backendName)
+	}
+	for _, provision := range provisions {
+		if !validLeaseKey(provision.LeaseUUID) {
+			return fmt.Errorf("%w: invalid lease identity", ErrInvalidSession)
+		}
+	}
+	present := session.untrusted[backendName]
+	if present == nil {
+		present = make(map[string]struct{}, len(provisions))
+		session.untrusted[backendName] = present
+	}
+	rows := make(map[string]ProvisionObservation, len(provisions))
+	identityValid := storageID.Valid()
+	if _, exists := session.untrustedProvisions[backendName]; exists {
+		identityValid = false
+	}
+	for _, provision := range provisions {
+		present[provision.LeaseUUID] = struct{}{}
+		delete(session.overlaps[backendName], provision.LeaseUUID)
+		if !identityValid {
+			continue
+		}
+		if provision.BackendName != backendName {
+			identityValid = false
+			continue
+		}
+		if _, duplicate := rows[provision.LeaseUUID]; duplicate {
+			identityValid = false
+			continue
+		}
+		rows[provision.LeaseUUID] = provisionObservation(provision)
+	}
+	if identityValid && len(rows) != 0 {
+		session.untrustedProvisions[backendName] = untrustedProvisionEndpoint{
+			storageID: storageID, rows: rows,
+		}
+	}
+	return nil
+}
+
+// RecordRejectedRetention seals an unmatched retention half as untrusted
+// membership while preserving its exact per-lease identity for refutation
+// checks when the response has a valid storage identity and unique rows.
+// It never establishes ownership, absence, or a paired observation.
+func (session *Session) RecordRejectedRetention(
+	backendName string,
+	storageID backendidentity.ID,
+	retentions []backend.RetainedLease,
+) error {
+	if session == nil {
+		return ErrInvalidSession
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.sealed || session.collector == nil || session.issuer == nil {
+		return ErrInvalidSession
+	}
+	if _, configured := session.collector.known[backendName]; !configured {
+		return fmt.Errorf("%w: backend %q is outside collector topology", ErrInvalidSession, backendName)
+	}
+	for _, row := range retentions {
+		if !validLeaseKey(row.LeaseUUID) {
+			return fmt.Errorf("%w: invalid lease identity", ErrInvalidSession)
+		}
+	}
+	present := session.untrusted[backendName]
+	if present == nil {
+		present = make(map[string]struct{}, len(retentions))
+		session.untrusted[backendName] = present
+	}
+	rows := make(map[string]RetentionObservation, len(retentions))
+	identityValid := storageID.Valid()
+	if _, exists := session.untrustedRetentions[backendName]; exists {
+		identityValid = false
+	}
+	for _, row := range retentions {
+		present[row.LeaseUUID] = struct{}{}
+		delete(session.overlaps[backendName], row.LeaseUUID)
+		if !identityValid {
+			continue
+		}
+		if _, duplicate := rows[row.LeaseUUID]; duplicate {
+			identityValid = false
+			continue
+		}
+		rows[row.LeaseUUID] = RetentionObservation{backendName: backendName, lease: row}
+	}
+	if identityValid && len(rows) != 0 {
+		session.untrustedRetentions[backendName] = untrustedRetentionEndpoint{
+			storageID: storageID, rows: rows,
+		}
 	}
 	return nil
 }
@@ -422,13 +556,15 @@ func (session *Session) RecordUntrusted(backendName string, leaseUUIDs []string)
 // issuer, and epoch are private so callers can transport but not assemble or
 // combine negative evidence.
 type Snapshot struct {
-	collector *Collector
-	issuer    *sessionMarker
-	epoch     uint64
-	provision map[string]endpointObservation
-	retention map[string]endpointObservation
-	untrusted map[string]map[string]struct{}
-	overlaps  map[string]map[string]PairedOverlapObservation
+	collector           *Collector
+	issuer              *sessionMarker
+	epoch               uint64
+	provision           map[string]endpointObservation
+	retention           map[string]endpointObservation
+	untrusted           map[string]map[string]struct{}
+	overlaps            map[string]map[string]PairedOverlapObservation
+	untrustedProvisions map[string]untrustedProvisionEndpoint
+	untrustedRetentions map[string]untrustedRetentionEndpoint
 }
 
 // Present distinguishes an issued Snapshot from its invalid zero value without
@@ -504,12 +640,26 @@ func (session *Session) Seal() (Snapshot, error) {
 	for name, rows := range session.overlaps {
 		overlaps[name] = maps.Clone(rows)
 	}
+	untrustedProvisions := make(map[string]untrustedProvisionEndpoint, len(session.untrustedProvisions))
+	for name, endpoint := range session.untrustedProvisions {
+		untrustedProvisions[name] = untrustedProvisionEndpoint{
+			storageID: endpoint.storageID, rows: maps.Clone(endpoint.rows),
+		}
+	}
+	untrustedRetentions := make(map[string]untrustedRetentionEndpoint, len(session.untrustedRetentions))
+	for name, endpoint := range session.untrustedRetentions {
+		untrustedRetentions[name] = untrustedRetentionEndpoint{
+			storageID: endpoint.storageID, rows: maps.Clone(endpoint.rows),
+		}
+	}
 	return Snapshot{
 		collector: session.collector, issuer: session.issuer, epoch: session.epoch,
-		provision: cloneObservations(session.provision),
-		retention: cloneObservations(session.retention),
-		untrusted: cloneMembership(session.untrusted),
-		overlaps:  overlaps,
+		provision:           cloneObservations(session.provision),
+		retention:           cloneObservations(session.retention),
+		untrusted:           cloneMembership(session.untrusted),
+		overlaps:            overlaps,
+		untrustedProvisions: untrustedProvisions,
+		untrustedRetentions: untrustedRetentions,
 	}, nil
 }
 

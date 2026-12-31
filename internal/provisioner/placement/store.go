@@ -223,10 +223,14 @@ type inventoryProjection struct {
 	coverage                 inventory.PairedTopologyObservation
 }
 
-// projectionResult reports leases left unchanged because their durable
-// evidence was newer than the input inventory or was exclusively claimed by a
-// restore source or callback recovery.
+// projectionResult binds the committed placement view and its authority to
+// the inventory that produced them. Later writers cannot change this view.
 type projectionResult struct {
+	records  map[string]Placement
+	baseline AdmissionBaseline
+	eligible map[string]struct{}
+	complete bool
+
 	// Fenced contains the lease UUIDs whose submitted observations were not
 	// applied at this inventory boundary.
 	Fenced map[string]struct{}
@@ -1821,10 +1825,15 @@ func (s *Store) List() map[string]Placement {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := clonePlacements(s.cache)
-	for leaseUUID, p := range out {
+	return s.listLocked()
+}
+
+// listLocked copies the cache and attaches Store-bound revisions. Caller holds s.mu.
+func (s *Store) listLocked() map[string]Placement {
+	out := make(map[string]Placement, len(s.cache))
+	for leaseUUID, p := range s.cache {
 		p.recordRevision = s.newRecordRevision(leaseUUID, p.revision)
-		out[leaseUUID] = p
+		out[leaseUUID] = clonePlacement(p)
 	}
 	return out
 }
@@ -2738,7 +2747,8 @@ func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) 
 		// An observed target may already have a physical owner. Preserve
 		// its journal until that lease's evidence is projected. A dispute
 		// confined to the source does not block exact target rollback.
-		if len(s.unprojectedPositives[claim.target.leaseUUID]) != 0 {
+		if len(s.unprojectedPositives[claim.target.leaseUUID]) != 0 ||
+			s.inventoryDisputedLocked(claim.target.leaseUUID) {
 			return true, ErrUnprojectedInventoryPositive
 		}
 		if target.Backend == "" {
@@ -3104,6 +3114,16 @@ func (s *Store) projectInventory(
 		return projectionResult{}, err
 	}
 	s.mintPruneAbsenceProofsLocked(&batch.result, fence, projection, pendingMaintenance)
+
+	// Capture the same post-commit revisions as the proofs, before a writer
+	// can change a row or a new collection can supersede the sealed inventory.
+	batch.result.records = s.listLocked()
+	batch.result.baseline = s.currentAdmissionBaselineLocked()
+	batch.result.complete = projection.complete
+	batch.result.eligible = make(map[string]struct{}, len(projection.backendStorageIdentities))
+	for name := range projection.backendStorageIdentities {
+		batch.result.eligible[name] = struct{}{}
+	}
 	return batch.result, nil
 }
 

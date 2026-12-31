@@ -456,11 +456,12 @@ func TestReconcileDisputeBenignTenantNarrowingDoesNotIncludeAttemptBackend(t *te
 		capability: lifecycleCapability{backend: "backend-a"},
 	}
 	report := inventoryReport{
-		kind:      retentionReport,
-		name:      "backend-a",
-		reporters: []string{"backend-a"},
-		principal: runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
-		identity:  ownerNeutral,
+		kind:       provisionReport,
+		name:       "backend-a",
+		reporters:  []string{"backend-a"},
+		generation: LifecycleObservation{Kind: LifecycleObservationLegacy},
+		principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+		identity:   ownerNeutral,
 	}
 	got := owner.reconcileDispute(inventoryDispute{}, report)
 	require.Equal(t, uint64(5), got.Revision)

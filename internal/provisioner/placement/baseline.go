@@ -1143,6 +1143,11 @@ func (s *Store) CurrentAdmissionBaseline() AdmissionBaseline {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.currentAdmissionBaselineLocked()
+}
+
+// Caller holds s.mu.
+func (s *Store) currentAdmissionBaselineLocked() AdmissionBaseline {
 	if !s.hasCurrentAdmissionBaselineLocked() {
 		return AdmissionBaseline{}
 	}
