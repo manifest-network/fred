@@ -57,10 +57,13 @@ type inventoryOwner struct {
 	exists, hasCapability bool
 }
 
-func (owner inventoryOwner) compare(report inventoryReport) ownerEvidence {
+func (owner inventoryOwner) compare(report inventoryReport, priorTenant string) ownerEvidence {
+	if owner.capability.localTenant == "" && priorTenant != "" {
+		owner.capability.localTenant = priorTenant
+	}
 	record, c, name := owner.record, owner.capability, report.name
 	switch report.kind {
-	case provisionReport, retentionReport, overlapReport:
+	case provisionReport, retentionReport, overlapReport, rejectedReport:
 	default:
 		return ownerRejected
 	}
@@ -69,6 +72,9 @@ func (owner inventoryOwner) compare(report inventoryReport) ownerEvidence {
 	}
 	if (record.Backend != "" || record.Attempt != "") && name != record.Backend && name != record.Attempt {
 		return ownerContradiction
+	}
+	if report.kind == rejectedReport {
+		return ownerRejected
 	}
 	// A malformed or omitted peer field cannot hide an independently
 	// contradictory provider. This check covers both halves of an overlap.
@@ -160,6 +166,15 @@ func (owner inventoryOwner) comparePrincipal(observed runtimePrincipal) ownerEvi
 	return ownerMatching
 }
 
+func (observation LifecycleObservation) validKind() bool {
+	switch observation.Kind {
+	case LifecycleObservationUnknown, LifecycleObservationLegacy, LifecycleObservationTyped:
+		return true
+	default:
+		return false
+	}
+}
+
 func (owner inventoryOwner) compareProvision(report inventoryReport) ownerEvidence {
 	record, c := owner.record, owner.capability
 	if record.Attempt != "" {
@@ -169,6 +184,12 @@ func (owner inventoryOwner) compareProvision(report inventoryReport) ownerEviden
 		return ownerContradiction
 	}
 	evidence := owner.comparePrincipal(report.principal)
+	if evidence == ownerContradiction {
+		return ownerContradiction
+	}
+	if !report.generation.validKind() {
+		return ownerRejected
+	}
 	if evidence == ownerMatching && (c.backend == "" || report.generation.Kind == LifecycleObservationUnknown) {
 		return ownerNeutral
 	}
@@ -215,7 +236,7 @@ func (owner inventoryOwner) compareAttemptOwner(
 		return ownerContradiction
 	case !marked:
 		// Preserve the original request, never reconstruct its marker.
-		if generation.Kind == LifecycleObservationUnusable {
+		if !generation.validKind() {
 			return ownerRejected
 		}
 		return ownerUnbound

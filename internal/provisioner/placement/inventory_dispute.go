@@ -66,25 +66,29 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report inve
 	if !pending && !refuted && limit == "" {
 		return inventoryDispute{}
 	}
-	names := append(slices.Clone(report.reporters), record.Backend, record.Attempt)
-	if record.Backend == "" && c.backend != "" {
-		names = append(names, c.backend)
-	}
 	hard := report.kind == overlapReport && report.identity == ownerContradiction
 	if pending {
-		names = append(names, prior.Backends...)
 		hard = hard || prior.RequireConflict
 		if prior.RestrictTenant == "" || (limit != "" && limit != prior.RestrictTenant) {
 			refuted = true
 		}
 		limit = prior.RestrictTenant
 	}
-	names = normalizeBackendNames(names)
-	if refuted || len(names) != 1 || names[0] != record.Backend {
-		limit = ""
+	if !refuted && limit != "" {
+		return inventoryDispute{
+			Revision: record.revision, Backends: []string{record.Backend}, RestrictTenant: limit,
+		}
 	}
+	names := append(slices.Clone(report.reporters), record.Backend, record.Attempt)
+	if record.Backend == "" && c.backend != "" {
+		names = append(names, c.backend)
+	}
+	if pending {
+		names = append(names, prior.Backends...)
+	}
+	names = normalizeBackendNames(names)
 	return inventoryDispute{
-		Revision: record.revision, Backends: names, RequireConflict: hard, RestrictTenant: limit,
+		Revision: record.revision, Backends: names, RequireConflict: hard,
 	}
 }
 
