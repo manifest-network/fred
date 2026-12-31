@@ -6,42 +6,127 @@ import (
 	"github.com/manifest-network/fred/internal/provisioner/inventory"
 )
 
-// A retained source can still be reserved for restore after its callback has
-// been consumed. For an attached tombstone with no newer attempt, inventory
-// may preserve that placement or quarantine it, never replace the generation.
-// The caller holds s.mu and has checked the inventory and live claim fences.
+// Inventory has three ways to fall short of reaffirming an existing owner.
+// Silence can preserve an existing route. A truncated read withholds it
+// until exact evidence returns. An affirmative contradiction cannot be
+// resolved by a later report from the same endpoint.
+type ownerEvidence uint8
+
+const (
+	ownerRejected ownerEvidence = iota
+	ownerNeutral
+	ownerMatching
+	ownerContradiction
+)
+
+// The caller holds s.mu and checked the inventory and live claim fences.
+// Return false only for an ordinary projection or a newer attempt.
 func (s *Store) projectRetiredOwnerLocked(
 	fence inventoryFence, snapshot inventory.Snapshot, leaseUUID, backendName string, now time.Time,
 ) (Placement, bool) {
 	record := s.cache[leaseUUID]
-	capability := s.lifecycleCache[leaseUUID]
-	if record.Backend == "" || record.Attempt != "" || record.unusable ||
-		!capability.retired || !capability.usable() || capability.backend != record.Backend {
+	c := s.lifecycleCache[leaseUUID]
+	if record.Attempt != "" {
 		return Placement{}, false
 	}
-	if record.Conflict {
-		if !record.CanResolveUntrustedPositive(backendName) {
-			// Ordinary and multi-owner conflicts still accumulate new reporters.
-			return Placement{}, false
-		}
-		// An idle registry after restart gives no stronger evidence than a live
-		// operation. Only the same complete, typed reaffirmation can clear a hold.
-		proof := s.observeQuarantineReaffirmationLocked(fence, snapshot, leaseUUID)
-		if restored, ok := proof.placementLocked(s); ok {
-			return restored, true
-		}
-		return record, true
+	// A damaged placement alone is not evidence of retirement. The ordinary
+	// projection can recover a matching live owner while preserving any
+	// unresolved attempt quarantine in the independent lifecycle row.
+	missingOwner := record.attemptOperationID.Valid() && c.backend == ""
+	if !c.retired && !c.rawCorrupt && !missingOwner {
+		// A live generation mismatch still has a known teardown owner.
+		// Project it through the ordinary lifecycle quarantine and repair path.
+		return Placement{}, false
 	}
-	if backendName == record.Backend {
-		// Retention alone carries no generation. Treat complete and partial
-		// reports alike, without masking a contradictory provision in the pair.
-		if _, provisioned := snapshot.Provision(s.inventoryEvidence, backendName, leaseUUID); provisioned {
-			if s.trustedProvisionDurablyRepresentedLocked(snapshot, backendName, leaseUUID) {
-				return record, true
+	if record.Backend != backendName || record.unusable || !c.usable() || !c.routesRestore(record) {
+		return disputedOwner(record, backendName, now), true
+	}
+	switch s.ownerEvidenceLocked(snapshot, leaseUUID, c) {
+	case ownerContradiction:
+		return disputedOwner(record, backendName, now), true
+	case ownerRejected:
+		if !record.Conflict {
+			return projectUntrustedPositive(record, true, []string{backendName}, now), true
+		}
+	case ownerMatching:
+		if record.CanResolveUntrustedPositive(backendName) {
+			proof := s.observeQuarantineReaffirmationLocked(fence, snapshot, leaseUUID)
+			if restored, ok := proof.placementLocked(s); ok {
+				return restored, true
 			}
-		} else if snapshot.RetentionReporter(s.inventoryEvidence, backendName, leaseUUID) {
-			return record, true
 		}
+	case ownerNeutral:
+		// A matching retention or missing information cannot lift a hold.
 	}
-	return projectUntrustedPositive(record, true, []string{backendName}, now), true
+	return record, true
+}
+
+func disputedOwner(record Placement, backendName string, now time.Time) Placement {
+	conflict := projectConflict(record, true, []string{backendName}, now)
+	// A contradictory identity on a single endpoint leaves the true owner
+	// unresolved. Keep the canonical on-disk classification across reopen.
+	if len(conflict.ConflictBackends) < 2 {
+		conflict.ConflictOwnersUnknown = true
+	}
+	return conflict
+}
+
+// Caller holds at least s.mu.RLock. The supplied generation belongs to
+// the placement. An exact comparison does not grant any callback rights.
+func (s *Store) ownerEvidenceLocked(snapshot inventory.Snapshot, lease string, c lifecycleCapability) ownerEvidence {
+	if !snapshot.TrustedReporter(s.inventoryEvidence, c.backend, lease) {
+		return ownerRejected
+	}
+	row, ok := snapshot.Provision(s.inventoryEvidence, c.backend, lease)
+	if !ok {
+		if snapshot.RetentionReporter(s.inventoryEvidence, c.backend, lease) {
+			return ownerNeutral
+		}
+		return ownerRejected
+	}
+	return s.compareOwnerLocked(lease, c, row)
+}
+
+// compareOwnerLocked only compares an existing identity with a sealed row.
+// Even a pinned overlap cannot install a new owner or clear quarantine.
+func (s *Store) compareOwnerLocked(lease string, c lifecycleCapability, row inventory.ProvisionObservation) ownerEvidence {
+	generation := sealedLifecycleObservation(row.LifecycleGeneration())
+	if !lifecycleObservationConsistent(generation, true, c) {
+		return ownerContradiction
+	}
+	principal := runtimePrincipal{tenant: row.Tenant(), providerUUID: row.ProviderUUID()}
+	if principal == (runtimePrincipal{}) {
+		return ownerNeutral
+	}
+	if !principal.valid() {
+		return ownerRejected
+	}
+	if principal.providerUUID != s.providerUUID || !c.matchesRestorePrincipal(s.cache[lease], principal) {
+		return ownerContradiction
+	}
+	if generation.Kind == LifecycleObservationUnknown {
+		return ownerNeutral
+	}
+	return ownerMatching
+}
+
+// A validated provision/retention overlap can contradict a known owner,
+// or preserve an intact one. It cannot establish a missing principal or
+// lift even a transient hold. Both projection and barrier discharge use
+// this comparison under the Store lock.
+func (s *Store) pairedOwnerEvidenceLocked(snapshot inventory.Snapshot, lease string) ownerEvidence {
+	record := s.cache[lease]
+	c := s.lifecycleCache[lease]
+	if record.Attempt != "" || record.Backend == "" || c.backend != record.Backend {
+		return ownerRejected
+	}
+	overlap, present := snapshot.PairedOverlap(s.inventoryEvidence, record.Backend, lease, s.backendStorageIDs[record.Backend])
+	if !present {
+		return ownerRejected
+	}
+	evidence := s.compareOwnerLocked(lease, c, overlap.Provision())
+	if evidence == ownerMatching && (record.State() != StateConfirmed || !c.principal.valid() || !c.routesRestore(record)) {
+		return ownerRejected
+	}
+	return evidence
 }

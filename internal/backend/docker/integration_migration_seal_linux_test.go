@@ -14,7 +14,28 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/fsidentity"
+	"github.com/manifest-network/fred/internal/migration"
 )
+
+// Stop at the real second physical reservation. The first root is
+// already held and the higher-numbered root is held by another user.
+type stopOnSealWait struct {
+	context.Context
+	access  *volumeAccessCoordinator
+	blocked fsidentity.Identity
+	stop    context.CancelFunc
+}
+
+func (c stopOnSealWait) Done() <-chan struct{} {
+	c.access.mu.Lock()
+	entry := c.access.active[c.blocked]
+	waiting := len(c.access.active) == 2 && entry != nil && entry.users == 2
+	c.access.mu.Unlock()
+	if waiting {
+		c.stop()
+	}
+	return c.Context.Done()
+}
 
 // A real, recorded pair spans a destination restart. The only fake
 // writer observations are at the Docker API boundary.
@@ -23,9 +44,17 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		oldMB, newMB int64
-	}{{"upgrade", 4, 32}, {"downgrade", 32, 4}, {"late-launch", 4, 32}} {
+		loss         snapshotLoss
+	}{
+		{"upgrade", 4, 32, snapshotOK},
+		{"downgrade", 32, 4, snapshotCallerLost},
+		{"owner-return", 4, 32, snapshotOwnerLost},
+		{"shutdown-return", 32, 4, snapshotShutdown},
+		{"late-launch", 4, 32, snapshotOK},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := rig.prepare(t, tc.oldMB, tc.newMB)
+			p := rig.prepareWithLayout(t, tc.oldMB, tc.newMB, 1<<20)
+			require.Positive(t, p.destLayout.EncodedBytes())
 			charged := p.destination.pool.Stats()
 			p.recordVolume(t)
 			p.drainClaimedSender(t)
@@ -116,7 +145,65 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 				require.Equal(t, 1, count)
 				return
 			}
-			for _, mode := range []string{"wrong-first", "wrong-plan", "writer", "read-only-parent", "list-failure", "mount-before", "owner-before", "owner-after", "first-quota", "first-marker", "mount-after", "lost-reply", "late-caller", "late-shutdown"} {
+			t.Run("interrupted-reservation", func(t *testing.T) {
+				one, err := fsidentity.InspectDirectory(firstRoot)
+				require.NoError(t, err)
+				two, err := fsidentity.InspectDirectory(secondRoot)
+				require.NoError(t, err)
+				if one.Inode > two.Inode {
+					one, two = two, one
+				}
+				require.Equal(t, one.Device, two.Device)
+				require.Less(t, one.Inode, two.Inode)
+				blocker, err := b.volumeAccess.reserve(p.ctx, []fsidentity.Identity{two})
+				require.NoError(t, err)
+				defer blocker.release()
+				shutdown, stop := context.WithCancel(t.Context())
+				defer stop()
+				attempt := owner
+				attempt.importShutdown = shutdown
+				attempt.sealPrivate = func(c context.Context, v *recordedStorage, target plannedReader) (shared.PrivateImportSeal, error) {
+					return owner.sealPrivate(stopOnSealWait{c, &b.volumeAccess, two, stop}, v, target)
+				}
+				got, err := attempt.sealRecordedSet(p.ctx, fresh(1))
+				require.ErrorIs(t, shutdown.Err(), context.Canceled)
+				require.NoError(t, p.ctx.Err())
+				require.ErrorIs(t, err, shared.ErrTransferConflict)
+				require.NotErrorIs(t, err, context.Canceled)
+				require.False(t, blocker.lifetime.released.Load())
+				blocker.release()
+				denied(t, got, err)
+			})
+			t.Run("panic-during-inspection", func(t *testing.T) {
+				// Exercise the reservation itself without the adapter's
+				// outer cleanup. No handle may escape this unwind.
+				start := fresh(1)
+				fault := errors.New("interrupted writer inventory")
+				require.NoError(t, owner.withRecordedReader(p.ctx, func(c context.Context, v *recordedStorage) error {
+					held := &privateImportSet{sealInspection: v, sealPlan: start.readerPlan,
+						sealAccess: &b.volumeAccess, sealSettlement: b.closeSettlement}
+					defer func() { require.NoError(t, held.releasePrivateSet()) }()
+					var parent *os.File
+					var roots *reservedVolumeSet
+					held.sealWriters = func(context.Context) ([]ContainerInfo, error) {
+						parent, roots = held.sealParent, held.sealRoots
+						panic(fault)
+					}
+					require.PanicsWithValue(t, fault, func() {
+						_, _ = s.SealRecordedSet(c, start.assignedReader, held)
+					})
+					require.NotNil(t, parent)
+					require.NotNil(t, roots)
+					require.Len(t, roots.ids, 2)
+					require.True(t, roots.lifetime.released.Load())
+					_, err := parent.Stat()
+					require.ErrorIs(t, err, os.ErrClosed)
+					require.Zero(t, *held)
+					return nil
+				}))
+				private(t)
+			})
+			for _, mode := range []string{"wrong-first", "wrong-plan", "writer", "read-only-parent", "read-only-alias", "list-failure", "list-shutdown", "mount-before", "owner-before", "owner-after", "first-quota", "first-marker", "mount-after", "lost-reply", "late-caller", "late-shutdown"} {
 				t.Run(mode, func(t *testing.T) {
 					start := fresh(1)
 					if mode == "wrong-first" {
@@ -145,6 +232,19 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 					if mode == "mount-before" {
 						bind()
 					}
+					var alias string
+					if mode == "read-only-alias" {
+						// An unrelated spelling that still pins the second
+						// root must pass through the physical mount check.
+						alias = t.TempDir()
+						require.False(t, (retainedWriterRoot{retainedPath: secondRoot, canonicalPath: secondRoot}).writerOverlaps(alias))
+						require.NoError(t, unix.Mount(secondRoot, alias, "", unix.MS_BIND, ""))
+						restore = func() { require.NoError(t, unix.Unmount(alias, 0)) }
+						require.NoError(t, unix.Mount("", alias, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY, ""))
+						var mounted unix.Statfs_t
+						require.NoError(t, unix.Statfs(alias, &mounted))
+						require.NotZero(t, mounted.Flags&unix.ST_RDONLY)
+					}
 					b.docker = &mockDockerClient{ListVolumeWritersFn: func(context.Context) ([]ContainerInfo, error) {
 						lists++
 						b.volumeAccess.mu.Lock()
@@ -154,17 +254,24 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 						require.False(t, b.volumeAccess.namespaceGate().TryAcquire(volumeNamespaceExclusive))
 						if lists == 1 {
 							switch mode {
-							case "writer", "read-only-parent":
+							case "writer", "read-only-parent", "read-only-alias":
 								m := ContainerMount{Type: "bind", Source: secondRoot}
 								if mode == "read-only-parent" {
 									m.Source = x.dataPath
+									m.ReadOnly = true
+								}
+								if mode == "read-only-alias" {
+									m.Source = alias
 									m.ReadOnly = true
 								}
 								return []ContainerInfo{{ContainerID: "other", Mounts: []ContainerMount{m}}}, nil
 							case "owner-before":
 								later.Epoch++
 								q.retireUnusedMember(t, later)
-							case "list-failure":
+							case "list-failure", "list-shutdown":
+								if mode == "list-shutdown" {
+									stop()
+								}
 								return nil, errors.New("private Docker error")
 							}
 						} else {
@@ -205,7 +312,10 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 						restore = nil
 					}
 					denied(t, got, err)
-					if mode == "owner-before" || mode == "owner-after" {
+					if mode == "read-only-alias" {
+						require.ErrorIs(t, err, errExportStorage)
+					}
+					if mode == "owner-before" || mode == "owner-after" || mode == "list-shutdown" {
 						require.ErrorIs(t, err, shared.ErrTransferConflict)
 					}
 					require.NotContains(t, err.Error(), x.dataPath)
@@ -214,7 +324,7 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 					case "wrong-first", "wrong-plan", "mount-before":
 						require.Zero(t, lists)
 						require.Zero(t, calls)
-					case "owner-before", "writer", "read-only-parent", "list-failure":
+					case "owner-before", "writer", "read-only-parent", "read-only-alias", "list-failure", "list-shutdown":
 						require.Equal(t, 1, lists)
 						require.Zero(t, calls)
 					case "lost-reply":
@@ -253,6 +363,12 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			read, err := s.RetainedImportSeal(p.ctx, q.booking)
 			require.NoError(t, err)
 			require.NotZero(t, read)
+			// A real durable answer is unusable together with a release
+			// error. The next journal read must still recover the seal.
+			failed, releaseErr := privateSealReply(read, errImportSetup)
+			require.ErrorIs(t, releaseErr, errImportSetup)
+			require.ErrorIs(t, releaseErr, shared.ErrImportSealUnknown)
+			require.Zero(t, failed)
 			if tc.name == "upgrade" {
 				require.Equal(t, got, read)
 			}
@@ -261,6 +377,8 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			require.Zero(t, again)
 			require.Equal(t, 2, listed)
 			private(t)
+			want := p.checkSnapshot(t, owner, q, read, later, tc.loss)
+			private(t)
 			reopened, booking := q.reopenDestination(t, tc.oldMB, tc.newMB)
 			recovered := reopened.backend.retentionStore
 			_, err = recovered.RetainedImportSeal(p.ctx, q.booking)
@@ -268,10 +386,45 @@ func TestIntegration_XFS_PrivateSeal(t *testing.T) {
 			confirmed, err := recovered.RetainedImportSeal(p.ctx, booking)
 			require.NoError(t, err)
 			require.NotZero(t, confirmed)
+			snapshot, err := recovered.ReadImportSnapshot(p.ctx, confirmed)
+			require.NoError(t, err)
+			require.Equal(t, want, snapshot.ManifestSHA256(later))
+			require.False(t, snapshot.MatchesSealedBooking(read))
+			require.True(t, snapshot.MatchesSealedBooking(confirmed))
+			require.Empty(t, snapshot.ManifestSHA256(p.scope))
+			if later != next {
+				require.Empty(t, snapshot.ManifestSHA256(next))
+			}
+			scanned := importTestManager(t, rig.to, q.staging.dataPath)
+			reopened.backend.volumes = projectVolumeRead(scanned)
+			current, err := newImportPreparer(storageMutationOperations{backend: reopened.backend, volumes: scanned})
+			require.NoError(t, err)
+			_, err = current.saveRecordedLayout(p.ctx, read, p.destLayout)
+			require.ErrorIs(t, err, shared.ErrTransferConflict)
+			require.NotErrorIs(t, err, shared.ErrImportSnapshotUnknown)
+			replay, err := current.saveRecordedLayout(p.ctx, confirmed, p.destLayout)
+			require.NoError(t, err)
+			require.True(t, replay.ReplaysSeal(confirmed))
+			require.Equal(t, want, replay.ManifestSHA256(later))
+			after, err := recovered.RetainedImportSeal(p.ctx, booking)
+			require.NoError(t, err)
+			require.Equal(t, confirmed, after)
 			require.Equal(t, charged, reopened.pool.Stats())
 			_, err = recovered.RecordedRetainedImport(p.ctx, booking, 1)
 			require.ErrorIs(t, err, shared.ErrTransferConflict)
 			require.NoError(t, recovered.Healthy())
+			// Close A independently. A later unused epoch retired at both
+			// stores must match both observations after B has reopened.
+			a := p.source
+			cmd, err := a.verifier.VerifyCloseExports(a.signed(t, migration.CloseExportsPath, later))
+			require.NoError(t, err)
+			closed, err := a.backend.closeSettlement.CloseExports(p.ctx, p.sourcePin, p.bookedTarget, cmd)
+			require.NoError(t, err)
+			require.True(t, closed.ClosesTransfer(later))
+			require.False(t, closed.ClosesTransfer(p.scope))
+			if later != next {
+				require.False(t, closed.ClosesTransfer(next))
+			}
 			p.checkRetained(t, true)
 		})
 	}

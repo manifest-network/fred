@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -153,4 +154,121 @@ func TestIntegration_WorkerPrivateDrain(t *testing.T) {
 	before = p.unchanged(t)
 	refuse(ctx, p.b.store, evidence, b.group, p.b.drain(t, p.scope))
 	require.Equal(t, charge, p.b.pool.destinations.total)
+}
+
+// Use the real pool mutex to identify authorization, the worker check
+// and the first check after unlock. The fake clock advances only there.
+type privateDrainWindow struct {
+	context.Context
+	pool                 *ResourcePool
+	after                bool
+	entered, fired, skip atomic.Bool
+	expire               func()
+}
+
+func (w *privateDrainWindow) Err() error {
+	if !w.fired.Load() {
+		locked := !w.pool.mu.TryLock()
+		if locked {
+			w.entered.Store(true)
+			if w.skip.Swap(false) {
+				return w.Context.Err()
+			}
+		} else {
+			w.pool.mu.Unlock()
+		}
+		if w.entered.Load() && locked != w.after && w.fired.CompareAndSwap(false, true) {
+			w.expire()
+		}
+	}
+	return w.Context.Err()
+}
+
+func TestIntegration_WorkerPrivateDrainExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		after, caller, worker bool
+	}{
+		{name: "before-grant"}, {name: "before-caller", caller: true},
+		{name: "worker-grant", worker: true}, {name: "worker-caller", worker: true, caller: true},
+		{name: "reply-grant", after: true}, {name: "reply-caller", after: true, caller: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, b, _, evidence, _ := completedPrivateImport(t)
+			s := p.b.store
+			for _, replay := range []bool{false, true} {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, stop := context.WithCancel(t.Context())
+					defer stop()
+					window := &privateDrainWindow{Context: ctx, pool: p.b.pool, after: tc.after, expire: func() { time.Sleep(6 * time.Minute) }}
+					window.skip.Store(tc.worker)
+					if tc.caller {
+						window.expire = stop
+					}
+					before := p.unchanged(t)
+					cmd := p.b.drain(t, p.scope)
+					got, err := s.DrainPrivateImport(window, evidence, b.group, cmd)
+					require.True(t, window.entered.Load())
+					require.True(t, window.fired.Load())
+					require.Zero(t, got)
+					if tc.caller {
+						require.ErrorIs(t, err, context.Canceled)
+					} else {
+						require.NoError(t, ctx.Err())
+						_, expired := s.migrationAuthority.DrainImport(cmd)
+						require.Error(t, expired)
+						require.Error(t, err)
+						require.NotErrorIs(t, err, ErrTransferBusy)
+					}
+					fresh := p.b.drain(t, p.scope)
+					// Plain reconciliation cannot drain a claimed receiver.
+					// It may replay a committed drain even with an accounting
+					// hold, but no evidence can be issued while the hold exists.
+					hold := p.b.pool.HoldUnaccountedFootprint()
+					plain := s.DrainRetainedImport(p.reservation, fresh)
+					blocked, blockedErr := s.DrainPrivateImport(t.Context(), evidence, b.group, fresh)
+					hold.Release()
+					require.ErrorIs(t, blockedErr, ErrResourceAccountingIncomplete)
+					require.Zero(t, blocked)
+					if tc.after || replay {
+						require.NoError(t, plain)
+					} else {
+						require.ErrorIs(t, plain, ErrTransferBusy)
+					}
+					if !tc.after || replay {
+						before()
+					}
+					retried, err := s.DrainPrivateImport(t.Context(), evidence, b.group, fresh)
+					require.NoError(t, err)
+					require.Equal(t, evidence, retried.drainedReceipt)
+				})
+			}
+		})
+	}
+}
+
+func TestIntegration_WorkerPrivateDrainSuperseded(t *testing.T) {
+	f := newReceivedFixture(t)
+	assigned := drainTestPolicy(t)
+	group, err := worker.Open(f.scope.Source.Intent.Destination, assigned)
+	require.NoError(t, err)
+	s := f.b.store
+	v := f.inspected(t).inspectedDrain.drainedReceipt
+	v.receiptDevice = assigned.Device
+	cmd := f.b.drain(t, f.scope)
+	reject := func() {
+		t.Helper()
+		f.expectRefusal(t, func() error {
+			got, err := s.DrainPrivateImport(t.Context(), v, group, cmd)
+			require.ErrorIs(t, err, ErrTransferConflict)
+			require.Zero(t, got)
+			return err
+		})
+	}
+	require.NoError(t, s.RetireRetainedImport(f.receipt, f.b.retire(t, f.scope)))
+	reject()
+	f.scope.Epoch++
+	f.dirty(t)
+	// The durable stamp is unchanged. This receipt names epoch one.
+	reject()
 }

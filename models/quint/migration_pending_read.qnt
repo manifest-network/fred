@@ -13,7 +13,7 @@ module migrationPendingRead {
     first: Tip, last: Tip, paramsAt: int, timeout: int, source: Source, target: Target,
     client: int, outage: Outage, cutoff: int, cost: Budget, wall: int, jump: int,
   }
-  type Fault = Sound | WrongChain | OldHeight | NoBlock | UnknownTime | TrustFuture | TrustStale
+  type Fault = Sound | WrongChain | ReusedID | OldHeight | NoBlock | UnknownTime | TrustFuture | TrustStale
     | StaleParams | ShortTimeout | LongTimeout | StaleSource | OtherSource | SourceTenant | SourceProvider | LiveSource
     | StaleTarget | OtherTarget | TargetTenant | TargetProvider | NotPending | PriorEffect
     | TrustMissing | TrustWrong | TrustCount | TrustCreated | BypassConfirm
@@ -25,10 +25,17 @@ module migrationPendingRead {
     | IgnoreParamsOutage | IgnoreSourceOutage | IgnoreTargetOutage | IgnoreTipOutage
     | RejectSkew | RejectHeight | RejectOutage | RetryInvalid | RetryMismatch | RetryExpired
     | ConflateCancel | SpendStale | StaleOrigin
+    | PreferOutage | PreferMismatch | RejectMoved
+  // Consumer failures are independent of the RPC phase.
+  type UseFault = CheckAll | SkipClient | SkipQuery | SkipOrigin | SkipCutoff | TotalOnly | TrustReply
+    | SkipReadAge | SkipAge | SkipPast | SkipFuture | RefundTime | SkipForward | RenewWindow
+  type Request = { client: int, query: int, block: int, cost: Budget, cutoff: int }
+  type Delivery = { request: Request, pause: int, shift: int, result: Phase }
+  type Inspection = Waiting | Checked(Delivery)
   type Caller = Active | Lost(Phase)
   type State = {
     phase: Phase, facts: Evidence, caller: Caller, boot: int, delay: int, opened: int,
-    sampled: int, confirmed: int, deadline: int, limit: int, retried: bool,
+    sampled: int, confirmed: int, deadline: int, limit: int, retried: bool, delivery: Inspection,
   }
   var s: State
 
@@ -63,12 +70,15 @@ module migrationPendingRead {
   pure val slow = { ...exact, wall: 50, timeout: 65, cost: { ...work, activate: 3, margin: 2 } }
   pure val forward = { ...exact, jump: 3 }
   pure val backward = { ...skewed, jump: -1 }
+  pure val badParams = { ...exact, timeout: 59, outage: NewLease }
+  pure val badSource = { ...exact, source: { ...original, stopped: false }, outage: NewLease }
+  pure val badHeader = { ...exact, source: { ...original, at: 5 }, target: { ...candidate, pending: false } }
   pure def earliest(a: int, b: int): int = if (a < b) a else b
   pure def later(a: int, b: int): int = if (a > b) a else b
   pure def total(b: Budget): int = b.activate + b.ready + b.callback + b.ack + b.margin
   action start(e: Evidence): bool = s' = {
     phase: Open, facts: e, caller: Active, boot: 1, delay: 0,
-    opened: 0, sampled: 0, confirmed: 0, deadline: 0, limit: e.cutoff, retried: false,
+    opened: 0, sampled: 0, confirmed: 0, deadline: 0, limit: e.cutoff, retried: false, delivery: Waiting,
   }
   val live = s.caller == Active
   val finished = Set(Observed, Interrupted, InvalidQuery, Refused, Unavailable, Exhausted).contains(s.phase)
@@ -91,6 +101,7 @@ module migrationPendingRead {
     val linked = and {
       h.chain == birth.chain or f == WrongChain, h.height >= birth.height or f == OldHeight,
       h.block > 0 or f == NoBlock,
+      h.height <= birth.height or h.block != birth.block or f == ReusedID,
       if (h.now <= 0) f == UnknownTime else h.now >= birth.now or f == EarlierTip,
       h.height != birth.height or h.block == birth.block or f == BirthID,
       h.height != birth.height or h.now == birth.now or f == BirthTime,
@@ -129,6 +140,8 @@ module migrationPendingRead {
     val badHeader = if (f == RejectHeight) Refused else Unavailable
     val result =
       if (not(live) and f != SkipCaller) Interrupted
+      else if (f == PreferOutage and e.outage == NewLease) Unavailable
+      else if (f == PreferMismatch and not(newOK)) mismatch
       else if (e.outage == Parameters and f != IgnoreParamsOutage) Unavailable
       else if (e.paramsAt != at and f != StaleParams) badHeader
       else if ((e.timeout < 60 and f != ShortTimeout) or (e.timeout > 86400 and f != LongTimeout)) mismatch
@@ -159,7 +172,7 @@ module migrationPendingRead {
              { ...s, phase: if (f == ConflateCancel) Refused else Interrupted }
            else if (s.facts.outage == FinalTip and f != IgnoreTipOutage)
              { ...s, phase: if (f == RejectOutage) Refused else Unavailable }
-           else if (not(stable)) { ...s, phase: Unavailable }
+           else if (not(stable)) { ...s, phase: if (f == RejectMoved) Refused else Unavailable }
            else { ...s, phase: Reply, confirmed: s.boot },
     }
   }
@@ -189,17 +202,21 @@ module migrationPendingRead {
   // Reacquire both historical inclusion and the entire query on a new
   // client. Only a moving tip advances to the next reference snapshot.
   // Preserve the operation cutoff and the elapsed work across restart.
+  // Check exactly one use of a reply. Reboot can discard an unconsumed
+  // observation, but must not rewind time after the consumer's probe.
+  val canRestart = s.delivery == Waiting and s.boot == 1 and
+    Set(exact, offline, tight, skewed, moving).contains(s.facts)
   action restart(f: Fault): bool = {
     val e = s.facts
     val source = if (e == moving) another else e
     all {
-      s.boot == 1, Set(exact, offline, tight, skewed, moving).contains(e),
+      canRestart,
       s' = if (f == ReuseRead) { ...s, boot: 2, caller: Active }
            else { ...s, phase: Open, boot: 2, caller: Active, delay: 0,
                   facts: { ...source, client: if (f == StaleOrigin) 1 else 2, outage: Online,
                     wall: e.wall + s.delay, cutoff: e.cutoff, cost: e.cost },
                   opened: 0, sampled: 0, confirmed: 0, deadline: 0,
-                  retried: s.phase == Unavailable, limit: if (f == ExtendRetry) 100 else s.limit },
+                  delivery: Waiting, retried: s.phase == Unavailable, limit: if (f == ExtendRetry) 100 else s.limit },
     }
   }
   action openTip = beginRead(Sound)
@@ -222,15 +239,13 @@ module migrationPendingRead {
     s.facts.wall <= s.facts.first.now + s.facts.cost.margin,
   }
   val usable = validRequest and s.facts.outage != Opening and knownTip and openClock
-  val sameHeight = and {
-    s.facts.paramsAt == s.facts.first.height,
-    s.facts.source.at == s.facts.first.height, s.facts.target.at == s.facts.first.height,
-  }
-  val joined = sameHeight and Set(Online, FinalTip).contains(s.facts.outage)
-  val matching = and {
-    usable, joined, Set(60, 65).contains(s.facts.timeout),
-    { ...s.facts.source, at: 6 } == original, { ...s.facts.target, at: 6 } == candidate,
-  }
+  val parametersHere = s.facts.outage != Parameters and s.facts.paramsAt == s.facts.first.height
+  val timeoutMatches = Set(60, 65).contains(s.facts.timeout)
+  val sourceHere = s.facts.outage != OldLease and s.facts.source.at == s.facts.first.height
+  val sourceMatches = { ...s.facts.source, at: 6 } == original
+  val targetHere = s.facts.outage != NewLease and s.facts.target.at == s.facts.first.height
+  val targetMatches = { ...s.facts.target, at: 6 } == candidate
+  val matching = usable and parametersHere and timeoutMatches and sourceHere and sourceMatches and targetHere and targetMatches
   val coherent = matching and s.facts.outage == Online and s.facts.last == s.facts.first
   val attentive = finished or live or s.caller == Lost(s.phase)
   val opened = s.opened != 0 implies (s.opened == s.boot and usable)
@@ -261,12 +276,93 @@ module migrationPendingRead {
     else if (not(live)) Interrupted
     else if (s.facts.outage == Opening) Unavailable
     else if (not(knownTip)) Refused
-    else if (not(openClock) or not(joined)) Unavailable
-    else if (not(matching)) Refused
+    // A later RPC cannot overwrite a result already returned.
+    else if (not(openClock) or not(parametersHere)) Unavailable
+    else if (not(timeoutMatches)) Refused
+    else if (not(sourceHere)) Unavailable
+    else if (not(sourceMatches)) Refused
+    else if (not(targetHere)) Unavailable
+    else if (not(targetMatches)) Refused
     else if (not(coherent)) Unavailable
     else Observed
+  // CheckedLeases validates a caller-supplied origin and the full
+  // reservation before copying. Each invocation reads the same pair.
+  // Pick an arbitrary invocation, including time spent in the copy.
+  val issued = { client: s.boot, query: 1, block: birth.block, cost: s.facts.cost, cutoff: s.limit }
+  val redistributed = { ...s.facts.cost, callback: s.facts.cost.callback + 1, margin: s.facts.cost.margin - 1 }
+  val foreign = { ...issued, client: 3 - s.boot }
+  val otherQuery = { ...issued, query: 2 }
+  val otherBlock = { ...issued, block: 8 }
+  val otherBudget = { ...issued, cost: redistributed }
+  val otherCutoff = { ...issued, cutoff: s.limit + 1 }
+
+  action inspect(q: Request, pause: int, shift: int, f: UseFault): bool = {
+    val e = s.facts
+    val bound = and {
+      q.client == e.client or f == SkipClient, q.query == 1 or f == SkipQuery,
+      q.block == birth.block or f == SkipOrigin, q.cutoff == e.cutoff or f == SkipCutoff,
+      q.cost == e.cost or (f == TotalOnly and total(q.cost) == total(e.cost)),
+    }
+    val elapsed = if (f == SkipReadAge) pause else s.delay + pause
+    val wall = e.wall + e.jump + s.delay + pause + shift
+    val accounted = later(e.first.now, e.wall) + elapsed
+    val at = if (f == RefundTime) wall else if (f == SkipForward) accounted else later(wall, accounted)
+    val stale = or {
+      elapsed > e.cost.margin and f != SkipAge,
+      wall - e.first.now > e.cost.margin and f != SkipPast,
+      e.first.now - wall > e.cost.margin and f != SkipFuture,
+    }
+    val result = if (not(bound)) InvalidQuery
+      else if (f == TrustReply) Observed
+      else if (stale) Unavailable
+      else if (at + total(e.cost) >= s.deadline and f != RenewWindow) Exhausted
+      else Observed
+    all {
+      s.phase == Observed, s.delivery == Waiting,
+      s' = { ...s, delivery: Checked({ request: q, pause: pause, shift: shift, result: result }) },
+    }
+  }
+
+  // The reference checks independent upper bounds at the instant of
+  // delivery. Neither a clock rollback nor a new consumer restarts time.
+  pure def fits(now: int, need: int, by: int): bool = by - now > need
+  def deliveryOutcome(d: Delivery): Phase = {
+    val age = d.pause + s.delay
+    val now = s.facts.wall + age + s.facts.jump + d.shift
+    val limit = s.facts.cost.margin
+    if (d.request != issued) InvalidQuery
+    else if (age > limit or now < s.facts.first.now - limit or now > s.facts.first.now + limit) Unavailable
+    else if (fits(s.facts.first.now + age, demand, expected) and fits(s.facts.wall + age, demand, expected)
+             and fits(now, demand, expected)) Observed
+    else Exhausted
+  }
+  val delivered = match s.delivery {
+    | Waiting => true
+    | Checked(d) => s.phase == Observed and d.result == deliveryOutcome(d)
+  }
+  action checkDelivery = any {
+    inspect(issued, 0, 0, CheckAll),
+    inspect(issued, 1, 0, CheckAll),
+    inspect(issued, 3, -3, CheckAll),
+    inspect(issued, 0, 3, CheckAll),
+    inspect(issued, 4, 0, CheckAll),
+    inspect(issued, 5, 0, CheckAll),
+    inspect(issued, 5, -5, CheckAll),
+    inspect(issued, 0, 5, CheckAll),
+    inspect(issued, 0, -5, CheckAll),
+    inspect(foreign, 0, 0, CheckAll),
+    inspect(otherQuery, 0, 0, CheckAll),
+    inspect(otherBlock, 0, 0, CheckAll),
+    inspect(otherBudget, 0, 0, CheckAll),
+    inspect(otherCutoff, 0, 0, CheckAll),
+    inspect(otherBudget, 5, 0, CheckAll),
+  }
+  action consume = any { step, checkDelivery }
+  temporal checked = (s.phase == Observed) leadsTo (s.phase != Observed or s.delivery != Waiting)
+  temporal consumerProgress = weakFair(checkDelivery, s) implies checked
+
   val reason = finished implies s.phase == outcome
-  val safe = and { anchored, attentive, opened, sampled, confirmed, current, reason }
+  val safe = and { anchored, attentive, opened, sampled, confirmed, current, reason, delivered }
 
   action init = any {
     start(another),
@@ -281,11 +377,15 @@ module migrationPendingRead {
     start(slow),
     start(forward),
     start(backward),
+    start(badParams),
+    start(badSource),
+    start(badHeader),
     start({ ...exact, jump: -5 }),
     start({ ...offline, cutoff: 0 }),
     start({ ...exact, first: { ...tip, chain: 2 } }),
     start({ ...exact, first: { ...tip, height: 4 } }),
     start({ ...exact, first: { ...tip, block: 0 } }),
+    start({ ...exact, first: { ...tip, block: birth.block } }),
     start({ ...exact, first: { ...tip, now: 0 }, wall: 1 }),
     start({ ...exact, wall: 46 }),
     start({ ...exact, wall: 56 }),
@@ -330,6 +430,7 @@ module migrationPendingRead {
 
   // Inject each regression separately alongside the ordinary actions.
   action wrongChain = any { step, beginRead(WrongChain) }
+  action reuseBirthBlock = any { step, beginRead(ReusedID) }
   action oldBlock = any { step, beginRead(OldHeight) }
   action noIdentity = any { step, beginRead(NoBlock) }
   action noTime = any { step, beginRead(UnknownTime) }
@@ -403,7 +504,41 @@ module migrationPendingRead {
   action reusePair = any { step, all { s.phase == Confirm, restart(ReuseRead) } }
   action extend = any { step, restart(ExtendRetry) }
 
+  action preferOutage = any { step, readPair(PreferOutage) }
+  action preferMismatch = any { step, readPair(PreferMismatch) }
+  action rejectMovedTip = any { step, recheck(RejectMoved) }
+  action useForeign = any { step, inspect(foreign, 0, 0, SkipClient) }
+  action useDifferentQuery = any { step, inspect(otherQuery, 0, 0, SkipQuery) }
+  action useOtherOrigin = any { step, inspect(otherBlock, 0, 0, SkipOrigin) }
+  action useEquivalentTotal = any { step, inspect(otherBudget, 0, 0, TotalOnly) }
+  action useLaterCutoff = any { step, inspect(otherCutoff, 0, 0, SkipCutoff) }
+  action useInitialReply = any { step, inspect(issued, 5, -5, TrustReply) }
+  action forgetReadAge = any { step, inspect(issued, 3, -3, SkipReadAge) }
+  action useOverAge = any { step, inspect(issued, 5, -5, SkipAge) }
+  action useOldBlock = any { step, inspect(issued, 0, 5, SkipPast) }
+  action useFutureBlock = any { step, inspect(issued, 0, -5, SkipFuture) }
+  action refundElapsed = any { step, inspect(issued, 3, -3, RefundTime) }
+  action missForward = any { step, inspect(issued, 0, 3, SkipForward) }
+  action renewDeadline = any { step, inspect(issued, 1, 0, RenewWindow) }
+
   // Reachable histories of the unmodified reader.
+  val noTimeoutFirst = not(s.phase == Refused and s.facts == badParams)
+  val noSourceFirst = not(s.phase == Refused and s.facts == badSource)
+  val noHeaderFirst = not(s.phase == Unavailable and s.facts == badHeader)
+  val noRefund = not(s.phase == Exhausted and s.facts == backward and s.delay == 2)
+  val noFarFuture = not(s.phase == Unavailable and s.confirmed == s.boot and s.facts.jump == -5)
+  val noFreshCopy = not(s.delay == 0 and s.facts == exact and
+    s.delivery == Checked({ request: issued, pause: 1, shift: 0, result: Observed }))
+  val noAgedCopy = not(s.delay == 2 and s.facts == exact and
+    s.delivery == Checked({ request: issued, pause: 1, shift: 0, result: Exhausted }))
+  val noStaleCopy = not(s.facts == creation and
+    s.delivery == Checked({ request: issued, pause: 5, shift: -5, result: Unavailable }))
+  val noWrongBudget = not(s.facts == exact and
+    s.delivery == Checked({ request: otherBudget, pause: 5, shift: 0, result: InvalidQuery }))
+  val noCopyAfterRestart = not(s.boot == 2 and s.retried and
+    s.delivery == Checked({ request: issued, pause: 0, shift: 0, result: Observed }))
+  val noRefusedRestart = not(s.boot == 2 and s.retried and
+    s.delivery == Checked({ request: foreign, pause: 0, shift: 0, result: InvalidQuery }))
   val noMovedRetry = not(s.phase == Observed and s.boot == 2 and s.retried and s.facts.first == nextTip and s.deadline == 66)
   val noCreationTip = not(s.phase == Observed and s.facts.first == birth)
   val noLateSkew = not(s.phase == Unavailable and s.confirmed == s.boot and enough and s.facts == staleAtEnd)

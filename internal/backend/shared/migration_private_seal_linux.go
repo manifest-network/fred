@@ -148,7 +148,7 @@ func (r destinationRecord) privateSeal(s *RetentionStore, key string) (PrivateIm
 		return PrivateImportSeal{}, ErrImportNotSealed
 	}
 	return PrivateImportSeal{sealStore: s, sealKey: key, sealFence: r.Fence,
-		sealCheckpoint: r.importCheckpoint.Checksum}, nil
+		sealCheckpoint: r.importCheckpoint.Checksum, sealPosition: r.importCheckpoint.transferPosition()}, nil
 }
 
 // RetainedImportSeal requires a fresh booking receipt after restart.

@@ -6,8 +6,6 @@ import (
 	"slices"
 
 	bolt "go.etcd.io/bbolt"
-
-	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 )
 
 // A frozen booking has both the exact layout and the volume seal. Keeping
@@ -53,35 +51,8 @@ func (r destinationRecord) validateSnapshot() error {
 // at least one declared container mount. Never treat an image tag as
 // its identity. Docker still owns image admission and the mapping to XFS.
 func (l transferLayoutV2) matchesMembers(want int) bool {
-	// Reuse the v2 encoder's structural checks before indexing the
-	// services. Recovery must additionally match the durable prefix.
-	if !l.completeDescription() {
-		return false
-	}
-	budgets := make(map[string]int64, len(l.Target))
-	for _, item := range l.Target {
-		row, ok := LookupSKUResourceSnapshotRow(l.New.Profiles, item.SKU)
-		if !ok {
-			return false
-		}
-		budgets[item.ServiceName] = row.DiskMB
-	}
-	remaining := want
-	for i, item := range l.Source {
-		image := l.Images[i]
-		old, ok := LookupSKUResourceSnapshotRow(l.Old, item.SKU)
-		if !ok {
-			return false
-		}
-		if old.DiskMB == 0 || len(image.Paths) == 0 {
-			continue
-		}
-		if _, err := volumetree.Parse(image.Paths); err != nil || budgets[item.ServiceName] <= 0 {
-			return false
-		}
-		remaining -= item.Quantity
-	}
-	return remaining == 0 && want > 0
+	count, ok := l.durableMembers()
+	return ok && count == want
 }
 
 // Inside the transaction compare a separate decode of the old owner.

@@ -16,20 +16,24 @@ type transferPlan struct {
 
 // Each host independently admits the immutable images. Bind the protected
 // row, destination quote and signed service order before deriving a plan.
-// Discard the input slices, manifests and callbacks after planning.
-func planTransfer(source migration.ProtectedSource, row shared.RetentionEntry, images admittedLaunchImages, target migration.Target, quote shared.DestinationQuote) (transferPlan, error) {
+// Keep the detached description separate from the worker plan. Only
+// a prepaid booking can carry that description into the snapshot step.
+func planTransfer(source migration.ProtectedSource, row shared.RetentionEntry, images admittedLaunchImages, target migration.Target, quote shared.DestinationQuote) (transferPlan, shared.TransferLayout, error) {
 	var none transferPlan
+	var empty shared.TransferLayout
 	if err := quote.ValidateTransfer(source, row, target); err != nil {
-		return none, err
+		return none, empty, err
 	}
 	layout, description, err := planMigrationVolumes(row, images, target.Items, quote.Sizing)
 	if err != nil {
-		return none, err
+		return none, empty, err
 	}
-	if target.LayoutBytes != 0 && description.EncodedBytes() > target.LayoutBytes {
-		return none, shared.ErrTransferConflict
+	if target.LayoutBytes == 0 {
+		description = empty
+	} else if description.EncodedBytes() > target.LayoutBytes {
+		return none, empty, shared.ErrTransferConflict
 	}
-	return transferPlan{plannedSource: source, plannedLayout: layout}, nil
+	return transferPlan{plannedSource: source, plannedLayout: layout}, description, nil
 }
 
 // An ordinal in the target item list can denote a service without a

@@ -154,7 +154,7 @@ func (p PairedImport) RunReceiver(ctx context.Context, d worker.Domain, device w
 		facts, err := got.localComparison.Facts(t)
 		if err != nil || !layout.coversInstance(t, l.layoutLimit) || facts.Device == 0 ||
 			facts.Device != unix.Mkdev(device.Major, device.Minor) ||
-			facts.RootInode == 0 || facts.MarkerInode == 0 || facts.RootInode == facts.MarkerInode ||
+			!l.earlierMembers.distinctStage(layout.ProjectID, facts.RootInode, facts.MarkerInode) ||
 			facts.TreeSHA256 == [sha256.Size]byte{} {
 			return ErrTransferConflict
 		}

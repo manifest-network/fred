@@ -58,6 +58,10 @@ func (g StageGuard) PinStage(s *RetentionStore, t migration.Transfer, device uin
 	if err != nil {
 		return none, err
 	}
+	root, stamp := tree.CapturedInodes()
+	if !a.launch.earlierMembers.distinctStage(layout.ProjectID, root, stamp) {
+		return none, ErrTransferConflict
+	}
 	if err := g.Check(s, t, device); err != nil {
 		return none, err
 	}

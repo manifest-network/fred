@@ -2,6 +2,7 @@ package volumetree
 
 import (
 	"fmt"
+	"path"
 	"strings"
 	"testing"
 
@@ -56,5 +57,52 @@ func TestImageTargets(t *testing.T) {
 		require.True(t, ValidImageTargets(paths))
 		_, err = Parse(paths)
 		require.Error(t, err)
+	}
+}
+
+func TestImageTargetBoundaries(t *testing.T) {
+	for _, good := range [][]string{
+		nil, {"/data", "/data-other"}, {"/_wp2", "/proc2", "/run/sub", "/tmp/sub"},
+		{"/.fred-project-id/sub"}, {"/" + strings.Repeat("a/", (MaxPathBytes-2)/2) + "b"},
+	} {
+		require.True(t, ValidImageTargets(good))
+		raw := map[string]struct{}{}
+		for _, name := range good {
+			raw[name] = struct{}{}
+		}
+		got, err := ImageTargets(raw)
+		require.NoError(t, err)
+		require.Equal(t, good, got)
+	}
+}
+
+// Check every subset against the parent walk, independently of the prefix
+// matcher. A sibling can sort between a directory and its descendant.
+func TestImageTargetOverlap(t *testing.T) {
+	keys := []string{"/a", "/a-1", "/a.1", "/a/b", "/a/b-1", "/a/b/c", "/a/c", "/aa", "/b", "/b/a"}
+	for mask := 0; mask < 1<<len(keys); mask++ {
+		chosen := map[string]struct{}{}
+		var ordered []string
+		want := true
+		for i, k := range keys {
+			if mask&(1<<i) == 0 {
+				continue
+			}
+			for ancestor := path.Dir(k); ancestor != "/"; ancestor = path.Dir(ancestor) {
+				if _, ok := chosen[ancestor]; ok {
+					want = false
+				}
+			}
+			chosen[k] = struct{}{}
+			ordered = append(ordered, k)
+		}
+		got, err := ImageTargets(chosen)
+		require.Equal(t, want, err == nil, ordered)
+		if want {
+			require.Equal(t, ordered, got)
+		}
+		require.Equal(t, want, ValidImageTargets(ordered), ordered)
+		_, err = Parse(ordered)
+		require.Equal(t, want && len(ordered) > 0, err == nil, ordered)
 	}
 }

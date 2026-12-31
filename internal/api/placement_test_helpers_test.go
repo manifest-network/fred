@@ -14,6 +14,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
@@ -152,6 +153,10 @@ type apiReconciliationChain struct {
 
 type apiProviderControlPlane struct {
 	placement.ReconciliationChain
+}
+
+func (apiProviderControlPlane) MigrationReader() chain.MigrationReader {
+	return chain.MigrationReader{}
 }
 
 func (apiProviderControlPlane) Acknowledge(

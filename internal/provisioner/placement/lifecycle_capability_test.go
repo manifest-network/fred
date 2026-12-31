@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
 )
 
@@ -39,8 +40,12 @@ func forEachLifecycleCapability(t *testing.T, backends []string, visit func(life
 	}
 	for _, backendName := range names {
 		for _, attemptBackend := range names {
-			for bits := range 1 << 7 {
+			for bits := range 1 << 8 {
 				set := func(bit int) bool { return bits&(1<<bit) != 0 }
+				var retainedOn backendidentity.ID
+				if set(7) {
+					retainedOn = testBackendStorageID("backend-a")
+				}
 				var owner runtimePrincipal
 				if set(1) {
 					owner = principal
@@ -53,6 +58,7 @@ func forEachLifecycleCapability(t *testing.T, backends []string, visit func(life
 					attemptBackend:   attemptBackend,
 					attemptID:        pickID(set(3), attemptID),
 					quarantined:      set(4),
+					retainedOn:       retainedOn,
 					rawCorrupt:       set(5),
 					needsPersistence: set(6),
 				})
@@ -85,7 +91,9 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 			(principal == (runtimePrincipal{}) || (principal.tenant != "" && principal.providerUUID != "")) &&
 			(capability.backend != "" || !capability.id.Valid()) &&
 			(capability.backend != "" || !capability.retired) &&
-			(capability.attemptBackend == "") == !capability.attemptID.Valid()
+			(capability.attemptBackend == "") == !capability.attemptID.Valid() &&
+			(!capability.retainedOn.Valid() || (capability.quarantined && !capability.retired &&
+				capability.id.Valid() && principal != (runtimePrincipal{}) && capability.attemptBackend == ""))
 		if !capability.usable() {
 			authorization := authorizeLifecycleCapability(capability, capability.id)
 			assert.Equal(t, LifecycleVerdictUnusable, authorization.Verdict(), "%+v", capability)
@@ -118,6 +126,7 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 		assert.Equal(t, capability.retired, decoded.retired)
 		assert.Equal(t, capability.attemptBackend, decoded.attemptBackend)
 		assert.Equal(t, capability.attemptID, decoded.attemptID)
+		assert.Equal(t, capability.retainedOn, decoded.retainedOn)
 		if !evidence && capability.principal == (runtimePrincipal{}) {
 			assert.JSONEq(t, evidenceFreeSentinelRow, string(row), "%+v", capability)
 		}
@@ -125,7 +134,7 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, row, rewritten, "a decoded row re-encodes to the same bytes: %+v", capability)
 	})
-	require.Equal(t, 2*2*(1<<7), shapes, "owner and attempt each range over none and backend-a")
+	require.Equal(t, 2*2*(1<<8), shapes, "owner and attempt each range over none and backend-a")
 	require.NotZero(t, ownerless)
 	require.NotZero(t, ownerlessWritten, "ownerless capabilities with a complete shape were enumerated")
 	require.NotZero(t, written)

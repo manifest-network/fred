@@ -50,7 +50,7 @@ func (s *Store) observeQuarantineReaffirmationLocked(
 	}
 	generation := sealedLifecycleObservation(row.LifecycleGeneration())
 	capability, exists := s.lifecycleCache[leaseUUID]
-	if !exists || !capability.usable() || generation.Kind != LifecycleObservationTyped ||
+	if !exists || !capability.usable() ||
 		(record.Backend != "" && capability.backend != record.Backend) {
 		return quarantineReaffirmation{}
 	}
@@ -58,7 +58,17 @@ func (s *Store) observeQuarantineReaffirmationLocked(
 	if !principal.valid() {
 		return quarantineReaffirmation{}
 	}
-	if record.Attempt != "" {
+	switch {
+	case record.Attempt == "" && capability.retired:
+		// Both idle and in-flight retirement keep the original owner.
+		// Require an exact report under complete coverage. Preserve the
+		// original lifecycle and principal, including their absence.
+		if !capability.routesRestore(record) || s.ownerEvidenceLocked(snapshot, leaseUUID, capability) != ownerMatching {
+			return quarantineReaffirmation{}
+		}
+	case generation.Kind != LifecycleObservationTyped:
+		return quarantineReaffirmation{}
+	case record.Attempt != "":
 		if !validAttemptMetadata(
 			leaseUUID, record.attemptOperationID, record.attemptOperationKind,
 			record.attemptRestoreSourceLeaseUUID, record.attemptPayloadFingerprint,
@@ -74,8 +84,8 @@ func (s *Store) observeQuarantineReaffirmationLocked(
 		}) {
 			return quarantineReaffirmation{}
 		}
-	} else if capability.backend != backendName || generation.ID != capability.id ||
-		principal != capability.principal {
+	case capability.backend != backendName || generation.ID != capability.id ||
+		principal != capability.principal:
 		return quarantineReaffirmation{}
 	}
 	return quarantineReaffirmation{

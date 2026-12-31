@@ -281,6 +281,11 @@ type lifecycleCapability struct {
 	// settles. An undecodable row is represented only in memory so its original
 	// bytes remain available for operator diagnosis.
 	quarantined bool
+	// retainedOn identifies storage where an intact typed generation
+	// transitioned to retention without a contradictory provision. Old
+	// quarantines have no such provenance. This fact never grants a route
+	// without another, current sole-reporter observation.
+	retainedOn backendidentity.ID
 	// rawCorrupt distinguishes an undecodable durable row from a missing or
 	// decodable-but-invalid binding. Inventory may durably replace the latter
 	// with an explicit unusable sentinel, but must preserve the former's bytes.
@@ -343,6 +348,7 @@ type persistedLifecycleCapability struct {
 	AttemptBackend string `json:"attempt_backend,omitempty"`
 	AttemptID      string `json:"attempt_id,omitempty"`
 	Unusable       bool   `json:"unusable,omitempty"`
+	RetainedOn     string `json:"retained_on,omitempty"`
 }
 
 // initializeLifecycleCapabilities creates the lifecycle capability bucket of a
@@ -510,6 +516,12 @@ func decodeLifecycleCapability(value []byte) (lifecycleCapability, error) {
 		attemptID:      attemptID,
 		quarantined:    persisted.Unusable,
 	}
+	if persisted.RetainedOn != "" {
+		capability.retainedOn, err = backendidentity.Parse(persisted.RetainedOn)
+		if err != nil {
+			return lifecycleCapability{}, fmt.Errorf("retained storage: %w", err)
+		}
+	}
 	if err := validateLifecycleCapability(capability); err != nil {
 		return lifecycleCapability{}, err
 	}
@@ -553,6 +565,9 @@ func encodeLifecycleCapability(capability lifecycleCapability) ([]byte, error) {
 	if capability.attemptID.Valid() {
 		persisted.AttemptID = capability.attemptID.String()
 	}
+	if capability.retainedOn.Valid() {
+		persisted.RetainedOn = capability.retainedOn.String()
+	}
 	return json.Marshal(persisted)
 }
 
@@ -574,6 +589,10 @@ func validateLifecycleCapability(capability lifecycleCapability) error {
 	}
 	if (capability.attemptBackend == "") != !capability.attemptID.Valid() {
 		return errors.New("lifecycle attempt marker is incomplete")
+	}
+	if capability.retainedOn.Valid() && (!capability.quarantined || capability.retired ||
+		!capability.id.Valid() || !capability.principal.valid() || capability.attemptBackend != "") {
+		return errors.New("retained storage requires a quarantined typed owner without an attempt")
 	}
 	return nil
 }

@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -92,13 +94,19 @@ func TestMigrationLayoutFitsDeclaredBytes(t *testing.T) {
 		source := f.sourceID
 		source.Intent.IntentSHA256, err = target.Digest()
 		require.NoError(t, err)
-		plan, err := planTransfer(source, f.source, f.images, target, f.booked)
+		plan, snapshot, err := planTransfer(source, f.source, f.images, target, f.booked)
 		if limit == size-1 {
 			require.ErrorIs(t, err, shared.ErrTransferConflict)
 			require.Zero(t, plan)
+			require.Zero(t, snapshot)
 		} else {
 			require.NoError(t, err)
 			require.Equal(t, description.Digest(), plan.plannedLayout.layoutDigest)
+			if limit == 0 {
+				require.Zero(t, snapshot)
+			} else {
+				require.Equal(t, description, snapshot)
+			}
 		}
 	}
 }
@@ -145,6 +153,17 @@ func TestMigrationLayoutDescriptionRequiresCompleteInputs(t *testing.T) {
 	badSizing.InodesPerSKU[0] = 0
 	refuse(f.source, images, f.target, badSizing)
 	refuse(f.source, images, f.target, shared.DestinationSizing{})
+	// All other fields are valid, but no source member can be sealed.
+	mountless := slices.Clone(images)
+	mountless[0].Paths = nil
+	refuse(f.source, mountless, f.target, sizing)
+	scratch := migrationFitCase(t)
+	scratch.source.ResourceProfiles[0].DiskMB = 0
+	scratch.source.ResourceProfiles[0].ScratchDiskMB = 256
+	refuse(scratch.source, images, scratch.target, scratch.sizing())
+	overflow := migrationFitCase(t)
+	overflow.profiles[0].DiskMB = math.MaxInt64/bytesPerMiB + 1
+	refuse(overflow.source, images, overflow.target, overflow.sizing())
 	row := f.source
 	row.ResourceProfiles = nil
 	refuse(row, images, f.target, sizing)

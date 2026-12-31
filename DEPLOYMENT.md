@@ -892,6 +892,17 @@ different moments):
 
 ### Adopting a lifecycle generation after a restore
 
+When a confirmed typed owner moves to retention, Fred can record the storage
+UUID in the optional `retained_on` field of its quarantined lifecycle row.
+This preserves the reason for the quarantine across restarts. A local restore
+also needs a current, complete inventory with that sole pinned reporter and
+the same tenant and provider. A contradictory report removes this evidence.
+Earlier quarantines without provenance stay closed to this exception.
+Neither a local restore nor the storage UUID authorizes a callback,
+maintenance, or a remote read. Older strict readers treat rows containing
+the new field as unusable. Keep the matching provider binary and database
+together during recovery.
+
 A lease re-provisioned after the restored copy was taken is quarantined
 `unusable` on the first sweep: its backend reports a lifecycle generation the
 copy has never seen. Its callbacks are dropped and restart and update are

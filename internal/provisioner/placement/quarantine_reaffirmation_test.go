@@ -28,8 +28,6 @@ func newReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Ki
 	requireAdmissionBaseline(t, store, "backend-a", "backend-b")
 	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
-	leaseClaim := coordinator.operations.TryClaimLeaseNow(reconciliationSweepLease)
-	require.True(t, leaseClaim.Acquired())
 	kind := operation.KindProvision
 	if len(kinds) != 0 {
 		kind = kinds[0]
@@ -37,6 +35,8 @@ func newReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Ki
 	var initiation operation.Initiation
 	switch kind {
 	case operation.KindProvision:
+		leaseClaim := coordinator.operations.TryClaimLeaseNow(reconciliationSweepLease)
+		require.True(t, leaseClaim.Acquired())
 		requested := testProvisionInitiation(t, reconciliationSweepLease, "tenant-test", "backend-a")
 		started := coordinator.operations.TryInitiateProvisionClaimed(leaseClaim.Claim(), requested)
 		require.True(t, started.Started())
@@ -49,13 +49,16 @@ func newReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Ki
 		require.True(t, contended.Claimed())
 		require.True(t, coordinator.completeProvision(call, backend.ConservativeProvisionCallOutcome(nil)).Superseded())
 		require.True(t, coordinator.releaseCallback(contended.Claim()))
+		require.True(t, coordinator.operations.ReleaseLease(leaseClaim.Claim()))
 	case operation.KindRestore:
 		const source = "018f47a2-8b1c-7def-8123-456789abcdee"
 		sourceAttempt := requireTypedAttempt(t, store, source, "backend-a", requireOperationID(t, "4301"))
 		applied, sourceErr := confirmAttemptForTest(store, sourceAttempt)
 		require.NoError(t, sourceErr)
 		require.True(t, applied)
-		started := coordinator.operations.TryInitiateRestoreClaimed(leaseClaim.Claim(),
+		pair, result := coordinator.operations.TryClaimLeasePairNow(source, reconciliationSweepLease)
+		require.Equal(t, operation.LeasePairAcquired, result)
+		started := coordinator.operations.TryInitiateRestoreClaimed(pair,
 			testRestoreInitiation(t, reconciliationSweepLease, "tenant-test"))
 		require.True(t, started.Started())
 		initiation = started.Capability()
@@ -63,7 +66,7 @@ func newReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Ki
 			store.Lookup(source).RecordRevision(), reconciliationSweepLease, initiation.ID(),
 			testBackendRequestSnapshot(t), testCallbackPair(initiation.ID()))
 		require.NoError(t, claimErr)
-		dispatch, dispatchErr := coordinator.joinRestoreDispatch(initiation, claim)
+		dispatch, dispatchErr := coordinator.joinRestoreDispatch(takeRestoreAdmission(t, coordinator, initiation), claim)
 		require.NoError(t, dispatchErr)
 		bound, boundOK := coordinator.bindRestoreBackend(dispatch)
 		require.True(t, boundOK)
@@ -72,10 +75,10 @@ func newReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Ki
 		require.True(t, contended.Claimed())
 		require.True(t, coordinator.completeRestore(call, backend.ConservativeRestoreCallOutcome(nil)).Superseded())
 		require.True(t, coordinator.releaseCallback(contended.Claim()))
+		require.True(t, coordinator.operations.ReleaseLeasePair(pair))
 	default:
 		t.Fatalf("unsupported fixture operation %v", kind)
 	}
-	require.True(t, coordinator.operations.ReleaseLease(leaseClaim.Claim()))
 	if confirmed {
 		claim, claimed, claimErr := store.claimAttempt(reconciliationSweepLease, initiation.ID())
 		require.NoError(t, claimErr)
@@ -149,6 +152,8 @@ func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario str
 		row.ProviderUUID = "foreign-provider"
 	case "missing principal":
 		row.Tenant = ""
+	case "unusable generation":
+		row.LifecycleGeneration = &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationUnusable}
 	}
 	for _, name := range []string{"backend-a", "backend-b"} {
 		if name == "backend-b" && scenario == "missing peer" {

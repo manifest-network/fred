@@ -68,6 +68,16 @@ func CaptureStage(t migration.Transfer, device uint64, dir, marker *os.File, pat
 	return StageRoot{stagedPins: &pinnedStage{pinnedScope: t, initialTree: a, markerReference: marker}}, nil
 }
 
+// CapturedInodes exposes only the identities from CaptureStage. It
+// grants no access to either handle and makes no currentness claim.
+func (p StageRoot) CapturedInodes() (root, marker uint64) {
+	if p.stagedPins == nil {
+		return 0, 0
+	}
+	tree := &p.stagedPins.initialTree
+	return tree.root.Ino, tree.marker.Ino
+}
+
 func (a treeAnchor) emptyStagePinned() bool {
 	fd, err := duplicateMount(a.volume)
 	if err != nil {

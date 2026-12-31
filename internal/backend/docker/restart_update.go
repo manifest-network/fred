@@ -542,7 +542,7 @@ func (b *Backend) update(
 	// recovered provision will have Items populated. A surviving empty
 	// Items now surfaces immediately as ErrInvalidState rather than
 	// silently routing into the (now-gone) legacy path.
-	if err := backend.NormalizeProvisionRequest(&backend.ProvisionRequest{Items: prov.Items}); err != nil {
+	if err := backend.NormalizeServiceNames(prov.Items); err != nil {
 		b.provisionsMu.Unlock()
 		return fmt.Errorf("%w: %w", backend.ErrInvalidState, err)
 	}

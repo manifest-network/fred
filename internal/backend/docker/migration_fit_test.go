@@ -550,3 +550,56 @@ func TestMigrationFitIndependentLocalChecks(t *testing.T) {
 		}
 	}
 }
+
+// A mixed transfer can include a service with no retained disk but a
+// newly durable target. Its paths and byte cap must be usable on B.
+// It contributes no retained member for A to measure or export.
+func TestMigrationFitPromotedProject(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		diskMB     int64
+		want       error
+	}{
+		{"ordinary", "/cache", 1024, nil},
+		{"largest", "/cache", math.MaxInt64 / bytesPerMiB, nil},
+		{"overflow", "/cache", math.MaxInt64/bytesPerMiB + 1, backend.ErrValidation},
+		{"reserved", "/.fred-project-id", 1024, backend.ErrInvalidState},
+		{"long", "/" + strings.Repeat("a", 256), 1024, backend.ErrInvalidState},
+		{"scratch", "/.fred-project-id", 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := migrationFitCase(t)
+			f.source.Items[1].SKU = "scratch"
+			f.source.ResourceProfiles = append(f.source.ResourceProfiles, shared.SKUResourceSnapshot{
+				SKU: "scratch", MemoryMB: 512, CPUCores: 1, ScratchDiskMB: 256,
+			})
+			f.target[0].SKU = "web"
+			profile := shared.SKUResourceSnapshot{SKU: "web", MemoryMB: 512, CPUCores: 1, DiskMB: tc.diskMB}
+			if tc.diskMB == 0 {
+				profile.ScratchDiskMB = 256
+			}
+			f.profiles = append(f.profiles, profile)
+			cli := &mockDockerClient{InspectImageFn: func(context.Context, string) (*ImageInfo, error) {
+				return &ImageInfo{Volumes: map[string]struct{}{tc.path: {}}}, nil
+			}}
+			img, err := cli.AdmitImage(t.Context(), "web:1")
+			require.NoError(t, err)
+			f.images.services["web"] = admittedImageSetup{image: img}
+			layout, desc, err := planMigrationVolumes(f.source, f.images, f.target, f.sizing())
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				require.ErrorContains(t, err, "service \"web\"")
+				require.Zero(t, layout)
+				require.Zero(t, desc)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, desc.Digest(), layout.layoutDigest)
+			require.Len(t, layout.volumes(), 2)
+			for _, volume := range layout.volumes() {
+				require.Equal(t, "db", volume.durableService)
+				require.Equal(t, int64(30*migrationGiB), volume.bookedDiskBytes)
+			}
+		})
+	}
+}

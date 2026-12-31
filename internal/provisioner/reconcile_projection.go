@@ -102,23 +102,6 @@ func (r *Reconciler) projectPlacementInventory(
 		// would manufacture a fact absent from this sealed snapshot.
 		projectionUntrustedPositives[leaseUUID] = slices.Sorted(maps.Keys(backendNames))
 	}
-	quarantineContradiction := func(
-		leaseUUID, observedBackend string,
-		p placement.Placement,
-	) {
-		candidateSet := make(map[string]struct{}, len(p.ConflictBackends)+3)
-		for _, candidate := range append(
-			slices.Clone(p.ConflictBackends), p.Backend, p.Attempt, observedBackend,
-		) {
-			if candidate != "" {
-				candidateSet[candidate] = struct{}{}
-			}
-		}
-		candidates := slices.Sorted(maps.Keys(candidateSet))
-		if len(candidates) >= 2 {
-			projectionConflicts[leaseUUID] = candidates
-		}
-	}
 	// A positive report may establish routing for an absent placement. It can
 	// consume an attempt only when the backend also reports its exact paired typed
 	// lifecycle generation. It must never silently move a durable owner: inventory
@@ -144,29 +127,18 @@ func (r *Reconciler) projectPlacementInventory(
 		if p.State() == placement.StateUnusable && !p.Conflict {
 			return false
 		}
-		if p.Conflict {
-			if p.CanResolveUntrustedPositive(backendName) {
-				// Submit the fresh same-candidate observation even when a peer
-				// failed. Store alone decides whether its sealed evidence can
-				// resolve the quarantine or must preserve it unchanged.
-				return true
+		if p.Conflict || (p.Attempt != "" && p.Attempt != backendName) ||
+			(p.Backend != "" && p.Backend != backendName) {
+			candidates := durableCandidateUnion(leaseUUID, backendName)
+			if len(candidates) > 1 {
+				projectionConflicts[leaseUUID] = candidates
+				return false
 			}
-			// Positive evidence can enlarge or reaffirm a conflict, but inventory
-			// silence cannot prove that any previously recorded candidate is gone.
-			// Keep the durable union until an explicit operator repair or a future
-			// receipt/fence protocol supplies causal non-execution proof.
-			quarantineContradiction(leaseUUID, backendName, p)
-			return false
+			// Account for the sole reporter even if its identity is disputed.
+			// Omitting it would reject the entire sweep. Only the Store can
+			// distinguish a reversible observation hold from unknown ownership.
 		}
-		if p.Attempt != "" && p.Attempt != backendName {
-			quarantineContradiction(leaseUUID, backendName, p)
-			return false
-		}
-		if p.Backend == "" || p.Backend == backendName {
-			return true
-		}
-		quarantineContradiction(leaseUUID, backendName, p)
-		return false
+		return true
 	}
 
 	placements := make(map[string]string, len(allProvisions)+len(allRetentions))

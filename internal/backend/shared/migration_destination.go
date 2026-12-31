@@ -30,9 +30,11 @@ func (s *RetentionStore) QuoteDestination(items []backend.LeaseItem) (Destinatio
 	return s.destinationConfig.quote(items)
 }
 
+var errDestinationLedgerUnavailable = errors.New("destination ledger unavailable")
+
 func (s *RetentionStore) destinationPool() (*ResourcePool, error) {
 	if !retentionStoreIsOpen(s) || s.destinationConfig.Pool == nil {
-		return nil, errors.New("destination ledger unavailable")
+		return nil, errDestinationLedgerUnavailable
 	}
 	return s.destinationConfig.Pool, nil
 }

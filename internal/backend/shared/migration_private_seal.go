@@ -14,6 +14,7 @@ type PrivateImportSeal struct {
 	sealKey        string
 	sealFence      uint64
 	sealCheckpoint string
+	sealPosition   transferPosition
 }
 
 // The four-byte marker replaces "good" or "pull" in the same owner

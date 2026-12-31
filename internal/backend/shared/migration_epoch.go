@@ -52,6 +52,27 @@ type epochCheckpoint struct {
 	Reading      readerHold  `json:"reading,omitzero"`
 }
 
+// A terminal observation needs both the set and the exact last local
+// position. An unused retirement can follow the last recorded member.
+// Keep the worker state and the owner's checksum in their own journal.
+type transferPosition struct {
+	set    string
+	volume int
+	epoch  uint64
+}
+
+func (e epochCheckpoint) transferPosition() transferPosition {
+	return transferPosition{set: e.SetSHA256, volume: e.Volume, epoch: e.Epoch}
+}
+
+func (p transferPosition) matchesTransfer(last migration.Transfer) bool {
+	if p.epoch != last.Epoch || p.volume != last.Volume {
+		return false
+	}
+	set, err := transferSet(last)
+	return err == nil && p.set == set
+}
+
 func transferSet(scope migration.Transfer) (string, error) {
 	if err := scope.Validate(); err != nil {
 		return "", err
@@ -67,6 +88,9 @@ func transferSet(scope migration.Transfer) (string, error) {
 // Never accept an epoch hole. A new volume also needs the next number.
 // Duplicate retirement is idempotent only for the same exact volume.
 func (e epochCheckpoint) next(scope migration.Transfer) error {
+	if e.Phase == workerExportClosed {
+		return ErrTransferConflict
+	}
 	if !e.epochSettled() {
 		return ErrTransferBusy
 	}
@@ -79,6 +103,9 @@ func (e epochCheckpoint) next(scope migration.Transfer) error {
 }
 
 func (e epochCheckpoint) retireUnused(scope migration.Transfer) (epochCheckpoint, error) {
+	if e.Phase == workerExportClosed {
+		return epochCheckpoint{}, ErrTransferConflict
+	}
 	if !e.epochSettled() {
 		return epochCheckpoint{}, ErrTransferBusy
 	}
@@ -234,7 +261,11 @@ func (j epochJournal) dropUnused(tx *bolt.Tx, key string, e epochCheckpoint) err
 		return ErrTransferBusy
 	}
 	b := tx.Bucket([]byte(j))
-	if b == nil || e.Epoch == 0 || b.Sequence() < e.Epoch || b.Get([]byte(key)) == nil {
+	// Settling or closing a worker changes the row without raising its
+	// epoch. Require the exact observed predecessor, including its stamp.
+	expected, err := json.Marshal(e)
+	if err != nil || b == nil || e.Epoch == 0 || b.Sequence() < e.Epoch ||
+		!bytes.Equal(b.Get([]byte(key)), expected) {
 		return errInvalidCheckpoint
 	}
 	if err := b.SetSequence(b.Sequence() - e.Epoch); err != nil {
@@ -320,6 +351,11 @@ func (r migrationSourceRecord) encodeExportEpoch(tx *bolt.Tx, key string) ([]byt
 	}
 	switch r.Phase {
 	case sourceHeld:
+		if e.Phase == workerUnused || e.Phase == workerAdmitted {
+			if err := r.requireExportAdvance(tx, key); err != nil {
+				return nil, err
+			}
+		}
 		commitment, err := e.exportCommitment(r.ProtectedSHA256)
 		if err != nil {
 			return nil, err

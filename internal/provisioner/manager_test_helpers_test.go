@@ -17,6 +17,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/chain/chaintest"
 	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
@@ -481,6 +482,10 @@ type testProviderControlPlane struct {
 		RejectLeases(context.Context, []string, string) (uint64, []string, error)
 	}
 	ack Acknowledger
+}
+
+func (*testProviderControlPlane) MigrationReader() chain.MigrationReader {
+	return chain.MigrationReader{}
 }
 
 func (control *testProviderControlPlane) set(
@@ -1306,6 +1311,17 @@ func seedTestTypedConfirmedPlacementsWithExecution(
 	placements map[string]string,
 ) (*placement.OperationCoordinator, *placement.ExecutionCoordinator) {
 	t.Helper()
+	return seedTestTypedPlacementsForTenant(t, store, router, "tenant-test", placements)
+}
+
+func seedTestTypedPlacementsForTenant(
+	t testing.TB,
+	store PlacementAuthorityStore,
+	router BackendRouter,
+	tenant string,
+	placements map[string]string,
+) (*placement.OperationCoordinator, *placement.ExecutionCoordinator) {
+	t.Helper()
 	backendNames := backendTopologyNames(router)
 	armTestPlacementTopology(t, store, backendNames)
 	coordinator, err := store.BindOperationCoordinator(nil)
@@ -1324,7 +1340,7 @@ func seedTestTypedConfirmedPlacementsWithExecution(
 		require.NoError(t, parseErr)
 		byBackend[backendName] = append(byBackend[backendName], backend.ProvisionInfo{
 			LeaseUUID: leaseUUID, BackendName: backendName,
-			ProviderUUID: reconciliation.ProviderUUID(), Tenant: "tenant-test",
+			ProviderUUID: reconciliation.ProviderUUID(), Tenant: tenant,
 			LifecycleGeneration: &backend.LifecycleGenerationObservation{
 				Kind: backend.LifecycleGenerationTyped,
 				ID:   id.String(),

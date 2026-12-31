@@ -15,6 +15,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
 	"github.com/manifest-network/fred/internal/fsidentity"
+	"github.com/manifest-network/fred/internal/util"
 )
 
 var errImportSetup = fmt.Errorf("%w: cannot establish private XFS import stage", backend.ErrInvalidState)
@@ -41,7 +42,8 @@ type xfsImportWork struct {
 func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.RetentionStore, selected plannedInstance, permit shared.StagePermit, files *importFiles) (freshImport, error) {
 	var none freshImport
 	t := selected.instanceScope
-	if !files.unusedImportFiles() || x == nil || store == nil || ctx == nil || t.Validate() != nil {
+	if !files.unusedImportFiles() || x == nil || store == nil || util.IsNilInterface(ctx) || t.Validate() != nil ||
+		selected.durableCount < t.Volume || selected.durableCount > backend.MaxOperationQuantity {
 		return none, errImportSetup
 	}
 	base, err := x.openTransferParent()
@@ -78,7 +80,7 @@ func (x *xfsVolumeManager) prepareImport(ctx context.Context, store *shared.Rete
 }
 
 func (w *xfsImportWork) currentImport(ctx context.Context, extra ...*os.File) error {
-	if w == nil || w.pendingFiles == nil || ctx == nil || w.recheckGrant == nil ||
+	if w == nil || w.pendingFiles == nil || util.IsNilInterface(ctx) || w.recheckGrant == nil ||
 		w.selectedImport.instanceScope.Validate() != nil {
 		return errImportSetup
 	}

@@ -44,7 +44,7 @@ func requireRetiredSource(t *testing.T, s *Store, available bool) {
 }
 
 func TestIdleRetiredQuarantineNeedsExactEvidence(t *testing.T) {
-	for _, scenario := range []string{"wrong tenant", "wrong provider", "wrong generation", "legacy generation", "unknown generation", "missing principal", "missing peer", "retention only"} {
+	for _, scenario := range []string{"unknown generation", "missing principal", "missing peer", "retention only"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, saved := retiredConflict(t)
 			f = f.reopen(t)
@@ -80,20 +80,27 @@ func TestIdleRetiredInventoryPreservesHistory(t *testing.T) {
 }
 
 func TestIdleRetiredContradictionBlocksRestore(t *testing.T) {
-	for _, scenario := range []string{"wrong tenant", "wrong provider", "wrong generation", "legacy generation", "missing principal"} {
-		t.Run(scenario, func(t *testing.T) {
-			f, saved := idleRetiredOwner(t)
-			before := f.store.Lookup(reconciliationSweepLease)
-			requireRetiredSource(t, f.store, true)
-			projectIdleOwner(t, f, scenario)
-			requireRetiredSource(t, f.store, false)
-			requireRetiredConflict(t, f.store, saved)
-			f = f.reopen(t)
-			requireRetiredConflict(t, f.store, saved)
-			requireRetiredSource(t, f.store, false)
-			projectIdleOwner(t, f, "exact")
-			requireRetirementPreserved(t, f, before, saved)
-			requireRetiredSource(t, f.store, true)
-		})
+	const lease = reconciliationSweepLease
+	for _, scenario := range []string{"wrong tenant", "wrong provider", "wrong generation", "legacy generation", "unusable generation"} {
+		for _, prior := range []string{"healthy", "rejected"} {
+			t.Run(scenario+"/"+prior, func(t *testing.T) {
+				f, saved := idleRetiredOwner(t)
+				if prior == "rejected" {
+					projectIdleOwner(t, f, "missing principal")
+				}
+				projectIdleOwner(t, f, scenario)
+				requireRetiredSource(t, f.store, false)
+				before := f.store.Lookup(lease)
+				require.True(t, before.Conflict)
+				require.False(t, before.untrustedPositive)
+				require.True(t, before.ConflictOwnersUnknown)
+				f = f.reopen(t)
+				requireRetiredSource(t, f.store, false)
+				projectIdleOwner(t, f, "exact")
+				requireRetiredSource(t, f.store, false)
+				require.Equal(t, saved, f.store.lifecycleCache[lease])
+				require.False(t, f.store.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
+			})
+		}
 	}
 }

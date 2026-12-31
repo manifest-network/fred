@@ -130,7 +130,7 @@ func (l *importLaunch) checkStageBorrow(ctx context.Context, x worker.Exclusive,
 	}
 	defer p.mu.Unlock()
 	return s.view(func(tx *bolt.Tx) error {
-		domain, err := s.importClaimAt(tx, t)
+		domain, err := s.importClaimAt(tx, t, l.earlierMembers)
 		if err != nil {
 			return err
 		}

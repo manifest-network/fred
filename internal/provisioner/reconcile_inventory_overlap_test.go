@@ -281,6 +281,27 @@ func TestReconcilerPairedOverlapPreservesOwnerWithoutLifecycleActions(t *testing
 	assert.Equal(t, before, store.Lookup(source), "lifecycle overlap must preserve established owner affinity")
 	assert.Equal(t, []string{sibling}, drainOverlapCalls(acknowledged))
 	assert.Empty(t, drainOverlapCalls(rejected), "overlap cannot expose the stale Failed row")
+	// The same pinned endpoints can also contradict the saved principal.
+	// A later single reporter cannot decide that dispute. Its membership
+	// must still reach the Store so projection can commit the healthy lease.
+	owner.provisions[0].Tenant = "another-tenant"
+	require.NoError(t, r.ReconcileAll(t.Context()))
+	disputed := store.Lookup(source)
+	require.True(t, disputed.ConflictOwnersUnknown)
+	require.False(t, disputed.CanResolveUntrustedPositive(owner.name))
+	require.Equal(t, []string{sibling}, drainOverlapCalls(acknowledged))
+	owner.provisions[0].Tenant = "tenant-overlap"
+	owner.provisions[0].Status = backend.ProvisionStatusReady
+	owner.retentions = nil
+	require.NoError(t, r.ReconcileAll(t.Context()))
+	require.Equal(t, disputed, store.Lookup(source))
+	require.Equal(t, []string{sibling}, drainOverlapCalls(acknowledged))
+	owner.provisions = owner.provisions[1:]
+	owner.retentions = []backend.RetainedLease{{LeaseUUID: source}}
+	require.NoError(t, r.ReconcileAll(t.Context()))
+	require.Equal(t, disputed, store.Lookup(source))
+	require.Equal(t, []string{sibling}, drainOverlapCalls(acknowledged))
+	assert.Empty(t, drainOverlapCalls(rejected))
 	for _, client := range []*mockReconcilerBackend{owner, peer} {
 		client.mu.Lock()
 		assert.Empty(t, client.provisionCalls)

@@ -1702,6 +1702,21 @@ depends on the unavailable backend, not every healthy node.
    The current sweep, record revision, maintenance, restore-source and active
    settlement-claim fences still apply. Normal authenticated settlement or
    independently authorized reconciliation must then complete the operation.
+
+   A retired generation can still identify retained bytes. An exact provision
+   from the sole pinned reporter can clear a rejected read after restart.
+   For a legacy generation the reporter must also report legacy. For a
+   missing stored principal, the reported tenant and provider must still
+   match the provider and any preserved request. Fred keeps the original
+   record, including any missing fields. Callbacks and maintenance stay
+   disabled. Retention alone cannot clear a retired owner's hold.
+
+   A contradictory provision from that endpoint, even when also reported
+   as retained, can instead leave a single candidate with
+   `conflict_owners_unknown` set. A later matching report cannot resolve
+   that conflict. Use the investigation procedure for
+   `conflict owner set is unknown` below.
+
    Separately, terminal pruning can remove a known-owner
    quarantine after paired, identity-valid absence from every recorded candidate
    and an exact chain read proving CLOSED, REJECTED, or EXPIRED. It requires no
@@ -2633,6 +2648,14 @@ Recover it as follows:
    with no unresolved attempt, maintenance, or restore claim and with the current
    revision protected by lease exclusion. Unknown owners, missing evidence, and
    chain absence do not authorize pruning.
+   A single candidate with `conflict_owners_unknown` and no
+   `untrusted_positive` may indicate contradictory identities on one
+   backend. Check its pinned storage UUID, generation, tenant and provider
+   against the original request and callback history. Neither a repeated
+   report, `-resolve-conflict` (requires multiple known candidates), nor
+   generation adoption (requires a confirmed owner) resolves this case.
+   Preserve the quarantine and escalate while any copy, callback or delayed
+   operation remains possible.
 3. If the row cannot resolve itself and the collected evidence explicitly proves
    that it represents no owner, retained data, or unresolved attempt, stop
    `providerd`, take a byte-for-byte backup of the database, and remove the one

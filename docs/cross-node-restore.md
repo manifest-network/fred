@@ -54,6 +54,15 @@ of the intent. Use an ordered schema, reject duplicates and ambiguous encodings,
 and compare the complete identity on reuse. Resolve profiles on the owning
 hosts. B need not serve the old SKU. Reject a changed profile before reservation.
 
+During planning, placement can read the original request of a confirmed
+provision or restore under its exact source reservation. It checks both
+durable rows against the cache and binds the request to the lifecycle ID,
+tenant, provider, placement revision and storage identities. A consumed
+callback generation can still identify the request. It cannot authorize a
+callback or prove that storage was retained. Legacy inventory alone cannot
+supply the request. The result is informational. Recheck it under the claims
+at admission and obtain independent chain and backend evidence.
+
 There are two write-once additions to the intent.
 
 1. A running source has no retention row yet. Pin its exact active release,
@@ -153,6 +162,29 @@ Ambiguous or unavailable evidence keeps the operation pending. Bind the
 observed UUID once, including on the cancellation path for
 reconciliation only. Creating a new target cannot reset an expired deadline.
 
+Placement can receive a concrete `chain.MigrationReader` from the bound
+chain client. Its two methods read creation and pending evidence. It never
+exposes the client's transaction or signing methods. The registered
+chain ID must match the primary signer's configured network before
+the first query, even if the node agrees with the request. A second client on
+the same connection cannot consume the original observations. A restart
+requires fresh reads even if the registration and deadline are unchanged.
+
+The manager derives the read-only migration client from the same client
+used for ordinary lease reads and acknowledgments. Placement stores that
+concrete reader once when binding the backend runtime. Binding performs
+no chain requests. A missing reader leaves ordinary operations available
+and cannot issue a migration observation. Individual requests and retries
+have no reader parameter.
+
+The [placement lookup](../internal/provisioner/placement/migration_creation.go)
+checks the target plan against the intent and takes the new UUID only
+from the creation event. Its private observation binds the exact runtime,
+transfer and creation query. Matching it requires the ordered plan again.
+The lookup alone cannot prove registration by the tenant, reserve the
+target, persist a binding, or establish the current lease states.
+The coordinator must check the journal and both leases separately.
+
 The internal [creation reader](../internal/chain/lease_creation.go) makes
 two bounded reads from the same trusted node. It matches the transaction
 result and its single creation event, then checks the raw bytes in the
@@ -188,9 +220,13 @@ Require the original tenant and provider, a terminal source by creation,
 and an unacknowledged PENDING target with the exact creation timestamp,
 manifest hash and item count. Freeze each ordered item, price and
 timestamp before issuing the next query. The returned copies are for
-comparison. Placement still has to validate exact items against the
-sealed plan, enforce billing policy and check exclusion under its own
-claims before any effect.
+comparison. Placement compares each lease to its own ordered plan. The
+source must preserve its original SKUs, quantities and service names.
+A later domain change does not rewrite the original backend request.
+The target must match every signed item field, including its domains.
+A fitting tier change may reorder services and change SKUs while preserving
+every named instance. Placement still needs the sealed layout, billing
+policy and exclusion under both claims before any effect.
 
 The deadline is the earlier of the operation cutoff and creation time
 plus the timeout observed at the pinned height. The owner must keep
@@ -243,8 +279,23 @@ does not close a lease by inference from matching items or a shared tenant.
    A crash during partial work resumes only against the identical generation
    in private staging. A crash after sealing cannot reopen a write stream.
 4. **Bind late.** Only after verification, authorize target creation. This
-   keeps transfer time out of PENDING. Under the existing UUID-ordered lifecycle
-   claims, verify the registered transaction's creation event, re-read both
+   keeps transfer time out of PENDING. Ordinary restore already acquires
+   source and target together under one registry lock. A busy pair leaves
+   both inventory revisions untouched and reports the first busy UUID in
+   lexical order. The issued pair keeps the roles distinct. Admission,
+   dispatch join, backend binding and call entry require the same live pair.
+   Before recording the attempt, the registry exchanges the initiation
+   for one admission ticket. Joining and refusal compete for that same
+   ticket. A join passes cleanup to the dispatch. A refusal keeps the
+   target tracked through placement rollback, outside the registry lock.
+   The pending reservation records which pair issued it. A lost pair
+   can clean up its own pending source but cannot revoke a successor's
+   reservation. Releasing the pair cannot prevent settlement of an
+   existing call.
+   This exclusion lasts only within one process.
+
+   For cross-node restore, hold both lifecycle claims while verifying the
+   registered transaction's creation event. Re-read both
    leases and compare the target's nonempty `meta_hash` to the sealed
    manifest digest. Check eligibility, provider, tenant, shape, sealed
    profiles, exact source fence, target absence, payload exclusion and the
@@ -1406,6 +1457,26 @@ A late cancellation can hide a committed drain. Retry the same attempt
 with a fresh signature. This only settles the sender. It preserves the
 source pin and cannot attest a destination receipt.
 
+A [source export closure](../internal/backend/shared/migration_export_close_linux.go)
+prevents a delayed command from starting the next epoch. First settle
+the last local attempt. Then authenticate a separate command naming the
+exact transfer set, volume and epoch. Under the source command lock,
+check the held pin and replace only the phase of the settled checkpoint.
+Keep any worker stamp and bind the new row to its owner. New grants,
+advances and stale cancellations cannot overwrite the closure. A fresh
+abort still preserves the original data for recovery.
+
+An error after the transaction has staged the closed checkpoint can mean
+the write committed. In that case the caller gets `ErrExportClosureUnknown`.
+A rejected write or a failed replay of an existing stop returns the error
+without that marker. Neither case returns a usable result on error.
+
+After a lost reply, reacquire the pin and retry the same scope with a
+live command. Compare the result with the full final transfer using
+`ClosesTransfer`. The result is a historical fact about A. It cannot prove
+that B received a volume or authorize a placement change, activation or
+source deletion. The source and its billing record remain protected.
+
 For Linux the intended domain is a dedicated, bounded cgroup v2. Pin its
 identity in the launch claim. Place the child into that group at creation
 with [CLONE_INTO_CGROUP](https://man7.org/linux/man-pages/man2/clone.2.html).
@@ -2293,6 +2364,14 @@ volume count and one member's project ID, root and marker inodes, epoch
 and tree digest. The XFS owner supplies the project and the number of
 persistent volumes from its checked allocation and local layout. The
 booking bounds the first count. An existing prefix fixes it exactly.
+For each later volume, the launch retains a detached copy of the earlier
+members. Recheck that copy against the journal while preparing and using
+the stage. Both the initial pin and the final comparison must name a
+valid project and two distinct inodes. Reject reuse of a previous
+member's project or either inode, including a directory and marker
+exchanging roles. A collision at the initial pin prevents delivery to
+the worker. A collision at comparison withholds the receipt.
+
 The comparison must match the worker's local device. The receipt keeps
 the device number in memory to constrain drain on this boot. It carries
 no file, process or connection. Never persist a device number as evidence
@@ -2306,7 +2385,11 @@ infer success from a directory or an empty worker group alone.
 [DrainPrivateImport](../internal/backend/shared/migration_receipt_drain_linux.go)
 takes a separate signed destination drain. It checks the original
 issuer and transfer, locks the original worker on the same device and
-rechecks vacancy against the claimed boot and cgroup. It records only
+rechecks vacancy against the claimed boot and cgroup. Reject a stale
+epoch, volume or phase before checking the worker stamp. Preserve
+caller cancellation and grant expiry across the group check, including
+on replay. A busy worker and an expired caller require different
+recovery actions. A successful drain records only
 the dirty phase. A lost acknowledgment can be retried there with a
 live command and the same evidence. An expired caller or command after
 commit withholds the result even when the dirty checkpoint survived.
@@ -2465,10 +2548,13 @@ Neither description permits storage access or activation.
 
 Validate the canonical ordered container paths of every image on
 admission and recovery, including services without durable storage.
-Only paths mapped to retained volumes need the additional XFS rules
-for project markers and component lengths. Recover the committed order
-exactly. A duplicate or overlapping declaration cannot be repaired by
-sorting the stored description.
+Every service with a durable target disk needs paths that satisfy the
+XFS rules for project markers and component lengths. This includes an
+upgrade from scratch. Check project byte and inode limits against the
+frozen sizing, including new disks. Only existing durable source volumes
+contribute members to the sealed transfer, which must have at least one.
+Recover the committed order exactly. Sorting the stored description
+cannot repair duplicate or overlapping declarations.
 
 The [private seal](../internal/backend/shared/migration_private_seal_linux.go)
 requires a new ordered comparison while the storage owner holds the
@@ -2492,14 +2578,24 @@ The seal records a private checkpoint. Both sides remain protected.
 It grants no permission to launch, expose, discard or release storage.
 
 The [XFS owner](../internal/backend/docker/volume_xfs_private_set_linux.go)
-pins the startup mount and holds the layout gate. It reserves every
-recorded root on that device in physical order before opening the
-first directory. It checks for unsettled launches and the exact
-journal revision before and after listing Docker mounts. Even a
-read-only exposure blocks the seal. Reopen and inspect each private
-directory and marker under these reservations, one pair at a time.
+pins the startup mount and holds the layout gate. Journal validation,
+root selection and the reservation check reject any repeated inode
+across root and marker roles. The owner verifies a single device before
+waiting for roots. It reserves every recorded root on that device in physical order before opening the
+first directory. The journal checks for unsettled launches and a
+matching revision before and after each storage inspection. Even a
+read-only alias of a private root blocks the seal. Reopen and inspect
+each directory and marker under these reservations, one pair at a time.
 After the last reader finishes, repeat the checks against the new
-journal revision and revisit every project, quota and marker.
+revision and revisit every project, quota and marker.
+
+Both replies must identify the same reservation attempt and device.
+A retry must obtain new evidence even if the journal bytes are unchanged.
+A failed reservation releases partial holds even if inspection panics.
+A canceled wait checks the caller and shutdown independently. A live
+caller receives a conflict on shutdown. If a seal may have committed
+before a release error or a lost reply, recover its status from the
+journal before deciding what to do next.
 
 ### Recovering the retained layout on B
 
@@ -2522,12 +2618,24 @@ commit or stale handle cannot establish absence. A failed readback after
 an admitted write leaves its outcome uncertain. A failed read of an
 identical replay returns the read error alone. Neither permits a refund.
 
-A local observation reports the SHA-256 digest of the retained stack
-encoded with the same JSON representation used by the layout. This can
+B reports the retained stack digest only for the exact last local
+transfer. Both roles compare the full set digest, volume and epoch. A
+later unused retirement counts even though it adds no durable member.
+Keep the two observations independent. A match on one side cannot stand
+in for the other. The local seal also pins the store and booking across
+a first save. An unchanged owner checksum distinguishes a pure replay.
+
+The digest covers the stack encoded as JSON in the layout. This can
 differ from an earlier upload. B can verify the saved description after
 A is gone. The snapshot grants no permission to create or bind a lease,
 activate, release or delete anything. The placement decision, both
 participants' promises and custody still require separate evidence.
+
+A reply can also be lost after journal readback, during the last check
+of the caller or the storage owner. The adapter compares the returned
+seal with the one it presented. If the checkpoint changed, reconcile
+the possible write. An unchanged checkpoint identifies a read-only
+replay. Both failures withhold the result and leave the set private.
 
 The source has two distinct return checks. An inspection leaves the
 command slot unused and rechecks the original borrow. A send consumes

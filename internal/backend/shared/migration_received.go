@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/migration"
 )
 
@@ -40,6 +41,31 @@ type receivedMember struct {
 // Apply the same boundary when admitting a stage and replaying the journal.
 func validImportProject(id uint32) bool {
 	return id != 0 && id != math.MaxUint32
+}
+
+func (p *receivedPrefix) sameMembers(other *receivedPrefix) bool {
+	if p == nil || other == nil {
+		return p == other
+	}
+	return p.Durable == other.Durable && p.ReaderRevision == other.ReaderRevision && slices.Equal(p.Members, other.Members)
+}
+
+// The temporary receipt must not name a project or inode that already
+// belongs to a committed member, even across directory and marker roles.
+func (p *receivedPrefix) distinctStage(project uint32, root, marker uint64) bool {
+	if !validImportProject(project) || root == 0 || marker == 0 || root == marker {
+		return false
+	}
+	if p == nil {
+		return true
+	}
+	for _, m := range p.Members {
+		if project == m.ProjectID || root == m.RootInode || root == m.MarkerInode ||
+			marker == m.RootInode || marker == m.MarkerInode {
+			return false
+		}
+	}
+	return true
 }
 
 // The exact durable count is known after independent layout verification.
@@ -89,16 +115,14 @@ func (r *destinationRecord) validateReceived() error {
 			return errInvalidCheckpoint
 		}
 		projects := make(map[uint32]bool, len(p.Members))
-		inodes := make(map[uint64]bool, 2*len(p.Members))
+		var inodes volumetree.ProjectInodes
 		var previous uint64
 		for _, m := range p.Members {
 			if m.Epoch <= previous || m.Epoch > e.Epoch || !validImportProject(m.ProjectID) || projects[m.ProjectID] ||
-				m.RootInode == 0 || m.MarkerInode == 0 || m.MarkerInode == m.RootInode ||
-				inodes[m.RootInode] || inodes[m.MarkerInode] || !validCheckpointDigest(m.TreeSHA256) {
+				!inodes.Add(m.RootInode, m.MarkerInode) || !validCheckpointDigest(m.TreeSHA256) {
 				return errInvalidCheckpoint
 			}
 			projects[m.ProjectID] = true
-			inodes[m.RootInode], inodes[m.MarkerInode] = true, true
 			previous = m.Epoch
 		}
 		if e.Phase == workerReceived && previous == e.Epoch && e.Volume == len(p.Members) {

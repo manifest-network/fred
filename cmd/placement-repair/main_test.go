@@ -26,6 +26,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/mockbackend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
@@ -168,6 +169,10 @@ func (client *repairInventoryBackend) ListRetentionsWithIdentity(
 var repairReconciliationInventories sync.Map
 
 type repairAttemptLeaseReader struct{}
+
+func (repairAttemptLeaseReader) MigrationReader() chain.MigrationReader {
+	return chain.MigrationReader{}
+}
 
 func (repairAttemptLeaseReader) GetLease(
 	_ context.Context,

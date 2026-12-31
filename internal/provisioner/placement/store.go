@@ -180,7 +180,12 @@ type inventoryPositiveObservation struct {
 	class       inventoryPositiveClass
 }
 
-type inventoryProjectionMarker struct{ _ byte }
+// The marker identifies one committed projection, including the local
+// retention routes it proved. No inventory rows survive in these routes.
+type inventoryProjectionMarker struct {
+	epoch    uint64
+	retained map[string]restoreSourceIdentity
+}
 
 // Valid reports whether the fence was explicitly issued by a placement store.
 // A store still revalidates the issuer and authority epoch when consuming it.
@@ -2655,25 +2660,12 @@ func (s *Store) beginReservedRestore(
 		return RestoreClaim{}, err
 	}
 
-	source, exists := s.cache[sourceLeaseUUID]
-	if !exists || source.State() == StateAbsent {
-		return RestoreClaim{}, fmt.Errorf("%w: lease %q", ErrRestoreSourceNotFound, sourceLeaseUUID)
-	}
-	sourceRevision := s.newRecordRevision(sourceLeaseUUID, source.revision)
-	if source.State() != StateConfirmed || source.Attempt != "" ||
-		!sourceRevision.Valid() {
-		return RestoreClaim{}, fmt.Errorf("%w: lease %q", ErrRestoreSourceUnavailable, sourceLeaseUUID)
-	}
-	if reserved.revision != sourceRevision || reserved.backendName != source.Backend ||
-		reserved.storageID != s.backendStorageIDs[source.Backend] ||
-		reserved.principal != s.lifecycleCache[sourceLeaseUUID].principal {
-		return RestoreClaim{}, fmt.Errorf(
-			"%w: lease %q changed after authorization",
-			ErrRestoreSourceUnavailable, sourceLeaseUUID,
-		)
-	}
-	if err := s.validateConfiguredBackendLocked(source.Backend); err != nil {
+	source, err := s.reservedSourceLocked(reserved)
+	if err != nil {
 		return RestoreClaim{}, err
+	}
+	if !reserved.allows(source, requestSnapshot) {
+		return RestoreClaim{}, ErrRestoreSourceUnavailable
 	}
 	target, targetExists := s.cache[targetLeaseUUID]
 	if targetExists || target.State() != StateAbsent {
@@ -2702,7 +2694,7 @@ func (s *Store) beginReservedRestore(
 		operationID:     operationID,
 		requestSnapshot: requestSnapshot,
 		callbackPair:    callbackPair,
-		sourceRevision:  sourceRevision,
+		sourceRevision:  reserved.revision,
 		targetRevision:  s.newRecordRevision(targetLeaseUUID, targetRevision),
 		nonce:           nonce,
 	}
@@ -3245,9 +3237,12 @@ func (s *Store) projectInventory(
 			candidate = projectConflict(existing, exists, projection.Conflicts[leaseUUID], now)
 
 		case projection.UntrustedPositives[leaseUUID] != nil:
-			if s.pairedOverlapPreservesOwnerLocked(projection.AbsenceEvidence, leaseUUID) {
+			switch s.pairedOwnerEvidenceLocked(projection.AbsenceEvidence, leaseUUID) {
+			case ownerContradiction:
+				candidate = disputedOwner(existing, existing.Backend, now)
+			case ownerMatching:
 				candidate = existing
-			} else {
+			default:
 				candidate = projectUntrustedPositive(
 					existing, exists, projectionQuarantineBackends(projection, leaseUUID), now,
 				)
@@ -3298,6 +3293,9 @@ func (s *Store) projectInventory(
 				currentCapability, capabilityExists, existing, exists, backendName,
 				observation, observationPresent,
 			)
+			if persist && existing.Attempt == "" {
+				capability = s.projectRetentionLineageLocked(projection.AbsenceEvidence, leaseUUID, backendName, capability)
+			}
 			if principalObservation, observed := projection.runtimePrincipals[leaseUUID]; observed {
 				var principalWrite bool
 				capability, principalWrite = applyRuntimePrincipalObservation(
@@ -3528,7 +3526,7 @@ func (s *Store) projectInventory(
 	s.clearInventoryPositiveBarriersLocked(
 		fence.sweepID, recoveryCovered, unresolvedPositives,
 	)
-	s.currentInventoryProjection = &inventoryProjectionMarker{}
+	s.currentInventoryProjection = s.committedProjectionLocked(projection, result)
 	s.mintPruneAbsenceProofsLocked(&result, fence, projection, pendingMaintenance)
 	return result, nil
 }
@@ -3597,7 +3595,7 @@ func (s *Store) excludedPositiveDurablyRepresentedLocked(
 		!snapshot.LeasePresent(s.inventoryEvidence, leaseUUID) {
 		return false
 	}
-	if s.pairedOverlapPreservesOwnerLocked(snapshot, leaseUUID) {
+	if s.pairedOwnerEvidenceLocked(snapshot, leaseUUID) == ownerMatching {
 		return true
 	}
 	if exists && record.State() == StateUnusable {
@@ -3737,40 +3735,6 @@ func (s *Store) trustedProvisionDurablyRepresentedLocked(
 		tenant: tenant, providerUUID: providerUUID,
 	}
 	return !expectedPrincipal.valid() || expectedPrincipal == observedPrincipal
-}
-
-// pairedOverlapPreservesOwnerLocked consumes constructor-issued overlap solely
-// as redundant evidence for the exact current (possibly retired) generation and
-// principal. Unknown lineage and historical attempt IDs are not equivalent.
-// Caller holds s.mu. Mutation callers also enforce the sweep's revision fence.
-func (s *Store) pairedOverlapPreservesOwnerLocked(snapshot inventory.Snapshot, leaseUUID string) bool {
-	record := s.cache[leaseUUID]
-	if record.State() != StateConfirmed || record.Attempt != "" {
-		return false
-	}
-	observation, present := snapshot.PairedOverlap(
-		s.inventoryEvidence, record.Backend, leaseUUID, s.backendStorageIDs[record.Backend],
-	)
-	if !present {
-		return false
-	}
-	capability, exists := s.lifecycleCache[leaseUUID]
-	if !exists || !capability.usable() || capability.backend != record.Backend || !capability.principal.valid() {
-		return false
-	}
-	row := observation.Provision()
-	if (runtimePrincipal{tenant: row.Tenant(), providerUUID: row.ProviderUUID()}) != capability.principal {
-		return false
-	}
-	generation := sealedLifecycleObservation(row.LifecycleGeneration())
-	switch generation.Kind {
-	case LifecycleObservationTyped:
-		return generation.ID == capability.id
-	case LifecycleObservationLegacy:
-		return !capability.id.Valid()
-	default:
-		return false
-	}
 }
 
 // clearInventoryPositiveBarriersLocked retires only lease/backend facts that
@@ -4339,7 +4303,8 @@ func projectUntrustedPositive(
 	// legacy conflict. A later complete, identity-valid inventory may therefore
 	// resolve a sole matching reporter, while multiple candidates and inherited
 	// unknown-owner records remain operator-only quarantines.
-	candidate.untrustedPositive = true
+	// A rejected read cannot downgrade an existing ownership dispute.
+	candidate.untrustedPositive = !existing.Conflict || existing.untrustedPositive
 	return candidate
 }
 

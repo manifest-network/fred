@@ -13,6 +13,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/chain"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
@@ -184,6 +185,10 @@ type testProviderControlPlane struct {
 	mu       sync.RWMutex
 	delegate any
 	provider string
+}
+
+func (*testProviderControlPlane) MigrationReader() chain.MigrationReader {
+	return chain.MigrationReader{}
 }
 
 func (control *testProviderControlPlane) set(delegate any) {

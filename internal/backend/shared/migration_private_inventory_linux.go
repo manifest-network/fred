@@ -3,6 +3,7 @@ package shared
 import (
 	"context"
 
+	"github.com/manifest-network/fred/internal/backend/internal/volumetree"
 	"github.com/manifest-network/fred/internal/fsidentity"
 	"github.com/manifest-network/fred/internal/migration"
 )
@@ -70,6 +71,7 @@ func (j *CloseSettlement) CheckPrivateReservations(ctx context.Context, inventor
 	if local.Backend != backend || local.StorageID != storage.String() {
 		return none, ErrTransferConflict
 	}
+	var inodes volumetree.ProjectInodes
 	ids := make(map[fsidentity.Identity]struct{}, len(roots))
 	for i, m := range members {
 		id := roots[i]
@@ -78,7 +80,7 @@ func (j *CloseSettlement) CheckPrivateReservations(ctx context.Context, inventor
 			!id.Valid() || id.Device == 0 || id.Device != device || id.Inode != m.recordedMember.RootInode {
 			return none, ErrTransferConflict
 		}
-		if _, exists := ids[id]; exists {
+		if !inodes.Add(id.Inode, m.recordedMember.MarkerInode) {
 			return none, ErrTransferConflict
 		}
 		ids[id] = struct{}{}

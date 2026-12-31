@@ -99,32 +99,35 @@ func (recovery *AttemptRecoveryCoordinator) redeliverProvisionRequest(
 	return invokeProvision(ctx, client, delivery)
 }
 
-func (recovery *AttemptRecoveryCoordinator) redeliverRestore(
-	ctx context.Context,
-	leaseUUID, backendName string,
-	metadata AttemptMetadata,
-) backend.RestoreCallOutcome {
-	client, err := exactBackend(recovery.backends, backendName)
+// Keep the final source check on the only redelivery path. A failed
+// precondition preserves the attempt without reporting a backend outcome.
+func (recovery *AttemptRecoveryCoordinator) redeliverRestore(ctx context.Context, retry restoreRetry) (backend.RestoreCallOutcome, error) {
+	claim := retry.attempt
+	metadata := claim.Metadata()
+	client, err := exactBackend(recovery.backends, claim.Backend())
 	if err != nil {
-		return backend.ConservativeRestoreCallOutcome(err)
+		return backend.ConservativeRestoreCallOutcome(err), nil
 	}
 	requestSnapshot, callbacks, err := recoveryRequestFields(metadata)
 	if err != nil {
-		return backend.ConservativeRestoreCallOutcome(err)
+		return backend.ConservativeRestoreCallOutcome(err), nil
 	}
 	// A refused restore is never sent; the conservative outcome keeps the
 	// attempt unresolved, as for a refused provision redelivery.
 	delivery, err := recovery.coordinator.attestRestore(backend.RestoreRequest{
-		LeaseUUID: leaseUUID, FromLeaseUUID: metadata.RestoreSourceLeaseUUID(),
+		LeaseUUID: claim.leaseUUID, FromLeaseUUID: metadata.RestoreSourceLeaseUUID(),
 		Tenant: requestSnapshot.Tenant(), ProviderUUID: requestSnapshot.ProviderUUID(),
 		Items:                requestSnapshot.Items(),
 		CallbackURL:          callbacks.OperationURL(),
 		LifecycleCallbackURL: callbacks.LifecycleURL(),
 	})
 	if err != nil {
-		return backend.ConservativeRestoreCallOutcome(err)
+		return backend.ConservativeRestoreCallOutcome(err), nil
 	}
-	return invokeRestore(ctx, client, delivery)
+	if err := recovery.validateRestoreSource(ctx, retry); err != nil {
+		return backend.RestoreCallOutcome{}, err
+	}
+	return invokeRestore(ctx, client, delivery), nil
 }
 
 func (recovery *AttemptRecoveryCoordinator) teardownTerminal(

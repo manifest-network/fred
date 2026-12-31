@@ -279,7 +279,11 @@ func (recovery *AttemptRecoveryCoordinator) Recover(
 	observation := recovery.controlPlane.observeLease(
 		queryCtx, expected.leaseUUID, request.Tenant(),
 	)
+	readErr := queryCtx.Err()
 	cancel()
+	if readErr != nil {
+		return AttemptRecoveryResult{outcome: attemptRecoveryPreserved, err: readErr}
+	}
 	var target attemptTargetObservation
 	switch observed := observation.(type) {
 	case observedExactLease:
@@ -318,14 +322,12 @@ func (recovery *AttemptRecoveryCoordinator) Recover(
 					err:     errors.New("restore redelivery target is no longer pending"),
 				}
 			}
-			if err := recovery.validateRestoreSource(
-				ctx, &target.lease, claim.Backend(), metadata,
-			); err != nil {
+			outcome, err := recovery.redeliverRestore(ctx, restoreRetry{
+				attempt: claim, target: targetClaim, source: sourceClaim,
+			})
+			if err != nil {
 				return AttemptRecoveryResult{outcome: attemptRecoveryPreserved, err: err}
 			}
-			outcome := recovery.redeliverRestore(
-				ctx, expected.leaseUUID, claim.Backend(), metadata,
-			)
 			callErr, callAccepted, callRefused = outcome.Err(), outcome.Accepted(), outcome.Refused()
 		default:
 			return AttemptRecoveryResult{outcome: attemptRecoveryInvalid, err: operation.ErrInvalidKind}
@@ -415,29 +417,25 @@ func (recovery *AttemptRecoveryCoordinator) Recover(
 	return AttemptRecoveryResult{outcome: attemptRecoveryAccepted}
 }
 
-func (recovery *AttemptRecoveryCoordinator) validateRestoreSource(
-	ctx context.Context,
-	target *billingtypes.Lease,
-	backendName string,
-	metadata AttemptMetadata,
-) error {
-	sourceLeaseUUID := metadata.RestoreSourceLeaseUUID()
-	sourcePlacement := recovery.coordinator.store.Lookup(sourceLeaseUUID)
-	switch sourcePlacement.State() {
-	case StateConfirmed:
-		if sourcePlacement.Backend != backendName || sourcePlacement.Attempt != "" {
-			return errors.New("restore source placement no longer matches attempted backend")
-		}
-	case StateAbsent:
-		// Accepted restore may already have consumed the source; the exact durable
-		// operation generation still authorizes an idempotent same-ID retry.
-	default:
-		return errors.New("restore source placement is ambiguous")
+// A retry belongs to a single unresolved target attempt. The backend,
+// request, source and tenant are all derived from that attempt. The two
+// Registry claims are held by the reconciliation sweep until Recover exits.
+type restoreRetry struct {
+	attempt        AttemptClaim
+	target, source operation.LeaseClaim
+}
+
+func (recovery *AttemptRecoveryCoordinator) validateRestoreSource(ctx context.Context, retry restoreRetry) error {
+	claim := retry.attempt
+	store := recovery.coordinator.store
+	before, err := store.restoreRetrySource(claim)
+	if err != nil {
+		return err
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, pruneConfirmationTimeout)
 	defer cancel()
 	observation := recovery.controlPlane.observeLease(
-		queryCtx, sourceLeaseUUID, target.Tenant,
+		queryCtx, claim.restoreSourceLeaseUUID, claim.requestSnapshot.Tenant(),
 	)
 	source, exact := observation.(observedExactLease)
 	if !exact {
@@ -447,7 +445,19 @@ func (recovery *AttemptRecoveryCoordinator) validateRestoreSource(
 	if !source.mayHoldRetainedData() {
 		return errors.New("restore recovery source is not eligible to hold retained data")
 	}
-	return nil
+	registry := recovery.coordinator.operations
+	if !registry.HoldsLeaseClaim(retry.target, claim.leaseUUID) ||
+		!registry.HoldsLeaseClaim(retry.source, claim.restoreSourceLeaseUUID) {
+		return ErrInvalidAttemptToken
+	}
+	current, err := store.restoreRetrySource(claim)
+	if err != nil {
+		return err
+	}
+	if before != current {
+		return ErrRestoreSourceUnavailable
+	}
+	return queryCtx.Err()
 }
 
 // TerminalPruner is the one-time construction binding between the joined
@@ -1402,8 +1412,9 @@ func (dispatch RestoreDispatch) Metadata() operation.SettlementMetadata {
 
 // admitRestoreDispatch owns durable source/target admission and the Registry
 // join as one construction step. A caller can receive either a complete
-// RestoreDispatch or no mutation capability at all; every failure disposes the
-// exact source reservation and retires the preparing Registry operation.
+// RestoreDispatch or no mutation capability at all. Only the winner of
+// TakeRestoreAdmission can retire the operation. A replay or unrelated
+// ticket must leave the owner's pending reservation and dispatch intact.
 func (coordinator *OperationCoordinator) admitRestoreDispatch(
 	initiation operation.Initiation,
 	baseline AdmissionBaseline,
@@ -1412,22 +1423,41 @@ func (coordinator *OperationCoordinator) admitRestoreDispatch(
 	request BackendRequestSnapshot,
 	callbacks CallbackPair,
 ) (RestoreDispatch, string, error) {
-	if !coordinator.Valid() || !initiation.Valid() || !initiation.ID().Valid() {
+	if !coordinator.Valid() {
 		return RestoreDispatch{}, "", errors.New("valid restore admission authority is required")
 	}
-	claim, err := coordinator.store.beginReservedRestore(
-		baseline, source, targetLeaseUUID, initiation.ID(), request, callbacks,
-	)
+	admission, taken := coordinator.operations.TakeRestoreAdmission(initiation)
+	if !taken {
+		// A replay has no cleanup rights over the winning admission.
+		return RestoreDispatch{}, "", ErrOperationSettlementGenerationUnavailable
+	}
+	// Reject a replacement owner's pending pointer even when it names
+	// the same source. A lost pair still owns its own original cleanup.
+	owned := source != nil && admission.OwnsSourceReservation(source.owner)
+	// The source was reserved before reading the target. Check both
+	// roles again before recording the attempt.
+	var claim RestoreClaim
+	var err error
+	if !owned || !coordinator.operations.HoldsRestorePair(admission, source.revision.leaseUUID, targetLeaseUUID) {
+		err = ErrOperationSettlementGenerationUnavailable
+	} else {
+		claim, err = coordinator.store.beginReservedRestore(
+			baseline, source, targetLeaseUUID, admission.ID(), request, callbacks,
+		)
+	}
 	if err != nil {
-		completion := coordinator.operations.AbortInitiation(initiation)
-		if completion != operation.InitiationAborted && completion != operation.InitiationFinished {
-			err = errors.Join(err, fmt.Errorf(
-				"abort restore initiation after admission refusal: outcome %d", completion,
-			))
+		refused, cleanupErr := coordinator.operations.RefuseRestoreAdmission(admission, func() error {
+			if owned {
+				coordinator.store.releaseRestoreSource(source)
+			}
+			return nil
+		})
+		if !refused {
+			return RestoreDispatch{}, "", errors.Join(err, cleanupErr, ErrOperationSettlementGenerationUnavailable)
 		}
 		return RestoreDispatch{}, "", err
 	}
-	dispatch, err := coordinator.joinRestoreDispatch(initiation, claim)
+	dispatch, err := coordinator.joinRestoreDispatch(admission, claim)
 	if err != nil {
 		return RestoreDispatch{}, claim.backendName, err
 	}
@@ -1436,28 +1466,25 @@ func (coordinator *OperationCoordinator) admitRestoreDispatch(
 
 // joinRestoreDispatch proves that the preparing Registry operation and the
 // Store's atomic source-reservation/target-Attempt pair describe one restore.
-// A valid same-operation claim is owned on entry: a failed join consumes its
-// process-local source reservation, preserves any exact positive target
-// successor, and retires the preparing Registry operation.
+// A failed join disposes the claim only if this admission still owns
+// the preparation. A prior join transfers cleanup to its dispatch.
 func (coordinator *OperationCoordinator) joinRestoreDispatch(
-	initiation operation.Initiation,
+	admission operation.RestoreAdmission,
 	claim RestoreClaim,
 ) (RestoreDispatch, error) {
 	if !coordinator.Valid() || !claim.Valid() || claim.issuer != coordinator.store ||
-		!initiation.Valid() || initiation.ID() != claim.operationID {
+		admission.ID() != claim.operationID {
 		return RestoreDispatch{}, errors.New("valid restore claim from this coordinator is required")
 	}
-	dispatch, joined := coordinator.operations.JoinDispatch(initiation)
+	dispatch, joined := coordinator.operations.JoinRestoreAdmission(
+		admission, claim.sourceLeaseUUID, claim.targetLeaseUUID,
+	)
 	if !joined {
-		joinErr := errors.New("exact preparing operation cannot join restore dispatch")
-		completion := coordinator.operations.AbortInitiation(initiation)
-		if completion == operation.InitiationInvalid {
-			// A foreign initiation must not consume a local durable capability.
-			return RestoreDispatch{}, joinErr
-		}
-		return RestoreDispatch{}, errors.Join(
-			joinErr, coordinator.disposeUnjoinedRestore(initiation, claim, completion),
-		)
+		joinErr := fmt.Errorf("%w: exact preparation cannot join restore dispatch", ErrOperationSettlementGenerationUnavailable)
+		_, cleanupErr := coordinator.operations.RefuseRestoreAdmission(admission, func() error {
+			return coordinator.refuseUnjoinedRestore(claim)
+		})
+		return RestoreDispatch{}, errors.Join(joinErr, cleanupErr)
 	}
 	metadata := dispatch.Metadata()
 	if metadata.Kind() != operation.KindRestore || metadata.Backend() != "" ||
@@ -1471,9 +1498,7 @@ func (coordinator *OperationCoordinator) joinRestoreDispatch(
 			ErrOperationSettlementGenerationUnavailable,
 		)
 		return RestoreDispatch{}, errors.Join(
-			joinErr, coordinator.disposeUnjoinedRestore(
-				initiation, claim, operation.InitiationInvalid,
-			),
+			joinErr, coordinator.disposeUnjoinedRestore(dispatch, claim),
 		)
 	}
 	coordinator.store.mu.RLock()
@@ -1494,9 +1519,7 @@ func (coordinator *OperationCoordinator) joinRestoreDispatch(
 	if !reserved || live != claim || !targetCurrent {
 		return RestoreDispatch{}, errors.Join(
 			ErrOperationSettlementGenerationUnavailable,
-			coordinator.disposeUnjoinedRestore(
-				initiation, claim, operation.InitiationInvalid,
-			),
+			coordinator.disposeUnjoinedRestore(dispatch, claim),
 		)
 	}
 	return RestoreDispatch{
@@ -1504,18 +1527,20 @@ func (coordinator *OperationCoordinator) joinRestoreDispatch(
 	}, nil
 }
 
-func (coordinator *OperationCoordinator) disposeUnjoinedRestore(
-	initiation operation.Initiation,
-	claim RestoreClaim,
-	registryCompletion operation.InitiationCompletion,
-) error {
+func (coordinator *OperationCoordinator) refuseUnjoinedRestore(claim RestoreClaim) error {
 	settled, err := coordinator.store.refuseRestore(claim)
 	if err == nil && !settled {
-		err = ErrOperationSettlementGenerationUnavailable
+		return ErrOperationSettlementGenerationUnavailable
 	}
-	if registryCompletion == operation.InitiationInvalid {
-		registryCompletion = coordinator.operations.AbortInitiation(initiation)
-	}
+	return err
+}
+
+func (coordinator *OperationCoordinator) disposeUnjoinedRestore(
+	dispatch operation.DispatchOperation,
+	claim RestoreClaim,
+) error {
+	err := coordinator.refuseUnjoinedRestore(claim)
+	registryCompletion := coordinator.operations.AbortDispatch(dispatch)
 	if registryCompletion != operation.InitiationAborted &&
 		registryCompletion != operation.InitiationFinished {
 		err = errors.Join(err, fmt.Errorf(
