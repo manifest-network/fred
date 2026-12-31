@@ -1451,7 +1451,7 @@ func loadStoreWithExpectedAuthority(
 		pendingInventorySweepID:   metadata.PendingInventorySweepID,
 		inventoryRecoveryRequired: metadata.PendingInventorySweepID != 0,
 		inventoryReporters:        sweepReporterJournalFromMetadata(metadata),
-		inventoryDisputes:         metadata.InventoryDisputes,
+		inventoryDisputes:         maps.Clone(metadata.InventoryDisputes),
 		retiredBackends:           cloneRetiredBackends(metadata.RetiredBackends),
 		unprojectedFencedReporters: func() map[string]struct{} {
 			set := make(map[string]struct{}, len(metadata.UnprojectedFencedReporters))
@@ -3051,7 +3051,7 @@ func (s *Store) clearRefusedAttemptLocked(
 // section. Caller holds s.mu.
 func (s *Store) matchAttemptTokenLocked(token AttemptToken) (Placement, bool) {
 	p, exists := s.cache[token.leaseUUID]
-	if !exists || p.revision != token.revision.value ||
+	if !exists || p.revision != token.revision.value || s.inventoryDisputedLocked(token.leaseUUID) ||
 		p.Attempt != token.backendName || p.attemptOperationID != token.operationID ||
 		p.attemptOperationKind != token.operationKind ||
 		p.attemptRestoreSourceLeaseUUID != token.restoreSourceLeaseUUID ||
@@ -3233,8 +3233,12 @@ func (s *Store) projectInventory(
 		}
 		dispute, disputed := disputes[leaseUUID]
 		reaffirmed, reaffirmationValid := reaffirmations[leaseUUID].placementLocked(s)
+		// A registry operation cannot finish using an already revoked
+		// generation. Commit the existing denial even if the registry is
+		// still waiting for its callback. All Store claim fences below
+		// still apply. This can neither settle nor reaffirm the operation.
 		if _, excluded := projection.causalExclusions[leaseUUID]; excluded &&
-			(projection.Placements[leaseUUID] != "" || disputed) && !reaffirmationValid {
+			projection.Placements[leaseUUID] != "" && !disputed && !reaffirmationValid {
 			result.markFenced(leaseUUID)
 			continue
 		}
@@ -3258,18 +3262,8 @@ func (s *Store) projectInventory(
 		switch {
 		case disputed:
 			delete(disputes, leaseUUID)
-			names := normalizeBackendNames(append(slices.Clone(dispute.Backends),
-				projection.AbsenceEvidence.LeaseReporters(s.inventoryEvidence, leaseUUID)...))
-			switch {
-			case len(names) > 1:
-				candidate = projectConflict(existing, exists, names, now)
-			case s.lifecycleCache[leaseUUID].retired:
-				candidate = disputedOwner(existing, existing.Backend, now)
-			default:
-				// A single known live backend remains available for teardown
-				// and explicit generation adoption, never automatic restore.
-				candidate = existing
-			}
+			names := append(slices.Clone(dispute.Backends), projection.AbsenceEvidence.LeaseReporters(s.inventoryEvidence, leaseUUID)...)
+			candidate = s.projectDisputeLocked(leaseUUID, names, now)
 			withdraw = true
 
 		case reaffirmationValid:
@@ -3281,7 +3275,7 @@ func (s *Store) projectInventory(
 		case projection.UntrustedPositives[leaseUUID] != nil:
 			switch s.pairedOwnerEvidenceLocked(projection.AbsenceEvidence, leaseUUID) {
 			case ownerContradiction:
-				candidate = disputedOwner(existing, existing.Backend, now)
+				candidate = disputedOwner(existing, projection.UntrustedPositives[leaseUUID][0], now)
 				withdraw = true
 			case ownerMatching:
 				candidate = existing
@@ -3304,7 +3298,10 @@ func (s *Store) projectInventory(
 
 		case projection.Placements[leaseUUID] != "":
 			backendName := projection.Placements[leaseUUID]
-			if retained, handled := s.projectRetiredOwnerLocked(
+			if s.contradictsOwnerLocked(projection.AbsenceEvidence, leaseUUID) {
+				candidate = s.projectDisputeLocked(leaseUUID, []string{backendName}, now)
+				withdraw = true
+			} else if retained, handled := s.projectRetiredOwnerLocked(
 				fence, projection.AbsenceEvidence, leaseUUID, backendName, now,
 			); handled {
 				candidate = retained
@@ -3337,7 +3334,7 @@ func (s *Store) projectInventory(
 				observation, observationPresent,
 			)
 			if persist && existing.Attempt == "" {
-				capability = s.projectRetentionLineageLocked(projection.AbsenceEvidence, leaseUUID, backendName, capability)
+				capability = s.projectRetentionLineageLocked(projection, leaseUUID, backendName, capability)
 			}
 			if principalObservation, observed := projection.runtimePrincipals[leaseUUID]; observed {
 				var principalWrite bool
@@ -3442,12 +3439,20 @@ func (s *Store) projectInventory(
 	}
 	unresolvedPositives := make(map[string]struct{})
 	for leaseUUID := range excluded {
-		if projectionMutationDurablyQuarantinesPositive(
-			mutations, projection.AbsenceEvidence, s.inventoryEvidence, leaseUUID,
-		) {
-			// The quarantine row and marker clear commit in the same bbolt
-			// transaction below. Its candidate set represents the rejected
-			// observation without relying on owner-name equality alone.
+		if _, pending := disputes[leaseUUID]; !pending && s.inventoryDisputedLocked(leaseUUID) {
+			// The earlier dispute and every current reporter are now
+			// represented by the same atomic withdrawal. Do not reissue
+			// the denial against the pre-commit placement.
+			continue
+		}
+		// A repeated rejection can project to the identical durable hold.
+		// A skipped projection cannot borrow a reversible hold as proof.
+		mutation, changed := mutations[leaseUUID]
+		quarantine := mutation.placement
+		if _, skipped := result.Fenced[leaseUUID]; !changed && !skipped && projection.UntrustedPositives[leaseUUID] != nil {
+			quarantine = s.cache[leaseUUID]
+		}
+		if quarantineCoversReporters(quarantine, projection.AbsenceEvidence, s.inventoryEvidence, leaseUUID) {
 			continue
 		}
 		if dispute, ok := s.fencedOwnerDisputeLocked(fence, projection.AbsenceEvidence, leaseUUID); ok {
@@ -3589,18 +3594,16 @@ func (s *Store) projectInventory(
 	return result, nil
 }
 
-func projectionMutationDurablyQuarantinesPositive(
-	mutations map[string]projectionMutation,
+func quarantineCoversReporters(
+	record Placement,
 	snapshot inventory.Snapshot,
 	binding inventory.Binding,
 	leaseUUID string,
 ) bool {
-	mutation, present := mutations[leaseUUID]
-	if !present || mutation.placement.State() != StateUnusable ||
-		!snapshot.ValidFor(binding) {
+	if record.State() != StateUnusable || !snapshot.ValidFor(binding) {
 		return false
 	}
-	candidates := placementCandidateBackends(mutation.placement)
+	candidates := placementCandidateBackends(record)
 	reporters := snapshot.LeaseReporters(binding, leaseUUID)
 	if len(reporters) == 0 {
 		return false
@@ -3656,21 +3659,9 @@ func (s *Store) excludedPositiveDurablyRepresentedLocked(
 	if s.pairedOwnerEvidenceLocked(snapshot, leaseUUID) == ownerMatching {
 		return true
 	}
-	if exists && record.State() == StateUnusable {
-		candidates := placementCandidateBackends(record)
-		represented := true
-		for _, backendName := range snapshot.LeaseReporters(s.inventoryEvidence, leaseUUID) {
-			if _, present := candidates[backendName]; !present {
-				represented = false
-				break
-			}
-		}
-		if represented {
-			// An existing durable quarantine is semantic representation for
-			// every observation class: it exposes no owner-affine authority and
-			// retains every reported backend as a repair candidate.
-			return true
-		}
+	if exists && !record.untrustedPositive && quarantineCoversReporters(record, snapshot, s.inventoryEvidence, leaseUUID) {
+		// Only an operator-only dispute already covers all report classes.
+		return true
 	}
 	reporters := make(map[string]struct{}, len(observations))
 	for observation := range observations {
@@ -3736,67 +3727,8 @@ func (s *Store) trustedProvisionDurablyRepresentedLocked(
 	if !exists {
 		return false
 	}
-	if !capability.usable() && !capability.retainedOn.Valid() {
-		return true
-	}
-	if record.Attempt == "" && capability.backend == backendName {
-		observed := s.compareOwnerLocked(leaseUUID, capability, row)
-		return observed == ownerMatching || observed == ownerNeutral
-	}
-	generation := sealedLifecycleObservation(row.LifecycleGeneration())
-	var expectedPrincipal runtimePrincipal
-	switch generation.Kind {
-	case LifecycleObservationUnknown:
-		switch {
-		case capability.backend == backendName:
-			expectedPrincipal = capability.principal
-		case capability.attemptBackend == backendName:
-			expectedPrincipal = runtimePrincipal{
-				tenant:       record.attemptRequestSnapshot.Tenant(),
-				providerUUID: record.attemptRequestSnapshot.ProviderUUID(),
-			}
-		default:
-			return false
-		}
-	case LifecycleObservationLegacy:
-		if capability.backend != backendName || capability.id.Valid() {
-			return false
-		}
-		expectedPrincipal = capability.principal
-	case LifecycleObservationTyped:
-		switch {
-		case capability.backend == backendName && capability.id == generation.ID:
-			expectedPrincipal = capability.principal
-		case capability.attemptBackend == backendName && capability.attemptID == generation.ID:
-			expectedPrincipal = runtimePrincipal{
-				tenant:       record.attemptRequestSnapshot.Tenant(),
-				providerUUID: record.attemptRequestSnapshot.ProviderUUID(),
-			}
-		default:
-			return false
-		}
-	default:
-		return false
-	}
-
-	providerUUID := row.ProviderUUID()
-	tenant := row.Tenant()
-	providerPresent := strings.TrimSpace(providerUUID) != ""
-	tenantPresent := strings.TrimSpace(tenant) != ""
-	if providerUUID == "" && tenant == "" {
-		return true
-	}
-	// A partial or malformed principal is not equivalent to absence. It may be
-	// a truncated contradiction, so it cannot discharge safety memory.
-	if !providerPresent || !tenantPresent ||
-		!utf8.ValidString(providerUUID) || !utf8.ValidString(tenant) ||
-		providerUUID != s.providerUUID {
-		return false
-	}
-	observedPrincipal := runtimePrincipal{
-		tenant: tenant, providerUUID: providerUUID,
-	}
-	return !expectedPrincipal.valid() || expectedPrincipal == observedPrincipal
+	observed := s.compareOwnerLocked(leaseUUID, capability, row)
+	return observed == ownerMatching || observed == ownerNeutral
 }
 
 // clearInventoryPositiveBarriersLocked retires only lease/backend facts that
@@ -4343,6 +4275,22 @@ func (s *Store) canResolveInventoryQuarantineLocked(
 	if !existing.CanResolveUntrustedPositive(backendName) {
 		return false
 	}
+	row, provisioned := projection.AbsenceEvidence.Provision(s.inventoryEvidence, backendName, leaseUUID)
+	// A retention may restore an already-known teardown owner while
+	// preserving its unresolved attempt. It cannot settle that attempt.
+	if existing.Attempt != "" && !provisioned && existing.Backend != backendName {
+		return false
+	}
+	if provisioned && (existing.Backend != "" || existing.Attempt != "") {
+		c := s.lifecycleCache[leaseUUID]
+		evidence := s.compareOwnerLocked(leaseUUID, c, row)
+		// Older endpoints and anonymous retention can establish only
+		// affinity. No principal or generation can be reactivated here.
+		affinityOnly := c.backend == "" && !existing.attemptOperationID.Valid() && evidence == ownerNeutral
+		if evidence != ownerMatching && !affinityOnly {
+			return false
+		}
+	}
 	if projection.complete {
 		return true
 	}
@@ -4350,7 +4298,6 @@ func (s *Store) canResolveInventoryQuarantineLocked(
 	if !observation.Matches(s.inventoryEvidence, leaseUUID, backendName) {
 		return false
 	}
-	_, provisioned := projection.AbsenceEvidence.Provision(s.inventoryEvidence, backendName, leaseUUID)
 	return provisioned || existing.Backend == backendName
 }
 

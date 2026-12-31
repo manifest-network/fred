@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/manifest-network/fred/internal/backendidentity"
@@ -55,29 +56,55 @@ func (s *Store) fencedOwnerDisputeLocked(
 	fence inventoryFence, snapshot inventory.Snapshot, lease string,
 ) (inventoryDispute, bool) {
 	record := s.cache[lease]
-	c := s.lifecycleCache[lease]
-	if s.mutationRevisionLocked(lease) > fence.revision || record.revision == 0 ||
-		record.Attempt != "" || record.Backend == "" || record.unusable ||
-		(record.Conflict && !record.CanResolveUntrustedPositive(record.Backend)) ||
-		c.backend != record.Backend || (!c.usable() && !c.retainedOn.Valid()) {
+	if s.mutationRevisionLocked(lease) > fence.revision || !s.contradictsOwnerLocked(snapshot, lease) {
 		return inventoryDispute{}, false
 	}
-	reporters := snapshot.LeaseReporters(s.inventoryEvidence, lease)
-	contradiction := s.ownerEvidenceLocked(snapshot, lease, c) == ownerContradiction ||
-		s.pairedOwnerEvidenceLocked(snapshot, lease) == ownerContradiction
-	for _, name := range reporters {
-		if name != record.Backend && snapshot.TrustedReporter(s.inventoryEvidence, name, lease) {
-			contradiction = true
-		}
-	}
-	if !contradiction {
-		return inventoryDispute{}, false
-	}
-	names := append(slices.Clone(reporters), record.Backend)
+	names := append(snapshot.LeaseReporters(s.inventoryEvidence, lease), record.Backend, record.Attempt)
 	if prior := s.inventoryDisputes[lease]; prior.Revision == record.revision {
 		names = append(names, prior.Backends...)
 	}
 	return inventoryDispute{Revision: record.revision, Backends: normalizeBackendNames(names)}, true
+}
+
+// The same facts refute an owner during an exclusion and during ordinary
+// projection. A missing lifecycle cannot excuse a second physical owner.
+// Only affirmative identity evidence can turn a same-backend rejected read
+// into a permanent dispute. Caller holds at least s.mu.RLock.
+func (s *Store) contradictsOwnerLocked(snapshot inventory.Snapshot, lease string) bool {
+	record := s.cache[lease]
+	if _, lost := record.LostBackend(); lost || record.revision == 0 || record.unusable ||
+		(record.Backend == "" && record.Attempt == "") || (record.Conflict && !record.untrustedPositive) {
+		return false
+	}
+	for _, name := range snapshot.LeaseReporters(s.inventoryEvidence, lease) {
+		if !snapshot.TrustedReporter(s.inventoryEvidence, name, lease) {
+			continue
+		}
+		if name != record.Backend && name != record.Attempt {
+			return true
+		}
+		if row, ok := snapshot.Provision(s.inventoryEvidence, name, lease); ok &&
+			s.compareOwnerLocked(lease, s.lifecycleCache[lease], row) == ownerContradiction {
+			return true
+		}
+	}
+	return s.pairedOwnerEvidenceLocked(snapshot, lease) == ownerContradiction
+}
+
+// An outstanding attempt or an owner with no independent generation needs
+// placement quarantine. For a known live generation withdraw only lifecycle
+// authority, retaining the teardown owner and all evidence for adoption.
+func (s *Store) projectDisputeLocked(lease string, names []string, now time.Time) Placement {
+	record := s.cache[lease]
+	c := s.lifecycleCache[lease]
+	candidates := normalizeBackendNames(append(slices.Clone(names), record.Backend, record.Attempt))
+	if len(candidates) > 1 {
+		return projectConflict(record, true, candidates, now)
+	}
+	if record.Attempt != "" || c.retired || (c.backend == "" && !record.attemptOperationID.Valid()) {
+		return disputedOwner(record, candidates[0], now)
+	}
+	return record
 }
 
 // Preserve the teardown owner and every piece of generation evidence.

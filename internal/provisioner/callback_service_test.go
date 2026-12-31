@@ -371,7 +371,7 @@ func projectCallbackLifecycleGeneration(
 		t, reconciliation, sweep, backendName,
 		testBackendStorageID(backendName), []backend.ProvisionInfo{{
 			LeaseUUID: leaseUUID, BackendName: backendName,
-			ProviderUUID: testProviderUUID, Tenant: "tenant-test",
+			ProviderUUID: reconciliation.ProviderUUID(), Tenant: "tenant-test",
 			LifecycleGeneration: &backend.LifecycleGenerationObservation{
 				Kind: backend.LifecycleGenerationTyped,
 				ID:   generation.String(),

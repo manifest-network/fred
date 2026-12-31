@@ -529,13 +529,17 @@ func TestStore_ProjectInventoryFencesRestoreSourceOwnerAndConflictMutation(t *te
 		assertAfter func(*testing.T, Placement)
 	}{
 		{
-			name: "owner change",
+			name: "single report contradicts reserved owner",
 			projection: InventoryProjection{
 				Placements: map[string]string{"source": "backend-b"},
 			},
 			assertAfter: func(t *testing.T, p Placement) {
-				assert.Equal(t, StateConfirmed, p.State())
-				assert.Equal(t, "backend-b", p.Backend)
+				// A caller cannot turn a second owner into a clean move by
+				// submitting a placement instead of the union as a conflict.
+				assert.Equal(t, StateUnusable, p.State())
+				assert.Equal(t, "backend-a", p.Backend)
+				assert.Equal(t, []string{"backend-a", "backend-b"}, p.ConflictBackends)
+				assert.False(t, p.CanResolveUntrustedPositive("backend-b"))
 			},
 		},
 		{

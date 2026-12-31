@@ -851,13 +851,29 @@ func TestStore_InventoryPersistsBackendBindingMismatchQuarantineAcrossReopen(t *
 	projectInventoryForTest(t, reopened, InventoryProjection{
 		Placements: map[string]string{"lease": "backend-b"},
 	})
-	assert.Equal(t, "backend-b", reopened.Lookup("lease").Backend)
+	conflict := reopened.Lookup("lease")
+	require.Equal(t, StateUnusable, conflict.State())
+	require.Equal(t, "backend-a", conflict.Backend)
+	require.Equal(t, []string{"backend-a", "backend-b"}, conflict.ConflictBackends)
 	requirePersistedUnusableLifecycle(t, reopened, "lease")
 	require.NoError(t, reopened.Close())
+
+	// Inventory cannot move a placement on its own. Simulate a placement-only
+	// repair to the other backend. The independent quarantine must survive
+	// even when the old binding mismatch disappears.
+	moved, err := encodePlacement(projectPositivePlacement(conflict, true, "backend-b", conflict.SetAt))
+	require.NoError(t, err)
+	db, err = bolt.Open(dbPath, 0600, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketName).Put([]byte("lease"), moved)
+	}))
+	require.NoError(t, db.Close())
 
 	reopenedAgain, err := newStoreForTest(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopenedAgain.Close() })
+	require.Equal(t, "backend-b", reopenedAgain.Lookup("lease").Backend)
 	requireLifecycleVerdict(t, reopenedAgain, "lease", id, LifecycleVerdictUnusable)
 	requirePersistedUnusableLifecycle(t, reopenedAgain, "lease")
 }

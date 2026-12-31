@@ -24,6 +24,31 @@ type migrationBoundary struct {
 }
 
 var migrationBoundaries = []migrationBoundary{
+	// The deployment lint rule admits whole files. Within placement, only
+	// the initial call and the recovery path may reach restore dispatch.
+	// The two Restore field reads count panics. The transport is invoked
+	// through backend.InvokeRestore. A hold can be lifted only in projection.
+	{dir: "internal/provisioner/placement",
+		allowed: map[string][]string{
+			"Restore":          {"exactBackend", "invokeRestore"},
+			"InvokeRestore":    {"invokeRestore"},
+			"invokeRestore":    {"invokeRestore", "RestoreCoordinator.execute", "AttemptRecoveryCoordinator.redeliverRestore"},
+			"attestRestore":    {"OperationCoordinator.attestRestore", "RestoreCoordinator.execute", "AttemptRecoveryCoordinator.redeliverRestore"},
+			"redeliverRestore": {"AttemptRecoveryCoordinator.redeliverRestore", "AttemptRecoveryCoordinator.Recover"},
+			"restoreRetry{}":   {"AttemptRecoveryCoordinator.Recover"},
+			"placementLocked":  {"quarantineReaffirmation.placementLocked", "Store.projectInventory", "Store.projectRetiredOwnerLocked"},
+		},
+		violation: `package placement
+var bypass = invokeRestore
+func (other) execute(){
+    _ = client.Restore
+    _ = transport.InvokeRestore
+    _ = coordinator.attestRestore
+    _ = recovery.redeliverRestore
+    _ = restoreRetry{}
+    _ = proof.placementLocked
+}`,
+	},
 	{dir: "internal/backend/internal/volumetree",
 		allowed: map[string][]string{
 			"Bindings{}":    {"Parse"},

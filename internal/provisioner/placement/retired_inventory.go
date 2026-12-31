@@ -25,7 +25,7 @@ const (
 func (s *Store) projectRetiredOwnerLocked(
 	fence inventoryFence, snapshot inventory.Snapshot, leaseUUID, backendName string, now time.Time,
 ) (Placement, bool) {
-	record := s.cache[leaseUUID]
+	record, exists := s.cache[leaseUUID]
 	c := s.lifecycleCache[leaseUUID]
 	if record.Attempt != "" {
 		return Placement{}, false
@@ -38,18 +38,12 @@ func (s *Store) projectRetiredOwnerLocked(
 		if c.backend != "" && c.backend != backendName {
 			reporters = append(reporters, c.backend)
 		}
-		return projectUntrustedPositive(record, true, reporters, now), true
+		return projectUntrustedPositive(record, exists, reporters, now), true
 	}
 	// A damaged placement alone is not evidence of retirement. The ordinary
 	// projection can recover a matching live owner while preserving any
 	// unresolved attempt quarantine in the independent lifecycle row.
-	missingOwner := record.attemptOperationID.Valid() && c.backend == ""
 	if !c.retired {
-		// A corrupt or missing generation cannot transfer custody to a
-		// different backend. The known owner still needs teardown and repair.
-		if (c.rawCorrupt || missingOwner) && record.Backend != "" && record.Backend != backendName {
-			return projectConflict(record, true, []string{backendName}, now), true
-		}
 		return Placement{}, false
 	}
 	if record.Backend != backendName || record.unusable || !c.usable() || !c.routesRestore(record) {
@@ -104,17 +98,22 @@ func (s *Store) ownerEvidenceLocked(snapshot inventory.Snapshot, lease string, c
 // compareOwnerLocked only compares an existing identity with a sealed row.
 // Even a pinned overlap cannot install a new owner or clear quarantine.
 func (s *Store) compareOwnerLocked(lease string, c lifecycleCapability, row inventory.ProvisionObservation) ownerEvidence {
+	record := s.cache[lease]
 	generation := sealedLifecycleObservation(row.LifecycleGeneration())
-	if !lifecycleObservationConsistent(generation, true, c) {
+	principal := runtimePrincipal{tenant: row.Tenant(), providerUUID: row.ProviderUUID()}
+	if record.Attempt != "" {
+		return s.compareAttemptOwner(record, c, row.BackendName(), generation, principal)
+	}
+	// A local retention-only route has no saved generation. It is still
+	// bound to this provider and to any preserved original request.
+	if c.backend != "" && (c.backend != row.BackendName() || !lifecycleObservationConsistent(generation, true, c)) {
 		return ownerContradiction
 	}
-	principal := runtimePrincipal{tenant: row.Tenant(), providerUUID: row.ProviderUUID()}
 	if principal == (runtimePrincipal{}) {
 		return ownerNeutral
 	}
 	// A truncated row cannot supply a principal. An independently
 	// contradictory field still refutes the saved identity.
-	record := s.cache[lease]
 	if strings.TrimSpace(principal.providerUUID) != "" && principal.providerUUID != s.providerUUID {
 		return ownerContradiction
 	}
@@ -129,8 +128,66 @@ func (s *Store) compareOwnerLocked(lease string, c lifecycleCapability, row inve
 	if !c.matchesRestorePrincipal(record, principal) {
 		return ownerContradiction
 	}
-	if generation.Kind == LifecycleObservationUnknown {
+	if c.backend == "" || generation.Kind == LifecycleObservationUnknown {
 		return ownerNeutral
+	}
+	return ownerMatching
+}
+
+// An outstanding attempt and its previous owner can both be represented on
+// one backend. A report matching the older generation cannot settle the new
+// attempt. Compare the principal only to the generation that was reported.
+func (s *Store) compareAttemptOwner(
+	record Placement, c lifecycleCapability, name string, generation LifecycleObservation, observed runtimePrincipal,
+) ownerEvidence {
+	request := record.attemptRequestSnapshot
+	id, err := lifecycleIDForOperation(record.attemptOperationID)
+	knownAttempt := err == nil && record.Attempt == name && c.attemptBackend == name &&
+		c.attemptID == id && request.Valid()
+	unknown := generation.Kind == LifecycleObservationUnknown
+	current := c.backend == name && lifecycleObservationConsistent(generation, true, c)
+	attempt := knownAttempt && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == id))
+	// A duplicate request may discover a previously unknown generation
+	// already installed on the same backend. Keep that teardown owner and
+	// the outstanding attempt separate. This cannot undo a prior hold.
+	earlier := knownAttempt && !record.Conflict && record.Backend == "" && c.backend == "" &&
+		!attempt && (generation.Kind == LifecycleObservationTyped || generation.Kind == LifecycleObservationLegacy)
+	if earlier {
+		if (strings.TrimSpace(observed.tenant) != "" && observed.tenant != request.Tenant()) ||
+			(strings.TrimSpace(observed.providerUUID) != "" && observed.providerUUID != s.providerUUID) {
+			return ownerContradiction
+		}
+		// This row is neither redundant with the durable marker nor a
+		// contradiction. A skipped projection must keep recovery pending.
+		return ownerRejected
+	}
+	if !current && !attempt {
+		if !knownAttempt && c.backend != name {
+			return ownerRejected
+		}
+		return ownerContradiction
+	}
+	if strings.TrimSpace(observed.providerUUID) != "" && observed.providerUUID != s.providerUUID {
+		return ownerContradiction
+	}
+	if strings.TrimSpace(observed.tenant) != "" {
+		current = current && (!c.principal.valid() || observed.tenant == c.principal.tenant)
+		attempt = attempt && observed.tenant == request.Tenant()
+		if !current && !attempt {
+			return ownerContradiction
+		}
+	}
+	if observed == (runtimePrincipal{}) {
+		return ownerNeutral
+	}
+	if !observed.valid() {
+		return ownerRejected
+	}
+	if !attempt || unknown {
+		return ownerNeutral
+	}
+	if request.ProviderUUID() != observed.providerUUID {
+		return ownerContradiction
 	}
 	return ownerMatching
 }
@@ -142,15 +199,20 @@ func (s *Store) compareOwnerLocked(lease string, c lifecycleCapability, row inve
 func (s *Store) pairedOwnerEvidenceLocked(snapshot inventory.Snapshot, lease string) ownerEvidence {
 	record := s.cache[lease]
 	c := s.lifecycleCache[lease]
-	if record.Attempt != "" || record.Backend == "" || c.backend != record.Backend {
+	name := record.Backend
+	if record.Attempt != "" {
+		name = record.Attempt
+	}
+	if name == "" {
 		return ownerRejected
 	}
-	overlap, present := snapshot.PairedOverlap(s.inventoryEvidence, record.Backend, lease, s.backendStorageIDs[record.Backend])
+	overlap, present := snapshot.PairedOverlap(s.inventoryEvidence, name, lease, s.backendStorageIDs[name])
 	if !present {
 		return ownerRejected
 	}
 	evidence := s.compareOwnerLocked(lease, c, overlap.Provision())
-	if evidence == ownerMatching && (record.State() != StateConfirmed || !c.principal.valid() || !c.routesRestore(record)) {
+	if evidence == ownerMatching && (record.Attempt != "" || record.State() != StateConfirmed ||
+		!c.principal.valid() || !c.routesRestore(record)) {
 		return ownerRejected
 	}
 	return evidence

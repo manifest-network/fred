@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/manifest-network/fred/internal/backendidentity"
-	"github.com/manifest-network/fred/internal/provisioner/inventory"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
@@ -119,21 +118,24 @@ func (s *Store) sourceIdentityLocked(lease string, record Placement) restoreSour
 // across restarts. Retention alone cannot repair a previous quarantine.
 // Called under s.mu for an accepted positive with no outstanding attempt.
 func (s *Store) projectRetentionLineageLocked(
-	snapshot inventory.Snapshot, lease, owner string, projected lifecycleCapability,
+	projection inventoryProjection, lease, owner string, projected lifecycleCapability,
 ) lifecycleCapability {
+	snapshot := projection.AbsenceEvidence
 	record := s.cache[lease]
 	prior := s.lifecycleCache[lease]
 	switch {
-	case prior.backend == "" || prior.backend != owner || record.Backend != owner:
-		projected.retainedOn = backendidentity.ID{}
-	case s.ownerEvidenceLocked(snapshot, lease, prior) == ownerContradiction:
+	case prior.backend == owner && s.ownerEvidenceLocked(snapshot, lease, prior) == ownerContradiction:
 		// Even a partial sweep can contradict the stored principal. It
 		// cannot mint a new one. Keep the known owner for teardown.
 		projected = prior.withoutRestoreLineage()
+	case prior.backend == "" || prior.backend != owner || record.Backend != owner:
+		projected.retainedOn = backendidentity.ID{}
 	case snapshot.RetentionReporter(s.inventoryEvidence, owner, lease) && prior.usable() &&
 		(record.State() == StateConfirmed || record.CanResolveUntrustedPositive(owner)) &&
 		prior.boundRetentionOwner(record, s.providerUUID):
-		projected.retainedOn = s.backendStorageIDs[owner]
+		// A first complete sweep may be establishing the storage pin in
+		// the very same transaction. The topology was validated already.
+		projected.retainedOn = projection.backendStorageIdentities[owner]
 	}
 	return projected
 }

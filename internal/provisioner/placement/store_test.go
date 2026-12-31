@@ -1851,6 +1851,7 @@ func TestStore_ProjectInventoryAppliesPositiveAndConflictOutcomesAtomically(t *t
 		"backend-positive", "backend-replacement",
 	)
 	requireTypedAttempt(t, s, "mismatched", "backend-attempted", requireOperationID(t, "481"))
+	original := s.Lookup("mismatched")
 	requireTypedAttempt(t, s, "conflict", "backend-possible", requireOperationID(t, "482"))
 	fence := s.BeginInventorySession()
 
@@ -1875,12 +1876,15 @@ func TestStore_ProjectInventoryAppliesPositiveAndConflictOutcomesAtomically(t *t
 	assert.Equal(t, StateConfirmed, positive.State())
 	assert.Equal(t, "backend-positive", positive.Backend)
 	mismatched := s.Lookup("mismatched")
-	assert.Equal(t, StateConfirmed, mismatched.State())
-	assert.Equal(t, "backend-replacement", mismatched.Backend)
+	assert.Equal(t, StateUnusable, mismatched.State())
+	assert.Empty(t, mismatched.Backend)
+	assert.Equal(t, []string{"backend-attempted", "backend-replacement"}, mismatched.ConflictBackends)
 	assert.Equal(t, "backend-attempted", mismatched.Attempt,
 		"an observation from another backend cannot disprove the pending attempt")
-	assert.True(t, mismatched.AttemptOperationID().Valid(),
-		"an observation from another backend must preserve the typed pending operation identity")
+	assert.Equal(t, original.attemptOperationID, mismatched.attemptOperationID)
+	assert.Equal(t, original.attemptRequestSnapshot, mismatched.attemptRequestSnapshot)
+	assert.False(t, mismatched.AttemptOperationID().Valid(),
+		"the identity must survive for repair without granting settlement authority")
 	conflict := s.Lookup("conflict")
 	assert.Equal(t, StateUnusable, conflict.State())
 	assert.ElementsMatch(t,
@@ -1893,7 +1897,10 @@ func TestStore_ProjectInventoryAppliesPositiveAndConflictOutcomesAtomically(t *t
 	require.NoError(t, err)
 	defer reopened.Close()
 	assert.Equal(t, "backend-positive", reopened.Lookup("positive").Backend)
-	assert.Equal(t, "backend-replacement", reopened.Lookup("mismatched").Backend)
+	assert.Equal(t, StateUnusable, reopened.Lookup("mismatched").State())
+	assert.Empty(t, reopened.Lookup("mismatched").Backend)
+	assert.Equal(t, mismatched.ConflictBackends, reopened.Lookup("mismatched").ConflictBackends)
+	assert.Equal(t, original.attemptOperationID, reopened.Lookup("mismatched").attemptOperationID)
 	assert.Equal(t, "backend-attempted", reopened.Lookup("mismatched").Attempt)
 	assert.True(t, reopened.Lookup("conflict").Conflict)
 }

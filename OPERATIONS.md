@@ -1720,8 +1720,10 @@ depends on the unavailable backend, not every healthy node.
    A live owner can keep a known teardown route while its lifecycle is
    quarantined. If a claim prevents immediate projection, Fred records
    the contradictory reporters and the affected placement revision in
-   `inventory_disputes`. Allow the claim to settle and check that the next
-   sweep completes. A restart, a silent peer or a later matching report
+   `inventory_disputes`. Allow the store claim to settle and check that
+   the next sweep completes. It can commit a denial even if the operation
+   registry is still waiting for a callback. The denial preserves the
+   outstanding operation for repair. A restart, a silent peer or a later matching report
    cannot erase the contradiction. An unsent maintenance request loses
    delivery authority. An exact receipt for an already accepted update can
    still complete that request without publishing runtime status. Preserve

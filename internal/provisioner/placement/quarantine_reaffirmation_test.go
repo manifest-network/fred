@@ -133,6 +133,11 @@ func (fixture quarantineReaffirmationFixture) collect(t *testing.T, scenario str
 
 func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario string) *ReconciliationSweep {
 	t.Helper()
+	return fixture.observeWithSibling(t, scenario, "")
+}
+
+func (fixture quarantineReaffirmationFixture) observeWithSibling(t *testing.T, scenario, sibling string) *ReconciliationSweep {
+	t.Helper()
 	sweep, err := fixture.reconciliation.BeginSweep()
 	require.NoError(t, err)
 	t.Cleanup(sweep.End)
@@ -167,6 +172,8 @@ func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario str
 			} else {
 				rows = []backend.ProvisionInfo{row}
 			}
+		} else if sibling != "" {
+			rows = []backend.ProvisionInfo{{LeaseUUID: sibling, BackendName: name}}
 		}
 		id := testBackendStorageID(name)
 		if name == "backend-b" && scenario == "changed peer identity" {

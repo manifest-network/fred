@@ -27,7 +27,7 @@ func (s *Store) observeQuarantineReaffirmationLocked(
 ) quarantineReaffirmation {
 	if !fence.valid() || fence.issuer != s || fence.epoch != s.authorityEpoch ||
 		fence.sweepID != s.pendingInventorySweepID ||
-		s.mutationRevisionLocked(leaseUUID) > fence.revision {
+		s.mutationRevisionLocked(leaseUUID) > fence.revision || s.inventoryDisputedLocked(leaseUUID) {
 		return quarantineReaffirmation{}
 	}
 	record := s.cache[leaseUUID]
@@ -104,7 +104,7 @@ func (proof quarantineReaffirmation) placementLocked(s *Store) (Placement, bool)
 		return Placement{}, false
 	}
 	record, present := s.cache[proof.revision.leaseUUID]
-	if !present || record.revision != proof.revision.value ||
+	if !present || record.revision != proof.revision.value || s.inventoryDisputedLocked(proof.revision.leaseUUID) ||
 		s.lifecycleCache[proof.revision.leaseUUID] != proof.capability {
 		return Placement{}, false
 	}

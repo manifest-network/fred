@@ -232,13 +232,15 @@ func TestRetiredReaffirmationDoesNotReviveGeneration(t *testing.T) {
 func TestRetiredReaffirmationRejectsInexactObservation(t *testing.T) {
 	for _, scenario := range []string{"wrong generation", "unknown generation", "legacy generation", "wrong tenant", "wrong provider", "missing principal", "missing peer", "retention only"} {
 		t.Run(scenario, func(t *testing.T) {
-			f, saved := retiredConflict(t)
-			before := requireRetiredConflict(t, f.store, saved)
 			for _, policy := range []string{"omitted", "submitted"} {
 				if policy == "submitted" && (scenario == "retention only" || scenario == "missing peer") {
 					continue
 				}
 				t.Run(policy, func(t *testing.T) {
+					// Compare both callers from the same starting state.
+					// A second sweep can commit a previous denial.
+					f, saved := retiredConflict(t)
+					before := requireRetiredConflict(t, f.store, saved)
 					sweep := f.collect(t, scenario)
 					projection := ReconciliationProjection{}
 					if policy == "submitted" {
@@ -247,6 +249,20 @@ func TestRetiredReaffirmationRejectsInexactObservation(t *testing.T) {
 					_, err := sweep.Project(projection)
 					require.NoError(t, err)
 					require.Equal(t, before, requireRetiredConflict(t, f.store, saved))
+					sweep.End()
+					switch scenario {
+					case "wrong generation", "legacy generation", "wrong tenant", "wrong provider":
+						repeated := f.collect(t, scenario)
+						_, err = repeated.Project(projection)
+						require.NoError(t, err)
+						repeated.End()
+						after := f.store.Lookup(reconciliationSweepLease)
+						require.True(t, after.ConflictOwnersUnknown)
+						require.False(t, after.CanResolveUntrustedPositive("backend-a"))
+						require.Equal(t, saved, f.store.lifecycleCache[reconciliationSweepLease])
+						requireRetiredSource(t, f.store, false)
+						require.True(t, f.store.CurrentAdmissionBaseline().Valid())
+					}
 				})
 			}
 		})
