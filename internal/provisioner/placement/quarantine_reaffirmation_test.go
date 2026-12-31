@@ -184,6 +184,52 @@ func (fixture quarantineReaffirmationFixture) observeWithSibling(t *testing.T, s
 	return sweep
 }
 
+// The original hold already excludes the affected owner. A second sealed
+// read of the same endpoint may leave that hold in place indefinitely.
+// Other leases must still be able to complete work on every such sweep.
+func TestInventoryDisputeBusyHoldDoesNotStallSibling(t *testing.T) {
+	const lease, sibling = reconciliationSweepLease, fencedAvailabilitySibling
+	for _, state := range []string{"live", "retired"} {
+		for _, scenario := range []string{"retention only", "missing principal", "unknown generation"} {
+			t.Run(state+"/"+scenario, func(t *testing.T) {
+				f := newReaffirmationFixture(t, true)
+				setProviderControlPlaneForTest(t, f.coordinator.execution, nil)
+				if state == "retired" {
+					result, err := f.store.retireLifecycle(lease, f.store.CurrentLifecycle(lease).ID())
+					require.NoError(t, err)
+					require.True(t, result.RetiredNow())
+				}
+				f.quarantine(t)
+				held := f.store.Lookup(lease)
+				saved := f.store.lifecycleCache[lease]
+				for pass := range 2 {
+					sweep := f.observeWithSibling(t, scenario, sibling)
+					require.True(t, sweep.WasInFlight(lease))
+					projected, err := sweep.Project()
+					require.NoError(t, err)
+					require.Equal(t, held, f.store.Lookup(lease))
+					require.Equal(t, saved, f.store.lifecycleCache[lease])
+					require.False(t, f.coordinator.tryClaimCallback(lease, f.initiation.ID()).Claimed())
+					requireRetiredSource(t, f.store, false)
+					require.Equal(t, StateConfirmed, projected.Record(sibling).State())
+					action, disposition, err := projected.ObserveLiveAction(t.Context(), sibling)
+					require.NoError(t, err)
+					require.Equal(t, ReconciliationObservationReady, disposition, "pass %d", pass+1)
+					require.True(t, projected.AdmissionBaseline().Valid())
+					if pass == 1 {
+						result := f.reconciliation.Provision(t.Context(), action, nil, PayloadFingerprint{})
+						require.NoError(t, result.Err())
+						require.Equal(t, "backend-b", result.BackendName())
+						require.True(t, result.Dispatch().Applied())
+					}
+					require.True(t, f.reconciliation.ReleaseAction(action))
+					sweep.End()
+				}
+			})
+		}
+	}
+}
+
 func TestQuarantineReaffirmationPreservesExactInFlightGeneration(t *testing.T) {
 	for _, kind := range []operation.Kind{operation.KindProvision, operation.KindRestore} {
 		for _, confirmed := range []bool{false, true} {

@@ -1709,7 +1709,12 @@ depends on the unavailable backend, not every healthy node.
    missing stored principal, the reported tenant and provider must still
    match the provider and any preserved request. Fred keeps the original
    record, including any missing fields. Callbacks and maintenance stay
-   disabled. Retention alone cannot clear a retired owner's hold.
+   disabled. Once the operation is idle, a complete paired inventory
+   that shows only retention at the same pinned owner can also clear
+   a transient hold. While the operation is active, this evidence
+   leaves the hold in place and unrelated leases can proceed. Both
+   placing and clearing a hold change the placement revision. Refresh
+   any plan that predates the hold before trying another restore.
 
    A contradictory provision from that endpoint, even when also reported
    as retained, can instead leave a single candidate with

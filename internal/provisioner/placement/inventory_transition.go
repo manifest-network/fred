@@ -229,13 +229,18 @@ func (report inventoryReport) reaffirmsOwner() bool {
 	return report.identity == ownerMatching && report.principal.valid()
 }
 
+// A sole reporter can account for the endpoint named by an existing
+// transient hold. Resolving that hold also needs evidence of the owner.
+func (report inventoryReport) coversHold(record Placement, c lifecycleCapability) bool {
+	return report.sole && !record.unusable && record.CanResolveUntrustedPositive(report.name) &&
+		c.usable() && lifecycleBindingProblem(record, c) == ""
+}
+
 // A busy operation may recover from an observation-only hold without
 // replacing any owner, principal, operation field or generation. This
 // decision and its consumption both occur under the Store lock.
 func (report inventoryReport) canReaffirm(lease string, record Placement, c lifecycleCapability) bool {
-	if report.kind != provisionReport || !report.sole || !report.reaffirmsOwner() ||
-		record.unusable || !record.CanResolveUntrustedPositive(report.name) ||
-		!c.usable() || lifecycleBindingProblem(record, c) != "" {
+	if report.kind != provisionReport || !report.reaffirmsOwner() || !report.coversHold(record, c) {
 		return false
 	}
 	if record.Attempt != "" {
@@ -304,13 +309,24 @@ func (input inventoryInput) represented(report inventoryReport) bool {
 		!c.localStorage.Valid() && !c.needsPersistence {
 		return true
 	}
-	if report.identity != ownerMatching && report.identity != ownerNeutral {
+	// A busy confirmed owner may keep the same durable hold across
+	// arbitrarily many incomplete identity reads. The hold already
+	// denies use of this lease. It must not stall unrelated leases.
+	held := input.protection == inventoryOperationActive && record.Attempt == "" &&
+		record.Backend == report.name && report.coversHold(record, c)
+	switch report.identity {
+	case ownerMatching, ownerNeutral:
+	case ownerRejected:
+		if !held {
+			return false
+		}
+	default:
 		return false
 	}
 	switch report.kind {
 	case retentionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveRetention})
-		return seen && record.representsRetention(report.reporters)
+		return seen && (held || record.representsRetention(report.reporters))
 	case provisionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveProvision})
 		return seen && present && (record.Backend == report.name || record.Attempt == report.name ||
