@@ -312,7 +312,7 @@ func (s *Store) restoreRetrySourceLocked(claim AttemptClaim) (restoreSourceIdent
 	current, route := s.restoreRouteLocked(lease)
 	switch route {
 	case routeAbsent:
-		return none, nil
+		return s.absentRestoreRetrySourceLocked(lease, claim)
 	case routeAmbiguous:
 		return none, errors.New("restore source placement is ambiguous")
 	case routeLocal, routePinnedRetention:
@@ -323,4 +323,33 @@ func (s *Store) restoreRetrySourceLocked(claim AttemptClaim) (restoreSourceIdent
 		}
 	}
 	return none, errors.New("restore source placement no longer matches attempted backend")
+}
+
+// Detached lifecycle rows intentionally outlive placement deletion. Even after
+// the source placement is pruned, a same-ID retry must respect detached
+// contradiction withdrawals, corruption, cross-backend owners, and principal
+// mismatches, and bind the detached evidence to admitRestoreCall's recheck.
+func (s *Store) absentRestoreRetrySourceLocked(lease string, claim AttemptClaim) (restoreSourceIdentity, error) {
+	var none restoreSourceIdentity
+	request := claim.requestSnapshot
+	if !request.Valid() || request.ProviderUUID() != s.providerUUID {
+		return none, errors.New("restore source placement no longer matches attempted backend")
+	}
+	identity := s.sourceIdentityLocked(lease, Placement{Backend: claim.backendName})
+	c, present := s.lifecycleCache[lease]
+	if !present {
+		return identity, nil
+	}
+	if c.rawCorrupt || c.needsPersistence || c.attemptBackend != "" ||
+		(c.backend != "" && c.backend != claim.backendName) ||
+		!c.principal.validOptional() || (c.principal.valid() && c.principal.providerUUID != s.providerUUID) {
+		return none, errors.New("restore source placement no longer matches attempted backend")
+	}
+	usableOwner := c.usable() && c.backend == claim.backendName
+	pinnedLocal := !c.retired && c.localStorage.Valid() && c.localStorage == identity.storageID
+	if (!usableOwner && !pinnedLocal) ||
+		!c.matchesRestorePrincipal(Placement{}, runtimePrincipal{tenant: request.Tenant(), providerUUID: request.ProviderUUID()}) {
+		return none, errors.New("restore source placement no longer matches attempted backend")
+	}
+	return identity, nil
 }

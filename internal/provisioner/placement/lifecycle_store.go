@@ -770,58 +770,29 @@ func clearAttemptLifecycle(
 	return capability
 }
 
-func projectPositiveLifecycle(
-	capability lifecycleCapability,
-	capabilityExists bool,
-	existing Placement,
-	exists bool,
-	backendName string,
-	observation LifecycleObservation,
-	observationPresent bool,
-) (lifecycleCapability, bool, bool) {
-	if exists && existing.Attempt == backendName &&
-		existing.attemptOperationID.Valid() {
-		wantID, err := lifecycleIDForOperation(existing.attemptOperationID)
-		markerExact := err == nil && capabilityExists && capability.usable() &&
-			capability.attemptBackend == backendName && capability.attemptID == wantID
-		if err == nil && observationPresent &&
-			observation.Kind == LifecycleObservationTyped &&
-			observation.ID == wantID && markerExact {
-			return promoteAttemptLifecycle(
-				backendName, existing.attemptOperationID, existing.attemptRequestSnapshot,
-			), true, true
-		}
-		if markerExact && capability.backend == "" {
-			if observationPresent {
-				switch observation.Kind {
-				case LifecycleObservationLegacy:
-					capability.backend = backendName
-					return capability, true, false
-				case LifecycleObservationTyped:
-					capability.backend = backendName
-					capability.id = observation.ID
-					return capability, true, false
-				case LifecycleObservationUnusable:
-					break
-				default:
+// Consume the classification made before projection. A reported older
+// generation cannot settle a pending attempt on the same backend.
+func (owner inventoryOwner) positiveLifecycle(report inventoryReport) (lifecycleCapability, bool, bool) {
+	capability, capabilityExists := owner.capability, owner.hasCapability
+	existing, exists := owner.record, owner.exists
+	backendName, observation, observationPresent := report.name, report.generation, report.kind == provisionReport
+	if existing.Attempt != "" {
+		if observationPresent {
+			switch report.identity {
+			case ownerMatching:
+				return promoteAttemptLifecycle(backendName, existing.attemptOperationID, existing.attemptRequestSnapshot), true, true
+			case ownerEarlier:
+				capability.backend, capability.id = backendName, observation.ID
+				return capability, true, false
+			case ownerNeutral:
+				if owner.hasAttemptMarker(backendName) {
 					return capability, true, false
 				}
-			} else {
-				// A first provision attempt has no older current generation. Retention
-				// evidence cannot settle or establish one, but must not destroy the
-				// exact marker a later callback/active observation can recover.
-				return capability, true, false
 			}
-		}
-		if markerExact && capability.backend == backendName &&
-			lifecycleObservationConsistent(observation, observationPresent, capability) {
-			// The backend still reports the older durable generation. Preserve both
-			// that current authority and the newer exact attempt marker so only its
-			// matching callback or a later exact inventory observation can settle it.
+		} else if capability.backend == "" && owner.hasAttemptMarker(backendName) {
+			// Retention does not establish a live generation.
 			return capability, true, false
 		}
-		// Inventory is observation-only. A missing/corrupt marker or a generation
-		// mismatch cannot be reconstructed from a placement operation ID.
 		quarantined, persist := quarantineProjectedLifecycle(capability, capabilityExists)
 		return quarantined, persist, false
 	}

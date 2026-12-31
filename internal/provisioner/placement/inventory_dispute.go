@@ -67,7 +67,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report inve
 		return inventoryDispute{}
 	}
 	names := append(slices.Clone(report.reporters), record.Backend, record.Attempt)
-	if record.Backend == "" && record.Attempt == "" && c.backend != "" {
+	if record.Backend == "" && c.backend != "" {
 		names = append(names, c.backend)
 	}
 	hard := report.kind == overlapReport && report.identity == ownerContradiction

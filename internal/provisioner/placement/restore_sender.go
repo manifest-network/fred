@@ -163,14 +163,14 @@ func admitRestoreCall[I restoreIntent](sender restoreSender, done <-chan struct{
 		if err := store.checkRestoreDispatchLocked(issued.restore); err != nil {
 			return noCall, err
 		}
-		bound, ok := coordinator.bindRestoreBackendLocked(issued)
-		if !ok {
-			return noCall, ErrOperationSettlementGenerationUnavailable
-		}
 		select {
 		case <-done:
 			return noCall, context.Canceled
 		default:
+		}
+		bound, ok := coordinator.bindRestoreBackendLocked(issued)
+		if !ok {
+			return noCall, ErrOperationSettlementGenerationUnavailable
 		}
 		call, ok := coordinator.beginRestoreCallLocked(bound)
 		if !ok {

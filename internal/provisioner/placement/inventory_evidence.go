@@ -81,6 +81,11 @@ func (owner inventoryOwner) compare(report inventoryReport) ownerEvidence {
 		return owner.compareRetention(report.principal)
 	}
 	identity := owner.compareProvision(report)
+	// Omitted legacy fields are valid. A partial principal can refute an
+	// owner, but cannot establish one, even with a damaged attempt marker.
+	if identity != ownerContradiction && !report.principal.validOptional() {
+		identity = ownerRejected
+	}
 	if report.kind != overlapReport || identity == ownerContradiction {
 		return identity
 	}
@@ -170,57 +175,54 @@ func (owner inventoryOwner) compareProvision(report inventoryReport) ownerEviden
 	return evidence
 }
 
-// An outstanding attempt and its previous owner can both be represented on
-// one backend. A report matching the older generation cannot settle the new
-// attempt. Compare the principal only to the generation that was reported.
+// A quarantined marker cannot establish a generation from inventory.
+// Its journaled request remains available to exact callback recovery.
+func (owner inventoryOwner) hasAttemptMarker(name string) bool {
+	record, c := owner.record, owner.capability
+	id, err := lifecycleIDForOperation(record.attemptOperationID)
+	return err == nil && record.Attempt == name && record.attemptRequestSnapshot.Valid() &&
+		owner.hasCapability && c.usable() && c.attemptBackend == name && c.attemptID == id
+}
+
+// Decide which generation the observation describes before interpreting its
+// tenant. An omitted legacy principal can settle the exact pending generation
+// but cannot release a prior hold.
 func (owner inventoryOwner) compareAttemptOwner(
 	name string, generation LifecycleObservation, observed runtimePrincipal,
 ) ownerEvidence {
 	record, c := owner.record, owner.capability
 	request := record.attemptRequestSnapshot
-	id, err := lifecycleIDForOperation(record.attemptOperationID)
-	knownAttempt := err == nil && record.Attempt == name && c.attemptBackend == name &&
-		c.attemptID == id && request.Valid()
+	marked := owner.hasAttemptMarker(name)
 	unknown := generation.Kind == LifecycleObservationUnknown
 	current := c.backend == name && lifecycleObservationConsistent(generation, true, c)
-	attempt := knownAttempt && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == id))
-	// A duplicate request may discover a previously unknown generation
-	// already installed on the same backend. Keep that teardown owner and
-	// the outstanding attempt separate. This cannot undo a prior hold.
-	earlier := knownAttempt && !record.Conflict && (record.Backend == "" || record.Backend == name) && c.backend == "" &&
-		!attempt && (generation.Kind == LifecycleObservationTyped || generation.Kind == LifecycleObservationLegacy)
-	if !current && strings.TrimSpace(observed.tenant) != "" && request.Valid() && observed.tenant != request.Tenant() {
-		return ownerContradiction
-	}
-	if earlier {
-		return ownerEarlier
-	}
-	if !current && !attempt {
-		if !knownAttempt && c.backend != name {
-			// Keep the operation recoverable by its own callback. A
-			// damaged marker cannot be repaired by this observation.
-			return ownerUnbound
-		}
-		return ownerContradiction
-	}
+	attempt := marked && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == c.attemptID))
 	if strings.TrimSpace(observed.tenant) != "" {
 		current = current && c.acceptsTenant(observed.tenant)
-		attempt = attempt && observed.tenant == request.Tenant()
-		if !current && !attempt {
+		if !current && request.Valid() && request.Tenant() != observed.tenant {
 			return ownerContradiction
 		}
+		attempt = attempt && request.Tenant() == observed.tenant
 	}
-	if observed == (runtimePrincipal{}) {
+	switch {
+	case attempt && !unknown:
+		if observed.valid() && request.ProviderUUID() != observed.providerUUID {
+			return ownerContradiction
+		}
+		return ownerMatching
+	case current || attempt:
 		return ownerNeutral
-	}
-	if !observed.valid() {
-		return ownerRejected
-	}
-	if !attempt || unknown {
-		return ownerNeutral
-	}
-	if request.ProviderUUID() != observed.providerUUID {
+	case c.backend != "":
+		return ownerContradiction
+	case !marked:
+		// Preserve the original request, never reconstruct its marker.
+		if generation.Kind == LifecycleObservationUnusable {
+			return ownerRejected
+		}
+		return ownerUnbound
+	case !record.Conflict && (record.Backend == "" || record.Backend == name) &&
+		(generation.Kind == LifecycleObservationTyped || generation.Kind == LifecycleObservationLegacy):
+		return ownerEarlier
+	default:
 		return ownerContradiction
 	}
-	return ownerMatching
 }

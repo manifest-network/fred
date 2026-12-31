@@ -44,7 +44,7 @@ func requireRetiredSource(t *testing.T, s *Store, available bool) {
 }
 
 func TestIdleRetiredQuarantineNeedsExactEvidence(t *testing.T) {
-	for _, scenario := range []string{"unknown generation", "missing principal", "missing peer", "retention only"} {
+	for _, scenario := range []string{"unknown generation", "missing principal", "missing peer"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, saved := retiredConflict(t)
 			f = f.reopen(t)
@@ -56,6 +56,43 @@ func TestIdleRetiredQuarantineNeedsExactEvidence(t *testing.T) {
 			requireRetiredConflict(t, f.store, saved)
 			requireRetiredSource(t, f.store, false)
 			projectIdleOwner(t, f, "exact")
+			requireRetirementPreserved(t, f, before, saved)
+			requireRetiredSource(t, f.store, true)
+		})
+	}
+}
+
+func TestIdleRetiredRetentionClearsTransientHold(t *testing.T) {
+	const lease = reconciliationSweepLease
+	for _, trigger := range []string{"untrusted endpoint", "partial principal"} {
+		t.Run(trigger, func(t *testing.T) {
+			var f quarantineReaffirmationFixture
+			var saved lifecycleCapability
+			if trigger == "untrusted endpoint" {
+				f, saved = retiredConflict(t)
+				f = f.reopen(t)
+			} else {
+				f, saved = idleRetiredOwner(t)
+				projectIdleOwner(t, f, "missing principal")
+				f = f.reopen(t)
+			}
+			before := requireRetiredConflict(t, f.store, saved)
+			requireRetiredSource(t, f.store, false)
+
+			// Partial sweep without peer coverage cannot lift the hold.
+			partial := retiredSweep(t, f, "backend-a", nil, true, true)
+			_, err := partial.Project()
+			require.NoError(t, err)
+			partial.End()
+			requireRetiredSource(t, f.store, false)
+			require.Equal(t, before, requireRetiredConflict(t, f.store, saved))
+
+			// Complete sole retention clears the transient hold without reviving
+			// callback or maintenance authority, restoring paid retained storage.
+			projectIdleOwner(t, f, "retention only")
+			requireRetirementPreserved(t, f, before, saved)
+			requireRetiredSource(t, f.store, true)
+			f = f.reopen(t)
 			requireRetirementPreserved(t, f, before, saved)
 			requireRetiredSource(t, f.store, true)
 		})
@@ -103,4 +140,58 @@ func TestIdleRetiredContradictionBlocksRestore(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestIdleRetiredPendingTenantRestrictionClearsHoldOnExactProvision(t *testing.T) {
+	const lease = reconciliationSweepLease
+	f, _ := idleRetiredOwner(t)
+	requireDeleteRecord(t, f.store, lease)
+	row := f.row
+	row.Tenant, row.ProviderUUID = "", ""
+	projectRetiredRow(t, f, "backend-a", row)
+	current := f.store.lifecycleCache[lease]
+	require.True(t, current.usable())
+	require.False(t, current.principal.valid())
+	retired, err := f.store.retireLifecycle(lease, current.id)
+	require.NoError(t, err)
+	require.True(t, retired.RetiredNow())
+	saved := f.store.lifecycleCache[lease]
+
+	// Put the retired owner into an untrusted-positive hold.
+	f = f.reopen(t)
+	quarantine, err := f.reconciliation.BeginSweep()
+	require.NoError(t, err)
+	require.NoError(t, quarantine.collection.RecordUntrusted("backend-a", []string{lease}))
+	require.NoError(t, quarantine.SealInventory())
+	_, err = quarantine.Project()
+	require.NoError(t, err)
+	quarantine.End()
+	requireRetiredSource(t, f.store, false)
+
+	// Hold an active operation while observing an unknown-generation provision
+	// carrying the tenant, persisting a real durable RestrictTenant dispute.
+	leaseClaim := f.coordinator.operations.TryClaimLeaseNow(lease)
+	require.True(t, leaseClaim.Acquired())
+	started := f.coordinator.operations.TryInitiateProvisionClaimed(
+		leaseClaim.Claim(), testProvisionInitiation(t, lease, f.row.Tenant, "backend-a"),
+	)
+	require.True(t, started.Started())
+	unknownGen := f.row
+	unknownGen.LifecycleGeneration = nil
+	projectRetiredRow(t, f, "backend-a", unknownGen)
+	require.True(t, f.coordinator.operations.ReleaseLease(leaseClaim.Claim()))
+
+	// Reopen idle: durable RestrictTenant is loaded alongside the untrusted hold.
+	f = f.reopen(t)
+	require.Contains(t, f.store.inventoryDisputes, lease)
+	require.Equal(t, f.row.Tenant, f.store.inventoryDisputes[lease].RestrictTenant)
+	requireRetiredSource(t, f.store, false)
+
+	projectIdleOwner(t, f, "exact")
+	f = f.reopen(t)
+	requireRetiredSource(t, f.store, true)
+	saved.localTenant = f.row.Tenant
+	require.Equal(t, saved, f.store.lifecycleCache[lease])
+	require.True(t, f.store.CurrentLifecycle(lease).Retired())
+	require.Empty(t, f.store.inventoryDisputes)
 }

@@ -21,9 +21,16 @@ func (coordinator *AuthenticatedCallbackCoordinator) finishDisputedMaintenance(c
 	lease := callback.LeaseUUID()
 	s.mu.RLock()
 	c := s.lifecycleCache[lease]
+	selectorMatches := false
+	switch callback.Selector() {
+	case callbackwire.SelectorLegacy:
+		selectorMatches = !c.id.Valid()
+	case callbackwire.SelectorLifecycle:
+		selectorMatches = c.id.Valid()
+	}
 	exact := s.inventoryDisputedLocked(lease) &&
 		maintenanceAuthorityAvailable(s.cache[lease], c, s.providerUUID) &&
-		c.id == callback.LifecycleID() && c.id.Valid() != (callback.Selector() == callbackwire.SelectorLegacy)
+		c.id == callback.LifecycleID() && selectorMatches
 	s.mu.RUnlock()
 	if !exact {
 		return nil

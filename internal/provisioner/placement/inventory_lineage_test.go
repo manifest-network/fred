@@ -373,3 +373,30 @@ func TestInventoryDisputeSettlementOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestInventorySupersededDoesNotDropNewTenantRestriction(t *testing.T) {
+	const lease = reconciliationSweepLease
+	f, _ := idleRetiredOwner(t)
+	requireDeleteRecord(t, f.store, lease)
+	row := f.row
+	row.Tenant, row.ProviderUUID = "", ""
+	projectRetiredRow(t, f, "backend-a", row)
+	current := f.store.lifecycleCache[lease]
+	require.True(t, current.usable())
+	require.Empty(t, current.localTenant)
+	require.False(t, current.principal.valid())
+
+	// Begin a sweep observing a new tenant restriction, then supersede the
+	// sweep fence with a benign retirement before projection.
+	sweep := retiredSweep(t, f, "backend-a", &f.row, false, false)
+	defer sweep.End()
+	retired, err := f.store.retireLifecycle(lease, current.id)
+	require.NoError(t, err)
+	require.True(t, retired.RetiredNow())
+
+	projected, err := sweep.Project()
+	require.NoError(t, err)
+	require.True(t, projected.fenced(lease))
+	require.ErrorIs(t, f.store.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive,
+		"superseded sweep must not drop a newly learned tenant restriction as represented")
+}

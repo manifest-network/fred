@@ -66,7 +66,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	pending := input.prior.Revision != 0
 	switch input.protection {
 	case inventorySuperseded:
-		if !pending && input.represented(report) {
+		if !pending && !denial.stronger() && input.represented(report) {
 			return inventoryFenced{}
 		}
 		return inventoryUnresolved{dispute: input.prior}
@@ -81,7 +81,7 @@ func (input inventoryInput) decide() inventoryDecision {
 		return input.deferObservation(report, denial)
 	}
 	inFlight := input.protection == inventoryOperationActive
-	if !pending && (inFlight || c.retired) && report.canReaffirm(owner.lease, record, c) {
+	if (!pending || denial.RestrictTenant != "") && (inFlight || c.retired) && report.canReaffirm(owner.lease, record, c) {
 		record.Conflict, record.ConflictOwnersUnknown, record.untrustedPositive = false, false, false
 		record.ConflictBackends = nil
 		return owner.restrictTenant(&inventoryChange{placement: record}, denial.RestrictTenant)
@@ -105,11 +105,14 @@ func (input inventoryInput) decide() inventoryDecision {
 	return owner.restrictTenant(change, denial.RestrictTenant)
 }
 
+func (dispute inventoryDispute) stronger() bool {
+	return dispute.RestrictTenant != "" || dispute.RequireConflict || len(dispute.Backends) > 1
+}
+
 // A prior withdrawal can cover a repeated contradiction. It cannot
 // cover a new tenant limit or a physical ownership dispute.
 func (input inventoryInput) deferObservation(report inventoryReport, denial inventoryDispute) inventoryDecision {
-	stronger := denial.RestrictTenant != "" || denial.RequireConflict || len(denial.Backends) > 1
-	if input.prior.Revision == 0 && !stronger && input.represented(report) {
+	if input.prior.Revision == 0 && !denial.stronger() && input.represented(report) {
 		return inventoryFenced{}
 	}
 	return inventoryUnresolved{dispute: denial}
@@ -173,7 +176,7 @@ func (owner inventoryOwner) project(report inventoryReport, complete bool, denia
 	}
 	switch report.kind {
 	case overlapReport:
-		if report.identity == ownerMatching {
+		if report.reaffirmsOwner() {
 			return nil
 		}
 		return hold()
@@ -199,12 +202,20 @@ func (owner inventoryOwner) project(report inventoryReport, complete bool, denia
 		}
 		return hold()
 	}
-	if report.identity == ownerRejected {
+	switch report.identity {
+	case ownerNeutral, ownerMatching, ownerEarlier, ownerUnbound:
+		// Only these observations can reach adoption.
+	default:
 		return hold()
 	}
 	if c.retired && record.Attempt == "" {
 		if record.unusable || record.Backend != report.name || !c.routesRestore(record) {
 			return disputeInventory(record, c, denial, now)
+		}
+		if record.Conflict && report.sole && report.releasesHold(record, c, complete) {
+			record.Conflict, record.ConflictOwnersUnknown, record.untrustedPositive = false, false, false
+			record.ConflictBackends = nil
+			return &inventoryChange{placement: record}
 		}
 		return nil
 	}
@@ -214,11 +225,15 @@ func (owner inventoryOwner) project(report inventoryReport, complete bool, denia
 	return owner.adopt(report, complete, now)
 }
 
+func (report inventoryReport) reaffirmsOwner() bool {
+	return report.identity == ownerMatching && report.principal.valid()
+}
+
 // A busy operation may recover from an observation-only hold without
 // replacing any owner, principal, operation field or generation. This
 // decision and its consumption both occur under the Store lock.
 func (report inventoryReport) canReaffirm(lease string, record Placement, c lifecycleCapability) bool {
-	if report.kind != provisionReport || !report.sole || report.identity != ownerMatching ||
+	if report.kind != provisionReport || !report.sole || !report.reaffirmsOwner() ||
 		record.unusable || !record.CanResolveUntrustedPositive(report.name) ||
 		!c.usable() || lifecycleBindingProblem(record, c) != "" {
 		return false
@@ -254,7 +269,7 @@ func (report inventoryReport) releasesHold(record Placement, c lifecycleCapabili
 	if record.Backend == "" && record.Attempt == "" {
 		return true
 	}
-	return report.identity == ownerMatching ||
+	return report.reaffirmsOwner() ||
 		(c.backend == "" && !record.attemptOperationID.Valid() && report.identity == ownerNeutral)
 }
 
@@ -276,7 +291,7 @@ func (input inventoryInput) represented(report inventoryReport) bool {
 		return true
 	}
 	if report.kind == overlapReport {
-		return report.identity == ownerMatching
+		return report.reaffirmsOwner()
 	}
 	if input.only.class == 0 || len(report.reporters) != 1 {
 		return false
@@ -309,9 +324,7 @@ func (owner inventoryOwner) adopt(report inventoryReport, complete bool, now tim
 	prior, hadLifecycle := owner.capability, owner.hasCapability
 	name := report.name
 	candidate := projectPositivePlacement(record, exists, name, now)
-	c, persist, settled := projectPositiveLifecycle(
-		prior, hadLifecycle, record, exists, name, report.generation, report.kind == provisionReport,
-	)
+	c, persist, settled := owner.positiveLifecycle(report)
 	if settled {
 		// Preserve the exact operation fields for callback recovery.
 		candidate.Attempt = ""

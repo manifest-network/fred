@@ -257,8 +257,14 @@ func TestIdleRetiredInventoryOwnerCanRecoverTransientHold(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
 		legacy, unknownPrincipal bool
+		recovery                 string
 	}{
-		{"legacy", true, false}, {"unrecorded principal", false, true}, {"legacy unrecorded principal", true, true},
+		{"legacy/exact", true, false, "exact"},
+		{"legacy/retention", true, false, "retention only"},
+		{"unrecorded principal/exact", false, true, "exact"},
+		{"unrecorded principal/retention", false, true, "retention only"},
+		{"legacy unrecorded principal/exact", true, true, "exact"},
+		{"legacy unrecorded principal/retention", true, true, "retention only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := idleRetiredOwner(t)
@@ -293,11 +299,9 @@ func TestIdleRetiredInventoryOwnerCanRecoverTransientHold(t *testing.T) {
 			requireRetiredSource(t, f.store, false)
 			projectIdleOwner(t, f, "missing peer")
 			requireRetiredSource(t, f.store, false)
-			projectIdleOwner(t, f, "retention only")
-			requireRetiredSource(t, f.store, false)
 			projectIdleOwner(t, f, "unknown generation")
 			requireRetiredSource(t, f.store, false)
-			projectIdleOwner(t, f, "exact")
+			projectIdleOwner(t, f, tc.recovery)
 			f = f.reopen(t)
 			requireRetiredSource(t, f.store, true)
 			if tc.unknownPrincipal {
