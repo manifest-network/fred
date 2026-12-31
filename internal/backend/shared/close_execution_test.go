@@ -3,8 +3,12 @@ package shared
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,6 +18,7 @@ import (
 
 type testCloseInventory struct {
 	removed []string
+	deleted atomic.Bool
 	observe func(string)
 }
 
@@ -22,12 +27,14 @@ func (i *testCloseInventory) Delete(lease string) bool {
 		i.observe(lease)
 	}
 	i.removed = append(i.removed, lease)
+	i.deleted.Store(true)
 	return true
 }
 
 func watchCloseInventory(t *testing.T, s *CloseSettlement, expected string) *testCloseInventory {
 	t.Helper()
-	return &testCloseInventory{observe: func(lease string) {
+	inventory := s.inventory.(*testCloseInventory)
+	inventory.observe = func(lease string) {
 		t.Helper()
 		require.Equal(t, expected, lease)
 		// Replay has a committed entry, but cannot select it yet. Another
@@ -48,7 +55,8 @@ func watchCloseInventory(t *testing.T, s *CloseSettlement, expected string) *tes
 		_, found, err := s.callbacks.getCloseIntentLocked(lease)
 		require.NoError(t, err)
 		require.False(t, found)
-	}}
+	}
+	return inventory
 }
 
 type testCloseMutation struct {
@@ -73,7 +81,7 @@ func bindTestCloseMutation(
 		}
 	}
 	require.NoError(t, BindCloseSubstrateExecutor(
-		settlement,
+		settlement, &testCloseInventory{},
 		func(ctx context.Context, _ string) (context.Context, func(), error) {
 			return ctx, func() {}, nil
 		},
@@ -122,22 +130,15 @@ func TestCloseExecutionDestroyedCrossesDurableGenerationAndSettlesOnce(t *testin
 	outcome := settlement.ExecuteClose(context.Background(), execution)
 	destroyed, ok := outcome.(CloseExecutionDestroyed)
 	require.True(t, ok)
-	for _, missing := range []CloseInventory{nil, (*testCloseInventory)(nil)} {
-		_, err = settlement.CompleteClose(destroyed, missing)
-		require.ErrorContains(t, err, "inventory")
-		_, found, err = settlement.GetCloseIntent(spec.LeaseUUID)
-		require.NoError(t, err)
-		require.True(t, found)
-	}
 	inventory := watchCloseInventory(t, settlement, spec.LeaseUUID)
-	entry, err := settlement.CompleteClose(destroyed, inventory)
+	entry, err := settlement.CompleteClose(destroyed)
 	require.NoError(t, err)
 	assert.Equal(t, "deprovisioned", string(entry.Status))
 	assert.False(t, entry.Retained)
 	release, ok := settlement.callbacks.tryLockDeliveryLease(spec.LeaseUUID)
 	require.True(t, ok)
 	release()
-	_, err = settlement.CompleteClose(destroyed, inventory)
+	_, err = settlement.CompleteClose(destroyed)
 	require.Equal(t, []string{spec.LeaseUUID}, inventory.removed)
 	require.Error(t, err, "a copied terminal result must not settle twice")
 }
@@ -219,7 +220,7 @@ func TestCloseExecutionRetainedRequiresExactActiveRetention(t *testing.T) {
 	retained, ok := outcome.(CloseExecutionRetained)
 	require.True(t, ok)
 	inventory := watchCloseInventory(t, settlement, spec.LeaseUUID)
-	entry, err := settlement.CompleteClose(retained, inventory)
+	entry, err := settlement.CompleteClose(retained)
 	require.Equal(t, []string{spec.LeaseUUID}, inventory.removed)
 	require.NoError(t, err)
 	assert.True(t, entry.Retained)
@@ -262,7 +263,7 @@ func TestCloseExecutionStaleGenerationCannotRetireRelease(t *testing.T) {
 	require.NoError(t, err)
 	incomplete = false
 	inventory := watchCloseInventory(t, settlement, spec.LeaseUUID)
-	_, err = settlement.CompleteClose(firstOutcome, inventory)
+	_, err = settlement.CompleteClose(firstOutcome)
 	require.Empty(t, inventory.removed)
 	require.ErrorContains(t, err, "changed before precise mutation")
 	releases, err := stores.releases.List(spec.LeaseUUID)
@@ -271,7 +272,7 @@ func TestCloseExecutionStaleGenerationCannotRetireRelease(t *testing.T) {
 
 	secondOutcome, ok := settlement.ExecuteClose(context.Background(), second).(CloseExecutionDestroyed)
 	require.True(t, ok)
-	_, err = settlement.CompleteClose(secondOutcome, inventory)
+	_, err = settlement.CompleteClose(secondOutcome)
 	require.Equal(t, []string{spec.LeaseUUID}, inventory.removed)
 	require.NoError(t, err)
 }
@@ -333,10 +334,10 @@ func TestCloseExecutionRecoveryAfterStartedCrash(t *testing.T) {
 	require.True(t, acquired)
 	destroyed, ok := recovered.(CloseExecutionDestroyed)
 	require.True(t, ok)
-	_, err = secondSettlement.CompleteClose(destroyed, &testCloseInventory{})
+	_, err = secondSettlement.CompleteClose(destroyed)
 	require.NoError(t, err)
 
-	_, err = secondSettlement.CompleteClose(staleDestroyed, &testCloseInventory{})
+	_, err = secondSettlement.CompleteClose(staleDestroyed)
 	require.ErrorContains(t, err, "another settlement")
 }
 
@@ -358,7 +359,7 @@ func TestCloseExecutionCopiedTerminalOutcomeSettlesAtMostOnce(t *testing.T) {
 		go func(copy CloseExecutionDestroyed) {
 			defer wg.Done()
 			<-start
-			_, err := settlement.CompleteClose(copy, &testCloseInventory{})
+			_, err := settlement.CompleteClose(copy)
 			errs <- err
 		}(destroyed)
 	}
@@ -375,4 +376,78 @@ func TestCloseExecutionCopiedTerminalOutcomeSettlesAtMostOnce(t *testing.T) {
 	}
 	assert.Equal(t, 1, successes)
 	assert.Equal(t, 1, failures)
+}
+
+func TestCloseInventoryBindsOnce(t *testing.T) {
+	stores := openOperationHandoffStores(t, "docker-a")
+	settlement, err := NewCloseSettlement(stores.callbacks, stores.releases, stores.retentions)
+	require.NoError(t, err)
+	for _, missing := range []CloseInventory{nil, (*testCloseInventory)(nil)} {
+		err = BindCloseSubstrateExecutor[testCloseMutation](settlement, missing, nil, nil, nil, nil, nil)
+		require.ErrorContains(t, err, "inventory")
+		require.Nil(t, settlement.inventory)
+		require.Nil(t, settlement.execute)
+	}
+	bindTestCloseMutation(t, settlement, nil, nil)
+	bound := settlement.inventory
+	err = BindCloseSubstrateExecutor[testCloseMutation](settlement, &testCloseInventory{}, nil, nil, nil, nil, nil)
+	require.ErrorContains(t, err, "already has a bound executor")
+	require.Same(t, bound, settlement.inventory)
+}
+
+// Join the real sender to the same lease while the durable close is visible
+// and removal is pending. Waiting for both lock references distinguishes
+// a blocked replay from a goroutine that has simply not started.
+func TestCloseInventoryBlocksReplayUntilRemoval(t *testing.T) {
+	stores := openOperationHandoffStores(t, "docker-a")
+	settlement := newCloseSettlementForTest(t, stores)
+	bindTestCloseMutation(t, settlement, nil, nil)
+	spec := seedCloseSettlementRelease(t, stores, "close-delivery-order")
+	claim := admitSettlementClose(t, settlement, spec.LeaseUUID, false)
+	execution := startTestCloseExecution(t, settlement, claim)
+	destroyed, ok := settlement.ExecuteClose(t.Context(), execution).(CloseExecutionDestroyed)
+	require.True(t, ok)
+
+	var deliveries atomic.Int32
+	var premature atomic.Bool
+	inventory := watchCloseInventory(t, settlement, spec.LeaseUUID)
+	client := &http.Client{Transport: callbackRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		if !inventory.deleted.Load() {
+			premature.Store(true)
+		}
+		deliveries.Add(1)
+		return callbackHTTPResponse(http.StatusOK), nil
+	})}
+	stop, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sender := mustNewDurableCallbackSender(t, CallbackSenderConfig{
+		Store: stores.callbacks, HTTPClient: client, Logger: slog.Default(),
+	}, callbackSenderTestLifetime(stop))
+	result := make(chan callbackReplayOutcome, 1)
+	check := inventory.observe
+	inventory.observe = func(lease string) {
+		check(lease)
+		go func() { result <- sender.replayLeaseWithLimit(lease, 1) }()
+		require.Eventually(t, func() bool {
+			sender.deliveryLocksMu.Lock()
+			defer sender.deliveryLocksMu.Unlock()
+			lock := sender.deliveryLocks[lease]
+			return lock != nil && lock.refs == 2
+		}, 5*time.Second, time.Millisecond, "sender did not join close at the delivery gate")
+		require.Zero(t, deliveries.Load())
+	}
+	_, err := settlement.CompleteClose(destroyed)
+	require.NoError(t, err)
+	require.Equal(t, []string{spec.LeaseUUID}, inventory.removed)
+	select {
+	case outcome := <-result:
+		require.Equal(t, callbackReplayEmpty, outcome)
+	case <-time.After(5 * time.Second):
+		t.Fatal("close did not release the waiting sender")
+	}
+	require.False(t, premature.Load())
+	require.EqualValues(t, 1, deliveries.Load())
+	pending, err := stores.callbacks.listPending(spec.LeaseUUID)
+	require.NoError(t, err)
+	require.Empty(t, pending)
 }

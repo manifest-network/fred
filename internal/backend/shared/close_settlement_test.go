@@ -20,6 +20,8 @@ func newCloseSettlementForTest(
 	t.Helper()
 	settlement, err := NewCloseSettlement(stores.callbacks, stores.releases, stores.retentions)
 	require.NoError(t, err)
+	// Journal-only tests call completeTerminal directly without a physical executor.
+	settlement.inventory = &testCloseInventory{}
 	return settlement
 }
 
@@ -75,7 +77,7 @@ func completeDestroyedForTest(
 	settlement *CloseSettlement,
 	claim CloseIntentClaim,
 ) (CallbackEntry, error) {
-	return settlement.completeTerminal(claim, closeCompletionDestroyed, ActiveRetentionProof{}, &testCloseInventory{})
+	return settlement.completeTerminal(claim, closeCompletionDestroyed, ActiveRetentionProof{})
 }
 
 func completeRetainedForTest(
@@ -83,7 +85,7 @@ func completeRetainedForTest(
 	claim CloseIntentClaim,
 	proof ActiveRetentionProof,
 ) (CallbackEntry, error) {
-	return settlement.completeTerminal(claim, closeCompletionRetained, proof, &testCloseInventory{})
+	return settlement.completeTerminal(claim, closeCompletionRetained, proof)
 }
 
 func advanceCloseGenerationForTest(

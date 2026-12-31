@@ -338,12 +338,7 @@ type CloseInventory interface {
 // the corresponding durable retention fact under the per-lease gate.
 // Delivery of the new close callback cannot start until the live provision
 // has disappeared from the inventory served to a fresh provider sweep.
-func (s *CloseSettlement) CompleteClose(
-	outcome CloseTerminalOutcome, inventory CloseInventory,
-) (CallbackEntry, error) {
-	if util.IsNilInterface(inventory) {
-		return CallbackEntry{}, errors.New("close requires a live provision inventory")
-	}
+func (s *CloseSettlement) CompleteClose(outcome CloseTerminalOutcome) (CallbackEntry, error) {
 	if s == nil || outcome == nil {
 		return CallbackEntry{}, errors.New("close terminal outcome is invalid")
 	}
@@ -367,29 +362,34 @@ func (s *CloseSettlement) CompleteClose(
 	default:
 		return CallbackEntry{}, fmt.Errorf("unknown close terminal outcome %T", outcome)
 	}
-	return s.completeTerminal(subject.state.claim, completion, retention, inventory)
+	return s.completeTerminal(subject.state.claim, completion, retention)
 }
 
 func (s *CloseSettlement) completeTerminal(
 	claim CloseIntentClaim,
 	outcome closeCompletion,
 	retention ActiveRetentionProof,
-	inventory CloseInventory,
 ) (CallbackEntry, error) {
+	if s == nil || util.IsNilInterface(s.inventory) {
+		return CallbackEntry{}, errors.New("close requires a bound provision inventory")
+	}
 	if err := s.requireClaim(claim); err != nil {
 		return CallbackEntry{}, err
 	}
 	unlock := s.lockLease(claim.LeaseUUID())
 	defer unlock()
 
-	// Committing the outbox wakes replay independently of the actor's
-	// notification. Keep only the delivery gate across projection removal,
-	// after both the journal transactions and retention read lock have ended.
+	// Periodic replay can discover the committed outbox without a wake.
+	// Keep only the per-lease delivery gate across removal, after both
+	// the journal transactions and retention read lock have ended.
 	entry, err := s.commitTerminalLocked(claim, outcome, retention)
 	if err != nil {
 		return CallbackEntry{}, err
 	}
-	inventory.Delete(claim.LeaseUUID())
+	s.inventory.Delete(claim.LeaseUUID())
+	if entry.LeaseUUID != "" {
+		s.callbacks.notifyReplayCommit(entry.LeaseUUID)
+	}
 	return entry, nil
 }
 

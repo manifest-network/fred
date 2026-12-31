@@ -832,7 +832,6 @@ func (s *CallbackStore) resolveCloseIntentLocked(
 	entry.storageDeliveryID = entry.DeliveryID
 	entry.storageKey = string(callbackSequenceKey(entry.Sequence))
 	entry.storageDigest = sha256.Sum256(data)
-	s.notifyReplayCommit(entry.LeaseUUID)
 	return entry, nil
 }
 

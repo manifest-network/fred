@@ -186,7 +186,7 @@ func withProtectedExecution(t *testing.T, b *Backend, check func(context.Context
 	require.NoError(t, err)
 	checked := false
 	require.NoError(t, shared.BindCloseSubstrateExecutor(
-		s, b.authorizeStorageMutation, b.completeStorageMutation,
+		s, &backendProvisionStore{backend: b}, b.authorizeStorageMutation, b.completeStorageMutation,
 		func(runner substratemutation.Runner, subject shared.ClosePhysicalSubject) *storageMutations {
 			return newCloseStorageMutations(runner, subject, ops)
 		},

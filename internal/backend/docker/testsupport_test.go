@@ -1097,6 +1097,11 @@ func canonicalRetentionFixtureUUID(label string) string {
 // or a caller-selected status into terminal close authority.
 type recordedRetentionFixtureSubstrate func(context.Context) error
 
+// This fixture starts from a journal with no live provisions.
+type emptyCloseInventory struct{}
+
+func (emptyCloseInventory) Delete(string) bool { return false }
+
 func newRecordedRetentionFixtureSettlement(
 	t *testing.T,
 	authority *retentionFixtureAuthority,
@@ -1112,7 +1117,7 @@ func newRecordedRetentionFixtureSettlement(
 	}
 	complete := func(context.Context, string, error) error { return nil }
 	err = shared.BindCloseSubstrateExecutor(
-		settlement,
+		settlement, emptyCloseInventory{},
 		authorize,
 		complete,
 		func(runner substratemutation.Runner, _ shared.ClosePhysicalSubject) recordedRetentionFixtureSubstrate {
@@ -1208,7 +1213,7 @@ func putActiveRetentionViaSettlement(
 	outcome := fixtureClose.ExecuteClose(context.Background(), execution)
 	retained, ok := outcome.(shared.CloseExecutionRetained)
 	require.Truef(t, ok, "fixture retention close remained nonterminal: %T", outcome)
-	_, err = fixtureClose.CompleteClose(retained, &backendProvisionStore{backend: &Backend{}})
+	_, err = fixtureClose.CompleteClose(retained)
 	require.NoError(t, err)
 	acknowledgePendingCallbacksForTest(t, authority.callbacks)
 	entry, err := store.Get(desired.OriginalLeaseUUID)
@@ -1665,7 +1670,7 @@ func bindBackendTestCloseExecutor(
 	ops, err := storageMutationOperationsForTest(b)
 	require.NoError(t, err)
 	require.NoError(t, shared.BindCloseSubstrateExecutor(
-		settlement,
+		settlement, &backendProvisionStore{backend: b},
 		b.authorizeStorageMutation,
 		b.completeStorageMutation,
 		buildCloseSubstrate(b, ops),

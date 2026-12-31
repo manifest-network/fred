@@ -94,7 +94,7 @@ func openCloseRecoveryBackend(
 		t, b, operationSettlement, maintenanceSettlement,
 	))
 	require.NoError(t, shared.BindCloseSubstrateExecutor(
-		closeSettlement,
+		closeSettlement, &backendProvisionStore{backend: b},
 		b.authorizeStorageMutation,
 		b.completeStorageMutation,
 		buildCloseSubstrate(b, ops),
@@ -134,7 +134,7 @@ func completeDestroyedCloseForTest(
 		require.FailNowf(t, "close outcome remained pending", "%s", pending.Error())
 	}
 	require.True(t, ok, "close outcome = %T, want destroyed", outcome)
-	_, err = settlement.CompleteClose(destroyed, b.provisionStore)
+	_, err = settlement.CompleteClose(destroyed)
 	require.NoError(t, err)
 }
 
