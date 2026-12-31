@@ -164,7 +164,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Recheck the storage caller and worker domain after the exclusive borrow ends. | 1,571 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance, journal confirmation and after releasing the worker domain. | 674 / 143 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
-| [migration_retirement_inventory](migration_retirement_inventory.qnt) | Retire a confirmed or detached generation while an inventory or callback holds an older observation. Only exact evidence can lift a transient hold. An ownership dispute survives later reports. | 773 |
+| [migration_retirement_inventory](migration_retirement_inventory.qnt) | Retire a confirmed or detached generation while an inventory or callback holds an older observation. A sibling can resume work while the disputed owner remains quarantined. | 1,486 |
 | [migration_retained_placement](migration_retained_placement.qnt) | Reopen a confirmed typed placement with its lifecycle active or consumed. Distinguish a terminal callback from inconsistent rows and forbid a second publication. | 146 with faults, 21 for progress |
 | [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
 | [migration_durable_receipt](migration_durable_receipt.qnt) | Distinguish delayed writer errors from independent reader and barrier errors. Check private metadata ordering, original handles, the last storage observation and single-use dispatch. | 443 |
@@ -234,6 +234,12 @@ can finish before retirement, after a failed write or after a duplicate
 retirement. The oracle uses the order of events. The store compares
 per-lease revisions against the cutoff captured at the start of the sweep.
 
+If a live generation outlasts placement deletion, only an exact report
+can rediscover its owner in this model. A conflicting generation leaves
+the placement disputed through restart and a later exact report. With
+the placement still attached, the same contradiction preserves the
+teardown owner. Both cases withdraw lifecycle authority.
+
 A rejected read can leave one owner on hold. A complete, matching
 provision from the sole reporter can lift that hold during an operation
 or after restart. In-flight trusted rows that cannot reaffirm ownership
@@ -242,10 +248,21 @@ and restart. It revokes settlement and source access immediately. The next
 exact sweep records the dispute or quarantines the live generation while
 preserving the known teardown owner. A sweep predating retirement cannot
 poison the newer revision. An idle contradiction, a second owner, or a contradictory
-provision paired with retention creates a lasting dispute. The model
-allows one further exact sweep after a fence, hold or dispute. It checks
+provision paired with retention creates a lasting dispute. The model checks
 a local source reservation against the original placement revision and
 separately checks callback refusal. These checks confer no dispatch rights.
+
+An independent probe asks whether the sibling can start work. An exact
+report already covered by the durable record permits admission even with
+a ticket outstanding. An unaccounted positive keeps the recovery marker
+across ticket return and restart. This includes a wrong generation from
+a sweep that crossed retirement, even though it cannot dispute the newer
+owner. The model permits one further sweep with complete coverage after
+a fence, hold or dispute. The next report is exact or, while the registry
+is still waiting after a tenant mismatch, another tenant or provider
+mismatch. Committing the denial restores sibling admission without
+requiring a callback from the disputed owner. The model requires progress
+only once this second sweep starts.
 
 A callback ticket can span both retirement and projection. Each settlement
 compares the store slot with the caller's ticket and the bound revision.
@@ -257,10 +274,10 @@ actual I/O. A sweep begun while live has exact, wrong-generation or legacy
 evidence. No new sweep begins after deletion of a detached generation,
 even if a backend could report the old copy again.
 
-The [104 schedules](migration_retirement_inventory_test.qnt) exercise
-successful and failed returns, restart and both orders of seal and
-retirement. The 59 exhaustive checks cover safety, 33 mutations, 21
-reachability witnesses and four temporal checks.
+The [118 schedules](migration_retirement_inventory_test.qnt) exercise
+successful and failed returns, restart, both orders of seal and retirement,
+and sibling admission before and after recovery. The 68 exhaustive checks
+cover safety, 37 mutations, 24 reachability witnesses and six temporal checks.
 
 ### Reopening a retained placement
 
@@ -659,7 +676,7 @@ named recovery commands. Polling forever cannot substitute for delivery.
 | `migrationStorageReturn` | The journal confirms the local storage result | The owner accepts it or refuses it after retiring the opening. | The exclusive borrower returns and the final decision runs under weak fairness. |
 | `migrationDispatchDeadline` | The journal confirms the exact adapter result | Dispatch accepts it or refuses it after the join. | Weak fairness for the final check after worker release. A late timer cannot keep an expired result live. |
 | `migration_adapters` | Caller cancellation or backend shutdown during a live receive | The receiver refuses the result and closes its pins. | Weak fairness for delivery of cancellation and for cleanup. Pending storage and journal calls must eventually return. |
-| `migration_retirement_inventory` | A sweep starts or a ticket is held | The sweep finishes and the ticket is released. | Weak fairness for sealing, projection and exact ticket return. Retirement may never commit. |
+| `migration_retirement_inventory` | A sweep starts or a ticket is held. A second sweep starts after a sibling was refused. | The sweep finishes and the ticket is released. The covered retry admits the sibling. | Weak fairness for sealing and projection. Drain also needs fair ticket return. Sibling admission needs a fair probe. Retirement may never commit. |
 | `migration_retained_placement` | One confirmed generation awaits deprovision | Its publication right is consumed exactly once. | At most two restarts, no competing deletion or inconsistent row, weak fairness for recovery and the exact callback. |
 | `migration_adapter_commit` | Waiting at the journal with the stage pinned | The adapter returns a result or a refusal and releases its pins. | Weak fairness for the writer check, write, detach and answer. Cancellation callbacks can remain pending forever. |
 | `migration_sync_window` | Adapter returns | The window closes after joining any storage work. | Weak fairness for storage completion and the closer. Separate controls stall the holder, signaling or joining. |
