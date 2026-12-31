@@ -305,9 +305,9 @@ func (sweep *ReconciliationSweep) RecordBackendInventory(
 		}
 		provisioned[row.LeaseUUID] = struct{}{}
 	}
-	retained := retentionLeaseUUIDs(retention.retentions)
-	seenRetentions := make(map[string]struct{}, len(retained))
-	for _, leaseUUID := range retained {
+	seenRetentions := make(map[string]struct{}, len(retention.retentions))
+	for _, row := range retention.retentions {
+		leaseUUID := row.LeaseUUID
 		if leaseUUID == "" {
 			authoritative = false
 		}
@@ -340,7 +340,7 @@ func (sweep *ReconciliationSweep) RecordBackendInventory(
 			provision.backendName,
 			provision.storageID,
 			provision.provisions,
-			retained,
+			retention.retentions,
 		)
 		disposition = BackendInventoryAuthoritative
 		if len(observation.UntrustedLeaseUUIDs()) != 0 {
@@ -558,17 +558,6 @@ func (sweep *ReconciliationSweep) WasInFlight(leaseUUID string) bool {
 	return sweep.validLocked() && sweep.operations.WasInFlight(leaseUUID)
 }
 
-// InitialRecord returns the durable placement observed at this sweep's causal
-// boundary. Projection planning cannot splice in a later Store view.
-func (sweep *ReconciliationSweep) InitialRecord(leaseUUID string) Placement {
-	if !sweep.Valid() {
-		return Placement{}
-	}
-	sweep.mu.Lock()
-	defer sweep.mu.Unlock()
-	return clonePlacement(sweep.records[leaseUUID])
-}
-
 // InitialRecords returns a detached copy of the durable placement view bound
 // to this sweep. It is observation only and carries no mutation authority.
 func (sweep *ReconciliationSweep) InitialRecords() map[string]Placement {
@@ -578,16 +567,6 @@ func (sweep *ReconciliationSweep) InitialRecords() map[string]Placement {
 	sweep.mu.Lock()
 	defer sweep.mu.Unlock()
 	return clonePlacements(sweep.records)
-}
-
-// ReconciliationProjection contains only policy choices derived from positive
-// inventory observations. Negative evidence, completeness, physical identity,
-// lifecycle generation, and runtime principal all come exclusively from the
-// sealed session retained by ReconciliationSweep.
-type ReconciliationProjection struct {
-	Placements         map[string]string
-	Conflicts          map[string][]string
-	UntrustedPositives map[string][]string
 }
 
 // ProjectedReconciliationSweep is the only source of lease-action and prune
@@ -603,9 +582,9 @@ type ProjectedReconciliationSweep struct {
 	complete bool
 }
 
-func (sweep *ReconciliationSweep) Project(
-	projection ReconciliationProjection,
-) (*ProjectedReconciliationSweep, error) {
+// Project applies every observation sealed by this sweep once. Callers
+// cannot select an owner, omit a reporter or classify a retention as live.
+func (sweep *ReconciliationSweep) Project() (*ProjectedReconciliationSweep, error) {
 	if sweep == nil {
 		return nil, ErrInvalidInventoryFence
 	}
@@ -618,26 +597,7 @@ func (sweep *ReconciliationSweep) Project(
 	// partially advanced the Store's fencing metadata and must be retried only
 	// by a new sweep with a fresh inventory snapshot and operation boundary.
 	sweep.projected = true
-	causalExclusions := make(map[string]struct{})
-	for _, leaseUUID := range sweep.sealed.LeaseUUIDs(
-		sweep.coordinator.projector.collector.Binding(),
-	) {
-		if sweep.operations.WasInFlight(leaseUUID) {
-			causalExclusions[leaseUUID] = struct{}{}
-		}
-	}
-	retentionPositives := sweep.incompleteRetentionPositives(projection)
-	result, err := sweep.coordinator.projector.project(
-		sweep.fence,
-		inventoryProjection{
-			Placements:         maps.Clone(projection.Placements),
-			Conflicts:          cloneStringSlices(projection.Conflicts),
-			UntrustedPositives: cloneStringSlices(projection.UntrustedPositives),
-			retentionPositives: retentionPositives,
-			AbsenceEvidence:    sweep.sealed,
-			causalExclusions:   causalExclusions,
-		},
-	)
+	result, err := sweep.coordinator.projector.store.projectInventory(sweep.fence, sweep.sealed, sweep.operations)
 	if err != nil {
 		for _, leaseUUID := range sweep.sealed.LeaseUUIDs(
 			sweep.coordinator.projector.collector.Binding(),
@@ -669,49 +629,6 @@ func (sweep *ReconciliationSweep) Project(
 		}(),
 		complete: sweep.coordinator.projector.complete(sweep.sealed),
 	}, nil
-}
-
-// incompleteRetentionPositives derives the conservative retention class from
-// the sealed aggregate. Callers choose reconciliation policy for authoritative
-// provision rows, but cannot omit a retention positive or promote it to an
-// owner merely because a peer backend failed to answer this sweep. The Store
-// retains this trusted evidence class through its atomic projection so it can
-// reaffirm an existing confirmed owner without manufacturing new authority.
-func (sweep *ReconciliationSweep) incompleteRetentionPositives(
-	projection ReconciliationProjection,
-) map[string][]string {
-	binding := sweep.coordinator.projector.collector.Binding()
-	if sweep.sealed.Complete(binding) {
-		return nil
-	}
-	result := make(map[string][]string)
-	for _, leaseUUID := range sweep.sealed.LeaseUUIDs(binding) {
-		reporters := sweep.sealed.RetentionReporters(binding, leaseUUID)
-		if len(reporters) == 0 {
-			continue
-		}
-		if owner := projection.Placements[leaseUUID]; owner != "" &&
-			len(reporters) == 1 && reporters[0] == owner {
-			// An authoritative provision row already accounts for the same
-			// backend. The retention adds no distinct conservative candidate.
-			continue
-		}
-		if _, conflicted := projection.Conflicts[leaseUUID]; conflicted {
-			// Aggregate validation below proves that the conflict contains every
-			// reporter, so no second classification is needed.
-			continue
-		}
-		result[leaseUUID] = reporters
-	}
-	return result
-}
-
-func cloneStringSlices(input map[string][]string) map[string][]string {
-	result := make(map[string][]string, len(input))
-	for key, values := range input {
-		result[key] = slices.Clone(values)
-	}
-	return result
 }
 
 func (projected *ProjectedReconciliationSweep) Valid() bool {

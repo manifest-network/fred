@@ -65,7 +65,7 @@ func newDeferredCloseFixture(t *testing.T, count int, closeCall func(context.Con
 			t.Error("manager did not stop")
 		}
 	})
-	projection := placement.ReconciliationProjection{Placements: make(map[string]string, count)}
+	projection := placementstore.Reports{Placements: make(map[string]string, count)}
 	for i := range count {
 		lease := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
 		client.rows = append(client.rows, backend.ProvisionInfo{LeaseUUID: lease, Status: backend.ProvisionStatusReady})
@@ -91,7 +91,7 @@ func newDeferredCloseFixture(t *testing.T, count int, closeCall func(context.Con
 	}
 	return manager, proofs, func() {
 		require.NoError(t, sweep.SealInventory())
-		_, err := sweep.Project(projection)
+		_, err := sweep.Project()
 		require.NoError(t, err)
 		sweep.End()
 	}
@@ -186,7 +186,7 @@ func TestManagerCloseEventDefersTransportLifecyclePendingWithoutPoisoning(t *tes
 	_, err = sweep.RecordBackendInventory(provisions, retentions)
 	require.NoError(t, err)
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{Placements: map[string]string{lease: backendName}})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	sweep.End()
 	result := manager.handlers.events.orchestrator.coordinator.DeprovisionEvent(t.Context(), lease)

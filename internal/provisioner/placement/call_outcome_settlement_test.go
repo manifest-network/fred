@@ -109,8 +109,7 @@ func recoverProvisionAttemptForTest(
 	runtime := newExecutionTestRuntime(client)
 	execution := bindExecutionForTest(t, fixture.coordinator, runtime)
 	setProviderControlPlaneForTest(t, execution, liveRecoveryReader())
-	_, recovery, err := fixture.coordinator.bindReconciliation(
-		execution.controlPlane, runtime, nil,
+	_, recovery, err := fixture.coordinator.bindReconciliation(nil,
 		inventoryProjectorForTest(t, fixture.store),
 	)
 	require.NoError(t, err)

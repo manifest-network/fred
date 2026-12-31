@@ -127,9 +127,7 @@ func (authority *ReconciliationCoordinator) BindRecovery() (*TerminalPruner, *At
 	if !authority.Valid() {
 		return nil, nil, errors.New("reconciliation coordinator is invalid")
 	}
-	return authority.coordinator.bindReconciliation(
-		authority.controlPlane, authority.backends, authority.payloads, authority.projector,
-	)
+	return authority.coordinator.bindReconciliation(authority.payloads, authority.projector)
 }
 
 // AdmissionReady is a detached startup observation. Admission tokens are only

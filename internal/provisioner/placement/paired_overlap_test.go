@@ -90,7 +90,6 @@ func TestPairedOverlapPreservesOnlyRepresentedOwner(t *testing.T) {
 			case "legacy row on typed owner":
 				row.LifecycleGeneration = &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy}
 			}
-			projection := ReconciliationProjection{UntrustedPositives: map[string][]string{leaseUUID: {"backend-a"}}}
 			for _, name := range []string{"backend-a", "backend-b", "backend-c"} {
 				if scenario == "missing peer" && name == "backend-c" {
 					continue
@@ -102,7 +101,6 @@ func TestPairedOverlapPreservesOnlyRepresentedOwner(t *testing.T) {
 				}
 				if scenario == "another reporter" && name == "backend-b" {
 					rows = []backend.ProvisionInfo{{LeaseUUID: leaseUUID, BackendName: name}}
-					projection = ReconciliationProjection{Conflicts: map[string][]string{leaseUUID: {"backend-a", "backend-b"}}}
 				}
 				require.NoError(t, sweep.RecordProvision(name, testBackendStorageID(name), rows))
 				require.NoError(t, sweep.RecordRetention(name, testBackendStorageID(name), retained))
@@ -111,7 +109,7 @@ func TestPairedOverlapPreservesOnlyRepresentedOwner(t *testing.T) {
 				require.NoError(t, sweep.RecordUntrusted("backend-a", []string{leaseUUID}))
 			}
 			require.NoError(t, sweep.SealInventory())
-			_, err = sweep.Project(projection)
+			_, err = sweep.Project()
 			require.NoError(t, err)
 			sweep.End()
 			switch scenario {

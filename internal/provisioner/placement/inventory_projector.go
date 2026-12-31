@@ -3,7 +3,6 @@ package placement
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/provisioner/inventory"
@@ -70,82 +69,15 @@ func (projector *inventoryProjector) beginCollection() *inventory.Session {
 	if !projector.valid() {
 		return nil
 	}
+	// Epoch changes cannot split a Store decision across two snapshots.
+	projector.store.mu.RLock()
+	defer projector.store.mu.RUnlock()
 	return projector.collector.Begin()
 }
 
 // complete classifies snapshot only against this exact Store-bound collector.
 func (projector *inventoryProjector) complete(snapshot inventory.Snapshot) bool {
 	return projector.valid() && snapshot.Complete(projector.collector.Binding())
-}
-
-// project consumes a projection only through the Store-bound collector
-// identity. The private projection carries observations; its sealed Snapshot is
-// the sole source of positive/negative reporter authority and completeness.
-func (projector *inventoryProjector) project(
-	fence inventoryFence,
-	projection inventoryProjection,
-) (projectionResult, error) {
-	if !projector.valid() {
-		return projectionResult{}, errInventoryProjectorConflict
-	}
-	projector.deriveProvisionAuthority(fence, &projection)
-	return projector.store.projectInventory(fence, projection)
-}
-
-// deriveProvisionAuthority joins lifecycle and runtime-principal identity to
-// the exact provision row sealed in the collector Snapshot. These maps are
-// private Store inputs: API/reconciler callers can select placement policy, but
-// cannot independently select the generation or principal that settles it.
-func (projector *inventoryProjector) deriveProvisionAuthority(
-	fence inventoryFence,
-	projection *inventoryProjection,
-) {
-	if projector == nil || !projector.valid() || projection == nil ||
-		!projection.AbsenceEvidence.ValidFor(projector.collector.Binding()) {
-		return
-	}
-
-	projection.lifecycles = make(map[string]LifecycleObservation, len(projection.Placements))
-	projection.runtimePrincipals = make(
-		map[string]RuntimePrincipalObservation, len(projection.Placements),
-	)
-	complete := projection.AbsenceEvidence.Complete(projector.collector.Binding())
-	storageIDs := projection.AbsenceEvidence.StorageIdentities(projector.collector.Binding())
-	for leaseUUID, backendName := range projection.Placements {
-		row, provisioned := projection.AbsenceEvidence.Provision(
-			projector.collector.Binding(), backendName, leaseUUID,
-		)
-		if !provisioned {
-			// A retention-derived placement intentionally carries no live lifecycle
-			// generation or runtime maintenance principal.
-			continue
-		}
-		generation := sealedLifecycleObservation(row.LifecycleGeneration())
-		projection.lifecycles[leaseUUID] = generation
-		if !complete {
-			continue
-		}
-		principal, err := projector.store.mintRuntimePrincipalObservation(
-			fence,
-			storageIDs[backendName],
-			backend.ProvisionInfo{
-				LeaseUUID: row.LeaseUUID(), BackendName: row.BackendName(),
-				ProviderUUID: row.ProviderUUID(), Tenant: row.Tenant(),
-				LifecycleGeneration: row.LifecycleGeneration(),
-			},
-		)
-		if err != nil {
-			// A malformed/missing identity cannot gain maintenance authority, but
-			// it must not discard conservative placement membership.
-			slog.Warn("inventory provision cannot establish runtime principal",
-				"lease_uuid", leaseUUID,
-				"backend", backendName,
-				"error", err,
-			)
-			continue
-		}
-		projection.runtimePrincipals[leaseUUID] = principal
-	}
 }
 
 func sealedLifecycleObservation(
@@ -181,4 +113,50 @@ func sealedLifecycleObservation(
 func (projector *inventoryProjector) matchesStore(store *Store) bool {
 	return projector.valid() && store != nil && projector.store == store &&
 		store.inventoryProjector == projector
+}
+
+func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease string) inventoryReport {
+	rows := projection.AbsenceEvidence.Lease(s.inventoryEvidence, lease)
+	report := inventoryReport{reporters: rows.Reporters()}
+	switch len(report.reporters) {
+	case 0:
+		return report
+	case 1:
+		report.name = report.reporters[0]
+	default:
+		report.kind = multipleReporters
+		return report
+	}
+	name := report.name
+	report.sole = projection.coverage.SingleReporter(lease).Matches(s.inventoryEvidence, lease, name)
+	provision, live := rows.Provision(name)
+	retention, retained := rows.Retention(name)
+	switch {
+	case live:
+		report.kind = provisionReport
+	case retained:
+		report.kind = retentionReport
+	case projection.AbsenceEvidence.RetentionReporter(s.inventoryEvidence, name, lease) &&
+		!projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease):
+		// A retention half without its peer has membership only. It
+		// cannot establish or change an owner, identity or generation.
+		report.kind = retentionReport
+	default:
+		pair, ok := rows.PairedOverlap(name, s.backendStorageIDs[name])
+		if !ok {
+			report.kind = rejectedReport
+			return report
+		}
+		report.kind = overlapReport
+		provision, retention = pair.Provision(), pair.Retention()
+	}
+	report.storageID = projection.backendStorageIdentities[name]
+	report.retention = runtimePrincipal{tenant: retention.Tenant(), providerUUID: retention.ProviderUUID()}
+	if report.kind == retentionReport {
+		report.principal = report.retention
+	} else {
+		report.generation = sealedLifecycleObservation(provision.LifecycleGeneration())
+		report.principal = runtimePrincipal{tenant: provision.Tenant(), providerUUID: provision.ProviderUUID()}
+	}
+	return report
 }

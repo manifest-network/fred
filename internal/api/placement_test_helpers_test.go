@@ -265,7 +265,7 @@ func projectAPIPlacementInventory(
 	reconciliation *placement.ReconciliationCoordinator,
 	backendNames []string,
 	storageIDs map[string]backendidentity.ID,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 ) *placement.ProjectedReconciliationSweep {
 	return projectAPIInventory(t, reconciliation, backendNames, storageIDs, projection, false)
 }
@@ -278,7 +278,7 @@ func projectAPIRetentionInventory(
 	reconciliation *placement.ReconciliationCoordinator,
 	backendNames []string,
 	storageIDs map[string]backendidentity.ID,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 ) *placement.ProjectedReconciliationSweep {
 	return projectAPIInventory(t, reconciliation, backendNames, storageIDs, projection, true)
 }
@@ -288,7 +288,7 @@ func projectAPIInventory(
 	reconciliation *placement.ReconciliationCoordinator,
 	backendNames []string,
 	storageIDs map[string]backendidentity.ID,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 	retentionOnly bool,
 ) *placement.ProjectedReconciliationSweep {
 	t.Helper()
@@ -308,7 +308,7 @@ func projectAPIInventoryWithExplicitLifetime(
 	reconciliation *placement.ReconciliationCoordinator,
 	backendNames []string,
 	storageIDs map[string]backendidentity.ID,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 	retentionOnly bool,
 ) (*placement.ProjectedReconciliationSweep, *placement.ReconciliationSweep) {
 	t.Helper()
@@ -373,11 +373,7 @@ func projectAPIInventoryWithExplicitLifetime(
 		require.Equal(t, wantDisposition, disposition.Disposition())
 	}
 	require.NoError(t, sweep.SealInventory())
-	result, err := sweep.Project(placement.ReconciliationProjection{
-		Placements:         projection.Placements,
-		Conflicts:          projection.Conflicts,
-		UntrustedPositives: projection.UntrustedPositives,
-	})
+	result, err := sweep.Project()
 	require.NoError(t, err)
 	return result, sweep
 }
@@ -439,7 +435,7 @@ func seedAPIPlacementOwners(
 		require.Equal(t, placement.BackendInventoryAuthoritative, disposition.Disposition())
 	}
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{Placements: placements})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	sweep.End()
 	for leaseUUID, backendName := range placements {

@@ -26,8 +26,8 @@ func TestRestoreSourceReservationOwnsBothAdmissionStages(t *testing.T) {
 		testBackendRequestSnapshot(t), testCallbackPair(opID))
 	require.NoError(t, err)
 	require.True(t, claim.Valid())
-	require.Equal(t, before.RecordRevision(), claim.sourceRevision)
-	s.releaseRestoreSource(source)
+	require.Equal(t, before.RecordRevision(), claim.source.revision)
+	require.False(t, s.releaseRestoreSource(source))
 	require.Equal(t, claim, s.restoreClaims["source"], "authorization cleanup cannot revoke the transferred dispatch")
 	consumed, err := s.abandonRestore(claim)
 	require.NoError(t, err)
@@ -47,17 +47,18 @@ func TestRestoreSourceReservationRejectsForeignCopiedAndReleasedAuthority(t *tes
 	copied := *source
 	opID := requireOperationID(t, "2315")
 	for _, invalid := range []*restoreSourceReservation{nil, {}, foreignSource, &copied} {
+		require.False(t, s.releaseRestoreSource(invalid))
 		claim, err := s.beginReservedRestore(s.CurrentAdmissionBaseline(), invalid, "target", opID,
 			testBackendRequestSnapshot(t), testCallbackPair(opID))
 		require.ErrorIs(t, err, ErrInvalidRestoreClaim)
 		require.False(t, claim.Valid())
 		require.Equal(t, StateAbsent, s.Lookup("target").State())
 	}
-	s.releaseRestoreSource(source)
+	require.True(t, s.releaseRestoreSource(source))
 	replacement, err := s.reserveRestoreSource("source")
 	require.NoError(t, err)
 	t.Cleanup(func() { s.releaseRestoreSource(replacement) })
-	s.releaseRestoreSource(source)
+	require.False(t, s.releaseRestoreSource(source))
 	require.Same(t, replacement, s.restoreClaims["source"], "released authority cannot revoke a replacement at the same revision")
 	claim, err := s.beginReservedRestore(s.CurrentAdmissionBaseline(), source, "target", opID,
 		testBackendRequestSnapshot(t), testCallbackPair(opID))

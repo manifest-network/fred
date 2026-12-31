@@ -33,7 +33,7 @@ func TestServiceReservesSourceBeforeTargetAuthorization(t *testing.T) {
 			}
 			fixture.backend.setInventory([]backend.ProvisionInfo{row}, nil)
 			seed := collectRestoreReservationSweep(t, fixture)
-			_, err := seed.Project(placement.ReconciliationProjection{Placements: map[string]string{sourceUUID: testBackend}})
+			_, err := seed.Project()
 			require.NoError(t, err)
 			seed.End()
 			before := fixture.store.Lookup(sourceUUID)
@@ -50,9 +50,7 @@ func TestServiceReservesSourceBeforeTargetAuthorization(t *testing.T) {
 				if leaseUUID != targetUUID {
 					return
 				}
-				_, projectErr := sweep.Project(placement.ReconciliationProjection{Placements: map[string]string{
-					sourceUUID: testBackend, siblingUUID: "backend-b",
-				}})
+				_, projectErr := sweep.Project()
 				require.NoError(t, projectErr)
 				sweep.End()
 				assert.Equal(t, before, fixture.store.Lookup(sourceUUID), "authorization must hold the exact source revision")
@@ -80,9 +78,7 @@ func TestServiceSourceReservationDoesNotOverrideContradictoryInventory(t *testin
 	sweep := collectRestoreReservationSweep(t, fixture)
 	fixture.targets.hook = func(leaseUUID string) {
 		if leaseUUID == testTarget {
-			_, err := sweep.Project(placement.ReconciliationProjection{
-				Conflicts: map[string][]string{testSource: {testBackend, "backend-b"}},
-			})
+			_, err := sweep.Project()
 			require.NoError(t, err)
 			sweep.End()
 		}

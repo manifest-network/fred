@@ -1719,16 +1719,19 @@ depends on the unavailable backend, not every healthy node.
 
    A live owner can keep a known teardown route while its lifecycle is
    quarantined. If a claim prevents immediate projection, Fred records
-   the contradictory reporters and the affected placement revision in
-   `inventory_disputes`. Allow the store claim to settle and check that
-   the next sweep completes. It can commit a denial even if the operation
-   registry is still waiting for a callback. The denial preserves the
-   outstanding operation for repair. A restart, a silent peer or a later matching report
-   cannot erase the contradiction. An unsent maintenance request loses
-   delivery authority. An exact receipt for an already accepted update can
-   still complete that request without publishing runtime status. Preserve
-   the database during investigation. Do not clear the pending marker by
-   hand. See [lifecycle generation recovery](DEPLOYMENT.md#adopting-a-lifecycle-generation-after-a-restore)
+   the reporters and affected placement revision in `inventory_disputes`.
+   Let the claim settle and check that the next sweep completes. A restart,
+   silence or a later matching report cannot erase a contradiction. A
+   backend named in a dispute cannot be removed by an ordinary drain.
+
+   A disputed maintenance command loses permission to send again. Its
+   original journal entry stays pending because the backend may already
+   have acted. An exact update receipt can still resolve the command
+   without publishing runtime status. A restart has no update receipt
+   and can remain pending while the lease is active. Check the command,
+   chain state and backend identity before investigating that lease.
+   Unrelated leases can continue. Preserve the database and do not clear
+   the pending marker by hand. See [lifecycle generation recovery](DEPLOYMENT.md#adopting-a-lifecycle-generation-after-a-restore)
    for older databases and downgrade constraints.
 
    Separately, terminal pruning can remove a known-owner

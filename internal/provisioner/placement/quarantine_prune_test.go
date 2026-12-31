@@ -30,7 +30,7 @@ func TestSoleCandidateQuarantinePrunesOnlyAfterExactTerminalAbsence(t *testing.T
 			require.NoError(t, seed.RecordProvision("backend-a", storageID, []backend.ProvisionInfo{{LeaseUUID: reconciliationSweepLease, BackendName: "backend-a"}}))
 			require.NoError(t, seed.RecordRetention("backend-a", storageID, []string{reconciliationSweepLease}))
 			require.NoError(t, seed.SealInventory())
-			_, err = seed.Project(ReconciliationProjection{UntrustedPositives: map[string][]string{reconciliationSweepLease: {"backend-a"}}})
+			_, err = seed.Project()
 			require.NoError(t, err)
 			seed.End()
 			record := store.Lookup(reconciliationSweepLease)
@@ -57,21 +57,18 @@ func TestSoleCandidateQuarantinePrunesOnlyAfterExactTerminalAbsence(t *testing.T
 			defer sweep.End()
 			var provisions []backend.ProvisionInfo
 			var retentions []string
-			projection := ReconciliationProjection{}
 			if scenario == "provision still present" {
 				provisions = []backend.ProvisionInfo{{LeaseUUID: reconciliationSweepLease, BackendName: "backend-a"}}
-				projection.Placements = map[string]string{reconciliationSweepLease: "backend-a"}
 			}
 			if scenario == "retention still present" {
 				retentions = []string{reconciliationSweepLease}
-				projection.Placements = map[string]string{reconciliationSweepLease: "backend-a"}
 			}
 			require.NoError(t, sweep.RecordProvision("backend-a", storageID, provisions))
 			if scenario != "retention unanswered" {
 				require.NoError(t, sweep.RecordRetention("backend-a", storageID, retentions))
 			}
 			require.NoError(t, sweep.SealInventory())
-			projected, err := sweep.Project(projection)
+			projected, err := sweep.Project()
 			if scenario == "storage changed" {
 				require.ErrorIs(t, err, ErrBackendStorageIdentityMismatch)
 				require.NotEqual(t, StateAbsent, store.Lookup(reconciliationSweepLease).State())

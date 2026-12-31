@@ -52,12 +52,8 @@ func TestReconcileInventoryBackendRejectionPreservesPositiveMembership(t *testin
 		"raw positive membership must survive as conservative ambiguity evidence")
 	assert.Contains(t, inventory.retentionsReportedByBackend["backend-a"], duplicateLease,
 		"raw positive membership must survive as conservative ambiguity evidence")
-	assert.Contains(t, inventory.untrustedPositiveObservations[duplicateLease], "backend-a",
-		"rejected positives must make apparent absence untrusted")
-	assert.Equal(t, []string{"backend-a", "backend-b"}, ambiguousReportedOwners(
-		inventory.fleet.reportedByBackend,
-		inventory.retentionsReportedByBackend,
-	)[duplicateLease], "rejecting the selected union payload must not erase a shared collision")
+	assert.Contains(t, inventory.fleet.reportedByBackend["backend-b"], duplicateLease,
+		"rejecting the selected union payload must not erase the peer report")
 
 	require.Contains(t, inventory.fleet.provisions, goodProvision)
 	assert.Equal(t, "backend-b", inventory.fleet.provisions[goodProvision].BackendName)

@@ -17,7 +17,7 @@ func holdIdleOwner(t *testing.T, f quarantineReaffirmationFixture) {
 	defer sweep.End()
 	require.NoError(t, sweep.RecordUntrusted("backend-a", []string{lease}))
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(ReconciliationProjection{UntrustedPositives: map[string][]string{lease: {"backend-a"}}})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	require.True(t, f.store.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
 }
@@ -42,7 +42,7 @@ func TestInventoryDisputePartialPeerCannotHideContradiction(t *testing.T) {
 					row.LifecycleGeneration = &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy}
 				}
 				sweep := retiredSweep(t, f, "backend-a", &row, false, true)
-				projected, err := sweep.Project(ReconciliationProjection{Placements: map[string]string{lease: "backend-a"}})
+				projected, err := sweep.Project()
 				require.NoError(t, err)
 				require.False(t, projected.Complete())
 				sweep.End()
@@ -51,7 +51,7 @@ func TestInventoryDisputePartialPeerCannotHideContradiction(t *testing.T) {
 					projectIdleOwner(t, f, later)
 					require.False(t, f.store.CurrentLifecycle(lease).Authorized())
 					requireRetiredSource(t, f.store, false)
-					require.False(t, f.store.lifecycleCache[lease].retainedOn.Valid())
+					require.False(t, f.store.lifecycleCache[lease].localStorage.Valid())
 				}
 			})
 		}
@@ -72,13 +72,13 @@ func TestInventoryDisputeHeldAttemptCannotForgetForeignGeneration(t *testing.T) 
 					before := f.store.Lookup(lease)
 					if busy {
 						sweep := f.collect(t, scenario)
-						_, err := sweep.Project(ReconciliationProjection{})
+						_, err := sweep.Project()
 						require.NoError(t, err)
 						sweep.End()
 						require.Equal(t, before, f.store.Lookup(lease))
 						require.ErrorIs(t, f.store.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive)
 						exact := f.collect(t, "exact")
-						_, err = exact.Project(ReconciliationProjection{})
+						_, err = exact.Project()
 						require.NoError(t, err)
 						exact.End()
 						after := f.store.Lookup(lease)
@@ -131,24 +131,21 @@ func TestInventoryDisputeRetentionOnlySource(t *testing.T) {
 				row := f.row
 				reported := &row
 				retained := false
-				policy := ReconciliationProjection{Placements: map[string]string{lease: name}}
 				switch cause {
 				case "foreign", "foreign paired":
 					row.ProviderUUID = "foreign"
 					if cause == "foreign paired" {
 						retained = true
-						policy = ReconciliationProjection{UntrustedPositives: map[string][]string{lease: {name}}}
 					}
 				default:
 					name = "backend-b"
-					policy = ReconciliationProjection{Conflicts: map[string][]string{lease: {"backend-a", name}}}
 					if cause == "other retention" {
 						reported = nil
 						retained = true
 					}
 				}
 				sweep := retiredSweep(t, f, name, reported, retained, false)
-				_, err := sweep.Project(policy)
+				_, err := sweep.Project()
 				require.NoError(t, err)
 				sweep.End()
 				if busy {
@@ -171,7 +168,7 @@ func TestInventoryDisputeRetentionOnlySource(t *testing.T) {
 
 func TestInventoryDisputeDetachedPartialPrincipal(t *testing.T) {
 	const lease = reconciliationSweepLease
-	for _, field := range []string{"tenant", "provider"} {
+	for _, field := range []string{"tenant", "provider", "wrong generation", "legacy"} {
 		t.Run(field, func(t *testing.T) {
 			f := newReaffirmationFixture(t, true).reopen(t)
 			requireDeleteRecord(t, f.store, lease)
@@ -181,7 +178,19 @@ func TestInventoryDisputeDetachedPartialPrincipal(t *testing.T) {
 			if field == "provider" {
 				row.ProviderUUID, row.Tenant = "foreign", ""
 			}
+			switch field {
+			case "wrong generation":
+				row = f.row
+				row.LifecycleGeneration = &backend.LifecycleGenerationObservation{
+					Kind: backend.LifecycleGenerationTyped, ID: requireLifecycleID(t, "4227").String(),
+				}
+			case "legacy":
+				row = f.row
+				row.LifecycleGeneration = &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy}
+			}
 			projectRetiredRow(t, f, "backend-a", row)
+			require.Equal(t, StateUnusable, f.store.Lookup(lease).State())
+			require.True(t, f.store.Lookup(lease).ConflictOwnersUnknown)
 			require.False(t, f.store.CurrentLifecycle(lease).Authorized())
 			f = f.reopen(t)
 			projectIdleOwner(t, f, "exact")
@@ -207,43 +216,69 @@ func TestInventoryDisputePartialIdentityCannotLiftHold(t *testing.T) {
 // indefinitely deny new work to unrelated leases.
 func TestInventoryDisputeActiveRegistryDoesNotStallSiblings(t *testing.T) {
 	const lease, sibling = reconciliationSweepLease, fencedAvailabilitySibling
-	for _, prior := range []string{"live", "retired"} {
-		for _, next := range []string{"exact", "wrong provider"} {
-			t.Run(prior+"/"+next, func(t *testing.T) {
-				f := newReaffirmationFixture(t, true)
-				if prior == "retired" {
-					retired, err := f.store.retireLifecycle(lease, f.store.CurrentLifecycle(lease).ID())
-					require.NoError(t, err)
-					require.True(t, retired.RetiredNow())
+	for _, tc := range []struct{ prior, second, third string }{
+		{"live", "exact", "wrong tenant"},
+		{"live", "wrong provider", "wrong provider"},
+		{"retired", "exact", "wrong tenant"},
+		{"retired", "wrong provider", "wrong provider"},
+		{"live", "wrong provider", "paired"},
+	} {
+		t.Run(tc.prior+"/"+tc.second+"/"+tc.third, func(t *testing.T) {
+			f := newReaffirmationFixture(t, true)
+			setProviderControlPlaneForTest(t, f.coordinator.execution, nil)
+			if tc.prior == "retired" {
+				retired, err := f.store.retireLifecycle(lease, f.store.CurrentLifecycle(lease).ID())
+				require.NoError(t, err)
+				require.True(t, retired.RetiredNow())
+			}
+			f.quarantine(t)
+			before := f.store.Lookup(lease)
+			// Replay reachBusyRecoveryTest and then repeat the disputed
+			// identity. Once denied, it must not stall the sibling again.
+			for pass, row := range []string{"wrong tenant", tc.second, tc.third} {
+				var sweep *ReconciliationSweep
+				if row == "paired" {
+					conflict := f.row
+					conflict.ProviderUUID = "foreign-provider"
+					sweep = retiredSweep(t, f, "backend-a", &conflict, true, false)
+				} else {
+					sweep = f.observeWithSibling(t, row, sibling)
 				}
-				f.quarantine(t)
-				before := f.store.Lookup(lease)
-				first := f.collect(t, "wrong tenant")
-				_, err := first.Project(ReconciliationProjection{})
+				require.True(t, sweep.WasInFlight(lease))
+				projected, err := sweep.Project()
 				require.NoError(t, err)
-				first.End()
-				require.Equal(t, before, f.store.Lookup(lease))
-				require.False(t, f.store.CurrentAdmissionBaseline().Valid())
+				require.Equal(t, "backend-b", projected.Record(sibling).Backend)
+				require.Equal(t, StateConfirmed, projected.Record(sibling).State())
 				require.False(t, f.coordinator.tryClaimCallback(lease, f.initiation.ID()).Claimed())
-
-				second := f.observeWithSibling(t, next, sibling)
-				require.True(t, second.WasInFlight(lease))
-				projected, err := second.Project(ReconciliationProjection{Placements: map[string]string{sibling: "backend-b"}})
+				action, disposition, err := projected.ObserveLiveAction(t.Context(), sibling)
 				require.NoError(t, err)
-				require.True(t, projected.AdmissionBaseline().Valid())
-				second.End()
-				require.True(t, f.store.CurrentAdmissionBaseline().Valid())
-				require.Equal(t, "backend-b", f.store.Lookup(sibling).Backend)
-				require.NoError(t, f.store.leaseSideEffectError(sibling))
-				require.False(t, f.coordinator.tryClaimCallback(lease, f.initiation.ID()).Claimed())
-				require.Equal(t, before.attemptOperationID, f.store.Lookup(lease).attemptOperationID)
-				requireRetiredSource(t, f.store, false)
-				f = f.reopen(t)
-				projectIdleOwner(t, f, "exact")
-				requireRetiredSource(t, f.store, false)
-				require.False(t, f.store.CurrentLifecycle(lease).Authorized())
-			})
-		}
+				if pass == 0 {
+					require.Equal(t, before, f.store.Lookup(lease))
+					require.False(t, projected.AdmissionBaseline().Valid())
+					require.Equal(t, ReconciliationObservationStale, disposition)
+					require.False(t, action.Valid())
+				} else {
+					require.Equal(t, ReconciliationObservationReady, disposition, "sweep %d", pass+1)
+					require.True(t, projected.AdmissionBaseline().Valid())
+					requireRetiredSource(t, f.store, false)
+					if pass == 2 {
+						result := f.reconciliation.Provision(t.Context(), action, nil, PayloadFingerprint{})
+						require.NoError(t, result.Err())
+						require.Equal(t, "backend-b", result.BackendName())
+						require.True(t, result.Dispatch().Applied())
+					}
+					require.True(t, f.reconciliation.ReleaseAction(action))
+				}
+				sweep.End()
+			}
+			// A paired contradiction additionally disputes physical ownership.
+			require.Equal(t, tc.prior == "retired" || tc.third == "paired", f.store.Lookup(lease).ConflictOwnersUnknown)
+			require.Equal(t, before.attemptOperationID, f.store.Lookup(lease).attemptOperationID)
+			f = f.reopen(t)
+			projectIdleOwner(t, f, "exact")
+			requireRetiredSource(t, f.store, false)
+			require.False(t, f.store.CurrentLifecycle(lease).Authorized())
+		})
 	}
 }
 
@@ -288,9 +323,7 @@ func TestInventoryDisputeSettlementOrder(t *testing.T) {
 					if tc.phase == "retire after seal" {
 						retire()
 					}
-					projected, err := sweep.Project(ReconciliationProjection{
-						Placements: map[string]string{lease: "backend-a", sibling: "backend-b"},
-					})
+					projected, err := sweep.Project()
 					require.NoError(t, err)
 					require.True(t, projected.fenced(lease))
 					require.Equal(t, before, s.Lookup(lease))
@@ -322,6 +355,9 @@ func TestInventoryDisputeSettlementOrder(t *testing.T) {
 					next, err := OpenStore(path, freshTestProviderUUID)
 					require.NoError(t, err)
 					f = f.bindReopened(t, next)
+					if !tc.exact {
+						require.ErrorIs(t, next.leaseSideEffectError(sibling), ErrUnprojectedInventoryPositive)
+					}
 					if !tc.routes {
 						requireRetiredSource(t, next, false)
 					}

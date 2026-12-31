@@ -3,15 +3,20 @@ package inventory
 import "github.com/manifest-network/fred/internal/backendidentity"
 
 // PairedOverlapObservation carries a provision-to-retention overlap from one
-// identity-valid backend pair. Its row is available only for checking whether
+// identity-valid backend pair. Its rows are available only for checking whether
 // existing durable authority already represents it. It cannot establish an
 // owner, settle an attempt, or grant lifecycle/absence authority.
 type PairedOverlapObservation struct {
 	provision ProvisionObservation
+	retention RetentionObservation
 }
 
 func (observation PairedOverlapObservation) Provision() ProvisionObservation {
 	return observation.provision
+}
+
+func (observation PairedOverlapObservation) Retention() RetentionObservation {
+	return observation.retention
 }
 
 // PairedOverlap requires the exact current epoch, a pinned physical identity,
@@ -31,9 +36,12 @@ func (snapshot Snapshot) PairedOverlap(
 		return PairedOverlapObservation{}, false
 	}
 	row, overlaps := snapshot.overlaps[backendName][leaseUUID]
-	reporters := snapshot.LeaseReporters(binding, leaseUUID)
-	if !overlaps || len(reporters) != 1 || reporters[0] != backendName {
+	if !overlaps {
 		return PairedOverlapObservation{}, false
 	}
-	return PairedOverlapObservation{provision: row}, true
+	reporters := snapshot.LeaseReporters(binding, leaseUUID)
+	if len(reporters) != 1 || reporters[0] != backendName {
+		return PairedOverlapObservation{}, false
+	}
+	return row, true
 }

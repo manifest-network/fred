@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -429,16 +430,21 @@ func seedReconciliationAbsenceUntrusted(
 	sweep, err := r.coordinator.BeginSweep()
 	require.NoError(t, err)
 	defer sweep.End()
+	// A failed batch must retain every reporter. Include a second key
+	// which bbolt will reject, then retire its diagnostic after rollback.
+	badKey := strings.Repeat("k", bolt.MaxKeySize+1)
 	storageID := testBackendStorageID(backendName)
 	disposition := collectTestBackendInventory(
 		t, r.coordinator, sweep, backendName, storageID, []backend.ProvisionInfo{{
 			LeaseUUID: leaseUUID, BackendName: backendName,
-		}}, nil,
+		}, {LeaseUUID: badKey, BackendName: backendName}}, nil,
 	)
 	require.Equal(t, placement.BackendInventoryAuthoritative, disposition)
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{})
-	require.Error(t, err, "omitting a sealed positive must fail and retain conservative evidence")
+	_, err = sweep.Project()
+	require.ErrorIs(t, err, bolt.ErrKeyTooLarge)
+	require.True(t, r.coordinator.AbsenceUntrusted(badKey))
+	r.coordinator.RetireTerminalAbsenceUntrusted(badKey)
 	require.True(t, r.coordinator.AbsenceUntrusted(leaseUUID))
 }
 
@@ -3477,7 +3483,7 @@ func TestReconciler_ReconcileAll_ActiveFailedValidationError_Closes(t *testing.T
 	reconciler, err := newTestReconciler(t, ReconcilerConfig{}, mockChain, noopAck, router, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, backendServer.mock.Provision(t.Context(), backend.ProvisionRequest{
-		LeaseUUID: leaseUUID, ProviderUUID: placementstore.ProviderUUID,
+		LeaseUUID: leaseUUID, Tenant: "tenant-1", ProviderUUID: placementstore.ProviderUUID,
 	}))
 	backendServer.mock.SetProvisionStatus(leaseUUID, backend.ProvisionStatusFailed)
 
@@ -4335,7 +4341,7 @@ func TestReconcilerProjectsMixedTrustedAndRejectedReportersIntoDurableQuarantine
 		reconciler, store, backendA, backendB := newFixture(t)
 		projectTestPlacementInventory(
 			t, reconciler.coordinator, []string{"backend-a", "backend-b"},
-			placement.ReconciliationProjection{
+			placementstore.Reports{
 				Placements: map[string]string{leaseUUID: "backend-a"},
 			},
 		)
@@ -7834,7 +7840,7 @@ func cleanupPruneEvidence(
 		fixture.clearStage()
 	}
 	require.NoError(t, sweep.SealInventory())
-	result, err := sweep.Project(placement.ReconciliationProjection{})
+	result, err := sweep.Project()
 	require.NoError(t, err)
 	return result
 }

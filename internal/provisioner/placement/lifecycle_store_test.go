@@ -594,6 +594,18 @@ func TestStore_InventoryAttemptRequiresExactObservedGenerationAcrossReopen(t *te
 	assert.Equal(t, operationID, pending.AttemptOperationID())
 	requireLifecycleVerdict(t, reopened, "lease", id, LifecycleVerdictMissing)
 
+	// The unresolved generation and the anonymous teardown owner must
+	// still be distinguishable when startup validates both durable rows.
+	require.NoError(t, reopened.Close())
+	reopened, err = newStoreForTest(dbPath)
+	require.NoError(t, err)
+	require.NoError(t, configureBackendTopologyForTest(reopened, []string{"backend-a"}))
+	after := reopened.Lookup("lease")
+	require.Equal(t, pending.State(), after.State())
+	require.Equal(t, pending.AttemptMetadata(), after.AttemptMetadata())
+	require.Equal(t, pending.Backend, after.Backend)
+	requireLifecycleVerdict(t, reopened, "lease", id, LifecycleVerdictMissing)
+
 	projectInventoryForTest(t, reopened, InventoryProjection{
 		Placements: map[string]string{"lease": "backend-a"},
 		lifecycles: map[string]LifecycleObservation{

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
 )
@@ -40,23 +41,30 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 		require.Error(t, err, raw)
 	}
 	for name, invalid := range map[string]map[string]inventoryDispute{
-		"empty":        {},
-		"blank":        {" ": valid},
-		"unversioned":  {"lease": {Backends: valid.Backends}},
-		"no reporters": {"lease": {Revision: 1}},
-		"unknown":      {"lease": {Revision: 1, Backends: []string{"missing"}}},
-		"repeat":       {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-a"}}},
-		"unordered":    {"lease": {Revision: 1, Backends: []string{"backend-b", "backend-a"}}},
-		"oversized":    {strings.Repeat("x", maxAuthorityMetadataValueBytes): valid},
+		"blank tenant":     {"lease": {Revision: 1, Backends: valid.Backends, RestrictTenant: " "}},
+		"ambiguous tenant": {"lease": {Revision: 1, Backends: valid.Backends, RestrictTenant: "tenant", RequireConflict: true}},
+		"multiple owners":  {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-b"}, RestrictTenant: "tenant"}},
+		"empty":            {},
+		"blank":            {" ": valid},
+		"unversioned":      {"lease": {Backends: valid.Backends}},
+		"no reporters":     {"lease": {Revision: 1}},
+		"unknown":          {"lease": {Revision: 1, Backends: []string{"missing"}}},
+		"repeat":           {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-a"}}},
+		"unordered":        {"lease": {Revision: 1, Backends: []string{"backend-b", "backend-a"}}},
+		"oversized":        {strings.Repeat("x", maxAuthorityMetadataValueBytes): valid},
 	} {
 		copy := m
 		copy.InventoryDisputes = invalid
 		_, err = encodeTopologyMetadata(copy)
 		require.Error(t, err, name)
 	}
-	m.PendingInventorySweepID = 0
+	m.clearPendingInventorySweep()
 	_, err = encodeTopologyMetadata(m)
-	require.Error(t, err)
+	require.NoError(t, err, "a journaled maintenance dispute can outlive its sweep")
+	valid.RestrictTenant = "tenant"
+	m.InventoryDisputes["lease"] = valid
+	_, err = encodeTopologyMetadata(m)
+	require.Error(t, err, "an unprojected restriction still needs a sweep")
 }
 
 func disputeMaintenanceOwner(t *testing.T, authority *MaintenanceCoordinator) {
@@ -73,7 +81,7 @@ func disputeMaintenanceOwner(t *testing.T, authority *MaintenanceCoordinator) {
 	}}))
 	require.NoError(t, sweep.RecordRetention("backend-a", id, nil))
 	require.NoError(t, sweep.SealInventory())
-	result, err := sweep.Project(ReconciliationProjection{Placements: map[string]string{maintenanceLease: "backend-a"}})
+	result, err := sweep.Project()
 	require.NoError(t, err)
 	require.True(t, result.fenced(maintenanceLease))
 	require.False(t, authority.coordinator.store.CurrentLifecycle(maintenanceLease).Authorized())
@@ -91,9 +99,13 @@ func TestMaintenanceFencedCommandCannotReachDisputedOwner(t *testing.T) {
 	require.Zero(t, calls)
 	require.Error(t, completed.Err())
 	replay := authority.reauthorizeMaintenanceCommand(t.Context(), claim)
+	require.ErrorIs(t, replay.Err(), errDisputedMaintenanceOwner)
+	require.False(t, replay.Settled())
+	setProviderControlPlaneForTest(t, authority.coordinator.execution, terminalRecoveryReader())
+	replay = authority.reauthorizeMaintenanceCommand(t.Context(), claim)
 	require.NoError(t, replay.Err())
 	require.True(t, replay.Settled())
-	require.Equal(t, MaintenanceOutcomeAuthorityRevoked, replay.Outcome())
+	require.Equal(t, MaintenanceOutcomeLeaseEnded, replay.Outcome())
 	requireAdmissionBaseline(t, s, "backend-a")
 	require.False(t, s.CurrentLifecycle(maintenanceLease).Authorized())
 	require.Equal(t, StateConfirmed, s.Lookup(maintenanceLease).State())
@@ -126,4 +138,94 @@ func TestMaintenanceFencedAcceptedUpdateKeepsExactReceipt(t *testing.T) {
 	require.Equal(t, 1, payloads.writes)
 	requireAdmissionBaseline(t, s, "backend-a")
 	require.False(t, s.CurrentLifecycle(maintenanceLease).Authorized())
+}
+
+func TestInventoryDisputeAcrossTopologyChange(t *testing.T) {
+	for _, target := range []string{"normal removal", "retire reporter", "retire owner"} {
+		t.Run(target, func(t *testing.T) {
+			f := newRetirementFixture(t)
+			open := func() *Store {
+				t.Helper()
+				s, err := OpenStore(f.dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = s.Close() })
+				return s
+			}
+			s := open()
+			const owner, other = "backend-c", "backend-d"
+			prior := []string{"backend-a", "backend-b", owner}
+			all := []string{"backend-a", "backend-b", owner, other}
+			requireAdmissionBaseline(t, s, all...)
+			projectInventoryForTest(t, s, InventoryProjection{complete: true, Conflicts: map[string][]string{f.owned: {owner, other}}})
+			requireAdmissionBaseline(t, s, all...)
+			require.NoError(t, s.Close())
+			s = open()
+			require.True(t, s.CurrentAdmissionBaseline().Valid())
+			require.ErrorIs(t, s.leaseSideEffectError(f.owned), ErrUnprojectedInventoryPositive)
+			require.NoError(t, s.leaseSideEffectError(f.unrelated))
+			if target == "normal removal" {
+				require.ErrorIs(t, configureBackendTopologyForTest(s, prior), ErrBackendTopologyInUse)
+				return
+			}
+			require.NoError(t, s.Close())
+			name := other
+			if target == "retire owner" {
+				name = owner
+			}
+			repair, err := OpenAttemptRepair(f.dbPath, freshTestProviderUUID)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = repair.Close() })
+			plan, err := repair.PlanBackendRetirement(name, testBackendStorageID(name))
+			require.NoError(t, err)
+			if name == owner {
+				require.Contains(t, plan.Facts().LostWithSurvivorCopies, f.owned)
+			}
+			publishRetirementBackup(t, repair)
+			_, err = repair.RetireBackend(plan, LostBackendAttestationText)
+			require.NoError(t, err)
+			require.NoError(t, repair.Sync())
+			require.NoError(t, repair.Close())
+			s = open()
+			if name == owner {
+				_, lost := s.Lookup(f.owned).LostBackend()
+				require.True(t, lost)
+				require.NotContains(t, s.inventoryDisputes, f.owned)
+			} else {
+				requireAdmissionBaseline(t, s, prior...)
+				require.Equal(t, []string{owner}, s.inventoryDisputes[f.owned].Backends)
+				require.ErrorIs(t, s.leaseSideEffectError(f.owned), ErrUnprojectedInventoryPositive)
+				require.NoError(t, s.leaseSideEffectError(f.unrelated))
+			}
+		})
+	}
+}
+
+func TestInventoryDecisionRejectsUnknownInputs(t *testing.T) {
+	for _, input := range []inventoryInput{
+		{},
+		{protection: 255},
+		{protection: inventoryWritable, report: inventoryReport{kind: 255}},
+	} {
+		var batch inventoryBatch
+		require.ErrorIs(t, batch.stage(input), ErrInvalidInventoryEvidence)
+		require.Equal(t, inventoryBatch{}, batch)
+	}
+}
+
+func TestMaintenanceFencedMalformedHeadCannotRetireOwner(t *testing.T) {
+	s := newTestStore(t)
+	owner := prepareMaintenanceLease(t, s)
+	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+		pending, _, err := maintenanceCommandBuckets(tx)
+		if err != nil {
+			return err
+		}
+		_, err = pending.CreateBucket([]byte(maintenanceLease))
+		return err
+	}))
+	retired, err := s.retireLifecycle(maintenanceLease, owner.lifecycleID)
+	require.ErrorIs(t, err, ErrMaintenanceJournalCorrupt)
+	require.False(t, retired.Retired())
+	require.Equal(t, owner.revision, s.Lookup(maintenanceLease).RecordRevision())
+	require.True(t, s.CurrentLifecycle(maintenanceLease).Authorized())
 }

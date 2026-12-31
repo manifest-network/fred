@@ -127,16 +127,13 @@ func TestPreservedPairedOverlapCannotIssueReconciliationActions(t *testing.T) {
 				require.NoError(t, readErr)
 				result, recordErr := sweep.RecordBackendInventory(provisionRead, retentionRead)
 				require.NoError(t, recordErr)
-				projection := ReconciliationProjection{Placements: map[string]string{sibling: "backend-a"}}
 				if overlap {
 					require.Equal(t, BackendInventoryPartial, result.Disposition())
-					projection.UntrustedPositives = map[string][]string{owner: {"backend-a"}}
 				} else {
 					require.Equal(t, BackendInventoryAuthoritative, result.Disposition())
-					projection.Placements[owner] = "backend-a"
 				}
 				require.NoError(t, sweep.SealInventory())
-				projected, projectErr := sweep.Project(projection)
+				projected, projectErr := sweep.Project()
 				require.NoError(t, projectErr)
 				return sweep, projected
 			}

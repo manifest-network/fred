@@ -123,7 +123,7 @@ func persistAmbiguousProvisionOnStore(
 			require.Equal(t, placement.BackendInventoryAuthoritative, disposition)
 		}
 		require.NoError(t, sweep.SealInventory())
-		projected, projectErr := sweep.Project(placement.ReconciliationProjection{})
+		projected, projectErr := sweep.Project()
 		require.NoError(t, projectErr)
 		action, disposition, observeErr := projected.ObserveLiveAction(
 			context.Background(), target.Uuid,
@@ -1389,9 +1389,7 @@ func TestReconciler_TerminalAttemptClaimsFenceCallbackAndInventory(t *testing.T)
 		require.Equal(t, placement.BackendInventoryAuthoritative, disposition)
 	}
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{
-		Placements: map[string]string{redeliveryTarget: backendA.Name()},
-	})
+	_, err = sweep.Project()
 	sweep.End()
 	require.NoError(t, err)
 	assert.Equal(t, placement.StateAttempting, store.Lookup(redeliveryTarget).State())
@@ -1416,7 +1414,7 @@ func TestReconciler_ConflictedAttemptCannotAuthorizeBackendCall(t *testing.T) {
 		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
-	projectTestPlacementInventory(t, testReconciliationCoordinator(t, store), backendTopologyNames(router), placement.ReconciliationProjection{
+	projectTestPlacementInventory(t, testReconciliationCoordinator(t, store), backendTopologyNames(router), placementstore.Reports{
 		Conflicts: map[string][]string{
 			redeliveryTarget: {backendA.Name(), backendB.Name()},
 		},

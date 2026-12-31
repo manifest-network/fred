@@ -261,9 +261,7 @@ func TestInProcessUntrackedChainRecordsNoFencedReporter(t *testing.T) {
 		require.NoError(t, sweep.RecordRetention(name, testBackendStorageID(name), nil))
 	}
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(ReconciliationProjection{
-		Placements: map[string]string{reporterRecoveryLease: reporterRecoveryBackend},
-	})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 
 	assert.Equal(t, InventoryReady, fenced.InventoryReadiness(), "every unfenced backend answered")

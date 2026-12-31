@@ -40,11 +40,15 @@ func forEachLifecycleCapability(t *testing.T, backends []string, visit func(life
 	}
 	for _, backendName := range names {
 		for _, attemptBackend := range names {
-			for bits := range 1 << 8 {
+			for bits := range 1 << 9 {
 				set := func(bit int) bool { return bits&(1<<bit) != 0 }
-				var retainedOn backendidentity.ID
+				var localStorage backendidentity.ID
 				if set(7) {
-					retainedOn = testBackendStorageID("backend-a")
+					localStorage = testBackendStorageID("backend-a")
+				}
+				var localTenant string
+				if set(8) {
+					localTenant = principal.tenant
 				}
 				var owner runtimePrincipal
 				if set(1) {
@@ -58,7 +62,8 @@ func forEachLifecycleCapability(t *testing.T, backends []string, visit func(life
 					attemptBackend:   attemptBackend,
 					attemptID:        pickID(set(3), attemptID),
 					quarantined:      set(4),
-					retainedOn:       retainedOn,
+					localStorage:     localStorage,
+					localTenant:      localTenant,
 					rawCorrupt:       set(5),
 					needsPersistence: set(6),
 				})
@@ -92,8 +97,9 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 			(capability.backend != "" || !capability.id.Valid()) &&
 			(capability.backend != "" || !capability.retired) &&
 			(capability.attemptBackend == "") == !capability.attemptID.Valid() &&
-			(!capability.retainedOn.Valid() || (capability.quarantined && !capability.retired &&
-				capability.backend != "" && capability.attemptBackend == ""))
+			(!capability.localStorage.Valid() || (capability.quarantined && !capability.retired &&
+				(capability.backend != "" || !principal.valid()))) &&
+			(capability.localTenant == "" || capability.backend != "" || capability.localStorage.Valid())
 		if !capability.usable() {
 			authorization := authorizeLifecycleCapability(capability, capability.id)
 			assert.Equal(t, LifecycleVerdictUnusable, authorization.Verdict(), "%+v", capability)
@@ -126,15 +132,16 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 		assert.Equal(t, capability.retired, decoded.retired)
 		assert.Equal(t, capability.attemptBackend, decoded.attemptBackend)
 		assert.Equal(t, capability.attemptID, decoded.attemptID)
-		assert.Equal(t, capability.retainedOn, decoded.retainedOn)
-		if !evidence && capability.principal == (runtimePrincipal{}) {
+		assert.Equal(t, capability.localStorage, decoded.localStorage)
+		assert.Equal(t, capability.localTenant, decoded.localTenant)
+		if !evidence && capability.principal == (runtimePrincipal{}) && !capability.localStorage.Valid() {
 			assert.JSONEq(t, evidenceFreeSentinelRow, string(row), "%+v", capability)
 		}
 		rewritten, err := encodeLifecycleCapability(decoded)
 		require.NoError(t, err)
 		assert.Equal(t, row, rewritten, "a decoded row re-encodes to the same bytes: %+v", capability)
 	})
-	require.Equal(t, 2*2*(1<<8), shapes, "owner and attempt each range over none and backend-a")
+	require.Equal(t, 2*2*(1<<9), shapes, "owner and attempt each range over none and backend-a")
 	require.NotZero(t, ownerless)
 	require.NotZero(t, ownerlessWritten, "ownerless capabilities with a complete shape were enumerated")
 	require.NotZero(t, written)

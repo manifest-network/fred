@@ -111,10 +111,30 @@ func (sweep *ReconciliationSweep) RecordUntrusted(
 // ReconciliationCoordinator and ReconciliationSweep.
 type InventoryFence = inventoryFence
 type InventoryProjector = inventoryProjector
-type InventoryProjection = inventoryProjection
+
+// InventoryProjection describes backend rows for white-box fixtures.
+// The Store can see only their sealed receipts.
+type InventoryProjection struct {
+	Placements               map[string]string
+	Conflicts                map[string][]string
+	UntrustedPositives       map[string][]string
+	AbsenceEvidence          inventory.Snapshot
+	complete                 bool
+	backendStorageIdentities map[string]backendidentity.ID
+	emptyBackends            []string
+	lifecycles               map[string]LifecycleObservation
+	runtimePrincipals        map[string]runtimePrincipal
+}
 type ProjectionResult = projectionResult
 
 var ErrInventoryProjectorConflict = errInventoryProjectorConflict
+
+// reserveRestoreSource atomically selects and fences current source ownership.
+// This grants no dispatch authority: baseline, inventory barriers, exact
+// reservation, namespace and target admission are rechecked at consumption.
+func (s *Store) reserveRestoreSource(leaseUUID string) (*restoreSourceReservation, error) {
+	return s.reserveRestoreSourceFor(leaseUUID, operation.LeasePairID{})
+}
 
 // Store-focused tests compose the production source-reservation stages without
 // exporting the application coordinator's authenticated chain boundary.
@@ -215,7 +235,21 @@ func (projector *inventoryProjector) Project(
 	fence inventoryFence,
 	projection InventoryProjection,
 ) (ProjectionResult, error) {
-	return projector.project(fence, projection)
+	if !projector.valid() {
+		return ProjectionResult{}, errInventoryProjectorConflict
+	}
+	snapshot := projection.AbsenceEvidence
+	if !snapshot.Present() {
+		if len(projection.Placements)+len(projection.UntrustedPositives)+len(projection.Conflicts) != 0 {
+			return ProjectionResult{}, ErrInvalidInventoryEvidence
+		}
+		var err error
+		snapshot, err = projector.BeginCollection().Seal()
+		if err != nil {
+			return ProjectionResult{}, err
+		}
+	}
+	return projector.store.projectInventory(fence, snapshot, operation.ReconciliationBoundary{})
 }
 
 func (result projectionResult) PruneAbsence(

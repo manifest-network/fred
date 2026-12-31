@@ -1,0 +1,226 @@
+package placement
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"github.com/manifest-network/fred/internal/backendidentity"
+)
+
+// Inventory has three ways to fall short of reaffirming an existing owner.
+// Silence can preserve an existing route. A truncated read withholds it
+// until exact evidence returns. An affirmative contradiction cannot be
+// resolved by a later report from the same endpoint.
+type ownerEvidence uint8
+
+const (
+	ownerRejected ownerEvidence = iota
+	ownerUnbound
+	ownerNeutral
+	ownerMatching
+	ownerContradiction
+	ownerEarlier // a previously unknown owner alongside a distinct, intact attempt
+)
+
+// A report is built once per lease from the sealed inventory under the Store
+// lock. Multiple reporters have no selectable payload. An overlap can refute
+// an owner, but its two observations can never promote a generation.
+type inventoryReportKind uint8
+
+const (
+	noReport inventoryReportKind = iota
+	rejectedReport
+	multipleReporters
+	overlapReport
+	retentionReport
+	provisionReport
+)
+
+type inventoryReport struct {
+	kind       inventoryReportKind
+	reporters  []string
+	name       string
+	generation LifecycleObservation
+	principal  runtimePrincipal
+	retention  runtimePrincipal
+	storageID  backendidentity.ID
+	identity   ownerEvidence
+	sole       bool
+}
+
+// An inventoryOwner contains one pre-transaction view. Comparisons never
+// consult another lease, the live Store or a newer collector epoch.
+type inventoryOwner struct {
+	lease, providerUUID   string
+	record                Placement
+	capability            lifecycleCapability
+	exists, hasCapability bool
+}
+
+func (owner inventoryOwner) compare(report inventoryReport) ownerEvidence {
+	record, c, name := owner.record, owner.capability, report.name
+	switch report.kind {
+	case provisionReport, retentionReport, overlapReport:
+	default:
+		return ownerRejected
+	}
+	if record.Backend == "" && record.Attempt == "" && c.backend != "" && c.backend != name {
+		return ownerContradiction
+	}
+	if (record.Backend != "" || record.Attempt != "") && name != record.Backend && name != record.Attempt {
+		return ownerContradiction
+	}
+	// A malformed or omitted peer field cannot hide an independently
+	// contradictory provider. This check covers both halves of an overlap.
+	for _, principal := range [...]runtimePrincipal{report.principal, report.retention} {
+		if strings.TrimSpace(principal.providerUUID) != "" && principal.providerUUID != owner.providerUUID {
+			return ownerContradiction
+		}
+	}
+	if report.kind == retentionReport {
+		return owner.compareRetention(report.principal)
+	}
+	identity := owner.compareProvision(report)
+	if report.kind != overlapReport || identity == ownerContradiction {
+		return identity
+	}
+	other := owner.compareRetention(report.retention)
+	if other == ownerContradiction || incompatibleTenants(report.principal, report.retention) {
+		return ownerContradiction
+	}
+	if other == ownerRejected || record.Attempt != "" || record.State() != StateConfirmed ||
+		!c.principal.valid() || !c.routesRestore(record) {
+		return ownerRejected
+	}
+	return identity
+}
+
+// A tenant learned without a runtime principal is still binding for
+// the incumbent. An independent new attempt has its own request.
+func (c lifecycleCapability) acceptsTenant(tenant string) bool {
+	return (c.localTenant == "" || c.localTenant == tenant) &&
+		(!c.principal.valid() || c.principal.tenant == tenant)
+}
+
+// Both fields on old retention responses are independently optional.
+// A named tenant restricts future requests even without a provider field.
+func (owner inventoryOwner) compareRetention(observed runtimePrincipal) ownerEvidence {
+	record, c := owner.record, owner.capability
+	if observed.tenant != "" && (strings.TrimSpace(observed.tenant) == "" || !utf8.ValidString(observed.tenant)) {
+		return ownerRejected
+	}
+	if observed.providerUUID != "" && strings.TrimSpace(observed.providerUUID) == "" {
+		return ownerContradiction
+	}
+	if observed.tenant == "" {
+		return ownerNeutral
+	}
+	if record.Attempt != "" {
+		// Retention may describe the independent older owner or the
+		// unresolved operation. A name matching neither refutes both.
+		if observed.tenant == record.attemptRequestSnapshot.Tenant() ||
+			((c.backend != "" || c.localStorage.Valid()) && c.acceptsTenant(observed.tenant)) {
+			return ownerNeutral
+		}
+		return ownerContradiction
+	}
+	if !c.matchesRestorePrincipal(record, runtimePrincipal{tenant: observed.tenant, providerUUID: owner.providerUUID}) {
+		return ownerContradiction
+	}
+	return ownerNeutral
+}
+
+func incompatibleTenants(a, b runtimePrincipal) bool {
+	return strings.TrimSpace(a.tenant) != "" && strings.TrimSpace(b.tenant) != "" && a.tenant != b.tenant
+}
+
+// Missing legacy fields are distinct from an affirmative contradiction.
+// Even the first report must agree with this Store's provider. Retention
+// carries only identity evidence and can never supply a runtime principal.
+func (owner inventoryOwner) comparePrincipal(observed runtimePrincipal) ownerEvidence {
+	record, c := owner.record, owner.capability
+	if observed == (runtimePrincipal{}) {
+		return ownerNeutral
+	}
+	if strings.TrimSpace(observed.tenant) != "" && (!c.acceptsTenant(observed.tenant) ||
+		(record.attemptOperationID.Valid() && record.attemptRequestSnapshot.Tenant() != observed.tenant)) {
+		return ownerContradiction
+	}
+	if !observed.valid() {
+		return ownerRejected
+	}
+	if !c.matchesRestorePrincipal(record, observed) {
+		return ownerContradiction
+	}
+	return ownerMatching
+}
+
+func (owner inventoryOwner) compareProvision(report inventoryReport) ownerEvidence {
+	record, c := owner.record, owner.capability
+	if record.Attempt != "" {
+		return owner.compareAttemptOwner(report.name, report.generation, report.principal)
+	}
+	if c.backend != "" && (c.backend != report.name || !lifecycleObservationConsistent(report.generation, true, c)) {
+		return ownerContradiction
+	}
+	evidence := owner.comparePrincipal(report.principal)
+	if evidence == ownerMatching && (c.backend == "" || report.generation.Kind == LifecycleObservationUnknown) {
+		return ownerNeutral
+	}
+	return evidence
+}
+
+// An outstanding attempt and its previous owner can both be represented on
+// one backend. A report matching the older generation cannot settle the new
+// attempt. Compare the principal only to the generation that was reported.
+func (owner inventoryOwner) compareAttemptOwner(
+	name string, generation LifecycleObservation, observed runtimePrincipal,
+) ownerEvidence {
+	record, c := owner.record, owner.capability
+	request := record.attemptRequestSnapshot
+	id, err := lifecycleIDForOperation(record.attemptOperationID)
+	knownAttempt := err == nil && record.Attempt == name && c.attemptBackend == name &&
+		c.attemptID == id && request.Valid()
+	unknown := generation.Kind == LifecycleObservationUnknown
+	current := c.backend == name && lifecycleObservationConsistent(generation, true, c)
+	attempt := knownAttempt && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == id))
+	// A duplicate request may discover a previously unknown generation
+	// already installed on the same backend. Keep that teardown owner and
+	// the outstanding attempt separate. This cannot undo a prior hold.
+	earlier := knownAttempt && !record.Conflict && (record.Backend == "" || record.Backend == name) && c.backend == "" &&
+		!attempt && (generation.Kind == LifecycleObservationTyped || generation.Kind == LifecycleObservationLegacy)
+	if !current && strings.TrimSpace(observed.tenant) != "" && request.Valid() && observed.tenant != request.Tenant() {
+		return ownerContradiction
+	}
+	if earlier {
+		return ownerEarlier
+	}
+	if !current && !attempt {
+		if !knownAttempt && c.backend != name {
+			// Keep the operation recoverable by its own callback. A
+			// damaged marker cannot be repaired by this observation.
+			return ownerUnbound
+		}
+		return ownerContradiction
+	}
+	if strings.TrimSpace(observed.tenant) != "" {
+		current = current && c.acceptsTenant(observed.tenant)
+		attempt = attempt && observed.tenant == request.Tenant()
+		if !current && !attempt {
+			return ownerContradiction
+		}
+	}
+	if observed == (runtimePrincipal{}) {
+		return ownerNeutral
+	}
+	if !observed.valid() {
+		return ownerRejected
+	}
+	if !attempt || unknown {
+		return ownerNeutral
+	}
+	if request.ProviderUUID() != observed.providerUUID {
+		return ownerContradiction
+	}
+	return ownerMatching
+}

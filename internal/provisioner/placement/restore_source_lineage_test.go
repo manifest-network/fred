@@ -64,11 +64,7 @@ func TestRestoreSourceFencedContradiction(t *testing.T) {
 					row.Tenant, row.ProviderUUID = "", "foreign"
 				}
 				sweep := retiredSweep(t, f, "backend-a", &row, cause == "paired", false)
-				policy := ReconciliationProjection{Placements: map[string]string{lease: "backend-a"}}
-				if cause == "paired" {
-					policy = ReconciliationProjection{UntrustedPositives: map[string][]string{lease: {"backend-a"}}}
-				}
-				projected, err := sweep.Project(policy)
+				projected, err := sweep.Project()
 				require.NoError(t, err)
 				require.True(t, projected.fenced(lease))
 				sweep.End()
@@ -81,6 +77,11 @@ func TestRestoreSourceFencedContradiction(t *testing.T) {
 				require.False(t, f.store.CurrentAdmissionBaseline().Valid())
 				// Even complete silence cannot erase the observed contradiction.
 				requireAdmissionBaseline(t, f.store, "backend-a", "backend-b")
+				if cause == "paired" {
+					disputed := f.store.Lookup(lease)
+					require.Equal(t, StateUnusable, disputed.State())
+					require.True(t, disputed.ConflictOwnersUnknown)
+				}
 				for _, later := range []string{"retention only", "exact", "retention only"} {
 					f = f.reopen(t)
 					projectIdleOwner(t, f, later)
@@ -99,7 +100,7 @@ func TestRestoreSourceFencedHoldCannotLaunderContradiction(t *testing.T) {
 			f, saved := retiredConflict(t)
 			before := requireRetiredConflict(t, f.store, saved)
 			sweep := f.collect(t, scenario)
-			_, err := sweep.Project(ReconciliationProjection{})
+			_, err := sweep.Project()
 			require.NoError(t, err)
 			sweep.End()
 			require.Equal(t, before, requireRetiredConflict(t, f.store, saved))
@@ -175,7 +176,7 @@ func TestRestoreSourceDetachedEvidenceCannotMintOwner(t *testing.T) {
 			}
 			sweep := retiredSweep(t, f, "backend-a", nil, false, false)
 			defer sweep.End()
-			projection, err := sweep.Project(ReconciliationProjection{})
+			projection, err := sweep.Project()
 			require.NoError(t, err)
 			require.True(t, projection.HasPruneAbsence(lease), "all named owners now attest absence")
 		})

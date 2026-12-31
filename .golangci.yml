@@ -241,7 +241,7 @@ linters:
         text: '\[request-snapshot\]'
       # [deployment-call] (ENG-1453): the placement execution files that build a
       # provision or restore request from a snapshot and send it.
-      - path: ^internal/provisioner/placement/(backend_execution|attempt_recovery_execution|restore_coordinator)\.go$
+      - path: ^internal/provisioner/placement/(backend_execution|attempt_recovery_execution|restore_sender)\.go$
         linters:
           - forbidigo
         text: '\[deployment-call\]'

@@ -189,7 +189,7 @@ type topologyMetadata struct {
 	// sweep is pending means untracked: every configured backend must answer.
 	InventorySweepReporters *inventorySweepReporters `json:"inventory_sweep_reporters,omitempty"`
 	// A contradictory identity on an exclusively held record cannot be
-	// written to that record yet. Carry it with the pending sweep.
+	// written to that record yet. A receipt-only denial outlives its sweep.
 	InventoryDisputes map[string]inventoryDispute `json:"inventory_disputes,omitempty"`
 	// RetiredBackends names every backend an operator retired as lost. Its
 	// presence makes the database unreadable by a binary that predates
@@ -209,7 +209,6 @@ type topologyMetadata struct {
 func (metadata *topologyMetadata) clearPendingInventorySweep() {
 	metadata.PendingInventorySweepID = 0
 	metadata.InventorySweepReporters = nil
-	metadata.InventoryDisputes = nil
 }
 
 func emptyTopologyMetadata() topologyMetadata {
@@ -887,16 +886,7 @@ func (s *Store) configureBackendTopology(
 
 	if err := s.updateRuntimeAuthority(func(tx *bolt.Tx) error {
 		if !same {
-			if err := rejectUnsafeBackendRemoval(
-				tx,
-				proposed,
-				s.backendTopology,
-				s.inventoryTopologyID,
-				s.emptyInventoryBackends,
-				s.topologyID,
-				s.pendingInventorySweepID,
-				s.unprojectedFencedReporters,
-			); err != nil {
+			if err := s.rejectUnsafeBackendRemovalLocked(tx, proposed); err != nil {
 				return err
 			}
 		}
@@ -932,46 +922,46 @@ func (s *Store) configureBackendTopology(
 	return nil
 }
 
-func rejectUnsafeBackendRemoval(
-	tx *bolt.Tx,
-	proposed map[string]struct{},
-	currentTopology []string,
-	inventoryTopologyID uint64,
-	emptyInventoryBackends map[string]struct{},
-	currentTopologyID uint64,
-	pendingInventorySweepID uint64,
-	unprojectedFencedReporters map[string]struct{},
-) error {
+func (s *Store) rejectUnsafeBackendRemovalLocked(tx *bolt.Tx, proposed map[string]struct{}) error {
 	removed := make(map[string]struct{})
-	for _, backendName := range currentTopology {
+	for _, backendName := range s.backendTopology {
 		if _, retained := proposed[backendName]; !retained {
 			removed[backendName] = struct{}{}
 		}
 	}
 	if len(removed) != 0 {
-		if pendingInventorySweepID != 0 {
+		if s.pendingInventorySweepID != 0 {
 			return fmt.Errorf(
 				"%w: inventory sweep %d may have observed an unrepresented positive on a removed backend",
 				ErrBackendTopologyInUse,
-				pendingInventorySweepID,
+				s.pendingInventorySweepID,
 			)
 		}
+		// A later empty inventory cannot discard the earlier evidence
+		// against a pending owner while its original rows are pinned.
+		for lease, dispute := range s.inventoryDisputes {
+			for _, name := range dispute.Backends {
+				if _, removing := removed[name]; removing {
+					return fmt.Errorf("%w: lease %q disputes backend %q", ErrBackendTopologyInUse, lease, name)
+				}
+			}
+		}
 		for backendName := range removed {
-			if _, unaccounted := unprojectedFencedReporters[backendName]; unaccounted {
+			if _, unaccounted := s.unprojectedFencedReporters[backendName]; unaccounted {
 				return fmt.Errorf(
 					"%w: backend %q reported positives that were never projected; let it answer or retire it",
 					ErrBackendTopologyInUse, backendName,
 				)
 			}
 		}
-		if inventoryTopologyID == 0 || inventoryTopologyID != currentTopologyID {
+		if s.inventoryTopologyID == 0 || s.inventoryTopologyID != s.topologyID {
 			return fmt.Errorf(
 				"%w: no complete current-topology inventory proves removed backends are empty",
 				ErrBackendTopologyInUse,
 			)
 		}
 		for backendName := range removed {
-			if _, empty := emptyInventoryBackends[backendName]; !empty {
+			if _, empty := s.emptyInventoryBackends[backendName]; !empty {
 				return fmt.Errorf(
 					"%w: latest complete inventory did not prove backend %q empty",
 					ErrBackendTopologyInUse,
@@ -1288,10 +1278,7 @@ func (s *Store) validateConfiguredBackendLocked(backendName string) error {
 // source of completeness, physical identities, and empty-backend evidence.
 // Caller holds s.mu.
 func (s *Store) deriveInventoryAuthorityLocked(projection *inventoryProjection) error {
-	if projection == nil || !projection.AbsenceEvidence.Present() {
-		return nil
-	}
-	if !projection.AbsenceEvidence.ValidFor(s.inventoryEvidence) {
+	if projection == nil || !projection.AbsenceEvidence.ValidFor(s.inventoryEvidence) {
 		return ErrInvalidInventoryEvidence
 	}
 	projection.complete = projection.AbsenceEvidence.Complete(s.inventoryEvidence)
@@ -1299,185 +1286,8 @@ func (s *Store) deriveInventoryAuthorityLocked(projection *inventoryProjection) 
 		s.inventoryEvidence,
 	)
 	projection.emptyBackends = projection.AbsenceEvidence.EmptyBackends(s.inventoryEvidence)
-	if projection.complete {
-		conflictCandidates := make(map[string]struct{})
-		for _, quarantines := range []map[string][]string{
-			projection.Conflicts, projection.UntrustedPositives,
-			projection.retentionPositives,
-		} {
-			for _, backendNames := range quarantines {
-				for _, backendName := range backendNames {
-					conflictCandidates[backendName] = struct{}{}
-				}
-			}
-		}
-		filtered := projection.emptyBackends[:0]
-		for _, backendName := range projection.emptyBackends {
-			if _, quarantined := conflictCandidates[backendName]; !quarantined {
-				filtered = append(filtered, backendName)
-			}
-		}
-		projection.emptyBackends = filtered
-	}
+	projection.coverage = s.pairedTopologyObservationLocked(projection.AbsenceEvidence)
 	return nil
-}
-
-// validateProjectionAggregateLocked rejects partial or complete projections
-// combined with omitted, foreign, or misclassified positive DTOs. An omitted
-// trusted reporter is permitted only when the exact operation boundary marks
-// the lease causally excluded and the current durable row already accounts for
-// that backend with equivalent generation and principal semantics. Such a
-// redundant fact may discharge the marker; every non-equivalent exclusion
-// keeps it set. Untrusted reporters are never omittable because their semantic
-// class must be submitted for Store interpretation. Explicitly rejected evidence
-// requires quarantine; constructor-issued paired overlap may instead preserve an
-// already represented confirmed owner without granting new authority.
-// Caller holds s.mu.
-func (s *Store) validateProjectionAggregateLocked(
-	projection inventoryProjection,
-) error {
-	hasSubmittedPositives := len(projection.Placements) != 0 ||
-		len(projection.Conflicts) != 0 || len(projection.UntrustedPositives) != 0 ||
-		len(projection.retentionPositives) != 0
-	if !projection.AbsenceEvidence.Present() {
-		if hasSubmittedPositives || len(projection.causalExclusions) != 0 {
-			return fmt.Errorf(
-				"%w: positive projection has no sealed inventory aggregate",
-				ErrInvalidInventoryEvidence,
-			)
-		}
-		return nil
-	}
-	for leaseUUID := range projection.causalExclusions {
-		if leaseUUID == "" || !projection.AbsenceEvidence.LeasePresent(
-			s.inventoryEvidence, leaseUUID,
-		) {
-			return fmt.Errorf(
-				"%w: causal exclusion for lease %q has no sealed positive",
-				ErrInvalidInventoryEvidence, leaseUUID,
-			)
-		}
-	}
-	for _, leaseUUID := range projection.AbsenceEvidence.LeaseUUIDs(s.inventoryEvidence) {
-		if record, exists := s.cache[leaseUUID]; exists {
-			if _, lost := record.LostBackend(); lost {
-				// A lost placement accounts for every reporter, submitted or not.
-				continue
-			}
-		}
-		reporters := projection.AbsenceEvidence.LeaseReporters(
-			s.inventoryEvidence, leaseUUID,
-		)
-		submitted := make(map[string]struct{})
-		if backendName := projection.Placements[leaseUUID]; backendName != "" {
-			submitted[backendName] = struct{}{}
-		}
-		for _, backendName := range projection.Conflicts[leaseUUID] {
-			submitted[backendName] = struct{}{}
-		}
-		for _, backendName := range projection.UntrustedPositives[leaseUUID] {
-			submitted[backendName] = struct{}{}
-		}
-		for _, backendName := range projection.retentionPositives[leaseUUID] {
-			submitted[backendName] = struct{}{}
-		}
-		durable := s.durableCandidateBackendsLocked(leaseUUID)
-		_, causallyExcluded := projection.causalExclusions[leaseUUID]
-		for _, backendName := range reporters {
-			if projection.AbsenceEvidence.UntrustedReporter(
-				s.inventoryEvidence, backendName, leaseUUID,
-			) && !slices.Contains(projection.UntrustedPositives[leaseUUID], backendName) &&
-				!slices.Contains(projection.Conflicts[leaseUUID], backendName) {
-				return fmt.Errorf(
-					"%w: untrusted reporter %q for lease %q was omitted from quarantine",
-					ErrInvalidInventoryEvidence, backendName, leaseUUID,
-				)
-			}
-			if _, included := submitted[backendName]; included {
-				continue
-			}
-			_, accounted := durable[backendName]
-			if !causallyExcluded || !accounted {
-				return fmt.Errorf(
-					"%w: snapshot reporter %q for lease %q was omitted outside its causal exclusion",
-					ErrInvalidInventoryEvidence, backendName, leaseUUID,
-				)
-			}
-		}
-	}
-	for leaseUUID, backendName := range projection.Placements {
-		if projection.AbsenceEvidence.TrustedReporter(
-			s.inventoryEvidence, backendName, leaseUUID,
-		) {
-			continue
-		}
-		return fmt.Errorf(
-			"%w: projected owner %q for lease %q lacks paired trusted evidence",
-			ErrInvalidInventoryEvidence, backendName, leaseUUID,
-		)
-	}
-	for leaseUUID, backendNames := range projection.Conflicts {
-		for _, backendName := range backendNames {
-			if !s.projectionCandidateObservedOrDurableLocked(
-				projection, leaseUUID, backendName,
-			) {
-				return fmt.Errorf(
-					"%w: conflict candidate %q for lease %q is foreign to the snapshot",
-					ErrInvalidInventoryEvidence, backendName, leaseUUID,
-				)
-			}
-		}
-	}
-	for leaseUUID, backendNames := range projection.UntrustedPositives {
-		for _, backendName := range backendNames {
-			if !projection.AbsenceEvidence.UntrustedReporter(
-				s.inventoryEvidence, backendName, leaseUUID,
-			) {
-				return fmt.Errorf(
-					"%w: untrusted candidate %q for lease %q lacks rejected evidence",
-					ErrInvalidInventoryEvidence, backendName, leaseUUID,
-				)
-			}
-		}
-	}
-	for leaseUUID, backendNames := range projection.retentionPositives {
-		if projection.complete {
-			return fmt.Errorf(
-				"%w: retention quarantine for lease %q accompanied a complete snapshot",
-				ErrInvalidInventoryEvidence, leaseUUID,
-			)
-		}
-		for _, backendName := range backendNames {
-			if !projection.AbsenceEvidence.RetentionReporter(
-				s.inventoryEvidence, backendName, leaseUUID,
-			) {
-				return fmt.Errorf(
-					"%w: retention candidate %q for lease %q lacks retention evidence",
-					ErrInvalidInventoryEvidence, backendName, leaseUUID,
-				)
-			}
-		}
-	}
-	return nil
-}
-
-func (s *Store) durableCandidateBackendsLocked(leaseUUID string) map[string]struct{} {
-	if record, exists := s.cache[leaseUUID]; exists {
-		return placementCandidateBackends(record)
-	}
-	return map[string]struct{}{}
-}
-
-func (s *Store) projectionCandidateObservedOrDurableLocked(
-	projection inventoryProjection,
-	leaseUUID string,
-	backendName string,
-) bool {
-	if projection.AbsenceEvidence.Reporter(s.inventoryEvidence, backendName, leaseUUID) {
-		return true
-	}
-	_, durable := s.durableCandidateBackendsLocked(leaseUUID)[backendName]
-	return durable
 }
 
 func (s *Store) validateProjectionBackendsLocked(projection inventoryProjection) error {
@@ -1497,32 +1307,6 @@ func (s *Store) validateProjectionBackendsLocked(projection inventoryProjection)
 	for _, backendName := range projection.emptyBackends {
 		if err := validate(backendName); err != nil {
 			return err
-		}
-	}
-	for _, backendName := range projection.Placements {
-		if err := validate(backendName); err != nil {
-			return err
-		}
-	}
-	for _, backendNames := range projection.Conflicts {
-		for _, backendName := range backendNames {
-			if err := validate(backendName); err != nil {
-				return err
-			}
-		}
-	}
-	for _, backendNames := range projection.UntrustedPositives {
-		for _, backendName := range backendNames {
-			if err := validate(backendName); err != nil {
-				return err
-			}
-		}
-	}
-	for _, backendNames := range projection.retentionPositives {
-		for _, backendName := range backendNames {
-			if err := validate(backendName); err != nil {
-				return err
-			}
 		}
 	}
 	observedOwners := make(map[backendidentity.ID]string, len(projection.backendStorageIdentities))

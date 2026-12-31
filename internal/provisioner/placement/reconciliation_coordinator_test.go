@@ -35,9 +35,7 @@ func newReporterExclusionFixture(t *testing.T, settleAttempt, ownerReported bool
 	}
 	require.NoError(t, sweep.RecordUntrusted("backend-b", []string{fencedAvailabilityOwner}))
 	require.NoError(t, sweep.SealInventory())
-	projected, err := sweep.Project(ReconciliationProjection{
-		Conflicts: map[string][]string{fencedAvailabilityOwner: {"backend-a", "backend-b"}},
-	})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	require.True(t, projected.fenced(fencedAvailabilityOwner))
 	require.True(t, fixture.coordinator.AbsenceUntrusted(fencedAvailabilityOwner))
@@ -92,9 +90,7 @@ func TestReconciliationRetiresMultiReporterExclusionAfterFreshOwnerAndPeerAbsenc
 				}
 				require.NoError(t, sweep.RecordUntrusted("backend-a", []string{fencedAvailabilityOwner}))
 				require.NoError(t, sweep.SealInventory())
-				_, err = sweep.Project(ReconciliationProjection{
-					UntrustedPositives: map[string][]string{fencedAvailabilityOwner: {"backend-a"}},
-				})
+				_, err = sweep.Project()
 				require.NoError(t, err)
 				require.True(t, fixture.store.Lookup(fencedAvailabilityOwner).CanResolveUntrustedPositive("backend-a"))
 				require.True(t, fixture.coordinator.AbsenceUntrusted(fencedAvailabilityOwner))
@@ -115,9 +111,7 @@ func TestReconciliationRetiresMultiReporterExclusionAfterFreshOwnerAndPeerAbsenc
 					require.NoError(t, sweep.RecordRetention(backendName, storageID, nil))
 				}
 				require.NoError(t, sweep.SealInventory())
-				projected, err := sweep.Project(ReconciliationProjection{
-					Placements: map[string]string{fencedAvailabilityOwner: "backend-a"},
-				})
+				projected, err := sweep.Project()
 				require.NoError(t, err)
 				require.True(t, projected.Complete())
 				require.True(t, projected.AdmissionBaseline().Valid())
@@ -162,7 +156,7 @@ func TestReconciliationRetiresExcludedObservationAfterOwnerDisappears(t *testing
 			require.NoError(t, sweep.RecordRetention(name, storageID, nil))
 		}
 		require.NoError(t, sweep.SealInventory())
-		projected, err := sweep.Project(ReconciliationProjection{})
+		projected, err := sweep.Project()
 		require.NoError(t, err)
 		require.True(t, projected.Complete())
 		require.False(t, fixture.coordinator.AbsenceUntrusted(fencedAvailabilityOwner),
@@ -188,7 +182,7 @@ func TestReconciliationRetiresExcludedObservationAfterOwnerDisappears(t *testing
 		require.NoError(t, sweep.RecordRetention(name, storageID, nil))
 	}
 	require.NoError(t, sweep.SealInventory())
-	projected, err := sweep.Project(ReconciliationProjection{})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	action, disposition, err := projected.ObserveLiveAction(t.Context(), fencedAvailabilityOwner)
 	require.NoError(t, err)
@@ -217,9 +211,7 @@ func TestReconciliationRetiresExcludedObservationForRetainedOwner(t *testing.T) 
 		require.NoError(t, sweep.RecordRetention(name, storageID, retained))
 	}
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(ReconciliationProjection{
-		Placements: map[string]string{fencedAvailabilityOwner: "backend-a"},
-	})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	assert.False(t, fixture.coordinator.AbsenceUntrusted(fencedAvailabilityOwner))
 	assert.True(t, equalPlacementIgnoringRevision(before, fixture.store.Lookup(fencedAvailabilityOwner)))
@@ -265,7 +257,7 @@ func TestReconciliationAbsentDiagnosticDoesNotBypassOperationBoundary(t *testing
 				require.NoError(t, sweep.RecordRetention(name, storageID, nil))
 			}
 			require.NoError(t, sweep.SealInventory())
-			projected, err := sweep.Project(ReconciliationProjection{})
+			projected, err := sweep.Project()
 			require.NoError(t, err)
 			require.False(t, fixture.coordinator.AbsenceUntrusted(fencedAvailabilityOwner))
 			action, disposition, err := projected.ObserveLiveAction(t.Context(), fencedAvailabilityOwner)
@@ -300,7 +292,7 @@ func TestReconciliationExcludedAbsenceRequiresCurrentOwnerEvenIfNeverReported(t 
 				require.NoError(t, sweep.RecordRetention(name, storageID, nil))
 			}
 			require.NoError(t, sweep.SealInventory())
-			_, err = sweep.Project(ReconciliationProjection{})
+			_, err = sweep.Project()
 			require.NoError(t, err)
 			assert.True(t, fixture.coordinator.AbsenceUntrusted(fencedAvailabilityOwner),
 				"absence of every historical reporter cannot substitute for the missing owner's evidence")
@@ -336,10 +328,8 @@ func TestReconciliationKeepsMultiReporterExclusionWithoutExactEvidence(t *testin
 			require.NoError(t, err)
 			defer sweep.End()
 			var owner []backend.ProvisionInfo
-			projection := ReconciliationProjection{}
 			if !test.ownerAbsent {
 				owner = []backend.ProvisionInfo{excludedReporterProvision(fixture, "backend-a")}
-				projection.Placements = map[string]string{fencedAvailabilityOwner: "backend-a"}
 			}
 			require.NoError(t, sweep.RecordProvision("backend-a", testBackendStorageID("backend-a"), owner))
 			require.NoError(t, sweep.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
@@ -368,13 +358,8 @@ func TestReconciliationKeepsMultiReporterExclusionWithoutExactEvidence(t *testin
 				require.NoError(t, sweep.RecordUntrusted("backend-b", []string{fencedAvailabilityOwner}))
 			}
 			peerPresent := test.peer == "rejected" || test.peer == "provisioned" || test.peer == "retained"
-			if peerPresent {
-				projection = ReconciliationProjection{
-					Conflicts: map[string][]string{fencedAvailabilityOwner: {"backend-a", "backend-b"}},
-				}
-			}
 			require.NoError(t, sweep.SealInventory())
-			_, err = sweep.Project(projection)
+			_, err = sweep.Project()
 			if test.peer == "foreign storage" {
 				require.ErrorIs(t, err, ErrBackendStorageIdentityMismatch)
 			} else {
@@ -406,9 +391,7 @@ func TestReconciliationKeepsMultiReporterExclusionWithoutExactEvidence(t *testin
 				require.NoError(t, healed.RecordRetention(name, storageID, nil))
 			}
 			require.NoError(t, healed.SealInventory())
-			_, err = healed.Project(ReconciliationProjection{
-				Placements: map[string]string{fencedAvailabilityOwner: "backend-a"},
-			})
+			_, err = healed.Project()
 			require.NoError(t, err)
 			record := fixture.store.Lookup(fencedAvailabilityOwner)
 			assert.Equal(t, StateUnusable, record.State())
@@ -425,7 +408,7 @@ func TestReconciliationKeepsMultiReporterExclusionWithoutExactEvidence(t *testin
 				require.NoError(t, absent.RecordRetention(name, storageID, nil))
 			}
 			require.NoError(t, absent.SealInventory())
-			_, err = absent.Project(ReconciliationProjection{})
+			_, err = absent.Project()
 			require.NoError(t, err)
 			assert.Equal(t, record, fixture.store.Lookup(fencedAvailabilityOwner),
 				"even complete absence cannot resolve a durable ownership conflict")

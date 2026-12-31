@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/maintenanceid"
 )
 
@@ -37,19 +36,7 @@ func TestLegacyUpgradeInventoryBootstrapsDurableRuntimePrincipal(t *testing.T) {
 
 	fence := store.BeginInventorySession()
 	legacy := LifecycleObservation{Kind: LifecycleObservationLegacy}
-	provision := backend.ProvisionInfo{
-		LeaseUUID:    maintenanceLease,
-		Tenant:       "tenant-test",
-		ProviderUUID: freshTestProviderUUID,
-		BackendName:  "backend-a",
-		LifecycleGeneration: &backend.LifecycleGenerationObservation{
-			Kind: backend.LifecycleGenerationLegacy,
-		},
-	}
-	principal, err := store.mintRuntimePrincipalObservation(
-		fence, testBackendStorageID("backend-a"), provision,
-	)
-	require.NoError(t, err)
+	principal := runtimePrincipal{tenant: "tenant-test", providerUUID: freshTestProviderUUID}
 	projection := inventoryProjectionEvidenceForTest(t, store, InventoryProjection{
 		complete: true,
 		backendStorageIdentities: testBackendStorageIDs(
@@ -62,7 +49,7 @@ func TestLegacyUpgradeInventoryBootstrapsDurableRuntimePrincipal(t *testing.T) {
 		lifecycles: map[string]LifecycleObservation{
 			maintenanceLease: legacy,
 		},
-		runtimePrincipals: map[string]RuntimePrincipalObservation{
+		runtimePrincipals: map[string]runtimePrincipal{
 			maintenanceLease: principal,
 		},
 	})
@@ -130,24 +117,12 @@ func TestRuntimePrincipalAuthorityCannotBeSplicedIntoProjection(t *testing.T) {
 	require.NoError(t, configureBackendTopologyForTest(store, []string{"backend-a", "backend-b"}))
 	fence := store.BeginInventorySession()
 	legacy := LifecycleObservation{Kind: LifecycleObservationLegacy}
-	provision := backend.ProvisionInfo{
-		LeaseUUID:    maintenanceLease,
-		Tenant:       "tenant-test",
-		ProviderUUID: freshTestProviderUUID,
-		BackendName:  "backend-a",
-		LifecycleGeneration: &backend.LifecycleGenerationObservation{
-			Kind: backend.LifecycleGenerationLegacy,
-		},
-	}
-	principal, err := store.mintRuntimePrincipalObservation(
-		fence, testBackendStorageID("backend-a"), provision,
-	)
-	require.NoError(t, err)
+	principal := runtimePrincipal{tenant: "tenant-test", providerUUID: freshTestProviderUUID}
 
-	_, err = projectInventoryAtFenceForTest(t, store, fence, InventoryProjection{
+	_, err := projectInventoryAtFenceForTest(t, store, fence, InventoryProjection{
 		Placements: map[string]string{maintenanceLease: "backend-a"},
 		lifecycles: map[string]LifecycleObservation{maintenanceLease: legacy},
-		runtimePrincipals: map[string]RuntimePrincipalObservation{
+		runtimePrincipals: map[string]runtimePrincipal{
 			maintenanceLease: principal,
 		},
 	})
@@ -158,7 +133,7 @@ func TestRuntimePrincipalAuthorityCannotBeSplicedIntoProjection(t *testing.T) {
 		id, maintenanceLease, MaintenanceCommandRestart, nil,
 	)
 	assert.ErrorIs(t, err, ErrMaintenanceCommandConflict,
-		"a caller-supplied principal must be ignored when the sealed inventory is partial")
+		"a reported principal must be ignored when the sealed inventory is partial")
 	store.EndInventorySession(fence)
 	fence = store.BeginInventorySession()
 
@@ -170,7 +145,7 @@ func TestRuntimePrincipalAuthorityCannotBeSplicedIntoProjection(t *testing.T) {
 		lifecycles: map[string]LifecycleObservation{
 			maintenanceLease: {Kind: LifecycleObservationUnusable},
 		},
-		runtimePrincipals: map[string]RuntimePrincipalObservation{
+		runtimePrincipals: map[string]runtimePrincipal{
 			maintenanceLease: principal,
 		},
 	})
@@ -179,6 +154,6 @@ func TestRuntimePrincipalAuthorityCannotBeSplicedIntoProjection(t *testing.T) {
 		id, maintenanceLease, MaintenanceCommandRestart, nil,
 	)
 	assert.ErrorIs(t, err, ErrMaintenanceCommandConflict,
-		"a caller-supplied principal must not override unusable sealed lifecycle evidence")
+		"a reported principal must not override unusable sealed lifecycle evidence")
 	store.EndInventorySession(fence)
 }

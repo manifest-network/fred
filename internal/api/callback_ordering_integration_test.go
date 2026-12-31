@@ -456,7 +456,7 @@ func TestCallbackOrdering_ExactCompletionPrecedesLifecycleObservation(t *testing
 	registerAPIReconciliationInventory(t, seedReconciliation, seedInventoryRuntime)
 	projectAPIPlacementInventory(t, seedReconciliation, []string{backendName},
 		map[string]backendidentity.ID{backendName: callbackStorageID},
-		placement.ReconciliationProjection{})
+		placementstore.Reports{})
 	seedProvision, err := seedExecution.ProvisionCoordinatorWithPayloads(nil, nil)
 	require.NoError(t, err)
 	request, err := placement.NewProvisionEventRequest(leaseUUID, "tenant-1")
@@ -711,7 +711,7 @@ func TestCallbackOutboxReplay_SettlesDurableAttemptAcrossBothProcessRestarts(t *
 	registerAPIReconciliationInventory(t, seedReconciliation, seedInventoryRuntime)
 	projectAPIPlacementInventory(t, seedReconciliation, backendNames,
 		map[string]backendidentity.ID{backendA: storageIDA, backendB: storageIDB},
-		placement.ReconciliationProjection{})
+		placementstore.Reports{})
 	seedProvision, err := seedExecution.ProvisionCoordinatorWithPayloads(nil, nil)
 	require.NoError(t, err)
 	for _, leaseUUID := range []string{leaseA, leaseB} {

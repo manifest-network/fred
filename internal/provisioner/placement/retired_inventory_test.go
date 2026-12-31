@@ -23,7 +23,7 @@ func projectIdleOwner(t *testing.T, f quarantineReaffirmationFixture, scenario s
 	sweep := f.observe(t, scenario)
 	defer sweep.End()
 	require.False(t, sweep.WasInFlight(lease))
-	_, err := sweep.Project(ReconciliationProjection{Placements: map[string]string{lease: "backend-a"}})
+	_, err := sweep.Project()
 	require.NoError(t, err)
 }
 

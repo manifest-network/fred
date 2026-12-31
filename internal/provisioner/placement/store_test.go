@@ -653,9 +653,6 @@ func inventoryProjectionEvidenceForTest(
 	projection InventoryProjection,
 ) InventoryProjection {
 	t.Helper()
-	if malformedInventoryProjectionForTest(projection) {
-		return projection
-	}
 	if projection.AbsenceEvidence.Present() ||
 		(!projection.complete && len(projection.backendStorageIdentities) == 0 &&
 			len(projection.Placements) == 0 && len(projection.Conflicts) == 0 &&
@@ -767,40 +764,12 @@ func inventoryProvisionRowsForTest(
 			row.LifecycleGeneration = wire
 		}
 		if principal, present := projection.runtimePrincipals[leaseUUID]; present {
-			row.ProviderUUID = principal.principal.providerUUID
-			row.Tenant = principal.principal.tenant
+			row.ProviderUUID = principal.providerUUID
+			row.Tenant = principal.tenant
 		}
 		rows = append(rows, row)
 	}
 	return rows
-}
-
-func malformedInventoryProjectionForTest(projection InventoryProjection) bool {
-	for leaseUUID, backendName := range projection.Placements {
-		if leaseUUID == "" || backendName == "" {
-			return true
-		}
-	}
-	for _, candidates := range []map[string][]string{
-		projection.Conflicts, projection.UntrustedPositives,
-	} {
-		for leaseUUID, backendNames := range candidates {
-			if leaseUUID == "" {
-				return true
-			}
-			seen := make(map[string]struct{}, len(backendNames))
-			for _, backendName := range backendNames {
-				if backendName == "" {
-					return true
-				}
-				if _, duplicate := seen[backendName]; duplicate {
-					return true
-				}
-				seen[backendName] = struct{}{}
-			}
-		}
-	}
-	return false
 }
 
 func emptyBackendsForTest(topology []string, projection InventoryProjection) []string {
@@ -1975,9 +1944,11 @@ func TestStore_ProjectInventorySilencePreservesAttemptsAndConflicts(t *testing.T
 
 func TestStore_ProjectInventoryFencesInvalidForeignAndStaleEvidence(t *testing.T) {
 	s := newTestStore(t)
-	input := InventoryProjection{
+	require.NoError(t, configureBackendTopologyForTest(s, []string{"backend-a"}))
+	input := inventoryProjectionEvidenceForTest(t, s, InventoryProjection{
 		Placements: map[string]string{"lease-1": "backend-a"},
-	}
+	})
+	require.True(t, input.AbsenceEvidence.LeasePresent(s.inventoryEvidence, "lease-1"))
 
 	_, err := inventoryProjectorForTest(t, s).Project(InventoryFence{}, input)
 	require.ErrorIs(t, err, ErrInvalidInventoryFence)
@@ -2050,9 +2021,9 @@ func TestStore_SealedInventoryAggregateIsSoleProjectionAuthority(t *testing.T) {
 		store, _ := newAuthority(t)
 		require.NoError(t, project(t, store, InventoryProjection{}))
 		assert.False(t, store.CurrentAdmissionBaseline().Valid())
-		err := project(t, store, InventoryProjection{
-			Placements: map[string]string{"lease": "backend-a"},
-		})
+		fence := store.BeginInventorySession()
+		defer store.EndInventorySession(fence)
+		_, err := store.projectInventory(fence, inventory.Snapshot{}, operation.ReconciliationBoundary{})
 		require.ErrorIs(t, err, ErrInvalidInventoryEvidence)
 		assert.Equal(t, StateAbsent, store.Lookup("lease").State())
 	})
@@ -2084,7 +2055,7 @@ func TestStore_SealedInventoryAggregateIsSoleProjectionAuthority(t *testing.T) {
 		}), ErrInvalidInventoryEvidence)
 	})
 
-	t.Run("omitted injected and misclassified reporters are rejected", func(t *testing.T) {
+	t.Run("sealed reporters determine every placement even without a proposed owner", func(t *testing.T) {
 		store, projector := newAuthority(t)
 		idA := testBackendStorageID("backend-a")
 		idB := testBackendStorageID("backend-b")
@@ -2097,9 +2068,8 @@ func TestStore_SealedInventoryAggregateIsSoleProjectionAuthority(t *testing.T) {
 			require.NoError(t, session.RecordProvision("backend-b", idB, nil))
 			require.NoError(t, session.RecordRetention("backend-b", idB, nil))
 		})
-		require.ErrorIs(t, project(t, store, InventoryProjection{
-			AbsenceEvidence: omitted,
-		}), ErrInvalidInventoryEvidence)
+		require.NoError(t, project(t, store, InventoryProjection{AbsenceEvidence: omitted}))
+		require.Equal(t, "backend-a", store.Lookup("lease").Backend)
 
 		empty := seal(t, projector.collector, func(session *inventory.Session) {
 			require.NoError(t, session.RecordProvision("backend-a", idA, nil))
@@ -2107,16 +2077,14 @@ func TestStore_SealedInventoryAggregateIsSoleProjectionAuthority(t *testing.T) {
 			require.NoError(t, session.RecordProvision("backend-b", idB, nil))
 			require.NoError(t, session.RecordRetention("backend-b", idB, nil))
 		})
-		require.ErrorIs(t, project(t, store, InventoryProjection{
-			Placements: map[string]string{"lease": "backend-a"}, AbsenceEvidence: empty,
-		}), ErrInvalidInventoryEvidence)
+		require.NoError(t, project(t, store, InventoryProjection{AbsenceEvidence: empty}))
+		require.Equal(t, StateAbsent, store.Lookup("another").State())
 
 		untrusted := seal(t, projector.collector, func(session *inventory.Session) {
 			require.NoError(t, session.RecordUntrusted("backend-a", []string{"lease"}))
 		})
-		require.ErrorIs(t, project(t, store, InventoryProjection{
-			Placements: map[string]string{"lease": "backend-a"}, AbsenceEvidence: untrusted,
-		}), ErrInvalidInventoryEvidence)
+		require.NoError(t, project(t, store, InventoryProjection{AbsenceEvidence: untrusted}))
+		require.True(t, store.Lookup("lease").CanResolveUntrustedPositive("backend-a"))
 	})
 
 	t.Run("complete current aggregate opens baseline", func(t *testing.T) {
@@ -2158,19 +2126,12 @@ func TestStore_TypedAttemptAndInventoryRejectEmptyPlacementIDs(t *testing.T) {
 		})
 	}
 
-	fence := s.BeginInventorySession()
-	defer s.EndInventorySession(fence)
-	for _, test := range []struct {
-		name       string
-		placements map[string]string
-	}{
-		{name: "inventory lease", placements: map[string]string{"": "backend-a"}},
-		{name: "inventory backend", placements: map[string]string{"lease-1": ""}},
+	session := inventoryProjectorForTest(t, s).BeginCollection()
+	for _, row := range []backend.ProvisionInfo{
+		{BackendName: "backend-a"}, {LeaseUUID: "lease-1"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := inventoryProjectorForTest(t, s).Project(fence, InventoryProjection{Placements: test.placements})
-			require.ErrorIs(t, err, ErrInvalidPlacement)
-		})
+		require.ErrorIs(t, session.RecordProvision("backend-a", testBackendStorageID("backend-a"),
+			[]backend.ProvisionInfo{row}), inventory.ErrInvalidSession)
 	}
 }
 
@@ -2840,19 +2801,25 @@ func TestStore_RepeatedSoleUntrustedPositiveRemainsResolvableAfterRestart(t *tes
 
 func TestStore_UntrustedPositiveCannotOverlapOrBecomeEmptyEvidence(t *testing.T) {
 	s := newTestStore(t)
+	requireAdmissionBaseline(t, s, "backend-a")
 	fence := s.BeginInventorySession()
 	defer s.EndInventorySession(fence)
-
-	_, err := inventoryProjectorForTest(t, s).Project(fence, InventoryProjection{
-		Placements:         map[string]string{"lease-1": "backend-a"},
-		UntrustedPositives: map[string][]string{"lease-1": {"backend-a"}},
-	})
-	require.ErrorIs(t, err, ErrInvalidPlacement)
-
-	_, err = inventoryProjectorForTest(t, s).Project(fence, InventoryProjection{
-		UntrustedPositives: map[string][]string{"lease-2": {"", ""}},
-	})
-	require.ErrorIs(t, err, ErrInvalidPlacement)
+	projector := inventoryProjectorForTest(t, s)
+	session := projector.BeginCollection()
+	name := "backend-a"
+	id := testBackendStorageID(name)
+	require.ErrorIs(t, session.RecordUntrusted(name, []string{"", ""}), inventory.ErrInvalidSession)
+	require.NoError(t, session.RecordProvision(name, id, []backend.ProvisionInfo{{
+		LeaseUUID: "lease-1", BackendName: name,
+	}}))
+	require.NoError(t, session.RecordRetention(name, id, nil))
+	require.NoError(t, session.RecordUntrusted(name, []string{"lease-1"}))
+	snapshot, err := session.Seal()
+	require.NoError(t, err)
+	_, err = projector.Project(fence, InventoryProjection{AbsenceEvidence: snapshot})
+	require.NoError(t, err)
+	require.True(t, s.Lookup("lease-1").CanResolveUntrustedPositive(name))
+	require.Empty(t, s.Lookup("lease-1").Backend)
 }
 
 func TestStore_LegacyConflictWithoutCandidatesLoadsFailClosed(t *testing.T) {

@@ -32,11 +32,12 @@ var migrationBoundaries = []migrationBoundary{
 		allowed: map[string][]string{
 			"Restore":          {"exactBackend", "invokeRestore"},
 			"InvokeRestore":    {"invokeRestore"},
-			"invokeRestore":    {"invokeRestore", "RestoreCoordinator.execute", "AttemptRecoveryCoordinator.redeliverRestore"},
-			"attestRestore":    {"OperationCoordinator.attestRestore", "RestoreCoordinator.execute", "AttemptRecoveryCoordinator.redeliverRestore"},
-			"redeliverRestore": {"AttemptRecoveryCoordinator.redeliverRestore", "AttemptRecoveryCoordinator.Recover"},
+			"invokeRestore":    {"invokeRestore", "sendRestore"},
+			"attestRestore":    {"OperationCoordinator.attestRestore", "sendRestore"},
+			"sendRestore":      {"sendRestore", "RestoreCoordinator.execute", "AttemptRecoveryCoordinator.Recover"},
+			"admitRestoreCall": {"admitRestoreCall", "sendRestore"},
 			"restoreRetry{}":   {"AttemptRecoveryCoordinator.Recover"},
-			"placementLocked":  {"quarantineReaffirmation.placementLocked", "Store.projectInventory", "Store.projectRetiredOwnerLocked"},
+			"projectInventory": {"Store.projectInventory", "ReconciliationSweep.Project"},
 		},
 		violation: `package placement
 var bypass = invokeRestore
@@ -44,9 +45,10 @@ func (other) execute(){
     _ = client.Restore
     _ = transport.InvokeRestore
     _ = coordinator.attestRestore
-    _ = recovery.redeliverRestore
+    _ = sendRestore[restoreRetry]
+    _ = admitRestoreCall[restoreRetry]
     _ = restoreRetry{}
-    _ = proof.placementLocked
+    _ = store.projectInventory
 }`,
 	},
 	{dir: "internal/backend/internal/volumetree",

@@ -118,10 +118,6 @@ func projectPairedOverlapLineage(
 	}
 	require.NoError(t, sweep.SealInventory())
 	assert.Equal(t, !overlap, sweep.InventoryComplete())
-	projection := ReconciliationProjection{Placements: map[string]string{row.LeaseUUID: row.BackendName}}
-	if overlap {
-		projection = ReconciliationProjection{UntrustedPositives: map[string][]string{row.LeaseUUID: {row.BackendName}}}
-	}
-	_, err = sweep.Project(projection)
+	_, err = sweep.Project()
 	require.NoError(t, err)
 }

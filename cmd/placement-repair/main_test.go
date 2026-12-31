@@ -1620,7 +1620,7 @@ func createRepairCommandDatabase(t *testing.T, confirmed bool) string {
 	if confirmed {
 		projectRepairInventoryWithRows(
 			t, reconciliation, []string{repairCommandBackend},
-			placement.ReconciliationProjection{
+			placementstore.Reports{
 				Placements: map[string]string{repairCommandLease: repairCommandBackend},
 			},
 			map[string][]backend.ProvisionInfo{
@@ -1670,7 +1670,7 @@ func createAdoptedLeaseRepairCommandDatabase(t *testing.T) string {
 
 	projectRepairInventoryWithRows(
 		t, reconciliation, []string{repairCommandBackend},
-		placement.ReconciliationProjection{
+		placementstore.Reports{
 			Placements: map[string]string{repairCommandLease: repairCommandBackend},
 		},
 		map[string][]backend.ProvisionInfo{
@@ -1710,7 +1710,7 @@ func createConflictRepairCommandDatabase(t *testing.T) string {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "placements.db")
 	store := initializeRepairPlacementStore(t, dbPath, []string{"backend-a", "backend-b"})
-	projectRepairInventory(t, store, []string{"backend-a", "backend-b"}, placement.ReconciliationProjection{
+	projectRepairInventory(t, store, []string{"backend-a", "backend-b"}, placementstore.Reports{
 		Conflicts: map[string][]string{
 			repairCommandLease: {"backend-a", "backend-b"},
 		},
@@ -1752,7 +1752,7 @@ func createUntrustedPositiveRepairCommandDatabase(t *testing.T) string {
 		placement.WithCallbackRouteFactory(repairCallbackRouteFactory(t)),
 	)
 	require.NoError(t, err)
-	projectRepairInventory(t, store, []string{repairCommandBackend}, placement.ReconciliationProjection{
+	projectRepairInventory(t, store, []string{repairCommandBackend}, placementstore.Reports{
 		UntrustedPositives: map[string][]string{
 			repairCommandLease: {repairCommandBackend},
 		},
@@ -1765,7 +1765,7 @@ func projectRepairInventory(
 	t *testing.T,
 	store *placement.Store,
 	backendNames []string,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 ) *placement.ProjectedReconciliationSweep {
 	reconciliation := newRepairReconciliation(t, store, backendNames)
 	return projectRepairInventoryWithRows(t, reconciliation, backendNames, projection, nil)
@@ -1775,7 +1775,7 @@ func projectRepairInventoryWithRows(
 	t *testing.T,
 	reconciliation *placement.ReconciliationCoordinator,
 	backendNames []string,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 	provisionRows map[string][]backend.ProvisionInfo,
 ) *placement.ProjectedReconciliationSweep {
 	t.Helper()
@@ -1836,11 +1836,7 @@ func projectRepairInventoryWithRows(
 		require.Equal(t, wantDisposition, disposition.Disposition())
 	}
 	require.NoError(t, sweep.SealInventory())
-	result, err := sweep.Project(placement.ReconciliationProjection{
-		Placements:         projection.Placements,
-		Conflicts:          projection.Conflicts,
-		UntrustedPositives: projection.UntrustedPositives,
-	})
+	result, err := sweep.Project()
 	require.NoError(t, err)
 	return result
 }

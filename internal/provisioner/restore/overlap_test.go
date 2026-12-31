@@ -39,7 +39,7 @@ func TestServiceCloseBetweenInventoryReadsPreservesRestoreSource(t *testing.T) {
 		require.NoError(t, collectErr)
 	}
 	require.NoError(t, seed.SealInventory())
-	_, err = seed.Project(placement.ReconciliationProjection{Placements: map[string]string{sourceUUID: testBackend}})
+	_, err = seed.Project()
 	require.NoError(t, err)
 	seed.End()
 	require.True(t, fixture.store.CurrentAdmissionBaseline().Valid())
@@ -72,9 +72,7 @@ func TestServiceCloseBetweenInventoryReadsPreservesRestoreSource(t *testing.T) {
 	}
 	require.NoError(t, sweep.SealInventory())
 	require.False(t, sweep.InventoryComplete(), "overlap still cannot establish a baseline")
-	_, err = sweep.Project(placement.ReconciliationProjection{
-		UntrustedPositives: map[string][]string{sourceUUID: {testBackend}},
-	})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	sweep.End()
 	assert.Equal(t, before, fixture.store.Lookup(sourceUUID), "redundant owner evidence must not revoke restore affinity")

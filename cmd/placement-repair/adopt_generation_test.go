@@ -15,6 +15,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 const repairCommandNewGeneration = "6ba7b812-9dad-41d1-80b4-00c04fd430c8"
@@ -41,7 +42,7 @@ func createGenerationQuarantineCommandDatabase(t *testing.T) string {
 	backends := []string{"backend-a", "backend-b"}
 	projectGeneration := func(store *placement.Store, generation string) {
 		projectRepairInventoryWithRows(t, newRepairReconciliation(t, store, backends), backends,
-			placement.ReconciliationProjection{
+			placementstore.Reports{
 				Placements: map[string]string{repairCommandLease: "backend-a"},
 			},
 			map[string][]backend.ProvisionInfo{"backend-a": {generationCommandOwner(generation)}},

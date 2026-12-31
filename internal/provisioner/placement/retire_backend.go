@@ -451,7 +451,9 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			})
 			if disposition == retirementLost {
 				plan.facts.LostLeases = append(plan.facts.LostLeases, leaseUUID)
-				if namesSurvivor(p, backendName) {
+				dispute := metadata.InventoryDisputes[leaseUUID]
+				if namesSurvivor(p, backendName) || (dispute.Revision == p.revision &&
+					slices.ContainsFunc(dispute.Backends, func(name string) bool { return name != backendName })) {
 					plan.facts.LostWithSurvivorCopies = append(plan.facts.LostWithSurvivorCopies, leaseUUID)
 				}
 			} else {
@@ -553,6 +555,33 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 	}
 	plan.confirmation = backendRetirementConfirmation(plan)
 	return plan, nil
+}
+
+// A retired backend cannot be a candidate in a later projection. Keep a
+// surviving denial bound to its row, including a revision advanced by
+// this retirement. The original plan remains immutable.
+func (plan BackendRetirementPlan) survivingDisputes(before, updated map[string]Placement) map[string]inventoryDispute {
+	var surviving map[string]inventoryDispute
+	for lease, d := range plan.current.InventoryDisputes {
+		if d.Revision != before[lease].revision {
+			continue
+		}
+		if after, changed := updated[lease]; changed {
+			if _, lost := after.LostBackend(); lost {
+				continue
+			}
+			d.Revision = after.revision
+		}
+		d.Backends = slices.DeleteFunc(slices.Clone(d.Backends), func(name string) bool { return name == plan.backendName })
+		if len(d.Backends) == 0 {
+			continue
+		}
+		if surviving == nil {
+			surviving = make(map[string]inventoryDispute)
+		}
+		surviving[lease] = d
+	}
+	return surviving
 }
 
 // validateRetirementTarget refuses anything but one active, pinned, still
@@ -692,14 +721,6 @@ func (repair *AttemptRepair) RetireBackend(
 		AttestationSHA256:  hex.EncodeToString(attestationDigest[:]),
 		RecordlessUnproven: plan.facts.RecordlessUnproven,
 	}
-	if err := validateTopologyMetadata(next); err != nil {
-		return BackendRetirementResult{}, fmt.Errorf("%w: retired metadata is invalid: %w", ErrBackendRetirementTarget, err)
-	}
-	metadataEncoded, err := encodeTopologyMetadata(next)
-	if err != nil {
-		return BackendRetirementResult{}, fmt.Errorf("encode retired placement metadata: %w", err)
-	}
-
 	revision := store.revision
 	rows := make(map[string][]byte, len(plan.rows))
 	placementsAfter := make(map[string]Placement, len(plan.rows))
@@ -725,6 +746,15 @@ func (repair *AttemptRepair) RetireBackend(
 		placementsAfter[row.leaseUUID] = p
 		dispositions[row.leaseUUID] = row.disposition
 	}
+	next.InventoryDisputes = plan.survivingDisputes(store.cache, placementsAfter)
+	if err := validateTopologyMetadata(next); err != nil {
+		return BackendRetirementResult{}, fmt.Errorf("%w: retired metadata is invalid: %w", ErrBackendRetirementTarget, err)
+	}
+	metadataEncoded, err := encodeTopologyMetadata(next)
+	if err != nil {
+		return BackendRetirementResult{}, fmt.Errorf("encode retired placement metadata: %w", err)
+	}
+
 	settledAt := now
 	settlements := make(map[string][]byte, len(plan.settlements))
 	for _, settlement := range plan.settlements {

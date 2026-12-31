@@ -13,6 +13,14 @@ import (
 	"github.com/manifest-network/fred/internal/provisioner/placement"
 )
 
+// Reports describes the backend replies to seed in a test. Projection
+// depends only on which replies the collector actually accepts.
+type Reports struct {
+	Placements         map[string]string
+	Conflicts          map[string][]string
+	UntrustedPositives map[string][]string
+}
+
 const (
 	// ProviderUUID is the canonical provider identity bound to fixture stores.
 	ProviderUUID = "bc19c267-ddbd-47c8-84ca-c944b9a9c74f"

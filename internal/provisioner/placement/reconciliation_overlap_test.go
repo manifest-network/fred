@@ -94,14 +94,7 @@ func TestCollectedInventoryCloseTransitionPreservesSiblingAuthority(t *testing.T
 			require.NoError(t, sweep.SealInventory())
 			assert.False(t, sweep.InventoryComplete())
 
-			projection := ReconciliationProjection{
-				Placements:         map[string]string{healthyLease: "backend-a"},
-				UntrustedPositives: make(map[string][]string),
-			}
-			for _, leaseUUID := range disposition.UntrustedLeaseUUIDs() {
-				projection.UntrustedPositives[leaseUUID] = []string{"backend-a"}
-			}
-			projected, err := sweep.Project(projection)
+			projected, err := sweep.Project()
 			require.NoError(t, err)
 			if interveningAttempt {
 				assert.True(t, projected.fenced(closingLease))

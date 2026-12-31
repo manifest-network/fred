@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 
@@ -13,12 +12,9 @@ import (
 	"github.com/manifest-network/fred/internal/provisioner/leaseitems"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 	"github.com/manifest-network/fred/internal/provisioner/payload"
-	"github.com/manifest-network/fred/internal/util"
 )
 
 var ErrInvalidRestoreCoordinator = errors.New("restore coordinator is invalid")
-
-const restoreLeaseReadTimeout = 10 * time.Second
 
 // RestoreApplicationDisposition is the closed result of the construction-bound
 // restore transaction. The zero value is invalid.
@@ -113,14 +109,8 @@ func (result RestoreApplicationResult) NotDispatched() bool { return result.notD
 // settlement cannot be assembled from unrelated collaborators. Its zero value
 // is invalid.
 type RestoreCoordinator struct {
-	coordinator  *OperationCoordinator
-	issuer       *operationCoordinatorMarker
-	backends     backendRuntime
-	providerUUID string
-	controlPlane *boundProviderControlPlane
-	callbacks    *CallbackRouteFactory
-	observe      RestoreStartObserver
-	payloads     *payload.Store
+	sender   restoreSender
+	payloads *payload.Store
 }
 
 // RestoreCoordinator is minted from a provision authority, whose payload store
@@ -136,34 +126,13 @@ func (authority *ProvisionCoordinator) RestoreCoordinator(
 		return nil, ErrInvalidRestoreCoordinator
 	}
 	return &RestoreCoordinator{
-		coordinator: authority.coordinator, issuer: authority.issuer,
-		backends:     authority.backends,
-		providerUUID: authority.providerUUID,
-		controlPlane: authority.controlPlane, callbacks: authority.callbacks,
-		observe: observe, payloads: authority.payloads,
+		sender:   restoreSender{execution: authority.coordinator.execution, observe: observe},
+		payloads: authority.payloads,
 	}, nil
 }
 
 func (authority *RestoreCoordinator) Valid() bool {
-	return authority != nil && authority.coordinator != nil &&
-		authority.coordinator.Valid() && authority.issuer == authority.coordinator.marker &&
-		!util.IsNilInterface(authority.backends) && authority.providerUUID != "" &&
-		authority.controlPlane != nil && authority.controlPlane.validFor(authority.coordinator.execution) &&
-		authority.callbacks.Valid()
-}
-
-// ReadLease uses the exact chain reader bound beside this coordinator's
-// Store/Registry/backend aggregate.
-func (authority *RestoreCoordinator) readLease(
-	ctx context.Context,
-	leaseUUID, expectedTenant string,
-) exactLeaseObservation {
-	if !authority.Valid() || leaseUUID == "" {
-		return observedLeaseUnknown{err: ErrInvalidRestoreCoordinator}
-	}
-	readCtx, cancel := context.WithTimeout(ctx, restoreLeaseReadTimeout)
-	defer cancel()
-	return authority.controlPlane.observeLease(readCtx, leaseUUID, expectedTenant)
+	return authority != nil && authority.sender.execution.Valid()
 }
 
 // ExecuteApplication owns restore authorization, exact source/target
@@ -181,7 +150,8 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		}
 	}
 
-	sourceObservation := authority.readLease(
+	coordinator := authority.sender.execution.coordinator
+	sourceObservation := authority.sender.readLease(
 		ctx, request.sourceLeaseUUID, request.tenant,
 	)
 	switch observed := sourceObservation.(type) {
@@ -206,7 +176,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		}
 	}
 
-	claims, outcome := authority.coordinator.operations.TryClaimLeasePairNow(request.sourceLeaseUUID, request.targetLeaseUUID)
+	claims, outcome := coordinator.operations.TryClaimLeasePairNow(request.sourceLeaseUUID, request.targetLeaseUUID)
 	switch outcome {
 	case operation.LeasePairSourceBusy:
 		return RestoreApplicationResult{disposition: RestoreApplicationSourceBusy}
@@ -214,7 +184,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		return RestoreApplicationResult{disposition: RestoreApplicationTargetBusy}
 	case operation.LeasePairAcquired:
 		defer func() {
-			if !authority.coordinator.operations.ReleaseLeasePair(claims) {
+			if !coordinator.operations.ReleaseLeasePair(claims) {
 				slog.Error("failed to release restore lease pair", "source", request.sourceLeaseUUID, "target", request.targetLeaseUUID)
 			}
 		}()
@@ -228,7 +198,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	// Select and reserve the exact source before the target chain read. A
 	// Registry claim excludes lifecycle commands, while the Store reservation
 	// also fences inventory captured before those Registry claims existed.
-	source, err := authority.coordinator.store.reserveRestoreSourceFor(request.sourceLeaseUUID, claims.ID())
+	source, err := coordinator.store.reserveRestoreSourceFor(request.sourceLeaseUUID, claims.ID())
 	if err != nil {
 		// A restore consumes its source, so a repeat of it can find none. It
 		// is answered as the restore it repeats, not as a missing source.
@@ -237,8 +207,8 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		}
 		return restoreAdmissionApplicationFailure(err)
 	}
-	defer authority.coordinator.store.releaseRestoreSource(source)
-	if client, err := exactBackend(authority.backends, source.backendName); err == nil && backend.IsFenced(client) {
+	defer coordinator.store.releaseRestoreSource(source)
+	if client, err := exactBackend(authority.sender.execution.backends, source.backendName); err == nil && backend.IsFenced(client) {
 		// The retained data lives on a fenced backend. Refuse before any
 		// target admission rather than journal a restore it cannot be asked.
 		return RestoreApplicationResult{
@@ -247,7 +217,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		}
 	}
 
-	targetObservation := authority.readLease(
+	targetObservation := authority.sender.readLease(
 		ctx, request.targetLeaseUUID, request.tenant,
 	)
 	var targetLease *billingtypes.Lease
@@ -275,7 +245,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	// decided before the state: Fred acknowledges such a lease as soon as it
 	// sees it, so the target can already be ACTIVE, and the refusal must still
 	// say why.
-	targetClass := authority.coordinator.classify(targetLease)
+	targetClass := coordinator.classify(targetLease)
 	if targetClass.BillingOnly() {
 		return RestoreApplicationResult{disposition: RestoreApplicationTargetBillingOnly}
 	}
@@ -307,6 +277,9 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 			return RestoreApplicationResult{disposition: RestoreApplicationTargetHasPayload}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return RestoreApplicationResult{disposition: RestoreApplicationServiceUnavailable, err: err}
+	}
 	items := leaseitems.FromLease(targetLease)
 	restoreInitiation, err := operation.NewRestoreInitiation(
 		request.targetLeaseUUID, request.tenant, items,
@@ -316,7 +289,7 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 			disposition: RestoreApplicationServiceUnavailable, err: err,
 		}
 	}
-	initiated := authority.coordinator.operations.TryInitiateRestoreClaimed(
+	initiated := coordinator.operations.TryInitiateRestoreClaimed(
 		claims, restoreInitiation,
 	)
 	if !initiated.Started() {
@@ -330,8 +303,8 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 	}
 	initiation := initiated.Capability()
 	abortBeforePlacement := func(cause error) RestoreApplicationResult {
-		authority.coordinator.store.releaseRestoreSource(source)
-		completion := authority.coordinator.operations.AbortInitiation(initiation)
+		coordinator.store.releaseRestoreSource(source)
+		completion := coordinator.operations.AbortInitiation(initiation)
 		if completion != operation.InitiationAborted && completion != operation.InitiationFinished {
 			slog.Error("failed to abort restore initiation before placement admission",
 				"lease_uuid", request.targetLeaseUUID, "completion", completion)
@@ -340,17 +313,20 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 			disposition: RestoreApplicationServiceUnavailable, err: cause,
 		}
 	}
-	requestSnapshot, err := authority.coordinator.store.MintBackendRequestSnapshot(deployableTarget)
+	requestSnapshot, err := coordinator.store.MintBackendRequestSnapshot(deployableTarget)
 	if err != nil {
 		return abortBeforePlacement(fmt.Errorf("bind exact restore backend request: %w", err))
 	}
-	callbackPair, err := authority.callbacks.ForOperation(initiation.ID())
+	callbackPair, err := authority.sender.execution.callbacks.ForOperation(initiation.ID())
 	if err != nil {
 		return abortBeforePlacement(fmt.Errorf("mint restore callback routes: %w", err))
 	}
-	dispatch, backendName, err := authority.coordinator.admitRestoreDispatch(
+	if err := ctx.Err(); err != nil {
+		return abortBeforePlacement(err)
+	}
+	dispatch, backendName, err := coordinator.admitRestoreDispatch(
 		initiation,
-		authority.coordinator.store.CurrentAdmissionBaseline(), source,
+		coordinator.store.CurrentAdmissionBaseline(), source,
 		request.targetLeaseUUID, requestSnapshot, callbackPair,
 	)
 	if err != nil {
@@ -431,7 +407,7 @@ func (authority *RestoreCoordinator) RestoreRepeat(request RestoreApplicationReq
 	if !authority.Valid() || !request.valid() {
 		return "", RestoreRepeatNone
 	}
-	return authority.coordinator.store.restoreRepeat(
+	return authority.sender.execution.coordinator.store.restoreRepeat(
 		request.targetLeaseUUID, request.sourceLeaseUUID,
 	)
 }
@@ -443,7 +419,7 @@ func (authority *RestoreCoordinator) repeatedAcceptedRestore(
 	ctx context.Context,
 	request RestoreApplicationRequest,
 ) (RestoreApplicationResult, bool) {
-	target, exact := authority.readLease(
+	target, exact := authority.sender.readLease(
 		ctx, request.targetLeaseUUID, request.tenant,
 	).(observedExactLease)
 	if !exact {
@@ -481,45 +457,21 @@ func (authority *RestoreCoordinator) execute(
 	if !authority.Valid() {
 		return DispatchResult{err: ErrInvalidRestoreCoordinator}
 	}
-	if !dispatch.Valid() || dispatch.issuer != authority.issuer {
+	if !dispatch.Valid() || dispatch.issuer != authority.sender.execution.issuer {
 		return DispatchResult{disposition: DispatchInvalid, err: ErrInvalidRestoreCoordinator}
 	}
-	claim := dispatch.restore
-	backendClient, err := exactBackend(authority.backends, claim.backendName)
+	call, outcome, err := sendRestore(ctx, authority.sender, dispatch)
 	if err != nil {
 		return authority.abortInvalidRestore(dispatch, err)
 	}
-	requestSnapshot := claim.requestSnapshot
-	request := backend.RestoreRequest{
-		LeaseUUID: claim.targetLeaseUUID, FromLeaseUUID: claim.sourceLeaseUUID,
-		Tenant: requestSnapshot.Tenant(), ProviderUUID: requestSnapshot.ProviderUUID(),
-		Items:                requestSnapshot.Items(),
-		CallbackURL:          claim.callbackPair.OperationURL(),
-		LifecycleCallbackURL: claim.callbackPair.LifecycleURL(),
-	}
-	// Attest before the calling phase, so a refusal aborts the dispatch as
-	// never sent.
-	delivery, err := authority.coordinator.attestRestore(request)
-	if err != nil {
-		return authority.abortInvalidRestore(dispatch, err)
-	}
-	bound, boundOK := authority.coordinator.bindRestoreBackend(dispatch)
-	if !boundOK {
-		return authority.abortInvalidRestore(dispatch, errors.New("restore dispatch did not bind its backend"))
-	}
-	call, calling := authority.coordinator.beginRestoreCall(bound)
-	if !calling {
-		return authority.abortInvalidRestore(dispatch, errors.New("restore dispatch did not enter calling phase"))
-	}
-	observeRestoreStart(authority.observe, claim.targetLeaseUUID, claim.backendName)
-	return authority.coordinator.completeRestore(call, invokeRestore(ctx, backendClient, delivery))
+	return authority.sender.execution.coordinator.completeRestore(call, outcome)
 }
 
 func (authority *RestoreCoordinator) abortInvalidRestore(
 	dispatch RestoreDispatch,
 	cause error,
 ) DispatchResult {
-	result := authority.coordinator.abortRestoreDispatch(dispatch)
+	result := authority.sender.execution.coordinator.abortRestoreDispatch(dispatch)
 	if result.err != nil {
 		result.err = errors.Join(cause, result.err)
 	} else {

@@ -439,14 +439,14 @@ func projectRestoreTestPlacements(
 ) *placement.ProjectedReconciliationSweep {
 	t.Helper()
 	return projectRestoreTestPlacementsInSweep(t, reconciliation, complete,
-		placement.ReconciliationProjection{Placements: placements})
+		placementstore.Reports{Placements: placements})
 }
 
 func projectRestoreTestPlacementsInSweep(
 	t *testing.T,
 	reconciliation *placement.ReconciliationCoordinator,
 	complete bool,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 ) *placement.ProjectedReconciliationSweep {
 	t.Helper()
 	backendNames := []string{testBackend, "backend-b"}
@@ -487,11 +487,7 @@ func projectRestoreTestPlacementsInSweep(
 		require.Equal(t, placement.BackendInventoryAuthoritative, disposition.Disposition())
 	}
 	require.NoError(t, sweep.SealInventory())
-	result, err := sweep.Project(placement.ReconciliationProjection{
-		Placements:         projection.Placements,
-		Conflicts:          projection.Conflicts,
-		UntrustedPositives: projection.UntrustedPositives,
-	})
+	result, err := sweep.Project()
 	require.NoError(t, err)
 	return result
 }
@@ -1151,7 +1147,7 @@ func TestServiceClaimsAndProjectionFenceSynchronousRestore(t *testing.T) {
 		"the synchronous restore must retain both lease claims through dispatch")
 	_, exists := fixture.coordinator.Lookup(testTarget)
 	require.True(t, exists)
-	projectRestoreTestPlacementsInSweep(t, fixture.reconciliation, false, placement.ReconciliationProjection{
+	projectRestoreTestPlacementsInSweep(t, fixture.reconciliation, false, placementstore.Reports{
 		Placements: map[string]string{testSource: "backend-b"},
 	})
 	close(release)

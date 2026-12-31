@@ -99,7 +99,7 @@ func TestDeprovisionEventWaitsForFirstInventoryProjection(t *testing.T) {
 			_, err = sweep.RecordBackendInventory(peerProvisions, peerRetentions)
 			require.NoError(t, err)
 			require.NoError(t, sweep.SealInventory())
-			projected, err := sweep.Project(ReconciliationProjection{Placements: map[string]string{owner: "backend-a"}})
+			projected, err := sweep.Project()
 			require.NoError(t, err)
 			// No second sweep or cadence is needed. Projection discharges the exact
 			// represented or newly quarantined row without a retry crossing its boundary.
@@ -154,7 +154,7 @@ func TestDeprovisionInventoryWaitKeepsLiveOperation(t *testing.T) {
 	require.Zero(t, calls)
 	require.NoError(t, sweep.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(ReconciliationProjection{Placements: map[string]string{leaseUUID: "backend-a"}})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	require.NoError(t, provision.Deprovision(t.Context(), leaseUUID))
 	require.Equal(t, 1, calls)

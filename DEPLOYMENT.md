@@ -892,24 +892,28 @@ different moments):
 
 ### Adopting a lifecycle generation after a restore
 
-When a confirmed live owner moves to retention, Fred can record the storage
-UUID in the optional `retained_on` field of its quarantined lifecycle row.
-For a new local restore using this field, Fred requires a current complete
-inventory with that sole pinned reporter. It checks the terminal chain
-lease and every stored tenant and provider binding, including the original
-request on older rows. A legacy owner can retain its existing route without
-acquiring a missing principal. Earlier quarantines without evidence of a
-clean transition stay closed to this exception. An exact target retry may
-have consumed the source already and can proceed without a fresh positive.
-The storage pin grants no callback, maintenance or remote read rights.
+Before upgrading, preserve a consistent placement backup with its matching
+binary. Older readers can refuse the database or quarantine lifecycle rows
+after this version writes new evidence. Do not strip fields or roll a live
+provider back to an older database. Follow the placement backup recovery
+procedure above.
 
-During a claim, a contradictory inventory can leave a revision-bound
-`inventory_disputes` entry in the pending sweep metadata. Fred withholds
-authority immediately and commits the quarantine when the claim drains.
-An older strict reader can reject a database containing either new field.
-Before upgrading, preserve a consistent backup with the matching binary.
-Do not strip these fields or roll a live provider back to an older database.
-Follow the placement backup recovery procedure above.
+The optional lifecycle field `local_restore_on` binds a local restore route
+to the backend storage UUID. Fred can record it on a clean first discovery
+without a generation or when an existing live owner moves to retention.
+In the latter case a new restore requires a current complete inventory
+showing that sole pinned retention reporter. A journaled target may already
+have consumed the source, so an exact retry can proceed without that fresh
+positive. Fred checks the chain lease and all preserved tenant and provider
+bindings. The optional `local_restore_tenant` further restricts the tenant
+when there is no complete runtime principal. Neither field enables callbacks,
+maintenance or remote reads. An empty quarantine alone grants no route.
+
+The topology entry `inventory_disputes` binds each denial to a placement
+revision. A claim can delay writing a quarantine while Fred withholds
+authority immediately. A pending maintenance command can keep its original
+rows and denial beyond the sweep. See [the operations guide](OPERATIONS.md)
+for recovery. A later matching report alone cannot clear a contradiction.
 
 A lease re-provisioned after the restored copy was taken is quarantined
 `unusable` on the first sweep: its backend reports a lifecycle generation the

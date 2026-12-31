@@ -568,6 +568,7 @@ func (f *fakeBackendServer) seedProvision(t *testing.T, leaseUUID, providerUUID 
 	leaseUUID = fleetLeaseUUID(leaseUUID)
 	require.NoError(t, f.mock.Provision(t.Context(), backend.ProvisionRequest{
 		LeaseUUID:    leaseUUID,
+		Tenant:       "tenant-1",
 		ProviderUUID: providerUUID,
 	}))
 	f.mock.SetProvisionStatus(leaseUUID, status)

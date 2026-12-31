@@ -547,7 +547,12 @@ func rejectPendingMaintenanceTx(tx *bolt.Tx, leaseUUID string) error {
 	if err != nil {
 		return err
 	}
-	if pending.Get([]byte(leaseUUID)) != nil {
+	// bbolt Get returns nil for a child bucket as well as an absent key.
+	key := []byte(leaseUUID)
+	if pending.Bucket(key) != nil {
+		return fmt.Errorf("%w: pending command must be a value", ErrMaintenanceJournalCorrupt)
+	}
+	if pending.Get(key) != nil {
 		return fmt.Errorf(
 			"%w: lease %q has a pending maintenance command",
 			ErrMaintenanceCommandConflict, leaseUUID,
@@ -944,6 +949,11 @@ func (s *Store) reauthorizeMaintenanceCommand(claim MaintenanceCommandClaim) err
 	}
 	if s.inventoryDisputedLocked(command.leaseUUID) {
 		return errDisputedMaintenanceOwner
+	}
+	// Inherited sweep debt alone does not refute this exact command.
+	// A live positive for this lease must reach projection first.
+	if len(s.unprojectedPositives[command.leaseUUID]) != 0 {
+		return s.unprojectedPositiveErrorLocked(command.leaseUUID)
 	}
 	return nil
 }

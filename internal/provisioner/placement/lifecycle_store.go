@@ -10,7 +10,6 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
-	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/provisioner/lifecycle"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
@@ -70,153 +69,6 @@ func (principal runtimePrincipal) valid() bool {
 
 func (principal runtimePrincipal) validOptional() bool {
 	return principal == (runtimePrincipal{}) || principal.valid()
-}
-
-// RuntimePrincipalObservation is an opaque, inventory-scoped capability. Only
-// the Store-bound inventory projector can construct one, and projectInventory
-// accepts it only with the exact issuing fence, backend storage identity, and
-// lifecycle observation. The zero value grants no authority.
-type RuntimePrincipalObservation struct {
-	issuer         *Store
-	fenceRevision  uint64
-	fenceEpoch     uint64
-	leaseUUID      string
-	backendName    string
-	backendStorage backendidentity.ID
-	lifecycle      LifecycleObservation
-	principal      runtimePrincipal
-}
-
-// mintRuntimePrincipalObservation narrows one concrete, identity-bearing
-// backend inventory row into an opaque capability for the current inventory
-// session. Callers must supply the storage identity returned by that same
-// authenticated inventory lane; final projection cross-checks every field.
-func (s *Store) mintRuntimePrincipalObservation(
-	fence inventoryFence,
-	storageID backendidentity.ID,
-	provision backend.ProvisionInfo,
-) (RuntimePrincipalObservation, error) {
-	if s == nil || !fence.valid() || fence.issuer != s || !storageID.Valid() ||
-		!canonicalLeaseUUID(provision.LeaseUUID) ||
-		strings.TrimSpace(provision.Tenant) == "" || !utf8.ValidString(provision.Tenant) ||
-		!canonicalLeaseUUID(provision.ProviderUUID) {
-		return RuntimePrincipalObservation{}, errors.New("invalid runtime principal observation")
-	}
-	observation, err := lifecycleObservationFromProvision(provision.LifecycleGeneration)
-	if err != nil {
-		return RuntimePrincipalObservation{}, err
-	}
-	if err := s.reattestRuntimeAuthority(); err != nil {
-		return RuntimePrincipalObservation{}, err
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if fence.epoch != s.authorityEpoch || s.activeSnapshots[fence.revision] == 0 ||
-		provision.ProviderUUID != s.providerUUID {
-		return RuntimePrincipalObservation{}, errors.New("runtime principal observation is outside current authority")
-	}
-	if _, configured := s.backendTopologySet[provision.BackendName]; !configured {
-		return RuntimePrincipalObservation{}, errors.New("runtime principal backend is not configured")
-	}
-	if expected, bound := s.backendStorageIDs[provision.BackendName]; bound && expected != storageID {
-		return RuntimePrincipalObservation{}, errors.New("runtime principal storage identity does not match durable authority")
-	}
-	return RuntimePrincipalObservation{
-		issuer: s, fenceRevision: fence.revision, fenceEpoch: fence.epoch,
-		leaseUUID: provision.LeaseUUID, backendName: provision.BackendName,
-		backendStorage: storageID, lifecycle: observation,
-		principal: runtimePrincipal{tenant: provision.Tenant, providerUUID: provision.ProviderUUID},
-	}, nil
-}
-
-func lifecycleObservationFromProvision(
-	observation *backend.LifecycleGenerationObservation,
-) (LifecycleObservation, error) {
-	if observation == nil {
-		return LifecycleObservation{}, errors.New("runtime principal requires lifecycle evidence")
-	}
-	switch observation.Kind {
-	case backend.LifecycleGenerationLegacy:
-		if observation.ID != "" {
-			return LifecycleObservation{}, errors.New("legacy runtime principal carries a lifecycle ID")
-		}
-		return LifecycleObservation{Kind: LifecycleObservationLegacy}, nil
-	case backend.LifecycleGenerationTyped:
-		id, err := lifecycle.ParseID(observation.ID)
-		if err != nil {
-			return LifecycleObservation{}, fmt.Errorf("runtime principal lifecycle ID: %w", err)
-		}
-		return LifecycleObservation{Kind: LifecycleObservationTyped, ID: id}, nil
-	default:
-		return LifecycleObservation{}, errors.New("runtime principal requires usable lifecycle evidence")
-	}
-}
-
-func (observation RuntimePrincipalObservation) validFor(
-	store *Store,
-	fence inventoryFence,
-	leaseUUID, backendName string,
-	storageID backendidentity.ID,
-	lifecycleObservation LifecycleObservation,
-) bool {
-	return observation.issuer == store && observation.fenceRevision == fence.revision &&
-		observation.fenceEpoch == fence.epoch && observation.leaseUUID == leaseUUID &&
-		observation.backendName == backendName && observation.backendStorage == storageID &&
-		observation.lifecycle == lifecycleObservation && observation.principal.valid()
-}
-
-func applyRuntimePrincipalObservation(
-	capability lifecycleCapability,
-	observation RuntimePrincipalObservation,
-	mayEstablish bool,
-) (lifecycleCapability, bool) {
-	if !capability.usable() || capability.retired || capability.attemptBackend != "" ||
-		!mayEstablish || capability.backend != observation.backendName ||
-		!lifecycleObservationConsistent(observation.lifecycle, true, capability) {
-		return capability, false
-	}
-	if capability.principal == (runtimePrincipal{}) {
-		capability.principal = observation.principal
-		return capability, true
-	}
-	if capability.principal == observation.principal {
-		return capability, false
-	}
-	// One lifecycle generation cannot change tenant or provider identity. Preserve
-	// the contradictory durable evidence as an explicit quarantine rather than
-	// accepting either side as maintenance authority.
-	capability.quarantined = true
-	return capability, true
-}
-
-// validateRuntimePrincipalObservationsLocked proves that opaque principals are
-// from this exact inventory session and agree with every independently supplied
-// projection fact. Caller holds s.mu.
-func (s *Store) validateRuntimePrincipalObservationsLocked(
-	fence inventoryFence,
-	projection inventoryProjection,
-) error {
-	if !projection.complete && len(projection.runtimePrincipals) != 0 {
-		return fmt.Errorf(
-			"%w: partial projection carries runtime principal authority",
-			ErrInvalidPlacement,
-		)
-	}
-	for leaseUUID, observation := range projection.runtimePrincipals {
-		backendName := projection.Placements[leaseUUID]
-		storageID := projection.backendStorageIdentities[backendName]
-		generation := projection.lifecycles[leaseUUID]
-		if !observation.validFor(
-			s, fence, leaseUUID, backendName, storageID, generation,
-		) {
-			return fmt.Errorf(
-				"%w: runtime principal for lease %q does not match its inventory authority",
-				ErrInvalidPlacement,
-				leaseUUID,
-			)
-		}
-	}
-	return nil
 }
 
 // Verdict reports the exhaustive authorization outcome.
@@ -281,11 +133,11 @@ type lifecycleCapability struct {
 	// settles. An undecodable row is represented only in memory so its original
 	// bytes remain available for operator diagnosis.
 	quarantined bool
-	// retainedOn identifies storage where an intact generation
-	// transitioned to retention without a contradictory provision. Old
-	// quarantines have no such provenance. This fact never grants a route
-	// without another, current sole-reporter observation.
-	retainedOn backendidentity.ID
+	// localStorage is evidence of a storage-bound route. With a saved
+	// generation a new restore also needs fresh retention evidence.
+	// localTenant can only restrict routing. It never supplies a principal.
+	localStorage backendidentity.ID
+	localTenant  string
 	// rawCorrupt distinguishes an undecodable durable row from a missing or
 	// decodable-but-invalid binding. Inventory may durably replace the latter
 	// with an explicit unusable sentinel, but must preserve the former's bytes.
@@ -348,7 +200,8 @@ type persistedLifecycleCapability struct {
 	AttemptBackend string `json:"attempt_backend,omitempty"`
 	AttemptID      string `json:"attempt_id,omitempty"`
 	Unusable       bool   `json:"unusable,omitempty"`
-	RetainedOn     string `json:"retained_on,omitempty"`
+	LocalStorage   string `json:"local_restore_on,omitempty"`
+	LocalTenant    string `json:"local_restore_tenant,omitempty"`
 }
 
 // initializeLifecycleCapabilities creates the lifecycle capability bucket of a
@@ -400,7 +253,10 @@ func loadLifecycleCapabilities(tx *bolt.Tx) (map[string]lifecycleCapability, err
 // offline classification, and lifecycle generation adoption all use it, so
 // none of them can accept a pair another refuses.
 func lifecycleBindingProblem(placement Placement, capability lifecycleCapability) string {
-	if placement.Backend != "" && capability.backend != placement.Backend {
+	// A first attempt may have observed its backend without observing any
+	// generation. The exact marker below still has to match on reopen.
+	attemptOnly := placement.Attempt != "" && placement.Attempt == placement.Backend && capability.backend == ""
+	if placement.Backend != "" && capability.backend != placement.Backend && !attemptOnly {
 		return fmt.Sprintf("capability backend %q does not match placement backend %q",
 			capability.backend, placement.Backend)
 	}
@@ -515,11 +371,12 @@ func decodeLifecycleCapability(value []byte) (lifecycleCapability, error) {
 		attemptBackend: persisted.AttemptBackend,
 		attemptID:      attemptID,
 		quarantined:    persisted.Unusable,
+		localTenant:    persisted.LocalTenant,
 	}
-	if persisted.RetainedOn != "" {
-		capability.retainedOn, err = backendidentity.Parse(persisted.RetainedOn)
+	if persisted.LocalStorage != "" {
+		capability.localStorage, err = backendidentity.Parse(persisted.LocalStorage)
 		if err != nil {
-			return lifecycleCapability{}, fmt.Errorf("retained storage: %w", err)
+			return lifecycleCapability{}, fmt.Errorf("local restore storage: %w", err)
 		}
 	}
 	if err := validateLifecycleCapability(capability); err != nil {
@@ -558,6 +415,7 @@ func encodeLifecycleCapability(capability lifecycleCapability) ([]byte, error) {
 		ProviderUUID:   capability.principal.providerUUID,
 		AttemptBackend: capability.attemptBackend,
 		Unusable:       !capability.usable(),
+		LocalTenant:    capability.localTenant,
 	}
 	if capability.id.Valid() {
 		persisted.ID = capability.id.String()
@@ -565,8 +423,8 @@ func encodeLifecycleCapability(capability lifecycleCapability) ([]byte, error) {
 	if capability.attemptID.Valid() {
 		persisted.AttemptID = capability.attemptID.String()
 	}
-	if capability.retainedOn.Valid() {
-		persisted.RetainedOn = capability.retainedOn.String()
+	if capability.localStorage.Valid() {
+		persisted.LocalStorage = capability.localStorage.String()
 	}
 	return json.Marshal(persisted)
 }
@@ -590,9 +448,14 @@ func validateLifecycleCapability(capability lifecycleCapability) error {
 	if (capability.attemptBackend == "") != !capability.attemptID.Valid() {
 		return errors.New("lifecycle attempt marker is incomplete")
 	}
-	if capability.retainedOn.Valid() && (!capability.quarantined || capability.retired ||
-		capability.backend == "" || capability.attemptBackend != "") {
-		return errors.New("retained storage requires a quarantined owner without an attempt")
+	if capability.localStorage.Valid() && (!capability.quarantined || capability.retired ||
+		(capability.backend == "" && capability.principal.valid())) {
+		return errors.New("local restore storage requires a quarantined, unretired owner")
+	}
+	if capability.localTenant != "" && (strings.TrimSpace(capability.localTenant) == "" ||
+		!utf8.ValidString(capability.localTenant) || (capability.backend == "" && !capability.localStorage.Valid()) ||
+		(capability.principal.valid() && capability.principal.tenant != capability.localTenant)) {
+		return errors.New("invalid local restore tenant restriction")
 	}
 	return nil
 }
@@ -853,14 +716,25 @@ func (s *Store) lifecycleWithAttemptLocked(
 	}
 	capability, capabilityExists := s.lifecycleCache[leaseUUID]
 	placement := s.cache[leaseUUID]
-	if !capability.usable() && (capabilityExists || placement.State() == StateConfirmed) {
-		// A new exact operation may replace quarantined authority, but the old
-		// owner remains unusable until that operation settles successfully. An
-		// existing row without usable evidence is such a quarantine, and so is a
-		// confirmed owner whose row is missing. Only a lease with neither a row
-		// nor a confirmed owner starts from nothing, so its first attempt marker
-		// is its only evidence and is usable.
+	// An attempt is an overlay on the existing owner. Keep every
+	// decodable restriction across refusal and restart. A pending marker
+	// cannot authorize a local restore, even alongside a storage pin.
+	if capability.rawCorrupt || (!capabilityExists && placement.State() == StateConfirmed) {
 		capability = quarantinedLifecycle()
+	} else if capabilityExists && !capability.usable() {
+		capability.quarantined = true
+	}
+	// Older rows can have an original request but no runtime principal.
+	// Its tenant remains a restriction after the single operation slot
+	// is reused. Never turn that request into callback authority.
+	if placement.attemptOperationID.Valid() && capability.backend != "" &&
+		!capability.principal.valid() && capability.localTenant == "" {
+		request := placement.attemptRequestSnapshot
+		if request.Valid() && request.ProviderUUID() == s.providerUUID {
+			capability.localTenant = request.Tenant()
+		} else {
+			capability = capability.withoutRestoreLineage()
+		}
 	}
 	capability.attemptBackend = backendName
 	capability.attemptID = id

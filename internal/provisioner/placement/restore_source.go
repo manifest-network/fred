@@ -47,13 +47,6 @@ func (source *restoreSourceReservation) validFor(store *Store) bool {
 		source.generation.principal.validOptional()
 }
 
-// reserveRestoreSource atomically selects and fences current source ownership.
-// This grants no dispatch authority: baseline, inventory barriers, exact
-// reservation, namespace and target admission are rechecked at consumption.
-func (s *Store) reserveRestoreSource(leaseUUID string) (*restoreSourceReservation, error) {
-	return s.reserveRestoreSourceFor(leaseUUID, operation.LeasePairID{})
-}
-
 // reserveRestoreSourceFor records ownership at issuance. An independent
 // inspection can reserve the same record later without inheriting this pair.
 func (s *Store) reserveRestoreSourceFor(leaseUUID string, owner operation.LeasePairID) (*restoreSourceReservation, error) {
@@ -65,6 +58,12 @@ func (s *Store) reserveRestoreSourceFor(leaseUUID string, owner operation.LeaseP
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.reserveRestoreSourceLocked(leaseUUID, owner)
+}
+
+// The caller holds s.mu from any additional selection checks through
+// installation. Only this writer can issue a pending reservation.
+func (s *Store) reserveRestoreSourceLocked(leaseUUID string, owner operation.LeasePairID) (*restoreSourceReservation, error) {
 	if s.restoreSourceClaimedLocked(leaseUUID) {
 		return nil, fmt.Errorf("%w: lease %q", ErrRestoreSourceClaimed, leaseUUID)
 	}
@@ -83,27 +82,62 @@ func (s *Store) reserveRestoreSourceFor(leaseUUID string, owner operation.LeaseP
 	return source, nil
 }
 
-// restoreSourceLocked interprets placement and lifecycle together for first
-// admission, transfer of a reservation and retry. Caller holds at least
-// s.mu.RLock. A placement alone is a routing hint, never a source grant.
-func (s *Store) restoreSourceLocked(leaseUUID string) (restoreSourceIdentity, error) {
+type restoreRouteKind uint8
+
+const (
+	routeUnavailable restoreRouteKind = iota
+	routeAbsent
+	routeAmbiguous
+	routeLocal
+	routePinnedRetention
+)
+
+// Classify the durable source once for both admission and recovery.
+// Neither path may choose a different owner or ignore a disputed lease.
+// The caller holds at least s.mu.RLock through the use of the decision.
+func (s *Store) restoreRouteLocked(lease string) (restoreSourceIdentity, restoreRouteKind) {
 	var none restoreSourceIdentity
-	record, exists := s.cache[leaseUUID]
-	if !exists || record.State() == StateAbsent {
-		return none, fmt.Errorf("%w: lease %q", ErrRestoreSourceNotFound, leaseUUID)
+	if s.inventoryDisputedLocked(lease) {
+		return none, routeUnavailable
 	}
-	current := s.sourceIdentityLocked(leaseUUID, record)
-	if record.State() != StateConfirmed || record.Attempt != "" || !current.revision.Valid() || s.inventoryDisputedLocked(leaseUUID) {
-		return none, fmt.Errorf("%w: lease %q", ErrRestoreSourceUnavailable, leaseUUID)
-	}
-	if !current.generation.routesRestore(record) {
-		proof := s.currentInventoryProjection
-		if proof == nil || proof.epoch != s.authorityEpoch || proof.retained[leaseUUID] != current {
-			return none, fmt.Errorf("%w: lease %q", ErrRestoreSourceUnavailable, leaseUUID)
+	record := s.cache[lease]
+	switch record.State() {
+	case StateAbsent:
+		return none, routeAbsent
+	case StateConfirmed:
+		current := s.sourceIdentityLocked(lease, record)
+		if record.Attempt != "" || !current.revision.Valid() {
+			return none, routeUnavailable
 		}
-		current.retention = proof
+		if current.localRoute(record, s.providerUUID) {
+			return current, routeLocal
+		}
+		if current.pinnedRetention(record, s.providerUUID) {
+			return current, routePinnedRetention
+		}
+		return none, routeUnavailable
+	default:
+		return none, routeAmbiguous
 	}
-	return current, nil
+}
+
+// A new use of retained bytes also requires a fresh committed projection.
+// Bind its exact marker to the reservation and to the first physical call.
+func (s *Store) restoreSourceLocked(lease string) (restoreSourceIdentity, error) {
+	current, route := s.restoreRouteLocked(lease)
+	switch route {
+	case routeAbsent:
+		return restoreSourceIdentity{}, fmt.Errorf("%w: lease %q", ErrRestoreSourceNotFound, lease)
+	case routeLocal:
+		return current, nil
+	case routePinnedRetention:
+		proof := s.currentInventoryProjection
+		if proof != nil && proof.epoch == s.authorityEpoch && proof.retained[lease] == current {
+			current.retention = proof
+			return current, nil
+		}
+	}
+	return restoreSourceIdentity{}, fmt.Errorf("%w: lease %q", ErrRestoreSourceUnavailable, lease)
 }
 
 func (s *Store) sourceIdentityLocked(lease string, record Placement) restoreSourceIdentity {
@@ -111,33 +145,6 @@ func (s *Store) sourceIdentityLocked(lease string, record Placement) restoreSour
 		revision: s.newRecordRevision(lease, record.revision), backendName: record.Backend,
 		storageID: s.backendStorageIDs[record.Backend], generation: s.lifecycleCache[lease],
 	}
-}
-
-// A live generation can be quarantined because it became retention, or
-// because an inventory contradicted its identity. Preserve the difference
-// across restarts. Retention alone cannot repair a previous quarantine.
-// Called under s.mu for an accepted positive with no outstanding attempt.
-func (s *Store) projectRetentionLineageLocked(
-	projection inventoryProjection, lease, owner string, projected lifecycleCapability,
-) lifecycleCapability {
-	snapshot := projection.AbsenceEvidence
-	record := s.cache[lease]
-	prior := s.lifecycleCache[lease]
-	switch {
-	case prior.backend == owner && s.ownerEvidenceLocked(snapshot, lease, prior) == ownerContradiction:
-		// Even a partial sweep can contradict the stored principal. It
-		// cannot mint a new one. Keep the known owner for teardown.
-		projected = prior.withoutRestoreLineage()
-	case prior.backend == "" || prior.backend != owner || record.Backend != owner:
-		projected.retainedOn = backendidentity.ID{}
-	case snapshot.RetentionReporter(s.inventoryEvidence, owner, lease) && prior.usable() &&
-		(record.State() == StateConfirmed || record.CanResolveUntrustedPositive(owner)) &&
-		prior.boundRetentionOwner(record, s.providerUUID):
-		// A first complete sweep may be establishing the storage pin in
-		// the very same transaction. The topology was validated already.
-		projected.retainedOn = projection.backendStorageIdentities[owner]
-	}
-	return projected
 }
 
 // Compare every durable identity available at the transition and at use.
@@ -159,7 +166,7 @@ func (c lifecycleCapability) boundRetentionOwner(record Placement, provider stri
 
 func (source restoreSourceIdentity) pinnedRetention(record Placement, provider string) bool {
 	c := source.generation
-	return c.quarantined && c.retainedOn.Valid() && c.retainedOn == source.storageID &&
+	return c.quarantined && c.localStorage.Valid() && c.localStorage == source.storageID &&
 		c.boundRetentionOwner(record, provider)
 }
 
@@ -167,22 +174,16 @@ func (source restoreSourceIdentity) pinnedRetention(record Placement, provider s
 // quarantined. Only the sole, storage-pinned retention reporter may serve
 // those bytes. Bind the post-commit owner here, while the projection still
 // holds s.mu. Do not revive the generation or keep the fleet snapshot alive.
-func (s *Store) committedProjectionLocked(projection inventoryProjection, result projectionResult) *inventoryProjectionMarker {
+func (s *Store) committedProjectionLocked(projection inventoryProjection, retained map[string]string) *inventoryProjectionMarker {
 	marker := &inventoryProjectionMarker{epoch: s.authorityEpoch}
 	if !projection.complete || s.inventoryRecoveryRequired {
 		return marker
 	}
-	evidence := projection.AbsenceEvidence
-	coverage := s.pairedTopologyObservationLocked(evidence)
-	for lease, owner := range projection.Placements {
-		if _, fenced := result.Fenced[lease]; fenced || !evidence.RetentionReporter(s.inventoryEvidence, owner, lease) {
-			continue
-		}
+	for lease, owner := range retained {
 		record := s.cache[lease]
 		current := s.sourceIdentityLocked(lease, record)
 		if record.State() != StateConfirmed || record.Backend != owner ||
-			!current.pinnedRetention(record, s.providerUUID) ||
-			!coverage.SingleReporter(lease).Matches(s.inventoryEvidence, lease, owner) {
+			!current.pinnedRetention(record, s.providerUUID) {
 			continue
 		}
 		if marker.retained == nil {
@@ -193,13 +194,19 @@ func (s *Store) committedProjectionLocked(projection inventoryProjection, result
 	return marker
 }
 
-// Inventory can establish local routing without a lifecycle (for example
-// from retention alone). The empty sentinel carries no callback or remote
-// read rights. Never treat an inconsistent recorded generation as empty.
-func (c lifecycleCapability) routesRestore(p Placement) bool {
-	if c == quarantinedLifecycle() && !p.attemptOperationID.Valid() {
-		return true
+// A clean discovery without a generation grants storage-local affinity.
+// Empty or damaged lifecycle rows by themselves confer no rights.
+func (source restoreSourceIdentity) localRoute(record Placement, provider string) bool {
+	c := source.generation
+	if c.backend != "" {
+		return c.routesRestore(record) && (!c.principal.valid() || c.principal.providerUUID == provider)
 	}
+	return c.localStorage.Valid() && c.localStorage == source.storageID && c.quarantined &&
+		!c.rawCorrupt && !c.needsPersistence && !c.id.Valid() && !c.retired && !c.principal.valid() &&
+		c.attemptBackend == "" && !record.attemptOperationID.Valid()
+}
+
+func (c lifecycleCapability) routesRestore(p Placement) bool {
 	return c.usable() && c.principal.validOptional() && lifecycleBindingProblem(p, c) == ""
 }
 
@@ -207,15 +214,18 @@ func (c lifecycleCapability) routesRestore(p Placement) bool {
 // Once target admission transfers ownership to RestoreClaim, synchronous
 // settlement alone releases it; an old deferred release cannot revoke that
 // dispatch or a later authorization of the same source.
-func (s *Store) releaseRestoreSource(source *restoreSourceReservation) {
+// It reports whether this call consumed that exact reservation.
+func (s *Store) releaseRestoreSource(source *restoreSourceReservation) bool {
 	if !source.validFor(s) {
-		return
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.restoreClaims[source.revision.leaseUUID] == source {
 		delete(s.restoreClaims, source.revision.leaseUUID)
+		return true
 	}
+	return false
 }
 
 // reservedSourceLocked rechecks a live reservation against the exact
@@ -243,7 +253,8 @@ func (s *Store) reservedSourceLocked(reserved *restoreSourceReservation) (Placem
 // and the runtime principal (if recorded). Legacy retention may carry
 // neither. This comparison never grants a callback or an export.
 func (c lifecycleCapability) matchesRestorePrincipal(record Placement, principal runtimePrincipal) bool {
-	if !principal.valid() || (c.principal != (runtimePrincipal{}) && c.principal != principal) {
+	if !principal.valid() || (c.localTenant != "" && c.localTenant != principal.tenant) ||
+		(c.principal != (runtimePrincipal{}) && c.principal != principal) {
 		return false
 	}
 	if !record.attemptOperationID.Valid() {
@@ -253,42 +264,63 @@ func (c lifecycleCapability) matchesRestorePrincipal(record Placement, principal
 	return request.Valid() && request.Tenant() == principal.tenant && request.ProviderUUID() == principal.providerUUID
 }
 
-func (source restoreSourceIdentity) allows(record Placement, request BackendRequestSnapshot) bool {
-	return source.revision.Valid() && request.Valid() && source.generation.matchesRestorePrincipal(record, runtimePrincipal{
+func (source restoreSourceIdentity) allows(record Placement, request BackendRequestSnapshot, provider string) bool {
+	return source.revision.Valid() && request.Valid() && request.ProviderUUID() == provider && source.generation.matchesRestorePrincipal(record, runtimePrincipal{
 		tenant: request.Tenant(), providerUUID: request.ProviderUUID(),
 	})
 }
 
+// A journal entry is not permission to send. In particular, a source
+// can retire or lose its retention proof without changing its revision.
+func (s *Store) checkRestoreDispatchLocked(claim RestoreClaim) error {
+	target := claim.target
+	lease := target.restoreSourceLeaseUUID
+	if !claim.Valid() || target.issuer != s || s.restoreClaims[lease] != claim {
+		return ErrInvalidRestoreClaim
+	}
+	if _, current := s.matchAttemptTokenLocked(target); !current || s.attemptClaimedLocked(target.leaseUUID) {
+		return ErrInvalidAttemptToken
+	}
+	if err := s.unprojectedPositiveErrorLocked(lease); err != nil {
+		return err
+	}
+	current, err := s.restoreSourceLocked(lease)
+	if err != nil {
+		return err
+	}
+	if current != claim.source || !current.allows(s.cache[lease], target.requestSnapshot, s.providerUUID) {
+		return ErrRestoreSourceUnavailable
+	}
+	return nil
+}
+
 // Only the exact durable target attempt may retry after it consumed a
 // source. Check both the live and the absent case again after the RPC.
-func (s *Store) restoreRetrySource(claim AttemptClaim) (restoreSourceIdentity, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *Store) restoreRetrySourceLocked(claim AttemptClaim) (restoreSourceIdentity, error) {
 	var none restoreSourceIdentity
 	if !claim.Valid() || claim.issuer != s || claim.kind != attemptClaimUnresolved ||
-		claim.operationKind != operation.KindRestore || !s.matchAttemptClaimLocked(claim) {
+		claim.operationKind != operation.KindRestore || !s.matchAttemptClaimLocked(claim) || s.attemptClaims[claim.leaseUUID].restoreSent {
 		return none, ErrInvalidAttemptToken
 	}
 	lease := claim.restoreSourceLeaseUUID
+	if s.restoreSourceClaimedLocked(lease) || s.attemptClaimedLocked(lease) {
+		return none, ErrRestoreSourceUnavailable
+	}
 	if err := s.unprojectedPositiveErrorLocked(lease); err != nil {
 		return none, err
 	}
-	switch s.cache[lease].State() {
-	case StateAbsent:
+	current, route := s.restoreRouteLocked(lease)
+	switch route {
+	case routeAbsent:
 		return none, nil
-	case StateConfirmed:
-		record := s.cache[lease]
-		current := s.sourceIdentityLocked(lease, record)
-		// This exact target may already have consumed the retained bytes.
-		// A retry still needs the durable storage pin, not a new positive
-		// report of bytes which no longer exist. No new source is reserved.
-		if record.Attempt != "" || current.backendName != claim.backendName ||
-			(!current.generation.routesRestore(record) && !current.pinnedRetention(record, s.providerUUID)) ||
-			!current.allows(record, claim.requestSnapshot) {
-			return none, errors.New("restore source placement no longer matches attempted backend")
-		}
-		return current, nil
-	default:
+	case routeAmbiguous:
 		return none, errors.New("restore source placement is ambiguous")
+	case routeLocal, routePinnedRetention:
+		// This target may already have consumed the retained bytes. Its
+		// exact retry needs the durable pin, without a new positive read.
+		if current.backendName == claim.backendName && current.allows(s.cache[lease], claim.requestSnapshot, s.providerUUID) {
+			return current, nil
+		}
 	}
+	return none, errors.New("restore source placement no longer matches attempted backend")
 }

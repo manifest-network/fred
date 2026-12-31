@@ -30,7 +30,7 @@ func TestPairedOverlapCannotBeSplicedOrUpgradeRejectedEvidence(t *testing.T) {
 				}
 				require.NoError(t, session.RecordRetention("backend-a", retentionID, []string{"lease"}))
 			} else {
-				_, err = session.RecordBackend("backend-a", storageID, rows, []string{"lease"})
+				_, err = session.RecordBackend("backend-a", storageID, rows, testRetentions("lease"))
 				require.NoError(t, err)
 			}
 			if scenario == "rejected after" {
@@ -54,12 +54,14 @@ func TestPairedOverlapCannotBeSplicedOrUpgradeRejectedEvidence(t *testing.T) {
 			case "zero snapshot":
 				snapshot = Snapshot{}
 			}
-			observation, present := snapshot.PairedOverlap(binding, "backend-a", "lease", storageID)
+			observation, present := snapshot.Lease(binding, "lease").PairedOverlap("backend-a", storageID)
 			wantPresent := scenario == "paired" || scenario == "split"
 			assert.Equal(t, wantPresent, present)
 			if wantPresent {
 				assert.Equal(t, "lease", observation.Provision().LeaseUUID())
 				assert.Equal(t, "backend-a", observation.Provision().BackendName())
+				assert.Equal(t, "lease", observation.Retention().LeaseUUID())
+				assert.Equal(t, "backend-a", observation.Retention().BackendName())
 			}
 			_, positive := snapshot.Provision(binding, "backend-a", "lease")
 			assert.False(t, positive)

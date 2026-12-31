@@ -176,7 +176,7 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 			case "pending-attempt":
 				p.Attempt = p.Backend
 			case "claimed":
-				s.attemptClaims[lease] = AttemptClaim{}
+				s.attemptClaims[lease] = attemptReservation{}
 			case "principal":
 				c.principal = runtimePrincipal{}
 			case "missing-generation":

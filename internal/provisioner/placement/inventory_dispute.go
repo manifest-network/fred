@@ -8,15 +8,19 @@ import (
 	"unicode/utf8"
 
 	"github.com/manifest-network/fred/internal/backendidentity"
-	"github.com/manifest-network/fred/internal/provisioner/inventory"
 )
 
 // inventoryDispute is denial evidence for one existing placement revision.
 // Never use it to select an owner or authorize work. A sweep that actually
 // commits the denial can release the pending marker in the same transaction.
 type inventoryDispute struct {
-	Revision uint64   `json:"revision"`
-	Backends []string `json:"backends"`
+	Revision uint64 `json:"revision"`
+	// A contradictory paired overlap makes even the physical owner uncertain.
+	// A newly observed tenant only narrows an already established route.
+	// Any contradictory evidence supersedes the restriction.
+	RestrictTenant  string   `json:"restrict_tenant,omitempty"`
+	RequireConflict bool     `json:"require_conflict,omitempty"`
+	Backends        []string `json:"backends"`
 }
 
 // Caller holds at least s.mu.RLock. An outstanding dispute withdraws
@@ -31,86 +35,87 @@ func validateInventoryDisputes(metadata topologyMetadata) error {
 	if disputes == nil {
 		return nil
 	}
-	if metadata.PendingInventorySweepID == 0 || len(disputes) == 0 {
-		return errors.New("inventory disputes require a pending sweep and at least one disputed lease")
+	if len(disputes) == 0 {
+		return errors.New("inventory disputes require at least one disputed lease")
 	}
 	for lease, dispute := range disputes {
 		if strings.TrimSpace(lease) == "" || !utf8.ValidString(lease) || dispute.Revision == 0 ||
 			validateCanonicalBackendNames(dispute.Backends, false) != nil {
 			return errors.New("invalid inventory dispute")
 		}
+		if dispute.RestrictTenant != "" && (metadata.PendingInventorySweepID == 0 || dispute.RequireConflict || len(dispute.Backends) != 1 ||
+			strings.TrimSpace(dispute.RestrictTenant) == "" || !utf8.ValidString(dispute.RestrictTenant)) {
+			return errors.New("invalid deferred inventory tenant restriction")
+		}
 		for _, name := range dispute.Backends {
-			if !slices.Contains(metadata.KnownBackends, name) {
-				return errors.New("inventory dispute names an unknown backend")
+			if !slices.Contains(metadata.Topology, name) {
+				return errors.New("inventory dispute names an inactive backend")
 			}
 		}
 	}
 	return nil
 }
 
-// A stale sweep cannot dispute a newer placement or a generation retired
-// since it began. Only a positive from the sealed, identity-checked pair can
-// establish a contradiction. Silence and malformed reads do not suffice.
-// Caller holds s.mu through the projection commit.
-func (s *Store) fencedOwnerDisputeLocked(
-	fence inventoryFence, snapshot inventory.Snapshot, lease string,
-) (inventoryDispute, bool) {
-	record := s.cache[lease]
-	if s.mutationRevisionLocked(lease) > fence.revision || !s.contradictsOwnerLocked(snapshot, lease) {
-		return inventoryDispute{}, false
+// Merge only refutations of this exact revision. The eventual denial must
+// be at least as strong as an immediate projection of the same reporters.
+func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report inventoryReport) inventoryDispute {
+	record, c := owner.record, owner.capability
+	limit := report.newTenant(record, c)
+	refuted := report.refutes(record)
+	pending := prior.Revision != 0
+	if !pending && !refuted && limit == "" {
+		return inventoryDispute{}
 	}
-	names := append(snapshot.LeaseReporters(s.inventoryEvidence, lease), record.Backend, record.Attempt)
-	if prior := s.inventoryDisputes[lease]; prior.Revision == record.revision {
+	names := append(slices.Clone(report.reporters), record.Backend, record.Attempt)
+	if record.Backend == "" && record.Attempt == "" && c.backend != "" {
+		names = append(names, c.backend)
+	}
+	hard := report.kind == overlapReport && report.identity == ownerContradiction
+	if pending {
 		names = append(names, prior.Backends...)
+		hard = hard || prior.RequireConflict
+		if prior.RestrictTenant == "" || (limit != "" && limit != prior.RestrictTenant) {
+			refuted = true
+		}
+		limit = prior.RestrictTenant
 	}
-	return inventoryDispute{Revision: record.revision, Backends: normalizeBackendNames(names)}, true
+	names = normalizeBackendNames(names)
+	if refuted || len(names) != 1 || names[0] != record.Backend {
+		limit = ""
+	}
+	return inventoryDispute{
+		Revision: record.revision, Backends: names, RequireConflict: hard, RestrictTenant: limit,
+	}
 }
 
-// The same facts refute an owner during an exclusion and during ordinary
-// projection. A missing lifecycle cannot excuse a second physical owner.
-// Only affirmative identity evidence can turn a same-backend rejected read
-// into a permanent dispute. Caller holds at least s.mu.RLock.
-func (s *Store) contradictsOwnerLocked(snapshot inventory.Snapshot, lease string) bool {
-	record := s.cache[lease]
-	if _, lost := record.LostBackend(); lost || record.revision == 0 || record.unusable ||
-		(record.Backend == "" && record.Attempt == "") || (record.Conflict && !record.untrustedPositive) {
-		return false
-	}
-	for _, name := range snapshot.LeaseReporters(s.inventoryEvidence, lease) {
-		if !snapshot.TrustedReporter(s.inventoryEvidence, name, lease) {
-			continue
-		}
-		if name != record.Backend && name != record.Attempt {
-			return true
-		}
-		if row, ok := snapshot.Provision(s.inventoryEvidence, name, lease); ok &&
-			s.compareOwnerLocked(lease, s.lifecycleCache[lease], row) == ownerContradiction {
-			return true
+// A known live generation can preserve a teardown owner while losing
+// lifecycle authority. An ambiguous placement instead requires resolution.
+func disputeInventory(record Placement, c lifecycleCapability, dispute inventoryDispute, now time.Time) *inventoryChange {
+	switch {
+	case len(dispute.Backends) > 1:
+		record = projectConflict(record, true, dispute.Backends, now)
+	case dispute.RequireConflict || record.Attempt != "" || record.Backend == "" || c.retired ||
+		(c.backend == "" && !record.attemptOperationID.Valid()):
+		record = projectConflict(record, true, dispute.Backends, now)
+		if len(record.ConflictBackends) < 2 {
+			record.ConflictOwnersUnknown = true
 		}
 	}
-	return s.pairedOwnerEvidenceLocked(snapshot, lease) == ownerContradiction
-}
-
-// An outstanding attempt or an owner with no independent generation needs
-// placement quarantine. For a known live generation withdraw only lifecycle
-// authority, retaining the teardown owner and all evidence for adoption.
-func (s *Store) projectDisputeLocked(lease string, names []string, now time.Time) Placement {
-	record := s.cache[lease]
-	c := s.lifecycleCache[lease]
-	candidates := normalizeBackendNames(append(slices.Clone(names), record.Backend, record.Attempt))
-	if len(candidates) > 1 {
-		return projectConflict(record, true, candidates, now)
+	result := &inventoryChange{placement: record}
+	if len(dispute.Backends) == 1 && !c.rawCorrupt && !c.retired && c.attemptBackend == "" && c != (lifecycleCapability{}) {
+		withdrawn := c.withoutRestoreLineage()
+		result.lifecycle = &withdrawn
 	}
-	if record.Attempt != "" || c.retired || (c.backend == "" && !record.attemptOperationID.Valid()) {
-		return disputedOwner(record, candidates[0], now)
-	}
-	return record
+	return result
 }
 
 // Preserve the teardown owner and every piece of generation evidence.
 // The lifecycle quarantine cannot authorize a later transition to retention.
 func (c lifecycleCapability) withoutRestoreLineage() lifecycleCapability {
 	c.quarantined = true
-	c.retainedOn = backendidentity.ID{}
+	c.localStorage = backendidentity.ID{}
+	if c.backend == "" {
+		c.localTenant = ""
+	}
 	return c
 }

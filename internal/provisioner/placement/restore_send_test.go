@@ -1,0 +1,224 @@
+package placement
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
+	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/manifest-network/fred/internal/backend"
+)
+
+// Runtime resolution can block. Run the interleaving after the target is
+// durable, before the coordinator has granted the first physical call.
+type restoreLookupRuntime struct {
+	*executionTestRuntime
+	lookup func()
+}
+
+func (r *restoreLookupRuntime) GetBackendByName(name string) backend.Backend {
+	if r.lookup != nil {
+		r.lookup()
+	}
+	return r.executionTestRuntime.GetBackendByName(name)
+}
+
+func TestRestoreFirstSendAdmission(t *testing.T) {
+	const source = reconciliationSweepLease
+	const target = "81638ef8-1401-4f14-a355-1ae02afeb35b"
+	for _, when := range []string{
+		"cancel source", "cancel target", "cancel prepared", "cancel and rollback fails",
+		"source dispute", "target dispute", "unprojected source", "unprojected target", "retirement", "retention proof expired",
+		"unrelated sweep", "accepted after admission", "lost response after admission",
+	} {
+		t.Run(when, func(t *testing.T) {
+			s := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
+			requireAdmissionBaseline(t, s, "backend-a")
+			id := requireOperationID(t, "9711")
+			token := requireTypedAttempt(t, s, source, "backend-a", id)
+			confirmed, err := confirmAttemptForTest(s, token)
+			require.NoError(t, err)
+			require.True(t, confirmed)
+			if when == "retention proof expired" {
+				projectRetentionOnlyInventoryForTest(t, s, source, "backend-a")
+			}
+			c, err := s.BindOperationCoordinator(nil)
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var reads, starts, calls int
+			rt := &restoreLookupRuntime{executionTestRuntime: newExecutionTestRuntime(&executionTestBackend{
+				name: "backend-a",
+				restore: func(context.Context, backend.RestoreRequest) error {
+					calls++
+					if when == "lost response after admission" {
+						return context.Canceled
+					}
+					return nil
+				},
+			})}
+			e := bindExecutionForTest(t, c, rt)
+			reader := executionLeaseReaderFunc(func(_ context.Context, lease string) (*billingtypes.Lease, error) {
+				reads++
+				state := billingtypes.LEASE_STATE_PENDING
+				if lease == source {
+					state = billingtypes.LEASE_STATE_CLOSED
+				}
+				if (when == "cancel source" && lease == source) || (when == "cancel target" && lease == target) {
+					cancel() // The reader still returns a positive answer.
+				}
+				return &billingtypes.Lease{Uuid: lease, Tenant: "tenant-test", ProviderUuid: freshTestProviderUUID,
+					State: state, Items: []billingtypes.LeaseItem{{SkuUuid: "sku-test", Quantity: 1}}}, nil
+			})
+			reconciliation, err := reconciliationCoordinatorWithReaderForTest(t, e, reader)
+			require.NoError(t, err)
+			dispute := func(lease string) {
+				row := backend.ProvisionInfo{LeaseUUID: lease, BackendName: "backend-a", Tenant: "other", ProviderUUID: freshTestProviderUUID,
+					LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: s.Lookup(lease).attemptOperationID.String()}}
+				sweep, err := reconciliation.BeginSweep()
+				require.NoError(t, err)
+				t.Cleanup(sweep.End)
+				require.True(t, sweep.WasInFlight(lease))
+				storage := testBackendStorageID("backend-a")
+				require.NoError(t, sweep.RecordProvision("backend-a", storage, []backend.ProvisionInfo{row}))
+				require.NoError(t, sweep.RecordRetention("backend-a", storage, nil))
+				require.NoError(t, sweep.SealInventory())
+				if when == "unprojected source" || when == "unprojected target" {
+					return
+				}
+				defer sweep.End()
+				_, err = sweep.Project()
+				require.NoError(t, err)
+				require.Contains(t, s.inventoryDisputes, lease)
+			}
+			rt.lookup = func() {
+				if s.Lookup(target).Attempt == "" {
+					return
+				}
+				rt.lookup = nil
+				switch when {
+				case "cancel prepared", "cancel and rollback fails":
+					cancel()
+					if when == "cancel and rollback fails" {
+						require.NoError(t, s.db.Close())
+					}
+				case "source dispute", "unprojected source":
+					dispute(source)
+				case "target dispute", "unprojected target":
+					dispute(target)
+				case "retirement":
+					retired, err := s.retireLifecycle(source, lifecycleIDFromOperation(t, id))
+					require.NoError(t, err)
+					require.True(t, retired.RetiredNow())
+				case "retention proof expired", "unrelated sweep":
+					requireAdmissionBaseline(t, s, "backend-a")
+				}
+			}
+			authority, err := restoreAuthorityForTest(e, func(string, string) {
+				starts++
+				if when == "accepted after admission" || when == "lost response after admission" {
+					dispute(source)
+					cancel()
+				}
+			})
+			require.NoError(t, err)
+			request, err := NewRestoreApplicationRequest(target, "tenant-test", source)
+			require.NoError(t, err)
+			result := authority.ExecuteApplication(ctx, request)
+			require.Empty(t, s.restoreClaims)
+			switch when {
+			case "accepted after admission", "unrelated sweep":
+				require.Equal(t, RestoreApplicationAccepted, result.Disposition(), result.Err())
+				require.Equal(t, 1, calls)
+				require.Equal(t, 1, starts)
+				require.Equal(t, StateConfirmed, s.Lookup(target).State())
+			case "lost response after admission":
+				require.ErrorIs(t, result.CallErr(), context.Canceled)
+				require.Equal(t, 1, calls)
+				require.Equal(t, 1, starts)
+				require.Equal(t, source, s.Lookup(target).AttemptMetadata().RestoreSourceLeaseUUID())
+			default:
+				require.Error(t, result.Err())
+				require.Zero(t, calls)
+				require.Zero(t, starts)
+				require.Zero(t, c.RuntimeController().PendingWorkCount())
+				switch when {
+				case "cancel source", "cancel target":
+					require.ErrorIs(t, result.Err(), context.Canceled)
+					require.Zero(t, s.restoreNonce, "no target was ever journaled")
+					if when == "cancel source" {
+						require.Equal(t, 1, reads)
+					}
+				case "cancel prepared":
+					require.ErrorIs(t, result.Err(), context.Canceled)
+				case "cancel and rollback fails":
+					require.ErrorIs(t, result.Err(), context.Canceled)
+					require.ErrorIs(t, result.Err(), bolt.ErrDatabaseNotOpen)
+					require.NotEmpty(t, s.cache[target].Attempt)
+					return
+				case "target dispute", "unprojected target":
+					require.NotEmpty(t, s.Lookup(target).Attempt, "never erase disputed evidence")
+					return
+				}
+				require.Equal(t, StateAbsent, s.Lookup(target).State())
+			}
+		})
+	}
+}
+
+func TestRestoreRetryOneSendPerClaim(t *testing.T) {
+	s := newRestoreTestStore(t)
+	id := requireOperationID(t, "9712")
+	initial, err := beginTestRestore(t, s, s.CurrentAdmissionBaseline(), "source", "target", id)
+	require.NoError(t, err)
+	consumed, err := s.abandonRestore(initial)
+	require.NoError(t, err)
+	require.True(t, consumed)
+	requireDeleteRecord(t, s, "source")
+	before := s.Lookup("target")
+	c, err := s.BindOperationCoordinator(nil)
+	require.NoError(t, err)
+	var requests []backend.RestoreRequest
+	rt := newExecutionTestRuntime(&executionTestBackend{name: "backend-a", restore: func(_ context.Context, req backend.RestoreRequest) error {
+		requests = append(requests, req)
+		if len(requests) == 1 {
+			return errors.New("response lost")
+		}
+		return nil
+	}}, &executionTestBackend{name: "backend-b"})
+	e := bindExecutionForTest(t, c, rt)
+	setProviderControlPlaneForTest(t, e, executionLeaseReaderFunc(func(ctx context.Context, lease string) (*billingtypes.Lease, error) {
+		if lease == "source" {
+			return terminalRecoveryReader()(ctx, lease)
+		}
+		return liveRecoveryReader()(ctx, lease)
+	}))
+	_, recovery, err := c.bindReconciliation(nil, inventoryProjectorForTest(t, s))
+	require.NoError(t, err)
+	source, target := c.operations.TryClaimLeaseNow("source").Claim(), c.operations.TryClaimLeaseNow("target").Claim()
+	defer c.operations.ReleaseLease(source)
+	defer c.operations.ReleaseLease(target)
+	attempt, claimed, err := c.claimExactRecoveryAttempt(before.RecordRevision())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	retry := restoreRetry{attempt: attempt, target: target, source: source}
+	copied := retry
+	_, first, err := sendRestore(t.Context(), recovery.sender, retry)
+	require.NoError(t, err)
+	require.Error(t, first.Err())
+	_, _, err = sendRestore(t.Context(), recovery.sender, copied)
+	require.ErrorIs(t, err, ErrInvalidAttemptToken)
+	require.Len(t, requests, 1)
+	require.Equal(t, before, s.Lookup("target"))
+	require.True(t, s.releaseAttemptClaim(attempt))
+	result := recovery.Recover(t.Context(), before.RecordRevision(), target, source)
+	require.True(t, result.Accepted(), result.Err())
+	require.Len(t, requests, 2)
+	require.Equal(t, requests[0], requests[1])
+	require.Equal(t, before.AttemptMetadata().CallbackPair().OperationURL(), requests[1].CallbackURL)
+	require.Equal(t, before.AttemptMetadata().CallbackPair().LifecycleURL(), requests[1].LifecycleCallbackURL)
+	require.Empty(t, s.attemptClaims)
+}

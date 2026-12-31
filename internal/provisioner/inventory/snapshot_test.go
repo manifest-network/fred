@@ -27,6 +27,14 @@ func testProvisions(backendName string, leaseUUIDs ...string) []backend.Provisio
 	return provisions
 }
 
+func testRetentions(leaseUUIDs ...string) []backend.RetainedLease {
+	retentions := make([]backend.RetainedLease, len(leaseUUIDs))
+	for index, leaseUUID := range leaseUUIDs {
+		retentions[index].LeaseUUID = leaseUUID
+	}
+	return retentions
+}
+
 func TestCollectorRejectsEmptyTopology(t *testing.T) {
 	_, err := NewCollector(nil)
 	require.ErrorIs(t, err, ErrInvalidTopology)
@@ -145,9 +153,7 @@ func TestSnapshotSeparatesTrustedOwnerFromConservativeReporter(t *testing.T) {
 	assert.True(t, snapshot.TrustedReporter(
 		collector.Binding(), "backend-a", "trusted",
 	))
-	assert.True(t, snapshot.Reporter(
-		collector.Binding(), "backend-b", "untrusted",
-	))
+	assert.Equal(t, []string{"backend-b"}, snapshot.LeaseReporters(collector.Binding(), "untrusted"))
 	assert.False(t, snapshot.TrustedReporter(
 		collector.Binding(), "backend-b", "untrusted",
 	))
@@ -155,7 +161,7 @@ func TestSnapshotSeparatesTrustedOwnerFromConservativeReporter(t *testing.T) {
 		collector.Binding(), "backend-a", "retained",
 	))
 	assert.Equal(t, []string{"backend-a"},
-		snapshot.RetentionReporters(collector.Binding(), "retained"))
+		snapshot.LeaseReporters(collector.Binding(), "retained"))
 	assert.False(t, snapshot.RetentionReporter(
 		collector.Binding(), "backend-a", "trusted",
 	))

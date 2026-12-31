@@ -120,7 +120,7 @@ func requireRetirementAfterInventorySealed(t *testing.T, detach bool) {
 	require.True(t, retired.RetiredNow())
 	requireLifecycleVerdict(t, s, lease, id, want)
 	require.Equal(t, before, s.Lookup(lease))
-	projected, err := sweep.Project(ReconciliationProjection{Placements: map[string]string{lease: "backend-a"}})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	assert.Contains(t, projected.result.Fenced, lease)
 	assert.Equal(t, before, projected.Record(lease))

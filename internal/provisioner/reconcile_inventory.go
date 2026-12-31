@@ -29,13 +29,6 @@ type reconcileInventory struct {
 	// fenced names the backends this sweep did not ask because the operator
 	// fenced them.
 	fenced map[string]struct{}
-
-	// untrustedPositiveObservations retains the conservative fact that a
-	// rejected backend reported a lease, without treating that backend's payload
-	// as placement authority. Dropping the fact entirely would turn a malformed
-	// or identity-mismatched positive into apparent absence and could authorize a
-	// second provision on a healthy sibling during a degraded sweep.
-	untrustedPositiveObservations map[string]map[string]struct{}
 }
 
 // collectInventory performs backend reads only through the exact typed sweep.
@@ -147,15 +140,6 @@ func (inventory *reconcileInventory) rejectLease(backendName, leaseUUID string) 
 	if leaseUUID == "" {
 		return
 	}
-	if inventory.untrustedPositiveObservations == nil {
-		inventory.untrustedPositiveObservations = make(map[string]map[string]struct{})
-	}
-	backends := inventory.untrustedPositiveObservations[leaseUUID]
-	if backends == nil {
-		backends = make(map[string]struct{})
-		inventory.untrustedPositiveObservations[leaseUUID] = backends
-	}
-	backends[backendName] = struct{}{}
 	if inventory.fleet.provisions[leaseUUID].BackendName == backendName {
 		delete(inventory.fleet.provisions, leaseUUID)
 	}

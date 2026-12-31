@@ -24,7 +24,7 @@ func TestRestoreRecoverySourcePlacement(t *testing.T) {
 		t.Helper()
 		exactSource(t, s)
 		projectRetentionOnlyInventoryForTest(t, s, "source", "backend-a")
-		require.True(t, s.lifecycleCache["source"].retainedOn.Valid())
+		require.True(t, s.lifecycleCache["source"].localStorage.Valid())
 		// The original target still owns its attempted operation. The
 		// source no longer appears in retention, but has not been pruned.
 		requireAdmissionBaseline(t, s, "backend-a", "backend-b")
@@ -60,8 +60,7 @@ func TestRestoreRecoverySourcePlacement(t *testing.T) {
 				fence := s.BeginInventorySession()
 				defer s.EndInventorySession(fence)
 				_, err = projector.Project(fence, InventoryProjection{
-					AbsenceEvidence:    snapshot,
-					retentionPositives: map[string][]string{"source": {"backend-a"}},
+					AbsenceEvidence: snapshot,
 				})
 				require.NoError(t, err)
 				_, err = s.reserveRestoreSource("source")
@@ -80,7 +79,7 @@ func TestRestoreRecoverySourcePlacement(t *testing.T) {
 			name: "retention provenance revoked during retry", prepare: consumed,
 			duringRead: func(t *testing.T, s *Store, _ operation.SettlementAuthority, _, _ operation.LeaseClaim) {
 				c := s.lifecycleCache["source"]
-				c.retainedOn = testBackendStorageID("different")
+				c.localStorage = testBackendStorageID("different")
 				s.lifecycleCache["source"] = c
 			},
 			wantErr: "restore source placement no longer matches attempted backend",
@@ -217,9 +216,7 @@ func TestRestoreRecoverySourcePlacement(t *testing.T) {
 					State: billingtypes.LEASE_STATE_REJECTED,
 				}, nil
 			}))
-			_, recovery, err := coordinator.bindReconciliation(
-				execution.controlPlane, runtime, nil, inventoryProjectorForTest(t, store),
-			)
+			_, recovery, err := coordinator.bindReconciliation(nil, inventoryProjectorForTest(t, store))
 			require.NoError(t, err)
 			result := recovery.Recover(ctx, store.Lookup("target").RecordRevision(), target.Claim(), source.Claim())
 			if test.wantErr != "" {

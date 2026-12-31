@@ -14,13 +14,11 @@ import (
 
 func TestRestoreSourceAuthorityConstructors(t *testing.T) {
 	for _, violation := range literalsMintedOutside(t, map[string]string{
-		"restoreRetry":              "Recover",
 		"restoreDelivery":           "attestRestore",
 		"restoreSourceIdentity":     "sourceIdentityLocked",
-		"restoreSourceReservation":  "reserveRestoreSourceFor",
-		"quarantineReaffirmation":   "observeQuarantineReaffirmationLocked",
+		"restoreSourceReservation":  "reserveRestoreSourceLocked",
 		"inventoryProjectionMarker": "committedProjectionLocked",
-		"inventoryDispute":          "fencedOwnerDisputeLocked",
+		"inventoryDispute":          "reconcileDispute",
 	}) {
 		t.Error(violation)
 	}
@@ -61,7 +59,7 @@ func projectRetiredRow(t *testing.T, f quarantineReaffirmationFixture, owner str
 	t.Helper()
 	sweep := retiredSweep(t, f, owner, &row, false, false)
 	defer sweep.End()
-	_, err := sweep.Project(ReconciliationProjection{Placements: map[string]string{reconciliationSweepLease: owner}})
+	_, err := sweep.Project()
 	require.NoError(t, err)
 }
 
@@ -81,12 +79,13 @@ func TestIdleRetiredOverlapCannotMasqueradeAsRetention(t *testing.T) {
 				row.Tenant = "different-tenant"
 			}
 			sweep := retiredSweep(t, f, "backend-a", &row, true, tc.partial)
-			_, err := sweep.Project(ReconciliationProjection{})
-			require.ErrorIs(t, err, ErrInvalidInventoryEvidence)
+			_, err := sweep.Project()
+			require.NoError(t, err)
 			sweep.End()
 			f = f.reopen(t)
+			requireRetiredSource(t, f.store, tc.exact)
 			sweep = retiredSweep(t, f, "backend-a", &row, true, tc.partial)
-			_, err = sweep.Project(ReconciliationProjection{UntrustedPositives: map[string][]string{lease: {"backend-a"}}})
+			_, err = sweep.Project()
 			require.NoError(t, err)
 			sweep.End()
 			f = f.reopen(t)
@@ -142,7 +141,7 @@ func TestLiveOwnerPartialContradictionSurvivesRetention(t *testing.T) {
 	row := f.row
 	row.Tenant = "foreign-tenant"
 	sweep := retiredSweep(t, f, "backend-a", &row, false, true)
-	_, err := sweep.Project(ReconciliationProjection{Placements: map[string]string{lease: "backend-a"}})
+	_, err := sweep.Project()
 	require.NoError(t, err)
 	sweep.End()
 	requireRetiredSource(t, f.store, false)
@@ -287,7 +286,7 @@ func TestIdleRetiredInventoryOwnerCanRecoverTransientHold(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, sweep.collection.RecordUntrusted("backend-a", []string{lease}))
 			require.NoError(t, sweep.SealInventory())
-			_, err = sweep.Project(ReconciliationProjection{UntrustedPositives: map[string][]string{lease: {"backend-a"}}})
+			_, err = sweep.Project()
 			require.NoError(t, err)
 			sweep.End()
 			f = f.reopen(t)
@@ -301,6 +300,12 @@ func TestIdleRetiredInventoryOwnerCanRecoverTransientHold(t *testing.T) {
 			projectIdleOwner(t, f, "exact")
 			f = f.reopen(t)
 			requireRetiredSource(t, f.store, true)
+			if tc.unknownPrincipal {
+				// Reaffirmation narrows the existing route without
+				// filling in either field of the retired principal.
+				saved.localTenant = f.row.Tenant
+				require.NotEmpty(t, saved.localTenant)
+			}
 			require.Equal(t, saved, f.store.lifecycleCache[lease])
 			require.True(t, f.store.CurrentLifecycle(lease).Retired())
 		})
@@ -341,7 +346,8 @@ func TestRestoreSourceLocalRetention(t *testing.T) {
 	requireDeleteRecord(t, f.store, lease)
 	projectIdleOwner(t, f, "retention only")
 	f = f.reopen(t)
-	require.Equal(t, quarantinedLifecycle(), f.store.lifecycleCache[lease])
+	require.Equal(t, lifecycleCapability{quarantined: true, localStorage: testBackendStorageID("backend-a")},
+		f.store.lifecycleCache[lease])
 	requireRetiredSource(t, f.store, true)
 	requireAdmissionBaseline(t, f.store, "backend-a", "backend-b")
 	claim, err := beginTestRestore(t, f.store, f.store.CurrentAdmissionBaseline(), lease, "target", requireOperationID(t, "8997"))
@@ -358,7 +364,7 @@ func TestRestoreSourceQuarantinedRetentionNeedsCurrentEvidence(t *testing.T) {
 	f := newReaffirmationFixture(t, true, operation.KindRestore).reopen(t)
 	projectIdleOwner(t, f, "retention only")
 	saved := f.store.lifecycleCache[lease]
-	require.Equal(t, testBackendStorageID("backend-a"), saved.retainedOn)
+	require.Equal(t, testBackendStorageID("backend-a"), saved.localStorage)
 	require.True(t, saved.quarantined)
 	require.False(t, saved.retired)
 	require.True(t, saved.principal.valid())
@@ -370,7 +376,7 @@ func TestRestoreSourceQuarantinedRetentionNeedsCurrentEvidence(t *testing.T) {
 	require.Equal(t, saved, f.store.lifecycleCache[lease])
 	requireRetiredSource(t, f.store, false)
 	sweep := retiredSweep(t, f, "backend-a", nil, true, true)
-	_, err := sweep.Project(ReconciliationProjection{})
+	_, err := sweep.Project()
 	require.NoError(t, err)
 	sweep.End()
 	requireRetiredSource(t, f.store, false)
@@ -408,7 +414,7 @@ func TestRestoreSourceRetentionRejectsMismatchedStorage(t *testing.T) {
 	projectIdleOwner(t, f, "retention only")
 	requireRetiredSource(t, f.store, true)
 	saved := f.store.lifecycleCache[lease]
-	saved.retainedOn = testBackendStorageID("replacement")
+	saved.localStorage = testBackendStorageID("replacement")
 	data, err := encodeLifecycleCapability(saved)
 	require.NoError(t, err)
 	require.NoError(t, f.store.db.Update(func(tx *bolt.Tx) error {
@@ -419,7 +425,7 @@ func TestRestoreSourceRetentionRejectsMismatchedStorage(t *testing.T) {
 	require.Equal(t, saved, f.store.lifecycleCache[lease])
 	requireRetiredSource(t, f.store, false)
 	require.False(t, f.store.CurrentLifecycle(lease).Authorized())
-	_, err = decodeLifecycleCapability([]byte(`{"schema":1,"unusable":true,"retained_on":"foreign"}`))
+	_, err = decodeLifecycleCapability([]byte(`{"schema":1,"unusable":true,"local_restore_on":"foreign"}`))
 	require.ErrorIs(t, err, backendidentity.ErrInvalidID)
 }
 
