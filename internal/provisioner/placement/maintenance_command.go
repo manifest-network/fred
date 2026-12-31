@@ -32,6 +32,7 @@ var (
 
 	ErrInvalidMaintenanceCommand    = errors.New("invalid maintenance command")
 	ErrMaintenanceCommandConflict   = errors.New("maintenance command conflicts with durable history")
+	errDisputedMaintenanceOwner     = errors.New("inventory contradicted the maintenance owner")
 	ErrMaintenanceCommandNotPending = errors.New("maintenance command is not pending")
 	ErrMaintenanceJournalCorrupt    = errors.New("maintenance command journal is corrupt")
 	ErrMaintenancePendingFull       = errors.New("maintenance pending admission budget is full")
@@ -941,6 +942,9 @@ func (s *Store) reauthorizeMaintenanceCommand(claim MaintenanceCommandClaim) err
 		!lifecycleMatchesMaintenanceCommand(capability, command) {
 		return ErrMaintenanceCommandConflict
 	}
+	if s.inventoryDisputedLocked(command.leaseUUID) {
+		return errDisputedMaintenanceOwner
+	}
 	return nil
 }
 
@@ -956,6 +960,9 @@ func (s *Store) beginMaintenanceCommand(
 	command := prepared.command
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.unprojectedPositiveErrorLocked(command.leaseUUID); err != nil {
+		return MaintenanceCommandAdmission{}, err
+	}
 	current, exists := s.cache[command.leaseUUID]
 	capability, lifecycleExists := s.lifecycleCache[command.leaseUUID]
 	if !exists || !maintenanceAuthorityAvailable(current, capability, s.providerUUID) ||

@@ -1717,6 +1717,18 @@ depends on the unavailable backend, not every healthy node.
    that conflict. Use the investigation procedure for
    `conflict owner set is unknown` below.
 
+   A live owner can keep a known teardown route while its lifecycle is
+   quarantined. If a claim prevents immediate projection, Fred records
+   the contradictory reporters and the affected placement revision in
+   `inventory_disputes`. Allow the claim to settle and check that the next
+   sweep completes. A restart, a silent peer or a later matching report
+   cannot erase the contradiction. An unsent maintenance request loses
+   delivery authority. An exact receipt for an already accepted update can
+   still complete that request without publishing runtime status. Preserve
+   the database during investigation. Do not clear the pending marker by
+   hand. See [lifecycle generation recovery](DEPLOYMENT.md#adopting-a-lifecycle-generation-after-a-restore)
+   for older databases and downgrade constraints.
+
    Separately, terminal pruning can remove a known-owner
    quarantine after paired, identity-valid absence from every recorded candidate
    and an exact chain read proving CLOSED, REJECTED, or EXPIRED. It requires no

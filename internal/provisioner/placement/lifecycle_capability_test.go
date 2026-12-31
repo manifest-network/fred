@@ -93,7 +93,7 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 			(capability.backend != "" || !capability.retired) &&
 			(capability.attemptBackend == "") == !capability.attemptID.Valid() &&
 			(!capability.retainedOn.Valid() || (capability.quarantined && !capability.retired &&
-				capability.id.Valid() && principal != (runtimePrincipal{}) && capability.attemptBackend == ""))
+				capability.backend != "" && capability.attemptBackend == ""))
 		if !capability.usable() {
 			authorization := authorizeLifecycleCapability(capability, capability.id)
 			assert.Equal(t, LifecycleVerdictUnusable, authorization.Verdict(), "%+v", capability)

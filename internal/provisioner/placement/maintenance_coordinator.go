@@ -300,7 +300,11 @@ func (authority *MaintenanceCoordinator) reauthorizeMaintenanceCommand(
 	case MaintenanceAuthorizationGranted:
 		if command.ProviderUUID() != authority.providerUUID {
 			terminal = MaintenanceOutcomeAuthorityRevoked
-		} else if err := authority.coordinator.store.reauthorizeMaintenanceCommand(claim); err != nil {
+		} else if err := authority.coordinator.store.reauthorizeMaintenanceCommand(claim); err == errDisputedMaintenanceOwner {
+			// A positive contradiction revokes delivery for this exact
+			// pending owner. A mere unavailable peer cannot do so.
+			terminal = MaintenanceOutcomeAuthorityRevoked
+		} else if err != nil {
 			return MaintenanceReauthorization{issuer: authority.marker, err: err}
 		} else {
 			return MaintenanceReauthorization{

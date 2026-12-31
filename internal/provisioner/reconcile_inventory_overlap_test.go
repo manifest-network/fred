@@ -288,6 +288,7 @@ func TestReconcilerPairedOverlapPreservesOwnerWithoutLifecycleActions(t *testing
 	require.NoError(t, r.ReconcileAll(t.Context()))
 	disputed := store.Lookup(source)
 	require.True(t, disputed.ConflictOwnersUnknown)
+	require.False(t, store.CurrentLifecycle(source).Authorized())
 	require.False(t, disputed.CanResolveUntrustedPositive(owner.name))
 	require.Equal(t, []string{sibling}, drainOverlapCalls(acknowledged))
 	owner.provisions[0].Tenant = "tenant-overlap"

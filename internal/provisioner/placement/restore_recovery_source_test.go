@@ -20,15 +20,71 @@ func TestRestoreRecoverySourcePlacement(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, applied)
 	}
+	consumed := func(t *testing.T, s *Store) {
+		t.Helper()
+		exactSource(t, s)
+		projectRetentionOnlyInventoryForTest(t, s, "source", "backend-a")
+		require.True(t, s.lifecycleCache["source"].retainedOn.Valid())
+		// The original target still owns its attempted operation. The
+		// source no longer appears in retention, but has not been pruned.
+		requireAdmissionBaseline(t, s, "backend-a", "backend-b")
+		require.Equal(t, StateConfirmed, s.Lookup("source").State())
+		held, err := s.reserveRestoreSource("source")
+		require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+		require.Nil(t, held)
+	}
 	for _, test := range []struct {
 		name       string
 		prepare    func(*testing.T, *Store)
+		reopen     bool
 		cancelRead string
 		duringRead func(*testing.T, *Store, operation.SettlementAuthority, operation.LeaseClaim, operation.LeaseClaim)
 		wantErr    string
 	}{
 		{name: "absent source permits same-ID retry"},
 		{name: "unchanged generation permits same-ID retry", prepare: exactSource},
+		{name: "retained source consumed before pruning", prepare: consumed},
+		{name: "consumed source after restart", prepare: consumed, reopen: true},
+		{
+			name: "pinned retention with silent peer",
+			prepare: func(t *testing.T, s *Store) {
+				exactSource(t, s)
+				projectRetentionOnlyInventoryForTest(t, s, "source", "backend-a")
+				projector := inventoryProjectorForTest(t, s)
+				session := projector.BeginCollection()
+				id := testBackendStorageID("backend-a")
+				require.NoError(t, session.RecordProvision("backend-a", id, nil))
+				require.NoError(t, session.RecordRetention("backend-a", id, []string{"source"}))
+				snapshot, err := session.Seal()
+				require.NoError(t, err)
+				fence := s.BeginInventorySession()
+				defer s.EndInventorySession(fence)
+				_, err = projector.Project(fence, InventoryProjection{
+					AbsenceEvidence:    snapshot,
+					retentionPositives: map[string][]string{"source": {"backend-a"}},
+				})
+				require.NoError(t, err)
+				_, err = s.reserveRestoreSource("source")
+				require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+			},
+		},
+		{
+			name: "source pin changed after consumption",
+			prepare: func(t *testing.T, s *Store) {
+				consumed(t, s)
+				s.backendStorageIDs["backend-a"] = testBackendStorageID("different")
+			},
+			wantErr: "restore source placement no longer matches attempted backend",
+		},
+		{
+			name: "retention provenance revoked during retry", prepare: consumed,
+			duringRead: func(t *testing.T, s *Store, _ operation.SettlementAuthority, _, _ operation.LeaseClaim) {
+				c := s.lifecycleCache["source"]
+				c.retainedOn = testBackendStorageID("different")
+				s.lifecycleCache["source"] = c
+			},
+			wantErr: "restore source placement no longer matches attempted backend",
+		},
 		{name: "canceled during target read", cancelRead: "target", wantErr: context.Canceled.Error()},
 		{name: "canceled during source read", cancelRead: "source", wantErr: context.Canceled.Error()},
 		{
@@ -113,6 +169,13 @@ func TestRestoreRecoverySourcePlacement(t *testing.T) {
 			require.Equal(t, StateAbsent, store.Lookup("source").State())
 			if test.prepare != nil {
 				test.prepare(t, store)
+			}
+			if test.reopen {
+				path := store.db.Path()
+				require.NoError(t, store.Close())
+				store, err = OpenStore(path, freshTestProviderUUID)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = store.Close() })
 			}
 			coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 			require.NoError(t, err)

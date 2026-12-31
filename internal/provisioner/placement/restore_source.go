@@ -94,7 +94,7 @@ func (s *Store) restoreSourceLocked(leaseUUID string) (restoreSourceIdentity, er
 		return none, fmt.Errorf("%w: lease %q", ErrRestoreSourceNotFound, leaseUUID)
 	}
 	current := s.sourceIdentityLocked(leaseUUID, record)
-	if record.State() != StateConfirmed || record.Attempt != "" || !current.revision.Valid() {
+	if record.State() != StateConfirmed || record.Attempt != "" || !current.revision.Valid() || s.inventoryDisputedLocked(leaseUUID) {
 		return none, fmt.Errorf("%w: lease %q", ErrRestoreSourceUnavailable, leaseUUID)
 	}
 	if !current.generation.routesRestore(record) {
@@ -129,9 +129,7 @@ func (s *Store) projectRetentionLineageLocked(
 	case s.ownerEvidenceLocked(snapshot, lease, prior) == ownerContradiction:
 		// Even a partial sweep can contradict the stored principal. It
 		// cannot mint a new one. Keep the known owner for teardown.
-		projected = prior
-		projected.quarantined = true
-		projected.retainedOn = backendidentity.ID{}
+		projected = prior.withoutRestoreLineage()
 	case snapshot.RetentionReporter(s.inventoryEvidence, owner, lease) && prior.usable() &&
 		(record.State() == StateConfirmed || record.CanResolveUntrustedPositive(owner)) &&
 		prior.boundRetentionOwner(record, s.providerUUID):
@@ -140,12 +138,27 @@ func (s *Store) projectRetentionLineageLocked(
 	return projected
 }
 
-// The same typed generation must bind the transition and its later use.
-// A quarantine can withdraw callback rights without changing this identity.
+// Compare every durable identity available at the transition and at use.
+// An older owner may have only the original request, or a tokenless
+// backend binding. Never manufacture a principal or a callback generation.
 func (c lifecycleCapability) boundRetentionOwner(record Placement, provider string) bool {
-	return !record.unusable && record.Attempt == "" && !c.retired && !c.rawCorrupt && c.id.Valid() &&
-		c.principal.providerUUID == provider && c.matchesRestorePrincipal(record, c.principal) &&
-		lifecycleBindingProblem(record, c) == ""
+	if record.unusable || record.Attempt != "" || record.Backend == "" || c.retired || c.rawCorrupt ||
+		!c.principal.validOptional() || lifecycleBindingProblem(record, c) != "" {
+		return false
+	}
+	if record.attemptOperationID.Valid() {
+		request := record.attemptRequestSnapshot
+		if !request.Valid() || request.ProviderUUID() != provider {
+			return false
+		}
+	}
+	return !c.principal.valid() || c.principal.providerUUID == provider
+}
+
+func (source restoreSourceIdentity) pinnedRetention(record Placement, provider string) bool {
+	c := source.generation
+	return c.quarantined && c.retainedOn.Valid() && c.retainedOn == source.storageID &&
+		c.boundRetentionOwner(record, provider)
 }
 
 // A terminal lease can retain data after its callback generation was
@@ -164,17 +177,16 @@ func (s *Store) committedProjectionLocked(projection inventoryProjection, result
 			continue
 		}
 		record := s.cache[lease]
-		c := s.lifecycleCache[lease]
+		current := s.sourceIdentityLocked(lease, record)
 		if record.State() != StateConfirmed || record.Backend != owner ||
-			!c.quarantined || !c.boundRetentionOwner(record, s.providerUUID) ||
-			!c.retainedOn.Valid() || c.retainedOn != s.backendStorageIDs[owner] ||
+			!current.pinnedRetention(record, s.providerUUID) ||
 			!coverage.SingleReporter(lease).Matches(s.inventoryEvidence, lease, owner) {
 			continue
 		}
 		if marker.retained == nil {
 			marker.retained = make(map[string]restoreSourceIdentity)
 		}
-		marker.retained[lease] = s.sourceIdentityLocked(lease, record)
+		marker.retained[lease] = current
 	}
 	return marker
 }
@@ -263,8 +275,14 @@ func (s *Store) restoreRetrySource(claim AttemptClaim) (restoreSourceIdentity, e
 	case StateAbsent:
 		return none, nil
 	case StateConfirmed:
-		current, err := s.restoreSourceLocked(lease)
-		if err != nil || current.backendName != claim.backendName || !current.allows(s.cache[lease], claim.requestSnapshot) {
+		record := s.cache[lease]
+		current := s.sourceIdentityLocked(lease, record)
+		// This exact target may already have consumed the retained bytes.
+		// A retry still needs the durable storage pin, not a new positive
+		// report of bytes which no longer exist. No new source is reserved.
+		if record.Attempt != "" || current.backendName != claim.backendName ||
+			(!current.generation.routesRestore(record) && !current.pinnedRetention(record, s.providerUUID)) ||
+			!current.allows(record, claim.requestSnapshot) {
 			return none, errors.New("restore source placement no longer matches attempted backend")
 		}
 		return current, nil

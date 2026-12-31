@@ -20,6 +20,7 @@ func TestRestoreSourceAuthorityConstructors(t *testing.T) {
 		"restoreSourceReservation":  "reserveRestoreSourceFor",
 		"quarantineReaffirmation":   "observeQuarantineReaffirmationLocked",
 		"inventoryProjectionMarker": "committedProjectionLocked",
+		"inventoryDispute":          "fencedOwnerDisputeLocked",
 	}) {
 		t.Error(violation)
 	}

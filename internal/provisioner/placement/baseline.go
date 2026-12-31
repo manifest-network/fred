@@ -188,6 +188,9 @@ type topologyMetadata struct {
 	// positive the pending sweep chain has not yet projected. Absent while a
 	// sweep is pending means untracked: every configured backend must answer.
 	InventorySweepReporters *inventorySweepReporters `json:"inventory_sweep_reporters,omitempty"`
+	// A contradictory identity on an exclusively held record cannot be
+	// written to that record yet. Carry it with the pending sweep.
+	InventoryDisputes map[string]inventoryDispute `json:"inventory_disputes,omitempty"`
 	// RetiredBackends names every backend an operator retired as lost. Its
 	// presence makes the database unreadable by a binary that predates
 	// retirement, which could otherwise resurrect or re-admit those names.
@@ -206,6 +209,7 @@ type topologyMetadata struct {
 func (metadata *topologyMetadata) clearPendingInventorySweep() {
 	metadata.PendingInventorySweepID = 0
 	metadata.InventorySweepReporters = nil
+	metadata.InventoryDisputes = nil
 }
 
 func emptyTopologyMetadata() topologyMetadata {
@@ -355,6 +359,12 @@ func decodeTopologyMetadata(encoded []byte) (topologyMetadata, error) {
 			)
 		}
 	}
+	if raw, present := fields["inventory_disputes"]; present {
+		var disputes map[string]inventoryDispute
+		if err := strictjson.DecodeObject(raw, maxAuthorityMetadataValueBytes, &disputes); err != nil {
+			return topologyMetadata{}, fmt.Errorf("decode pending inventory disputes: %w", err)
+		}
+	}
 	if rawReporters, present := fields["inventory_sweep_reporters"]; present {
 		var reporters inventorySweepReporters
 		if err := strictjson.DecodeObject(rawReporters, maxAuthorityRowValueBytes, &reporters); err != nil {
@@ -430,7 +440,7 @@ func topologyMetadataFieldAllowed(name string) bool {
 		"baseline_fingerprint", "baseline_topology_id", "provider_uuid",
 		"known_backend_storage_ids", "inventory_topology_id", "empty_inventory_backends",
 		"inventory_sweep_sequence", "pending_inventory_sweep_id", "inventory_sweep_reporters",
-		"retired_backends", "unprojected_fenced_reporters":
+		"retired_backends", "unprojected_fenced_reporters", "inventory_disputes":
 		return true
 	default:
 		return false
@@ -441,12 +451,20 @@ func encodeTopologyMetadata(metadata topologyMetadata) ([]byte, error) {
 	if err := validateTopologyMetadata(metadata); err != nil {
 		return nil, err
 	}
-	return json.Marshal(metadata)
+	encoded, err := json.Marshal(metadata)
+	// Never commit a sweep that the next startup would refuse to read.
+	if len(encoded) > maxAuthorityMetadataValueBytes {
+		return nil, errors.New("placement metadata exceeds the authority inspection limit")
+	}
+	return encoded, err
 }
 
 func validateTopologyMetadata(metadata topologyMetadata) error {
 	if metadata.Schema != topologyMetadataSchema {
 		return fmt.Errorf("unsupported placement metadata schema %d", metadata.Schema)
+	}
+	if err := validateInventoryDisputes(metadata); err != nil {
+		return err
 	}
 	if metadata.TopologyID == 0 {
 		if metadata.ProviderUUID != "" && !canonicalLeaseUUID(metadata.ProviderUUID) {
@@ -1069,6 +1087,7 @@ func (s *Store) topologyMetadataLocked() topologyMetadata {
 		InventorySweepSequence:  s.inventorySweepSequence,
 		PendingInventorySweepID: s.pendingInventorySweepID,
 		InventorySweepReporters: s.inventoryReporters.persisted(s.pendingInventorySweepID),
+		InventoryDisputes:       maps.Clone(s.inventoryDisputes),
 		RetiredBackends:         cloneRetiredBackends(s.retiredBackends),
 		UnprojectedFencedReporters: nextUnprojectedFencedReporters(
 			slices.Collect(maps.Keys(s.unprojectedFencedReporters)), nil, nil,

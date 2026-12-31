@@ -650,8 +650,13 @@ func (coordinator *AuthenticatedCallbackCoordinator) observeLifecycle(
 		}
 		result.lifecycleOutcome = CallbackLifecycleDropped
 		return result, nil
-	case LifecycleVerdictInvalid, LifecycleVerdictMissing,
-		LifecycleVerdictStale, LifecycleVerdictUnusable:
+	case LifecycleVerdictUnusable:
+		if err := coordinator.finishDisputedMaintenance(callback); err != nil {
+			return result, err
+		}
+		result.lifecycleOutcome = CallbackLifecycleDropped
+		return result, nil
+	case LifecycleVerdictInvalid, LifecycleVerdictMissing, LifecycleVerdictStale:
 		result.lifecycleOutcome = CallbackLifecycleDropped
 		return result, nil
 	default:

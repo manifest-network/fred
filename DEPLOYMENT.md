@@ -892,16 +892,24 @@ different moments):
 
 ### Adopting a lifecycle generation after a restore
 
-When a confirmed typed owner moves to retention, Fred can record the storage
+When a confirmed live owner moves to retention, Fred can record the storage
 UUID in the optional `retained_on` field of its quarantined lifecycle row.
-This preserves the reason for the quarantine across restarts. A local restore
-also needs a current, complete inventory with that sole pinned reporter and
-the same tenant and provider. A contradictory report removes this evidence.
-Earlier quarantines without provenance stay closed to this exception.
-Neither a local restore nor the storage UUID authorizes a callback,
-maintenance, or a remote read. Older strict readers treat rows containing
-the new field as unusable. Keep the matching provider binary and database
-together during recovery.
+For a new local restore using this field, Fred requires a current complete
+inventory with that sole pinned reporter. It checks the terminal chain
+lease and every stored tenant and provider binding, including the original
+request on older rows. A legacy owner can retain its existing route without
+acquiring a missing principal. Earlier quarantines without evidence of a
+clean transition stay closed to this exception. An exact target retry may
+have consumed the source already and can proceed without a fresh positive.
+The storage pin grants no callback, maintenance or remote read rights.
+
+During a claim, a contradictory inventory can leave a revision-bound
+`inventory_disputes` entry in the pending sweep metadata. Fred withholds
+authority immediately and commits the quarantine when the claim drains.
+An older strict reader can reject a database containing either new field.
+Before upgrading, preserve a consistent backup with the matching binary.
+Do not strip these fields or roll a live provider back to an older database.
+Follow the placement backup recovery procedure above.
 
 A lease re-provisioned after the restored copy was taken is quarantined
 `unusable` on the first sweep: its backend reports a lifecycle generation the

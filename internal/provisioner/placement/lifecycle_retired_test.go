@@ -114,6 +114,11 @@ func (f quarantineReaffirmationFixture) reopen(t *testing.T) quarantineReaffirma
 	require.NoError(t, f.store.Close())
 	store, err := newStoreForTest(path)
 	require.NoError(t, err)
+	return f.bindReopened(t, store)
+}
+
+func (f quarantineReaffirmationFixture) bindReopened(t *testing.T, store *Store) quarantineReaffirmationFixture {
+	t.Helper()
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)

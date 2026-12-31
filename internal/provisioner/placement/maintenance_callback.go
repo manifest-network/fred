@@ -9,6 +9,31 @@ import (
 	"github.com/manifest-network/fred/internal/provisioner/callbackwire"
 )
 
+// A dispute withdraws ordinary callback and delivery rights. It must not
+// strand an already accepted update whose exact completion races the sweep.
+// Use the original, still pinned generation only for its maintenance receipt.
+// Never publish runtime status or authorize a new operation on this path.
+func (coordinator *AuthenticatedCallbackCoordinator) finishDisputedMaintenance(callback callbackwire.Observation) error {
+	if !callback.MaintenanceID().Valid() {
+		return nil
+	}
+	s := coordinator.coordinator.store
+	lease := callback.LeaseUUID()
+	s.mu.RLock()
+	c := s.lifecycleCache[lease]
+	exact := s.inventoryDisputedLocked(lease) &&
+		maintenanceAuthorityAvailable(s.cache[lease], c, s.providerUUID) &&
+		c.id == callback.LifecycleID() && c.id.Valid() != (callback.Selector() == callbackwire.SelectorLegacy)
+	s.mu.RUnlock()
+	if !exact {
+		return nil
+	}
+	if err := coordinator.verifyStorage(callback, c.backend); err != nil {
+		return err
+	}
+	return coordinator.recordMaintenanceCompletion(callback, c.backend)
+}
+
 // recordMaintenanceCompletion is called only after this coordinator has
 // authenticated the original request and verified its lifecycle and storage
 // lineage. It records a receipt without acquiring the Registry lease lane:

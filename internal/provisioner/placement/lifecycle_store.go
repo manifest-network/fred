@@ -281,7 +281,7 @@ type lifecycleCapability struct {
 	// settles. An undecodable row is represented only in memory so its original
 	// bytes remain available for operator diagnosis.
 	quarantined bool
-	// retainedOn identifies storage where an intact typed generation
+	// retainedOn identifies storage where an intact generation
 	// transitioned to retention without a contradictory provision. Old
 	// quarantines have no such provenance. This fact never grants a route
 	// without another, current sole-reporter observation.
@@ -591,8 +591,8 @@ func validateLifecycleCapability(capability lifecycleCapability) error {
 		return errors.New("lifecycle attempt marker is incomplete")
 	}
 	if capability.retainedOn.Valid() && (!capability.quarantined || capability.retired ||
-		!capability.id.Valid() || !capability.principal.valid() || capability.attemptBackend != "") {
-		return errors.New("retained storage requires a quarantined typed owner without an attempt")
+		capability.backend == "" || capability.attemptBackend != "") {
+		return errors.New("retained storage requires a quarantined owner without an attempt")
 	}
 	return nil
 }
@@ -689,7 +689,7 @@ func (s *Store) CurrentLifecycle(leaseUUID string) LifecycleAuthorization {
 // Caller holds at least s.mu.RLock.
 func (s *Store) lifecyclePlacementUnusableLocked(leaseUUID string) bool {
 	current, exists := s.cache[leaseUUID]
-	return exists && current.State() == StateUnusable
+	return exists && (current.State() == StateUnusable || s.inventoryDisputedLocked(leaseUUID))
 }
 
 // lifecycleHasRuntimeOwnerLocked reports whether the placement still names

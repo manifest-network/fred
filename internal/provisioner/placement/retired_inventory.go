@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"strings"
 	"time"
 
 	"github.com/manifest-network/fred/internal/provisioner/inventory"
@@ -29,13 +30,26 @@ func (s *Store) projectRetiredOwnerLocked(
 	if record.Attempt != "" {
 		return Placement{}, false
 	}
+	// A detached, spent or unreadable record is never a new owner. Keep
+	// the sole rejected reporter eligible for terminal absence proof.
+	// This branch also runs after reopen, while the record has no owner.
+	if record.Backend == "" && (c.retired || c.rawCorrupt) {
+		reporters := []string{backendName}
+		if c.backend != "" && c.backend != backendName {
+			reporters = append(reporters, c.backend)
+		}
+		return projectUntrustedPositive(record, true, reporters, now), true
+	}
 	// A damaged placement alone is not evidence of retirement. The ordinary
 	// projection can recover a matching live owner while preserving any
 	// unresolved attempt quarantine in the independent lifecycle row.
 	missingOwner := record.attemptOperationID.Valid() && c.backend == ""
-	if !c.retired && !c.rawCorrupt && !missingOwner {
-		// A live generation mismatch still has a known teardown owner.
-		// Project it through the ordinary lifecycle quarantine and repair path.
+	if !c.retired {
+		// A corrupt or missing generation cannot transfer custody to a
+		// different backend. The known owner still needs teardown and repair.
+		if (c.rawCorrupt || missingOwner) && record.Backend != "" && record.Backend != backendName {
+			return projectConflict(record, true, []string{backendName}, now), true
+		}
 		return Placement{}, false
 	}
 	if record.Backend != backendName || record.unusable || !c.usable() || !c.routesRestore(record) {
@@ -98,10 +112,21 @@ func (s *Store) compareOwnerLocked(lease string, c lifecycleCapability, row inve
 	if principal == (runtimePrincipal{}) {
 		return ownerNeutral
 	}
+	// A truncated row cannot supply a principal. An independently
+	// contradictory field still refutes the saved identity.
+	record := s.cache[lease]
+	if strings.TrimSpace(principal.providerUUID) != "" && principal.providerUUID != s.providerUUID {
+		return ownerContradiction
+	}
+	if strings.TrimSpace(principal.tenant) != "" &&
+		((c.principal.valid() && c.principal.tenant != principal.tenant) ||
+			(record.attemptOperationID.Valid() && record.attemptRequestSnapshot.Tenant() != principal.tenant)) {
+		return ownerContradiction
+	}
 	if !principal.valid() {
 		return ownerRejected
 	}
-	if principal.providerUUID != s.providerUUID || !c.matchesRestorePrincipal(s.cache[lease], principal) {
+	if !c.matchesRestorePrincipal(record, principal) {
 		return ownerContradiction
 	}
 	if generation.Kind == LifecycleObservationUnknown {
