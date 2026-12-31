@@ -164,7 +164,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Recheck the storage caller and worker domain after the exclusive borrow ends. | 1,571 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance, journal confirmation and after releasing the worker domain. | 674 / 143 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
-| [migration_retirement_inventory](migration_retirement_inventory.qnt) | Retire a confirmed or detached generation while an inventory or callback holds an older observation. A sibling can resume work while the disputed owner remains quarantined. | 1,464 |
+| [migration_retirement_inventory](migration_retirement_inventory.qnt) | Retire a confirmed or detached generation while an inventory or callback holds an older observation. A sibling can resume work while the disputed owner remains quarantined. | 1,770 |
 | [migration_retained_placement](migration_retained_placement.qnt) | Reopen a confirmed typed placement with its lifecycle active or consumed. Distinguish a terminal callback from inconsistent rows and forbid a second publication. | 146 with faults, 21 for progress |
 | [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
 | [migration_durable_receipt](migration_durable_receipt.qnt) | Distinguish delayed writer errors from independent reader and barrier errors. Check private metadata ordering, original handles, the last storage observation and single-use dispatch. | 443 |
@@ -244,14 +244,19 @@ A rejected read can leave one owner on hold. A complete, matching
 provision from the sole reporter can lift that hold during an operation
 or after restart; once idle, a complete sole retention report can also
 lift that hold without reviving lifecycle authority. In-flight trusted
-rows that cannot reaffirm ownership are excluded. A contradiction on a held revision must survive ticket return
-and restart. It revokes settlement and source access immediately. The next
-exact sweep records the dispute or quarantines the live generation while
-preserving the known teardown owner. A sweep predating retirement cannot
-poison the newer revision. An idle contradiction, a second owner, or a contradictory
-provision paired with retention creates a lasting dispute. The model checks
-a local source reservation against the original placement revision and
-separately checks callback refusal. These checks confer no dispatch rights.
+rows that cannot reaffirm ownership are excluded; repeated retention or
+partial-principal reads on a held busy owner preserve that hold without
+stalling unrelated sibling admission. A contradiction on a held revision
+must survive ticket return and restart. It revokes settlement and source
+access immediately. The next exact sweep records the dispute or
+quarantines the live generation while preserving the known teardown
+owner. A sweep predating retirement cannot poison the newer revision. An
+idle contradiction, a second owner, or a contradictory provision paired
+with retention creates a lasting dispute. Placing or clearing a hold
+advances the placement revision, so a fresh local source reservation
+succeeds after hold recovery while the pre-hold source plan is rejected;
+retirement alone preserves the pre-hold plan. The model separately checks
+callback refusal. These checks confer no dispatch rights.
 
 An independent probe asks whether the sibling can start work. An exact
 report already covered by the durable record permits admission even with
@@ -259,7 +264,8 @@ a ticket outstanding. An unaccounted positive keeps the recovery marker
 across ticket return and restart. This includes a wrong generation from
 a sweep that crossed retirement, even though it cannot dispute the newer
 owner. The model permits one further sweep with complete coverage after
-a fence, hold or dispute. The next report is exact or, while the registry
+a fence, hold or dispute. The next report is exact, a repeated retention
+or partial-principal read on a busy held owner, or, while the registry
 is still waiting after a tenant mismatch, another tenant or provider
 mismatch. Committing the denial restores sibling admission without
 requiring a callback from the disputed owner. The model requires progress
@@ -275,10 +281,11 @@ actual I/O. A sweep begun while live has exact, wrong-generation or legacy
 evidence. No new sweep begins after deletion of a detached generation,
 even if a backend could report the old copy again.
 
-The [118 schedules](migration_retirement_inventory_test.qnt) exercise
+The [124 schedules](migration_retirement_inventory_test.qnt) exercise
 successful and failed returns, restart, both orders of seal and retirement,
-and sibling admission before and after recovery. The 68 exhaustive checks
-cover safety, 37 mutations, 24 reachability witnesses and six temporal checks.
+repeated busy-hold reads, pre-hold plan invalidation, and sibling admission
+before and after recovery. The 73 exhaustive checks cover safety, 40
+mutations, 26 reachability witnesses and six temporal checks.
 
 ### Reopening a retained placement
 

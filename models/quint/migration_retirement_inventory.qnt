@@ -19,6 +19,7 @@ module migrationRetirementInventory {
              | ForgetDispute | IgnoreClaim | AcceptPeer | AdvanceTwice | PromoteOverlap
              | LosePending | GrantPending | RoutePending | OmitPending
              | LoseRecovery | KeepRecovery | WaitForRegistry | TrustDetached
+             | StallBusyHold | KeepHoldToken | AcceptStalePlan
 
   // These are input facts at projection. Later restart and ticket
   // release cannot change the history against which we check the result.
@@ -37,9 +38,9 @@ module migrationRetirementInventory {
     round: int, sibling: int, previous: Outcome, busy: bool, rebooted: bool,
     pendingDenial: bool, priorReport: Row, priorCrossed: bool, restartRound: int,
     recoveryRequired: bool, siblingAdmission: Decision, priorRefusal: bool,
-    token: int, planToken: int, ticket: Claim, holder: Claim, claimToken: int,
+    token: int, planToken: int, placementChanged: bool, ticket: Claim, holder: Claim, claimToken: int,
     dropped: bool, returned: Return, settlement: Decision, staleSpent: bool,
-    reservation: Decision, callback: Decision, observedTicket: Claim,
+    reservation: Decision, plan: Decision, callback: Decision, observedTicket: Claim,
   }
   var s: State
   pure val start = {
@@ -49,9 +50,9 @@ module migrationRetirementInventory {
     round: 0, sibling: 0, previous: NoneYet, busy: false, rebooted: false,
     pendingDenial: false, priorReport: Unread, priorCrossed: false, restartRound: -1,
     recoveryRequired: false, siblingAdmission: Unchecked, priorRefusal: false,
-    token: 1, planToken: 1, ticket: Free, holder: Free, claimToken: 0,
+    token: 1, planToken: 1, placementChanged: false, ticket: Free, holder: Free, claimToken: 0,
     dropped: false, returned: Pending, settlement: Unchecked, staleSpent: false,
-    reservation: Unchecked, callback: Unchecked, observedTicket: Free,
+    reservation: Unchecked, plan: Unchecked, callback: Unchecked, observedTicket: Free,
   }
   action init = s' = start
   val available = s.owner == Confirmed and s.ticket == Free
@@ -119,7 +120,8 @@ module migrationRetirementInventory {
   action quarantine(inFlight: bool): bool = all {
     s.retired, s.phase == Ready, available, not(s.rebooted),
     s.reservation == Unchecked, s.claimToken == 0,
-    s' = { ...s, owner: Held, durable: Held, busy: inFlight },
+    s' = { ...s, owner: Held, durable: Held, busy: inFlight,
+      token: s.token + 1, placementChanged: true },
   }
   action restart(f: Fault): bool = all {
     s.ticket == Free, not(collecting), not(s.rebooted),
@@ -150,6 +152,7 @@ module migrationRetirementInventory {
   action seal(row: Row): bool = all {
     s.phase == Collecting, reports.contains(row),
     s.round == 1 or row == Exact or
+      (s.busy and s.owner == Held and (row == Retention or row == PartialPrincipal)) or
       (s.busy and s.priorReport == WrongTenant and (row == WrongTenant or row == WrongProvider)),
     not(s.beganLive) or Set(Exact, WrongID, Legacy).contains(row),
     s.claimToken == 0 or row == Exact or row == WrongID,
@@ -227,16 +230,21 @@ module migrationRetirementInventory {
     // writes. Its own last mutation precedes the sweep's cutoff.
     val siblingRevision = if (f == FenceAll) s.revision else 0
     // A skipped positive can hold up new work even if it is too old to
-    // dispute this owner. A redundant observation needs no recovery.
-    val represented = s.owner == Disputed or (not(detached) and classified != Disputed
+    // dispute this owner. A redundant observation or an existing hold on a
+    // busy owner needs no recovery.
+    val busyHold = s.busy and s.owner == Held and classified != Disputed and f != StallBusyHold
+    val represented = s.owner == Disputed or busyHold or (not(detached) and classified != Disputed
       and s.report != PartialPrincipal and (s.report != Retention or s.owner == Confirmed))
     val recovery = ((stop or excluded) and not(represented)) or (f == KeepRecovery and s.recoveryRequired)
+    val wrote = not(stop or excluded) and owner != s.owner
     val input = { owner: s.owner, generation: s.generation, issued: s.holder, busy: s.busy,
       reopened: s.rebooted, crossed: s.beganLive and s.retired, failed: s.failed, repeated: s.repeated }
     all {
       s.phase == Sealed,
       s' = { ...s, phase: Projected, owner: owner, durable: owner, generation: generation,
         outcome: result, at: input, pendingDenial: deferDenial, recoveryRequired: recovery,
+        token: if (wrote and f != KeepHoldToken) s.token + 1 else s.token,
+        placementChanged: s.placementChanged or wrote,
         sibling: if (siblingRevision <= s.cutoff) s.sibling + 1 else s.sibling },
     }
   }
@@ -249,18 +257,22 @@ module migrationRetirementInventory {
     s' = { ...s, siblingAdmission: if (s.recoveryRequired or s.sibling != s.round) Refused else Granted },
   }
 
-  // Try two independent requests on the resulting state. The original
-  // source plan pins the placement revision. A callback also requires
-  // the original live generation. Neither probe changes the generation.
+  // Try independent requests on the resulting state. A fresh local source
+  // reservation uses the current revision, while the original source plan
+  // pins planToken (invalidated by placing or clearing a hold, preserved by
+  // retirement). A callback also requires the original live generation.
   action use(f: Fault): bool = {
     val route = s.owner == Confirmed or (f == ReserveConflict and not(detached))
-    val source = route and s.token == s.planToken and s.generation == Spent and s.ticket == Free
+    val source = route and s.generation == Spent and s.ticket == Free
       and (not(s.pendingDenial) or f == RoutePending)
+    val plan = source and (s.token == s.planToken or f == AcceptStalePlan)
     val callback = available and (s.generation == Live or (s.generation == Spent and f == Revive))
     all {
       s.retired, not(collecting), s.reservation == Unchecked,
       s' = { ...s, observedTicket: s.holder,
-        reservation: if (source) Granted else Refused, callback: if (callback) Granted else Refused },
+        reservation: if (source) Granted else Refused,
+        plan: if (plan) Granted else Refused,
+        callback: if (callback) Granted else Refused },
     }
   }
   action step = any {
@@ -284,7 +296,7 @@ module migrationRetirementInventory {
   // Only the first sweep can leave a positive unaccounted for here.
   val mustWait = s.round == 1 and (
     ((s.at.crossed or s.at.issued != Free) and (s.at.owner == NoPlacement or contradicts(s.report))) or
-    (s.at.busy and Set(WrongID, WrongTenant, WrongProvider, Legacy, PartialPrincipal, Retention).contains(s.report))
+    (s.at.busy and Set(WrongID, WrongTenant, WrongProvider, Legacy).contains(s.report))
   )
   val projectionSafe = {
     val before = s.at
@@ -330,8 +342,10 @@ module migrationRetirementInventory {
     (s.settlement == Granted) == (s.returned == BeforeRetire and not(deniedReturn)),
     (s.returned == AfterRetire) implies s.settlement == Refused,
     s.callback != Granted,
-    (s.reservation != Unchecked) implies
-      ((s.reservation == Granted) == (s.durable == Confirmed and s.observedTicket == Free and not(outstanding))),
+    (s.reservation != Unchecked) implies and {
+      (s.reservation == Granted) == (s.durable == Confirmed and s.observedTicket == Free and not(outstanding)),
+      (s.plan == Granted) == (s.reservation == Granted and not(s.placementChanged)),
+    },
   }
   // No fairness assumption on teardown, retries or successful writes.
   // Once a covered retry actually starts, the sibling must be admitted
@@ -391,6 +405,10 @@ module migrationRetirementInventory {
   val neverRevokedLive = not(inherited and s.previous == Fenced and s.at.reopened
     and s.restartRound == 1 and s.returned == BeforeRetire and s.report == Exact
     and s.outcome == Preserved and s.generation == Damaged)
+  val neverBusyHoldRepeat = not(s.round == 2 and s.previous == Excluded and s.at.busy
+    and s.at.owner == Held and s.priorReport == Retention and s.report == Retention
+    and s.outcome == Excluded and s.owner == Held and s.siblingAdmission == Granted)
+  val neverHoldInvalidatesPlan = not(s.outcome == Reaffirmed and s.reservation == Granted and s.plan == Refused)
 
 
   // Each negative control adds one faulty action to the real relation.
@@ -431,4 +449,7 @@ module migrationRetirementInventory {
   action lostRecovery = any { step, restart(LoseRecovery) }
   action stuckRecovery = any { step, project(KeepRecovery) }
   action blockedByRegistry = any { step, project(WaitForRegistry) }
+  action stallBusyHold = any { step, project(StallBusyHold) }
+  action keepHoldToken = any { step, project(KeepHoldToken) }
+  action stalePlan = any { step, use(AcceptStalePlan) }
 }

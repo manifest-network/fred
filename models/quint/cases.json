@@ -17754,7 +17754,7 @@
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
-    "distinct_states": 1464
+    "distinct_states": 1770
   },
   {
     "model": "migration_retirement_inventory.qnt",
@@ -17967,6 +17967,24 @@
     "model": "migration_retirement_inventory.qnt",
     "variant": "migrationRetirementInventory",
     "invariant": "neverRevokedLive",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverBusyHoldRepeat",
+    "expect_violation": true,
+    "step": "step",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "neverHoldInvalidatesPlan",
     "expect_violation": true,
     "step": "step",
     "exhaustive": true,
@@ -18297,12 +18315,39 @@
     "model": "migration_retirement_inventory.qnt",
     "variant": "migrationRetirementInventory",
     "invariant": "safe",
+    "expect_violation": true,
+    "step": "stallBusyHold",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "keepHoldToken",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
+    "expect_violation": true,
+    "step": "stalePlan",
+    "exhaustive": true,
+    "sample": false
+  },
+  {
+    "model": "migration_retirement_inventory.qnt",
+    "variant": "migrationRetirementInventory",
+    "invariant": "safe",
     "expect_violation": false,
     "step": "step",
     "exhaustive": true,
     "temporal": "progress",
     "sample": false,
-    "distinct_states": 1464
+    "distinct_states": 1770
   },
   {
     "model": "migration_retirement_inventory.qnt",
@@ -18313,7 +18358,7 @@
     "exhaustive": true,
     "temporal": "siblingProgress",
     "sample": false,
-    "distinct_states": 1464
+    "distinct_states": 1770
   },
   {
     "model": "migration_retirement_inventory.qnt",
