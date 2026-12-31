@@ -51,7 +51,7 @@ type CloseSettlement struct {
 	journalPair
 	recoveryCoordinator *RecoveryCoordinator
 	retentions          *RetentionStore
-	inventory           CloseInventory
+	closeInventory      CloseInventory
 	mutation            *substratemutation.Protocol[ClosePhysicalSubject]
 	recovery            *substratemutation.RecoveryAttestor[ClosePhysicalSubject, ClosePhysicalEvidence]
 	execute             func(context.Context, substratemutation.LiveExecution[ClosePhysicalSubject]) substratemutation.Result[ClosePhysicalSubject, ClosePhysicalEvidence]
@@ -124,7 +124,7 @@ func BindCloseSubstrateExecutor[T any](
 	if err != nil {
 		return err
 	}
-	s.inventory = inventory
+	s.closeInventory = inventory
 	s.recovery = recovery
 	s.execute = func(
 		ctx context.Context,

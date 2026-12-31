@@ -3094,6 +3094,7 @@ func bypass(v Verifier,a AbortSource) {
 			"newClosePhysicalSubject":         {"newClosePhysicalSubject", "CloseSettlement.startCloseGeneration", "CloseSettlement.inspectStartedClose"},
 			"recordProtectedClose":            {"CloseSettlement.recordProtectedClose", "CloseSettlement.RecordRetention"},
 			"proveCloseRetentionLocked":       {"RetentionStore.proveCloseRetentionLocked", "RetentionStore.requireActiveProofLocked", "RetentionStore.proveActiveLocked", "CloseSettlement.ProveRetention"},
+			"closeInventory":                  {"type CloseSettlement", "BindCloseSubstrateExecutor", "CloseSettlement.completeTerminal"},
 			"completeTerminal":                {"CloseSettlement.CompleteClose", "CloseSettlement.completeTerminal"},
 			"commitTerminalLocked":            {"CloseSettlement.completeTerminal", "CloseSettlement.commitTerminalLocked"},
 			"resolveCloseIntentLocked":        {"CallbackStore.resolveCloseIntentLocked", "CloseSettlement.commitTerminalLocked"},
@@ -3615,6 +3616,7 @@ func bypass(store *RetentionStore) {
     _=CloseSettlement{}.recordProtectedClose
     _=CloseSettlement{}.closeProtectionFor
     _=store.proveCloseRetentionLocked
+    _=CloseSettlement{}.closeInventory
     _=CloseSettlement{}.completeTerminal
     _=CloseSettlement{}.commitTerminalLocked
     _=CallbackStore{}.resolveCloseIntentLocked

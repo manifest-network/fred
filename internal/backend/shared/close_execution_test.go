@@ -33,7 +33,7 @@ func (i *testCloseInventory) Delete(lease string) bool {
 
 func watchCloseInventory(t *testing.T, s *CloseSettlement, expected string) *testCloseInventory {
 	t.Helper()
-	inventory := s.inventory.(*testCloseInventory)
+	inventory := s.closeInventory.(*testCloseInventory)
 	inventory.observe = func(lease string) {
 		t.Helper()
 		require.Equal(t, expected, lease)
@@ -376,6 +376,7 @@ func TestCloseExecutionCopiedTerminalOutcomeSettlesAtMostOnce(t *testing.T) {
 	}
 	assert.Equal(t, 1, successes)
 	assert.Equal(t, 1, failures)
+	assert.Equal(t, []string{spec.LeaseUUID}, settlement.closeInventory.(*testCloseInventory).removed)
 }
 
 func TestCloseInventoryBindsOnce(t *testing.T) {
@@ -385,14 +386,14 @@ func TestCloseInventoryBindsOnce(t *testing.T) {
 	for _, missing := range []CloseInventory{nil, (*testCloseInventory)(nil)} {
 		err = BindCloseSubstrateExecutor[testCloseMutation](settlement, missing, nil, nil, nil, nil, nil)
 		require.ErrorContains(t, err, "inventory")
-		require.Nil(t, settlement.inventory)
+		require.Nil(t, settlement.closeInventory)
 		require.Nil(t, settlement.execute)
 	}
 	bindTestCloseMutation(t, settlement, nil, nil)
-	bound := settlement.inventory
+	bound := settlement.closeInventory
 	err = BindCloseSubstrateExecutor[testCloseMutation](settlement, &testCloseInventory{}, nil, nil, nil, nil, nil)
 	require.ErrorContains(t, err, "already has a bound executor")
-	require.Same(t, bound, settlement.inventory)
+	require.Same(t, bound, settlement.closeInventory)
 }
 
 // Join the real sender to the same lease while the durable close is visible

@@ -2,12 +2,15 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backend/shared"
 )
 
@@ -20,8 +23,9 @@ func TestDoDeprovision_CloseReplayObservesRetiredInventory(t *testing.T) {
 	require.Len(t, before, 1)
 	require.Equal(t, closeDeprovisionLeaseUUID, before[0].LeaseUUID)
 	type observation struct {
-		count int
-		err   error
+		count   int
+		payload backend.CallbackPayload
+		err     error
 	}
 	first := make(chan observation, 1)
 	b.callbackSender = mustNewCallbackSender(shared.CallbackSenderConfig{
@@ -30,8 +34,10 @@ func TestDoDeprovision_CloseReplayObservesRetiredInventory(t *testing.T) {
 		Secret:          "test-secret-that-is-at-least-32-bytes", Logger: b.logger,
 		HTTPClient: &http.Client{Transport: dockerReplayRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			rows, err := b.ListProvisions(r.Context())
+			var payload backend.CallbackPayload
+			err = errors.Join(err, json.NewDecoder(r.Body).Decode(&payload), r.Body.Close())
 			select {
-			case first <- observation{len(rows), err}:
+			case first <- observation{len(rows), payload, err}:
 			default:
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
@@ -43,6 +49,8 @@ func TestDoDeprovision_CloseReplayObservesRetiredInventory(t *testing.T) {
 	select {
 	case got := <-first:
 		require.NoError(t, got.err)
+		require.Equal(t, closeDeprovisionLeaseUUID, got.payload.LeaseUUID)
+		require.Equal(t, backend.CallbackStatusDeprovisioned, got.payload.Status)
 		require.Zero(t, got.count, "the close callback arrived before the provision was removed from inventory")
 	case <-time.After(10 * time.Second):
 		t.Fatal("callback not sent")

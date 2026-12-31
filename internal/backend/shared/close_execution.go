@@ -370,7 +370,7 @@ func (s *CloseSettlement) completeTerminal(
 	outcome closeCompletion,
 	retention ActiveRetentionProof,
 ) (CallbackEntry, error) {
-	if s == nil || util.IsNilInterface(s.inventory) {
+	if s == nil || util.IsNilInterface(s.closeInventory) {
 		return CallbackEntry{}, errors.New("close requires a bound provision inventory")
 	}
 	if err := s.requireClaim(claim); err != nil {
@@ -386,7 +386,7 @@ func (s *CloseSettlement) completeTerminal(
 	if err != nil {
 		return CallbackEntry{}, err
 	}
-	s.inventory.Delete(claim.LeaseUUID())
+	s.closeInventory.Delete(claim.LeaseUUID())
 	if entry.LeaseUUID != "" {
 		s.callbacks.notifyReplayCommit(entry.LeaseUUID)
 	}
