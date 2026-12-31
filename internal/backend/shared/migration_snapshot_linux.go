@@ -6,6 +6,8 @@ import (
 	"errors"
 
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/manifest-network/fred/internal/migration"
 )
 
 // ImportSnapshot is a local observation. Only the hash of the exact
@@ -21,20 +23,33 @@ var (
 	ErrImportSnapshotUnknown = errors.New("destination snapshot requires reconciliation")
 )
 
-// ManifestSHA256 describes the canonical retained stack. It can differ
-// from the hash of the source's original, possibly superseded upload.
-func (v ImportSnapshot) ManifestSHA256() string {
-	if v.snapshotSeal.sealStore == nil {
+func (v ImportSnapshot) issuedSnapshot() bool {
+	return v.snapshotSeal.sealStore != nil && validCheckpointDigest(v.snapshotSeal.sealCheckpoint) &&
+		validCheckpointDigest(v.snapshotManifest)
+}
+
+// MatchesSealedBooking checks the issuer, booking and terminal position.
+// A first save advances the owner checksum. Only ReplaysSeal tests that
+// checksum for equality. Neither comparison proves current ownership.
+func (v ImportSnapshot) MatchesSealedBooking(seal PrivateImportSeal) bool {
+	got := v.snapshotSeal
+	return v.issuedSnapshot() && validCheckpointDigest(seal.sealCheckpoint) &&
+		got.sealStore == seal.sealStore && got.sealKey == seal.sealKey &&
+		got.sealFence == seal.sealFence && got.sealPosition == seal.sealPosition
+}
+
+// ManifestSHA256 describes the canonical retained stack only for B's
+// exact last transfer. It can differ from an earlier upload.
+func (v ImportSnapshot) ManifestSHA256(last migration.Transfer) string {
+	if !v.issuedSnapshot() || !v.snapshotSeal.sealPosition.matchesTransfer(last) {
 		return ""
 	}
 	return v.snapshotManifest
 }
 
-// ReplaysSeal identifies an unchanged checkpoint after a successful
-// save. It only compares these two observations. It cannot certify that
-// the seal is still current, even on the same store.
+// ReplaysSeal identifies an unchanged checkpoint after a successful save.
 func (v ImportSnapshot) ReplaysSeal(seal PrivateImportSeal) bool {
-	return v.ManifestSHA256() != "" && v.snapshotSeal == seal
+	return v.snapshotSeal == seal && v.issuedSnapshot()
 }
 
 // ReadImportSnapshot needs a current local seal. A retained or bound

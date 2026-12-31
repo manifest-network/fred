@@ -2517,7 +2517,7 @@ func TestStore_DurableWriteFailuresLeaveCacheAndRevisionUnchanged(t *testing.T) 
 		beforeCache[leaseUUID] = placement
 	}
 	beforeRevision := testRevision(s)
-	beforeDeleteRevisions := len(s.deleteRevisions)
+	beforeInventoryRevisions := len(s.inventoryRevisions)
 	fence := s.BeginInventorySession()
 	// Close only bbolt to inject a definitely pre-commit storage failure. A real
 	// Store.Close deliberately withdraws all cached read authority and has its
@@ -2537,7 +2537,7 @@ func TestStore_DurableWriteFailuresLeaveCacheAndRevisionUnchanged(t *testing.T) 
 	assert.False(t, deleted)
 	assert.Equal(t, beforeCache, s.cache, "failed durable delete must not evict the cache")
 	assert.Equal(t, beforeRevision, testRevision(s))
-	assert.Equal(t, beforeDeleteRevisions, len(s.deleteRevisions),
+	assert.Equal(t, beforeInventoryRevisions, len(s.inventoryRevisions),
 		"failed durable deletes must not advance the stale-snapshot barrier")
 }
 
@@ -2592,7 +2592,7 @@ func TestStore_InventoryDeleteFencesAreLeaseLocal(t *testing.T) {
 		"one lease's deletion must not suppress another lease's positive inventory")
 
 	s.EndInventorySession(fence)
-	assert.Empty(t, s.deleteRevisions, "ending the last snapshot releases every tombstone")
+	assert.Empty(t, s.inventoryRevisions, "ending the last snapshot releases every tombstone")
 }
 
 func TestStore_InventorySnapshotRefcountsAndPrunesDeleteFences(t *testing.T) {
@@ -2602,10 +2602,10 @@ func TestStore_InventorySnapshotRefcountsAndPrunesDeleteFences(t *testing.T) {
 	second := s.BeginInventorySession()
 	require.Equal(t, first.revision, second.revision)
 	requireDeleteRecord(t, s, "lease-1")
-	assert.Contains(t, s.deleteRevisions, "lease-1")
+	assert.Contains(t, s.inventoryRevisions, "lease-1")
 
 	s.EndInventorySession(first)
-	assert.Contains(t, s.deleteRevisions, "lease-1",
+	assert.Contains(t, s.inventoryRevisions, "lease-1",
 		"one of two callers at the same cutoff still needs the exact-key fence")
 	result, err := projectInventoryAtFenceForTest(t, s, second, InventoryProjection{
 		Placements: map[string]string{"lease-1": "backend-a"},
@@ -2614,12 +2614,12 @@ func TestStore_InventorySnapshotRefcountsAndPrunesDeleteFences(t *testing.T) {
 	assert.Contains(t, result.Fenced, "lease-1")
 
 	s.EndInventorySession(second)
-	assert.Empty(t, s.deleteRevisions)
+	assert.Empty(t, s.inventoryRevisions)
 	assert.Empty(t, s.activeSnapshots)
 
 	requireConfirmedPlacement(t, s, "outside-snapshot", "backend-a")
 	requireDeleteRecord(t, s, "outside-snapshot")
-	assert.Empty(t, s.deleteRevisions,
+	assert.Empty(t, s.inventoryRevisions,
 		"ordinary mutations after every inventory ends must not retain tombstones")
 }
 
@@ -2633,7 +2633,7 @@ func TestStore_InventorySnapshotPrunesAgainstOldestActiveCutoff(t *testing.T) {
 		require.Greater(t, newer.revision, older.revision)
 
 		s.EndInventorySession(older)
-		assert.NotContains(t, s.deleteRevisions, "lease-1",
+		assert.NotContains(t, s.inventoryRevisions, "lease-1",
 			"the remaining newer snapshot began after the deletion")
 		s.EndInventorySession(newer)
 		assert.Empty(t, s.activeSnapshots)
@@ -2648,10 +2648,10 @@ func TestStore_InventorySnapshotPrunesAgainstOldestActiveCutoff(t *testing.T) {
 		require.Greater(t, newer.revision, older.revision)
 
 		s.EndInventorySession(newer)
-		assert.Contains(t, s.deleteRevisions, "lease-1",
+		assert.Contains(t, s.inventoryRevisions, "lease-1",
 			"ending the newer snapshot cannot discard the older snapshot's fence")
 		s.EndInventorySession(older)
-		assert.Empty(t, s.deleteRevisions)
+		assert.Empty(t, s.inventoryRevisions)
 		assert.Empty(t, s.activeSnapshots)
 	})
 }
@@ -2668,10 +2668,10 @@ func TestStore_DeleteFencesAreBoundedBySnapshotLifetime(t *testing.T) {
 		leaseUUID := fmt.Sprintf("deleted-%03d", i)
 		requireDeleteRecord(t, s, leaseUUID)
 	}
-	assert.Len(t, s.deleteRevisions, deletedKeys)
+	assert.Len(t, s.inventoryRevisions, deletedKeys)
 
 	s.EndInventorySession(fence)
-	assert.Empty(t, s.deleteRevisions,
+	assert.Empty(t, s.inventoryRevisions,
 		"completed inventory cannot leave process-lifetime per-lease tombstones")
 }
 
@@ -2681,7 +2681,7 @@ func TestStore_ClearConflictDeletionBlocksOlderInventory(t *testing.T) {
 	staleFence := s.BeginInventorySession()
 	defer s.EndInventorySession(staleFence)
 	requireDeleteRecord(t, s, "lease-1")
-	require.Greater(t, s.deleteRevisions["lease-1"], staleFence.revision)
+	require.Greater(t, s.inventoryRevisions["lease-1"], staleFence.revision)
 	result, err := projectInventoryAtFenceForTest(t, s, staleFence, InventoryProjection{
 		Placements: map[string]string{"lease-1": "backend-a"},
 	})

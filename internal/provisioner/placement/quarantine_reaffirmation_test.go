@@ -17,12 +17,17 @@ type quarantineReaffirmationFixture struct {
 
 func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Kind) quarantineReaffirmationFixture {
 	t.Helper()
+	f := newReaffirmationFixture(t, confirmed, kinds...)
+	f.quarantine(t)
+	return f
+}
+
+func newReaffirmationFixture(t *testing.T, confirmed bool, kinds ...operation.Kind) quarantineReaffirmationFixture {
+	t.Helper()
 	store := newTestStore(t)
 	requireAdmissionBaseline(t, store, "backend-a", "backend-b")
 	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
-	leaseClaim := coordinator.operations.TryClaimLeaseNow(reconciliationSweepLease)
-	require.True(t, leaseClaim.Acquired())
 	kind := operation.KindProvision
 	if len(kinds) != 0 {
 		kind = kinds[0]
@@ -30,6 +35,8 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 	var initiation operation.Initiation
 	switch kind {
 	case operation.KindProvision:
+		leaseClaim := coordinator.operations.TryClaimLeaseNow(reconciliationSweepLease)
+		require.True(t, leaseClaim.Acquired())
 		requested := testProvisionInitiation(t, reconciliationSweepLease, "tenant-test", "backend-a")
 		started := coordinator.operations.TryInitiateProvisionClaimed(leaseClaim.Claim(), requested)
 		require.True(t, started.Started())
@@ -42,13 +49,16 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 		require.True(t, contended.Claimed())
 		require.True(t, coordinator.completeProvision(call, backend.ConservativeProvisionCallOutcome(nil)).Superseded())
 		require.True(t, coordinator.releaseCallback(contended.Claim()))
+		require.True(t, coordinator.operations.ReleaseLease(leaseClaim.Claim()))
 	case operation.KindRestore:
 		const source = "018f47a2-8b1c-7def-8123-456789abcdee"
 		sourceAttempt := requireTypedAttempt(t, store, source, "backend-a", requireOperationID(t, "4301"))
 		applied, sourceErr := confirmAttemptForTest(store, sourceAttempt)
 		require.NoError(t, sourceErr)
 		require.True(t, applied)
-		started := coordinator.operations.TryInitiateRestoreClaimed(leaseClaim.Claim(),
+		pair, result := coordinator.operations.TryClaimLeasePairNow(source, reconciliationSweepLease)
+		require.Equal(t, operation.LeasePairAcquired, result)
+		started := coordinator.operations.TryInitiateRestoreClaimed(pair,
 			testRestoreInitiation(t, reconciliationSweepLease, "tenant-test"))
 		require.True(t, started.Started())
 		initiation = started.Capability()
@@ -56,7 +66,7 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 			store.Lookup(source).RecordRevision(), reconciliationSweepLease, initiation.ID(),
 			testBackendRequestSnapshot(t), testCallbackPair(initiation.ID()))
 		require.NoError(t, claimErr)
-		dispatch, dispatchErr := coordinator.joinRestoreDispatch(initiation, claim)
+		dispatch, dispatchErr := coordinator.joinRestoreDispatch(takeRestoreAdmission(t, coordinator, initiation), claim)
 		require.NoError(t, dispatchErr)
 		bound, boundOK := coordinator.bindRestoreBackend(dispatch)
 		require.True(t, boundOK)
@@ -65,10 +75,10 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 		require.True(t, contended.Claimed())
 		require.True(t, coordinator.completeRestore(call, backend.ConservativeRestoreCallOutcome(nil)).Superseded())
 		require.True(t, coordinator.releaseCallback(contended.Claim()))
+		require.True(t, coordinator.operations.ReleaseLeasePair(pair))
 	default:
 		t.Fatalf("unsupported fixture operation %v", kind)
 	}
-	require.True(t, coordinator.operations.ReleaseLease(leaseClaim.Claim()))
 	if confirmed {
 		claim, claimed, claimErr := store.claimAttempt(reconciliationSweepLease, initiation.ID())
 		require.NoError(t, claimErr)
@@ -80,21 +90,6 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 	execution := bindExecutionForTest(t, coordinator, executionRuntime("backend-a", "backend-b"))
 	reconciliation, err := reconciliationCoordinatorWithReaderForTest(t, execution, &reconciliationSweepReader{})
 	require.NoError(t, err)
-	quarantine, err := reconciliation.BeginSweep()
-	require.NoError(t, err)
-	// A failed retention endpoint leaves the successfully read provision as
-	// conservative rejected membership, exactly as the collector adapter does.
-	require.NoError(t, quarantine.collection.RecordUntrusted("backend-a", []string{reconciliationSweepLease}))
-	require.NoError(t, quarantine.SealInventory())
-	_, err = quarantine.Project(ReconciliationProjection{
-		UntrustedPositives: map[string][]string{reconciliationSweepLease: {"backend-a"}},
-	})
-	require.NoError(t, err)
-	quarantine.End()
-	require.Equal(t, StateUnusable, store.Lookup(reconciliationSweepLease).State())
-	blocked := coordinator.tryClaimCallback(reconciliationSweepLease, initiation.ID())
-	require.False(t, blocked.Claimed())
-	require.ErrorIs(t, blocked.Err(), ErrOperationSettlementGenerationUnavailable)
 	return quarantineReaffirmationFixture{
 		coordinatorFixture: coordinatorFixture{store: store, coordinator: coordinator, initiation: initiation},
 		reconciliation:     reconciliation,
@@ -108,12 +103,39 @@ func newQuarantineReaffirmationFixture(t *testing.T, confirmed bool, kinds ...op
 	}
 }
 
+func (fixture quarantineReaffirmationFixture) quarantine(t *testing.T) {
+	t.Helper()
+	store, coordinator, initiation := fixture.store, fixture.coordinator, fixture.initiation
+	quarantine, err := fixture.reconciliation.BeginSweep()
+	require.NoError(t, err)
+	defer quarantine.End()
+	// A failed retention endpoint leaves the successfully read provision as
+	// conservative rejected membership, exactly as the collector adapter does.
+	require.NoError(t, quarantine.collection.RecordUntrusted("backend-a", []string{reconciliationSweepLease}))
+	require.NoError(t, quarantine.SealInventory())
+	_, err = quarantine.Project(ReconciliationProjection{
+		UntrustedPositives: map[string][]string{reconciliationSweepLease: {"backend-a"}},
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, StateUnusable, store.Lookup(reconciliationSweepLease).State())
+	blocked := coordinator.tryClaimCallback(reconciliationSweepLease, initiation.ID())
+	require.False(t, blocked.Claimed())
+	require.ErrorIs(t, blocked.Err(), ErrOperationSettlementGenerationUnavailable)
+}
+
 func (fixture quarantineReaffirmationFixture) collect(t *testing.T, scenario string) *ReconciliationSweep {
+	t.Helper()
+	sweep := fixture.observe(t, scenario)
+	require.True(t, sweep.WasInFlight(reconciliationSweepLease))
+	return sweep
+}
+
+func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario string) *ReconciliationSweep {
 	t.Helper()
 	sweep, err := fixture.reconciliation.BeginSweep()
 	require.NoError(t, err)
 	t.Cleanup(sweep.End)
-	require.True(t, sweep.WasInFlight(reconciliationSweepLease))
 	row := fixture.row
 	switch scenario {
 	case "wrong generation":

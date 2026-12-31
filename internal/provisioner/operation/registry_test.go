@@ -157,6 +157,7 @@ func TestKindDurableEncodingIsClosedAndStrict(t *testing.T) {
 
 func requireInitiated(t *testing.T, registry *Registry, spec testOperationSpec) Initiation {
 	t.Helper()
+	require.Equal(t, KindProvision, spec.Kind)
 	result := tryInitiateForTest(registry, spec)
 	require.Equal(t, TrackStarted, result.Outcome())
 	require.True(t, result.Started())
@@ -202,16 +203,25 @@ func TestRegistryInitiationPhasesGateLifecycleActors(t *testing.T) {
 func TestRegistryBindBackendIsExactPreparingAndOneShot(t *testing.T) {
 	registry := newTestRegistry()
 	foreign := newRegistry(100, 200)
-	spec := testTrackSpec("lease-restore")
-	spec.Backend = ""
-	spec.Kind = KindRestore
-	initiation := requireInitiated(t, registry, spec)
-	foreignInitiation := requireInitiated(t, foreign, spec)
+	localAuthority, err := registry.BindSettlementAuthority()
+	require.NoError(t, err)
+	foreignAuthority, err := foreign.BindSettlementAuthority()
+	require.NoError(t, err)
+	const target = "lease-restore"
+	pair := acquirePair(t, localAuthority, "source", target)
+	other := acquirePair(t, foreignAuthority, "source", target)
+	request := pairRequest(t, target)
+	initiation := localAuthority.TryInitiateRestoreClaimed(pair, request).Capability()
+	foreignInitiation := foreignAuthority.TryInitiateRestoreClaimed(other, request).Capability()
+	require.True(t, initiation.Valid())
+	require.True(t, foreignInitiation.Valid())
 
 	assert.False(t, registry.beginCall(initiation),
 		"an unbound operation cannot cross the backend call boundary")
 	assert.False(t, registry.bindBackend(Initiation{}, "backend-a"))
 	assert.False(t, registry.bindBackend(foreignInitiation, "backend-a"))
+	require.Equal(t, InitiationAborted, foreign.abortInitiation(foreignInitiation))
+	require.True(t, foreignAuthority.ReleaseLeasePair(other))
 	assert.False(t, registry.bindBackend(initiation, ""))
 	assert.True(t, registry.bindBackend(initiation, "backend-a"))
 	assert.False(t, registry.bindBackend(initiation, "backend-a"),
@@ -219,7 +229,7 @@ func TestRegistryBindBackendIsExactPreparingAndOneShot(t *testing.T) {
 	assert.False(t, registry.bindBackend(initiation, "backend-b"),
 		"a preparing operation cannot be rebound to another backend")
 
-	record, exists := registry.lookup(spec.LeaseUUID)
+	record, exists := registry.lookup(target)
 	require.True(t, exists)
 	assert.Equal(t, "backend-a", record.Backend)
 	assert.Equal(t, PhasePreparing, record.Phase)
@@ -227,6 +237,7 @@ func TestRegistryBindBackendIsExactPreparingAndOneShot(t *testing.T) {
 	assert.False(t, registry.bindBackend(initiation, "backend-b"),
 		"calling operations are immutable")
 	assert.Equal(t, InitiationAborted, registry.abortInitiation(initiation))
+	require.True(t, localAuthority.ReleaseLeasePair(pair))
 	assert.False(t, registry.bindBackend(initiation, "backend-a"),
 		"a capability is stale after its operation is removed")
 }
@@ -818,9 +829,11 @@ func TestRegistryCountsByBackendFollowEveryMutation(t *testing.T) {
 	requireCounts(map[string]int{"backend-a": 2})
 
 	// A restore starts with no backend and is bound to one later.
-	restore := on("lease-3", "")
-	restore.Kind = KindRestore
-	unbound := requireInitiated(t, registry, restore)
+	authority, err := registry.BindSettlementAuthority()
+	require.NoError(t, err)
+	pair := acquirePair(t, authority, "source", "lease-3")
+	unbound := authority.TryInitiateRestoreClaimed(pair, pairRequest(t, "lease-3")).Capability()
+	require.True(t, unbound.Valid())
 	requireCounts(map[string]int{"backend-a": 2, "": 1})
 	require.True(t, registry.bindBackend(unbound, "backend-b"))
 	requireCounts(map[string]int{"backend-a": 2, "backend-b": 1})
@@ -834,6 +847,7 @@ func TestRegistryCountsByBackendFollowEveryMutation(t *testing.T) {
 	requireCounts(map[string]int{"backend-a": 1, "backend-b": 1})
 
 	require.Equal(t, InitiationAborted, registry.abortInitiation(unbound))
+	require.True(t, authority.ReleaseLeasePair(pair))
 	requireCounts(map[string]int{"backend-a": 1})
 
 	requireSettled(t, registry, second)

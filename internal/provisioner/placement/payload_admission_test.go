@@ -286,11 +286,12 @@ func TestPayloadAdmitter_RefusesUnusablePlacement(t *testing.T) {
 func TestPayloadAdmitter_BusyClaim(t *testing.T) {
 	t.Run("restore operation owns the lease", func(t *testing.T) {
 		fixture := newPayloadAdmissionFixture(t, nil)
-		claim := fixture.coordinator.operations.TryClaimLeaseNow(admissionTargetLease)
-		require.True(t, claim.Acquired())
+		pair, result := fixture.coordinator.operations.TryClaimLeasePairNow("source", admissionTargetLease)
+		require.Equal(t, operation.LeasePairAcquired, result)
+		defer fixture.coordinator.operations.ReleaseLeasePair(pair)
 		// A restore registers its operation before writing its attempt.
 		require.True(t, fixture.coordinator.operations.TryInitiateRestoreClaimed(
-			claim.Claim(), testRestoreInitiation(t, admissionTargetLease, "tenant-test"),
+			pair, testRestoreInitiation(t, admissionTargetLease, "tenant-test"),
 		).Started())
 
 		assert.Equal(t, PayloadRestoreOwned,

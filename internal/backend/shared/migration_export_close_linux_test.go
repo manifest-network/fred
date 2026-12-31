@@ -77,7 +77,9 @@ func TestTransferCloseExportsRequiresLastEpoch(t *testing.T) {
 	closed, err := s.CloseExports(ctx, pin, target, cmd)
 	require.NoError(t, err)
 	require.Same(t, store, closed.closingStore)
-	require.Equal(t, last, closed.finalExport)
+	require.True(t, closed.ClosesTransfer(last))
+	require.False(t, ClosedExportSet{}.ClosesTransfer(last))
+	checkTerminalTransfer(t, last, closed.ClosesTransfer)
 	require.True(t, validCheckpointDigest(closed.closingChecksum))
 	after := epochRows(t, store, exportEpochs)
 	require.NotEqual(t, before, after)
@@ -114,6 +116,8 @@ func TestTransferCloseExportsRequiresLastEpoch(t *testing.T) {
 	replay, err := f.settlement.CloseExports(ctx, fresh, target, current)
 	require.NoError(t, err)
 	require.NotSame(t, closed.closingStore, replay.closingStore)
+	require.True(t, replay.ClosesTransfer(last))
+	require.False(t, replay.ClosesTransfer(scope))
 	require.Equal(t, closed.closingChecksum, replay.closingChecksum)
 	require.Equal(t, after, epochRows(t, f.stores.retentions, exportEpochs))
 	_, err = f.settlement.InspectExport(fresh, target, a.export(t, next))
@@ -294,7 +298,7 @@ func TestTransferCloseExportsRacesNextEpoch(t *testing.T) {
 	advanceErr := <-advanced
 	if closeErr == nil {
 		require.ErrorIs(t, advanceErr, ErrTransferConflict)
-		require.Equal(t, last, result.finalExport)
+		require.True(t, result.ClosesTransfer(last))
 	} else {
 		require.ErrorIs(t, closeErr, ErrTransferConflict)
 		require.Zero(t, result)
@@ -303,7 +307,7 @@ func TestTransferCloseExportsRacesNextEpoch(t *testing.T) {
 	}
 	replay, err := s.CloseExports(ctx, pin, target, a.closeExports(t, last))
 	require.NoError(t, err)
-	require.Equal(t, last, replay.finalExport)
+	require.True(t, replay.ClosesTransfer(last))
 	last.Epoch++
 	require.ErrorIs(t, s.RetireExport(pin, target, a.retire(t, last)), ErrTransferConflict)
 	require.NoError(t, f.stores.retentions.Healthy())

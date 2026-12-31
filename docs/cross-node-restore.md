@@ -279,8 +279,23 @@ does not close a lease by inference from matching items or a shared tenant.
    A crash during partial work resumes only against the identical generation
    in private staging. A crash after sealing cannot reopen a write stream.
 4. **Bind late.** Only after verification, authorize target creation. This
-   keeps transfer time out of PENDING. Under the existing UUID-ordered lifecycle
-   claims, verify the registered transaction's creation event, re-read both
+   keeps transfer time out of PENDING. Ordinary restore already acquires
+   source and target together under one registry lock. A busy pair leaves
+   both inventory revisions untouched and reports the first busy UUID in
+   lexical order. The issued pair keeps the roles distinct. Admission,
+   dispatch join, backend binding and call entry require the same live pair.
+   Before recording the attempt, the registry exchanges the initiation
+   for one admission ticket. Joining and refusal compete for that same
+   ticket. A join passes cleanup to the dispatch. A refusal keeps the
+   target tracked through placement rollback, outside the registry lock.
+   The pending reservation records which pair issued it. A lost pair
+   can clean up its own pending source but cannot revoke a successor's
+   reservation. Releasing the pair cannot prevent settlement of an
+   existing call.
+   This exclusion lasts only within one process.
+
+   For cross-node restore, hold both lifecycle claims while verifying the
+   registered transaction's creation event. Re-read both
    leases and compare the target's nonempty `meta_hash` to the sealed
    manifest digest. Check eligibility, provider, tenant, shape, sealed
    profiles, exact source fence, target absence, payload exclusion and the
@@ -1457,7 +1472,8 @@ A rejected write or a failed replay of an existing stop returns the error
 without that marker. Neither case returns a usable result on error.
 
 After a lost reply, reacquire the pin and retry the same scope with a
-live command. The result is a historical fact about A. It cannot prove
+live command. Compare the result with the full final transfer using
+`ClosesTransfer`. The result is a historical fact about A. It cannot prove
 that B received a volume or authorize a placement change, activation or
 source deletion. The source and its billing record remain protected.
 
@@ -2602,8 +2618,14 @@ commit or stale handle cannot establish absence. A failed readback after
 an admitted write leaves its outcome uncertain. A failed read of an
 identical replay returns the read error alone. Neither permits a refund.
 
-A local observation reports the SHA-256 digest of the retained stack
-encoded with the same JSON representation used by the layout. This can
+B reports the retained stack digest only for the exact last local
+transfer. Both roles compare the full set digest, volume and epoch. A
+later unused retirement counts even though it adds no durable member.
+Keep the two observations independent. A match on one side cannot stand
+in for the other. The local seal also pins the store and booking across
+a first save. An unchanged owner checksum distinguishes a pure replay.
+
+The digest covers the stack encoded as JSON in the layout. This can
 differ from an earlier upload. B can verify the saved description after
 A is gone. The snapshot grants no permission to create or bind a lease,
 activate, release or delete anything. The placement decision, both

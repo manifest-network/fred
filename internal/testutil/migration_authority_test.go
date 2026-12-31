@@ -1750,12 +1750,15 @@ func bypass() {
 	{
 		dir: "internal/backend/docker",
 		allowed: map[string][]string{
-			"saveRecordedLayout": {"importPreparer.saveRecordedLayout"},
-			"persistLayout":      {"type importPreparer", "newImportPreparer", "importPreparer.saveRecordedLayout"},
-			"SaveImportSnapshot": {"newImportPreparer"},
-			"ReadImportSnapshot": {},
-			"ReplaysSeal":        {"importPreparer.saveRecordedLayout"},
-			"ImportSnapshot":     {"type importPreparer", "importPreparer.saveRecordedLayout"},
+			"saveRecordedLayout":   {"importPreparer.saveRecordedLayout"},
+			"persistLayout":        {"type importPreparer", "newImportPreparer", "importPreparer.saveRecordedLayout"},
+			"SaveImportSnapshot":   {"newImportPreparer"},
+			"ReadImportSnapshot":   {},
+			"ReplaysSeal":          {"importPreparer.saveRecordedLayout"},
+			"MatchesSealedBooking": {"importPreparer.saveRecordedLayout"},
+			"ManifestSHA256":       {},
+			"ClosesTransfer":       {},
+			"ImportSnapshot":       {"type importPreparer", "importPreparer.saveRecordedLayout"},
 
 			"DescribeTransferLayout": {"planMigrationVolumes"},
 			"LayoutImage":            {"planMigrationVolumes"},
@@ -2181,6 +2184,9 @@ func repriceOnRestart() {
     _=x.SaveImportSnapshot
     _=x.ReadImportSnapshot
     _=x.ReplaysSeal
+    _=x.MatchesSealedBooking
+    _=x.ManifestSHA256
+    _=x.ClosesTransfer
     _=x.ImportSnapshot
     _=importDelivery{}
     _=x.deliveryView
@@ -2601,9 +2607,16 @@ func bypass(v Verifier,a AbortSource) {
 			"requireExportAdvance": {"migrationSourceRecord.requireExportAdvance", "migrationSourceRecord.encodeExportEpoch"},
 			"closeExportSet":       {"epochCheckpoint.closeExportSet", "CloseSettlement.CloseExports"},
 			"ClosedExportSet{}":    {"CloseSettlement.CloseExports"},
-			"closingStore":         {"type ClosedExportSet", "CloseSettlement.CloseExports"},
-			"closingChecksum":      {"type ClosedExportSet", "CloseSettlement.CloseExports"},
-			"finalExport":          {"type ClosedExportSet", "CloseSettlement.CloseExports"},
+			"ClosesTransfer":       {"ClosedExportSet.ClosesTransfer"},
+			"transferPosition":     {"type transferPosition", "epochCheckpoint.transferPosition", "transferPosition.matchesTransfer", "type ClosedExportSet", "type PrivateImportSeal", "epochCheckpoint.closeExportSet", "destinationRecord.privateSeal", "CloseSettlement.CloseExports"},
+			"matchesTransfer":      {"transferPosition.matchesTransfer", "epochCheckpoint.closeExportSet", "ClosedExportSet.ClosesTransfer", "ImportSnapshot.ManifestSHA256"},
+			"sealPosition":         {"type PrivateImportSeal", "destinationRecord.privateSeal", "ImportSnapshot.ManifestSHA256", "ImportSnapshot.MatchesSealedBooking"},
+			"issuedSnapshot":       {"ImportSnapshot.issuedSnapshot", "ImportSnapshot.MatchesSealedBooking", "ImportSnapshot.ManifestSHA256", "ImportSnapshot.ReplaysSeal"},
+			"MatchesSealedBooking": {"ImportSnapshot.MatchesSealedBooking"},
+			"ManifestSHA256":       {"ImportSnapshot.ManifestSHA256"},
+			"closingStore":         {"type ClosedExportSet", "CloseSettlement.CloseExports", "ClosedExportSet.ClosesTransfer"},
+			"closingChecksum":      {"type ClosedExportSet", "CloseSettlement.CloseExports", "ClosedExportSet.ClosesTransfer"},
+			"finalExport":          {"type ClosedExportSet", "CloseSettlement.CloseExports", "ClosedExportSet.ClosesTransfer"},
 			"CloseExports":         {"CloseSettlement.CloseExports"},
 			"CapturedInodes":       {"StageGuard.PinStage"},
 			"earlierMembers":       {"type importLaunch", "workerGuard.claimImport", "importLaunch.checkStageBorrow", "preparedImport.withImportOwner", "StageGuard.PinStage", "PairedImport.RunReceiver"},
@@ -2617,9 +2630,9 @@ func bypass(v Verifier,a AbortSource) {
 			"encodeSnapshot":       {"destinationRecord.encodeSnapshot", "destinationRecord.encodeImportEpoch"},
 			"matchesMembers":       {"transferLayoutV2.matchesMembers", "destinationRecord.validateSnapshot"},
 			"ImportSnapshot{}":     {"RetentionStore.ReadImportSnapshot"},
-			"snapshotSeal":         {"type ImportSnapshot", "RetentionStore.ReadImportSnapshot", "ImportSnapshot.ManifestSHA256", "ImportSnapshot.ReplaysSeal"},
+			"snapshotSeal":         {"type ImportSnapshot", "RetentionStore.ReadImportSnapshot", "ImportSnapshot.ManifestSHA256", "ImportSnapshot.ReplaysSeal", "ImportSnapshot.issuedSnapshot", "ImportSnapshot.MatchesSealedBooking"},
 			"ReplaysSeal":          {"ImportSnapshot.ReplaysSeal"},
-			"snapshotManifest":     {"type ImportSnapshot", "RetentionStore.ReadImportSnapshot", "ImportSnapshot.ManifestSHA256"},
+			"snapshotManifest":     {"type ImportSnapshot", "RetentionStore.ReadImportSnapshot", "ImportSnapshot.ManifestSHA256", "ImportSnapshot.issuedSnapshot"},
 			"SaveImportSnapshot":   {"RetentionStore.SaveImportSnapshot"},
 			"ReadImportSnapshot":   {"RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot"},
 
@@ -2658,10 +2671,10 @@ func bypass(v Verifier,a AbortSource) {
 			"compareRecordedSet":    {"RetentionStore.compareRecordedSet", "RetentionStore.RecheckRecordedSet", "RetentionStore.SealRecordedSet"},
 			"privateSeal":           {"destinationRecord.privateSeal", "RetentionStore.SealRecordedSet", "RetentionStore.RetainedImportSeal", "RetentionStore.BoundImportSeal", "RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot"},
 			"PrivateImportSeal{}":   {"destinationRecord.privateSeal", "RetentionStore.RetainedImportSeal", "RetentionStore.BoundImportSeal", "destinationRecord.encodeImportEpoch"},
-			"sealStore":             {"type PrivateImportSeal", "destinationRecord.privateSeal", "destinationRecord.encodeSnapshot", "RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot", "ImportSnapshot.ManifestSHA256"},
-			"sealKey":               {"type PrivateImportSeal", "destinationRecord.privateSeal", "destinationRecord.encodeSnapshot", "RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot"},
-			"sealFence":             {"type PrivateImportSeal", "destinationRecord.privateSeal", "destinationRecord.encodeSnapshot", "RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot"},
-			"sealCheckpoint":        {"type PrivateImportSeal", "destinationRecord.privateSeal", "RetentionStore.SealRecordedSet", "destinationRecord.encodeSnapshot", "RetentionStore.SaveImportSnapshot"},
+			"sealStore":             {"type PrivateImportSeal", "destinationRecord.privateSeal", "destinationRecord.encodeSnapshot", "RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot", "ImportSnapshot.issuedSnapshot", "ImportSnapshot.MatchesSealedBooking"},
+			"sealKey":               {"type PrivateImportSeal", "destinationRecord.privateSeal", "destinationRecord.encodeSnapshot", "RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot", "ImportSnapshot.MatchesSealedBooking"},
+			"sealFence":             {"type PrivateImportSeal", "destinationRecord.privateSeal", "destinationRecord.encodeSnapshot", "RetentionStore.ReadImportSnapshot", "RetentionStore.SaveImportSnapshot", "ImportSnapshot.MatchesSealedBooking"},
+			"sealCheckpoint":        {"type PrivateImportSeal", "destinationRecord.privateSeal", "RetentionStore.SealRecordedSet", "destinationRecord.encodeSnapshot", "RetentionStore.SaveImportSnapshot", "ImportSnapshot.issuedSnapshot", "ImportSnapshot.MatchesSealedBooking"},
 			"CheckPrivateSet":       {"type PrivateSetStorage", "RetentionStore.SealRecordedSet"},
 			"ComparePrivateMember":  {"type PrivateSetStorage", "RetentionStore.SealRecordedSet"},
 			"SealRecordedSet":       {"RetentionStore.SealRecordedSet"},
@@ -3161,6 +3174,10 @@ func bypass(store *RetentionStore) {
     _=x.closingStore
     _=x.closingChecksum
     _=x.finalExport
+    _=x.transferPosition
+    _=x.matchesTransfer
+    _=x.sealPosition
+    _=x.issuedSnapshot
     _=x.CloseExports
     _=x.hasPrivateSeal
     _=x.FrozenLayout
@@ -3171,6 +3188,9 @@ func bypass(store *RetentionStore) {
     _=ImportSnapshot{}
     _=x.snapshotSeal
     _=x.ReplaysSeal
+    _=x.MatchesSealedBooking
+    _=x.ManifestSHA256
+    _=x.ClosesTransfer
     _=x.snapshotManifest
     _=x.SaveImportSnapshot
     _=x.ReadImportSnapshot

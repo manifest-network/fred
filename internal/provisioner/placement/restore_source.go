@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
 // restoreSourceReservationStage closes the source-reservation lifetime over
@@ -19,6 +20,7 @@ type restoreSourceReservationStage interface {
 // record, including when the first request exits before creating a target.
 type restoreSourceReservation struct {
 	issuer      *Store
+	owner       operation.LeasePairID
 	revision    RecordRevision
 	backendName string
 	storageID   backendidentity.ID
@@ -38,6 +40,12 @@ func (source *restoreSourceReservation) validFor(store *Store) bool {
 // This grants no dispatch authority: baseline, inventory barriers, exact
 // reservation, namespace and target admission are rechecked at consumption.
 func (s *Store) reserveRestoreSource(leaseUUID string) (*restoreSourceReservation, error) {
+	return s.reserveRestoreSourceFor(leaseUUID, operation.LeasePairID{})
+}
+
+// reserveRestoreSourceFor records ownership at issuance. An independent
+// inspection can reserve the same record later without inheriting this pair.
+func (s *Store) reserveRestoreSourceFor(leaseUUID string, owner operation.LeasePairID) (*restoreSourceReservation, error) {
 	if leaseUUID == "" {
 		return nil, fmt.Errorf("%w: source lease UUID is required", ErrInvalidPlacement)
 	}
@@ -64,7 +72,7 @@ func (s *Store) reserveRestoreSource(leaseUUID string) (*restoreSourceReservatio
 		return nil, fmt.Errorf("%w: lease %q", ErrRestoreSourceUnavailable, leaseUUID)
 	}
 	source := &restoreSourceReservation{
-		issuer: s, revision: revision, backendName: record.Backend,
+		issuer: s, owner: owner, revision: revision, backendName: record.Backend,
 		storageID: s.backendStorageIDs[record.Backend],
 		principal: s.lifecycleCache[leaseUUID].principal,
 	}

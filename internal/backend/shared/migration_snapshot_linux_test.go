@@ -225,7 +225,7 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			none, err := s.ReadImportSnapshot(ctx, f.seal)
 			require.ErrorIs(t, err, ErrImportSnapshotAbsent)
 			require.Zero(t, none)
-			require.Empty(t, none.ManifestSHA256())
+			require.Empty(t, none.ManifestSHA256(f.scope))
 			require.False(t, none.ReplaysSeal(PrivateImportSeal{}))
 			charge := f.b.pool.destinations.total
 			budget := f.b.pool.destinations.budget.bytes
@@ -234,8 +234,13 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			before, seq := f.readerState(t)
 			got, err := s.SaveImportSnapshot(ctx, f.seal, f.layout)
 			require.NoError(t, err)
-			require.Equal(t, f.hash, got.ManifestSHA256())
-			require.NotEqual(t, f.scope.LayoutSHA256, got.ManifestSHA256())
+			require.Equal(t, f.hash, got.ManifestSHA256(f.scope))
+			require.True(t, got.MatchesSealedBooking(f.seal))
+			require.False(t, got.MatchesSealedBooking(PrivateImportSeal{}))
+			checkTerminalTransfer(t, f.scope, func(v migration.Transfer) bool {
+				return got.ManifestSHA256(v) != ""
+			})
+			require.NotEqual(t, f.scope.LayoutSHA256, got.ManifestSHA256(f.scope))
 			require.False(t, got.ReplaysSeal(f.seal))
 			after, now := f.readerState(t)
 			require.Equal(t, seq, now)
@@ -260,12 +265,14 @@ func TestImportSnapshotLocalRecovery(t *testing.T) {
 			require.ErrorIs(t, err, ErrTransferConflict)
 			local, err := s.ReadImportSnapshot(ctx, current)
 			require.NoError(t, err)
-			require.Equal(t, f.hash, local.ManifestSHA256())
+			require.Equal(t, f.hash, local.ManifestSHA256(f.scope))
 			checkpoint := f.b.snapshot(t)
 			replay, err := s.SaveImportSnapshot(ctx, current, f.layout)
 			require.NoError(t, err)
 			require.Equal(t, local, replay)
 			require.True(t, replay.ReplaysSeal(current))
+			require.False(t, replay.MatchesSealedBooking(got.snapshotSeal))
+			require.False(t, got.MatchesSealedBooking(current))
 			require.False(t, replay.ReplaysSeal(got.snapshotSeal))
 			require.Equal(t, checkpoint, f.b.snapshot(t))
 			require.Equal(t, budget, f.b.pool.destinations.budget.bytes)
@@ -304,7 +311,7 @@ func TestImportSnapshotContention(t *testing.T) {
 	require.NoError(t, err)
 	got, err := f.b.store.ReadImportSnapshot(ctx, current)
 	require.NoError(t, err)
-	require.Equal(t, f.hash, got.ManifestSHA256())
+	require.Equal(t, f.hash, got.ManifestSHA256(f.scope))
 }
 
 func TestImportSnapshotRefusesForeignAndStaleInputs(t *testing.T) {
@@ -503,7 +510,7 @@ func (f *snapshotFixture) checkClosedReadback(t *testing.T, ctx context.Context,
 	current := f.recoverSeal(t)
 	after, err := f.b.store.ReadImportSnapshot(ctx, current)
 	require.NoError(t, err)
-	require.Equal(t, f.hash, after.ManifestSHA256())
+	require.Equal(t, f.hash, after.ManifestSHA256(f.scope))
 }
 
 func TestImportSnapshotCancellation(t *testing.T) {
@@ -526,7 +533,7 @@ func TestImportSnapshotCancellation(t *testing.T) {
 			require.Zero(t, read)
 		} else {
 			require.NoError(t, err)
-			require.Equal(t, f.hash, read.ManifestSHA256())
+			require.Equal(t, f.hash, read.ManifestSHA256(f.scope))
 		}
 		require.Equal(t, charge, f.b.pool.destinations.total)
 		f.denyRefund(t)
@@ -614,7 +621,7 @@ func rejectDamagedSnapshot(t *testing.T, running bool) {
 	current := f.recoverSeal(t)
 	healthy, err := f.b.store.ReadImportSnapshot(ctx, current)
 	require.NoError(t, err)
-	require.Equal(t, f.hash, healthy.ManifestSHA256())
+	require.Equal(t, f.hash, healthy.ManifestSHA256(f.scope))
 }
 
 func (f *snapshotFixture) rejectSnapshotDamage(t *testing.T, refresh bool, corrupt func(*destinationRecord)) {
@@ -806,8 +813,40 @@ func TestImportSnapshotScratchToDurable(t *testing.T) {
 				seal := f.recoverSeal(t)
 				read, err := f.b.store.ReadImportSnapshot(ctx, seal)
 				require.NoError(t, err)
-				require.Equal(t, saved.ManifestSHA256(), read.ManifestSHA256())
+				require.Equal(t, saved.ManifestSHA256(f.scope), read.ManifestSHA256(f.scope))
 			})
 		}
+	}
+}
+
+// All mutations except the zero value are individually well-formed scopes.
+// Neither journal can substitute an adjacent epoch, member or different set.
+func checkTerminalTransfer(t *testing.T, last migration.Transfer, matches func(migration.Transfer) bool) {
+	t.Helper()
+	require.True(t, matches(last))
+	require.False(t, matches(migration.Transfer{}))
+	changeDigest := func(value string) string {
+		if value[0] == '1' {
+			return "2" + value[1:]
+		}
+		return "1" + value[1:]
+	}
+	for _, change := range []func(*migration.Transfer){
+		func(v *migration.Transfer) { v.Epoch++ },
+		func(v *migration.Transfer) { v.Source.Intent.PlacementRevision++ },
+		func(v *migration.Transfer) { v.Source.Intent.IntentSHA256 = changeDigest(v.Source.Intent.IntentSHA256) },
+		func(v *migration.Transfer) { v.Volume-- },
+		func(v *migration.Transfer) { v.Source.Generation++ },
+		func(v *migration.Transfer) { v.Source.SourceFence++ },
+		func(v *migration.Transfer) { v.DestinationFence++ },
+		func(v *migration.Transfer) { v.Source.RowSHA256 = changeDigest(v.Source.RowSHA256) },
+		func(v *migration.Transfer) { v.Source.OriginSHA256 = changeDigest(v.Source.OriginSHA256) },
+		func(v *migration.Transfer) { v.LayoutSHA256 = changeDigest(v.LayoutSHA256) },
+	} {
+		other := last
+		change(&other)
+		require.NoError(t, other.Validate())
+		require.NotEqual(t, other, last)
+		require.False(t, matches(other))
 	}
 }
