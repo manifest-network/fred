@@ -187,7 +187,7 @@ module migrationRetirementInventory {
     val complete = obs.complete or f == TrustPartial
     val readable = obs.principal or f == TrustHalf
     val proves = identity and known and complete and readable and
-      (obs.provision or f == TrustRetention) and (not(obs.overlap) or f == PromoteOverlap)
+      (obs.provision or not(busy) or f == TrustRetention) and (not(obs.overlap) or f == PromoteOverlap)
     if (prior == Disputed and f != ForgetDispute) Disputed
     else if (prior == Held and not(busy) and f == TrustIdle) Confirmed
     else if (not(identity)) Disputed
@@ -316,7 +316,7 @@ module migrationRetirementInventory {
       s.owner == before.owner, s.outcome == Excluded,
     }
     else if (conflict) s.owner == Disputed and s.outcome == Blocked
-    else if (held and exact) s.owner == Confirmed and s.outcome == Reaffirmed
+    else if (held and (exact or (not(before.busy) and s.report == Retention))) s.owner == Confirmed and s.outcome == Reaffirmed
     else if (held or s.report == PartialPrincipal) s.owner == Held and s.outcome == Blocked
     else s.owner == Confirmed and s.outcome == Preserved
   }
@@ -357,7 +357,7 @@ module migrationRetirementInventory {
   val neverHeldLive = not(s.at.busy and s.at.owner == Held and s.outcome == Reaffirmed)
   val neverHeldReopened = not(reopenedHold and s.outcome == Reaffirmed)
   val neverIdleMismatch = not(reopenedHold and s.outcome == Blocked and s.report == WrongTenant)
-  val neverIdleRetention = not(reopenedHold and s.outcome == Blocked and s.report == Retention)
+  val neverIdleRetention = not(reopenedHold and s.outcome == Reaffirmed and s.report == Retention)
   val neverRouted = not(s.reservation == Granted and s.outcome == Preserved and s.report == Retention)
   val neverMixedReport = not(s.outcome == Blocked and s.report == Mixed and s.owner == Disputed)
   val neverSpent = not(s.staleSpent and s.ticket == New and s.settlement == Refused)

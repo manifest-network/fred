@@ -95,7 +95,7 @@ module migrationRetirementInventoryTests {
     .expect(safe and s.outcome == Excluded and s.generation == Spent and not(available))
   run reopenedRetentionTest = init.then(retire).then(quarantine(true)).then(restart(Correct)).then(begin).then(seal(Retention))
     .then(applyInventory).then(use(Correct))
-    .expect(safe and s.outcome == Blocked and s.generation == Spent and not(available))
+    .expect(safe and s.outcome == Reaffirmed and s.generation == Spent and available and s.reservation == Granted)
   run healthyPartialPeerTest = init.then(retire).then(begin).then(seal(PartialPeer)).then(applyInventory).then(use(Correct))
     .expect(safe and s.outcome == Preserved and s.generation == Spent and available)
   run livePartialPeerTest = init.then(retire).then(quarantine(true)).then(begin).then(seal(PartialPeer)).then(applyInventory)

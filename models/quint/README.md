@@ -164,7 +164,7 @@ that an outcome is reachable, not a guarantee that it eventually occurs.
 | [migration_storage_return](migration_storage_return.qnt) | One storage callback around a local transfer. Keep inspection and setup separate from launch. Require the exact receipt, successful storage postcheck and live original caller, session, borrow and journal after the wait. Recheck the storage caller and worker domain after the exclusive borrow ends. | 1,571 |
 | [migration_dispatch](migration_dispatch.qnt) | Check both roles, receipt ownership, journal and earlier deadlines. A returning or panicking adapter cancels before the domain joins a sender, preparation or receiver. Cleanup needs a responsive borrower and fair retirement and unlock. Keep both claims charged. The deadline model checks detached, earlier, equal and later storage deadlines with delayed timer delivery at entry, issuance, journal confirmation and after releasing the worker domain. | 674 / 143 |
 | [migration_adapters](migration_adapters.qnt) | Two XFS storage owners around the same exchange. Keep reservations and pins until their independent checks finish. Distinguish the final inspection, journal confirmation, close and return. Exercise late shutdown, cancellation, store loss and failures on either host. | 485 |
-| [migration_retirement_inventory](migration_retirement_inventory.qnt) | Retire a confirmed or detached generation while an inventory or callback holds an older observation. A sibling can resume work while the disputed owner remains quarantined. | 1,486 |
+| [migration_retirement_inventory](migration_retirement_inventory.qnt) | Retire a confirmed or detached generation while an inventory or callback holds an older observation. A sibling can resume work while the disputed owner remains quarantined. | 1,464 |
 | [migration_retained_placement](migration_retained_placement.qnt) | Reopen a confirmed typed placement with its lifecycle active or consumed. Distinguish a terminal callback from inconsistent rows and forbid a second publication. | 146 with faults, 21 for progress |
 | [migration_adapter_commit](migration_adapter_commit.qnt) | Check both original lifetimes at the journal writer even if notifications lag. Separate a durable write from permission to acknowledge it. | 396 |
 | [migration_durable_receipt](migration_durable_receipt.qnt) | Distinguish delayed writer errors from independent reader and barrier errors. Check private metadata ordering, original handles, the last storage observation and single-use dispatch. | 443 |
@@ -242,8 +242,9 @@ teardown owner. Both cases withdraw lifecycle authority.
 
 A rejected read can leave one owner on hold. A complete, matching
 provision from the sole reporter can lift that hold during an operation
-or after restart. In-flight trusted rows that cannot reaffirm ownership
-are excluded. A contradiction on a held revision must survive ticket return
+or after restart; once idle, a complete sole retention report can also
+lift that hold without reviving lifecycle authority. In-flight trusted
+rows that cannot reaffirm ownership are excluded. A contradiction on a held revision must survive ticket return
 and restart. It revokes settlement and source access immediately. The next
 exact sweep records the dispute or quarantines the live generation while
 preserving the known teardown owner. A sweep predating retirement cannot
