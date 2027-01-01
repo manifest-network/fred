@@ -132,7 +132,9 @@ func (batch *inventoryBatch) stageChange(owner inventoryOwner, change *inventory
 	}
 	current := owner.capability
 	if !owner.hasCapability && change.lifecycle == nil &&
-		change.placement.Conflict && !change.placement.untrustedPositive {
+		change.placement.Conflict && (!change.placement.untrustedPositive ||
+		change.placement.Backend != "" || change.placement.Attempt != "" ||
+		len(change.placement.ConflictBackends) != 1) {
 		sentinel := quarantinedLifecycle()
 		change.lifecycle = &sentinel
 	}

@@ -1293,3 +1293,135 @@ func TestPinnedRetentionSurvivesConcurrentCompleteSweep(t *testing.T) {
 		require.ErrorIs(t, err, ErrRestoreSourceUnavailable, "superseded sweep must not grant pinnedRetention proof")
 	})
 }
+
+func TestUnownedHoldEscalatedToPeerConflictPersistsSentinel(t *testing.T) {
+	const lease = reconciliationSweepLease
+	s := newTestStore(t)
+	requireAdmissionBaseline(t, s, "backend-a", "backend-b")
+	c, err := s.BindOperationCoordinator(nil)
+	require.NoError(t, err)
+	e := bindExecutionForTest(t, c, executionRuntime("backend-a", "backend-b"))
+	rec, err := reconciliationCoordinatorWithReaderForTest(t, e, &reconciliationSweepReader{})
+	require.NoError(t, err)
+
+	// Sweep 1: unowned hold on backend-a (legitimately has no lifecycle row on disk).
+	sweep1, err := rec.BeginSweep()
+	require.NoError(t, err)
+	require.NoError(t, sweep1.RecordProvision("backend-a", testBackendStorageID("backend-a"), []backend.ProvisionInfo{
+		{LeaseUUID: lease, BackendName: "backend-a", LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationUnusable}},
+	}))
+	require.NoError(t, sweep1.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
+	require.NoError(t, sweep1.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+	require.NoError(t, sweep1.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+	require.NoError(t, sweep1.SealInventory())
+	_, err = sweep1.Project()
+	require.NoError(t, err)
+	sweep1.End()
+	require.Equal(t, "backend-a", s.Lookup(lease).unownedHoldReporter())
+	_, hasCap := s.lifecycleCache[lease]
+	require.False(t, hasCap)
+
+	// Sweep 2: backend-b also reports the lease, escalating to a 2-peer conflict
+	// that still carries untrustedPositive=true. stageChange must persist a
+	// quarantinedLifecycle sentinel so offline inspection finds no missing lifecycle row.
+	sweep2, err := rec.BeginSweep()
+	require.NoError(t, err)
+	require.NoError(t, sweep2.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
+	require.NoError(t, sweep2.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
+	require.NoError(t, sweep2.RecordProvision("backend-b", testBackendStorageID("backend-b"), []backend.ProvisionInfo{
+		{LeaseUUID: lease, BackendName: "backend-b", Tenant: "tenant-test", ProviderUUID: freshTestProviderUUID},
+	}))
+	require.NoError(t, sweep2.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+	require.NoError(t, sweep2.SealInventory())
+	_, err = sweep2.Project()
+	require.NoError(t, err)
+	sweep2.End()
+
+	got := s.Lookup(lease)
+	require.True(t, got.Conflict)
+	require.True(t, got.untrustedPositive)
+	require.Equal(t, []string{"backend-a", "backend-b"}, got.ConflictBackends)
+	require.Empty(t, got.unownedHoldReporter())
+	cap, hasCap := s.lifecycleCache[lease]
+	require.True(t, hasCap, "escalated unowned peer conflict must persist quarantined lifecycle sentinel")
+	require.True(t, cap.quarantined)
+
+	path := s.db.Path()
+	require.NoError(t, s.Close())
+	expectation, err := NewAuthorityExpectation(freshTestProviderUUID, []string{"backend-a", "backend-b"})
+	require.NoError(t, err)
+	inspection, err := InspectAuthorityFile(path, expectation)
+	require.NoError(t, err)
+	require.NotContains(t, authorityDiagnosticCodes(inspection), "placement_lifecycle_missing")
+}
+
+func TestCallbackReleaseAndFinishSerializeWithCompleteRestore(t *testing.T) {
+	t.Run("releaseCallback waits for dispatchMu", func(t *testing.T) {
+		f := newRestoreDispatchFixture(t, "restore-src-ser-rel", "restore-dst-ser-rel")
+		call := requireRestoreCall(t, f.coordinator, f.bound)
+		cb := f.coordinator.tryClaimCallback("restore-dst-ser-rel", f.initiation.ID())
+		require.True(t, cb.Claimed())
+
+		// Hold dispatchMu (modeling completeRestore between callbackOwnsDispatch and AbortDispatch).
+		f.coordinator.dispatchMu.Lock()
+		done := make(chan bool, 1)
+		go func() {
+			done <- f.coordinator.releaseCallback(cb.Claim())
+		}()
+		select {
+		case <-done:
+			f.coordinator.dispatchMu.Unlock()
+			require.Fail(t, "releaseCallback must serialize under dispatchMu so Registry cannot transition mid-completeRestore")
+		case <-time.After(30 * time.Millisecond):
+		}
+		require.True(t, f.coordinator.callbackOwnsDispatch(call.dispatch.operation))
+		res := f.coordinator.completeCallbackOwnedRestore(call.dispatch, false)
+		f.coordinator.dispatchMu.Unlock()
+
+		require.NoError(t, res.Err())
+		require.Equal(t, DispatchPreserved, res.Disposition())
+		require.Empty(t, f.store.restoreClaims)
+		require.True(t, <-done)
+		require.True(t, f.coordinator.RuntimeController().Contains("restore-dst-ser-rel"))
+	})
+
+	t.Run("concurrent callback release and completeRestore never produce DispatchInvalid", func(t *testing.T) {
+		for _, mode := range []string{"release-refused", "release-accepted", "confirm-refused", "refuse-refused"} {
+			t.Run(mode, func(t *testing.T) {
+				for i := range 25 {
+					src := fmt.Sprintf("restore-src-race-%s-%d", mode, i)
+					dst := fmt.Sprintf("restore-dst-race-%s-%d", mode, i)
+					f := newRestoreDispatchFixture(t, src, dst)
+					call := requireRestoreCall(t, f.coordinator, f.bound)
+					cb := f.coordinator.tryClaimCallback(dst, f.initiation.ID())
+					require.True(t, cb.Claimed())
+
+					start := make(chan struct{})
+					cbDone := make(chan error, 1)
+					go func() {
+						<-start
+						switch mode {
+						case "release-refused", "release-accepted":
+							f.coordinator.releaseCallback(cb.Claim())
+							cbDone <- nil
+						case "confirm-refused":
+							cbDone <- f.coordinator.finishConfirmedCallback(cb.Claim())
+						case "refuse-refused":
+							cbDone <- f.coordinator.finishRefusedCallback(cb.Claim())
+						}
+					}()
+					close(start)
+					outcome := refusedRestoreOutcomeForTest(t)
+					if mode == "release-accepted" {
+						outcome = backend.ConservativeRestoreCallOutcome(nil)
+					}
+					res := f.coordinator.completeRestore(call, outcome)
+					require.NoError(t, <-cbDone)
+					require.NotEqual(t, DispatchInvalid, res.Disposition(), "err=%v", res.Err())
+					require.NoError(t, res.Err())
+					require.Empty(t, f.store.restoreClaims)
+				}
+			})
+		}
+	})
+}

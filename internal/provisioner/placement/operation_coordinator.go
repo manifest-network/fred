@@ -1415,8 +1415,12 @@ func (coordinator *OperationCoordinator) validCallbackClaim(
 }
 
 func (coordinator *OperationCoordinator) observeCallbackSuccess(claim CallbackSettlementClaim) bool {
-	return coordinator.validCallbackClaim(claim) &&
-		coordinator.operations.ObserveCallbackSuccess(claim.registry)
+	if !coordinator.validCallbackClaim(claim) {
+		return false
+	}
+	coordinator.dispatchMu.Lock()
+	defer coordinator.dispatchMu.Unlock()
+	return coordinator.operations.ObserveCallbackSuccess(claim.registry)
 }
 
 // ReleaseCallback releases both unconsumed claims. It is the only valid action
@@ -1425,6 +1429,8 @@ func (coordinator *OperationCoordinator) releaseCallback(claim CallbackSettlemen
 	if !coordinator.validCallbackClaim(claim) {
 		return false
 	}
+	coordinator.dispatchMu.Lock()
+	defer coordinator.dispatchMu.Unlock()
 	placementReleased := coordinator.store.releaseAttemptClaim(claim.placement)
 	registryReleased := coordinator.operations.ReleaseCallback(claim.registry)
 	return placementReleased && registryReleased
@@ -1441,6 +1447,8 @@ func (coordinator *OperationCoordinator) finishConfirmedCallback(
 		return errors.New("callback settlement claim belongs to another coordinator")
 	}
 	applied, err := coordinator.store.confirmClaimedAttempt(claim.placement)
+	coordinator.dispatchMu.Lock()
+	defer coordinator.dispatchMu.Unlock()
 	if err != nil {
 		coordinator.operations.ReleaseCallback(claim.registry)
 		return err
@@ -1477,10 +1485,15 @@ func (coordinator *OperationCoordinator) finishRefusedCallback(
 		}
 		return ErrOperationSettlementGenerationUnavailable
 	}
-	if !coordinator.operations.FinishCallback(claim.registry) {
-		coordinator.releaseCallback(claim)
+	coordinator.dispatchMu.Lock()
+	finished := coordinator.operations.FinishCallback(claim.registry)
+	if !finished {
+		coordinator.store.releaseAttemptClaim(claim.placement)
+		coordinator.operations.ReleaseCallback(claim.registry)
+		coordinator.dispatchMu.Unlock()
 		return errors.New("lost exact Registry callback claim before placement refusal")
 	}
+	coordinator.dispatchMu.Unlock()
 	applied, err := coordinator.store.refuseClaimedAttempt(claim.placement)
 	if err != nil {
 		return err
