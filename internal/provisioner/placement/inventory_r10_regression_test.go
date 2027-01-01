@@ -2274,7 +2274,7 @@ func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T
 		require.True(t, ok)
 		require.False(t, fenced.retained)
 
-		// First sighting or unowned-hold resolution with !storageID.Valid() and RestrictTenant keeps unowned hold + dispute.
+		// First sighting or unowned-hold resolution with !storageID.Valid() and RestrictTenant anchors quarantine + localTenant.
 		for _, tc := range []struct {
 			owner inventoryOwner
 			prior inventoryDispute
@@ -2296,9 +2296,40 @@ func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T
 		} {
 			ch, ok := (inventoryInput{owner: tc.owner, report: tc.rep, prior: tc.prior, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
 			require.True(t, ok)
-			require.True(t, ch.placement.isUnownedHold())
-			require.Nil(t, ch.lifecycle)
-			require.Equal(t, "tenant-a", ch.dispute.RestrictTenant)
+			require.Equal(t, "backend-a", ch.placement.Backend)
+			require.NotNil(t, ch.lifecycle)
+			require.NoError(t, validateLifecycleCapability(*ch.lifecycle))
+			require.Equal(t, "backend-a", ch.lifecycle.backend)
+			require.True(t, ch.lifecycle.quarantined)
+			require.False(t, ch.lifecycle.localStorage.Valid())
+			require.Equal(t, "tenant-a", ch.lifecycle.localTenant)
+			// Follow-up live provision cannot un-quarantine; contradictory tenant contradicts.
+			follow := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: Placement{Backend: "backend-a", revision: 4}, capability: *ch.lifecycle}
+			sameCh := (inventoryInput{owner: follow, observed: true, protection: inventoryWritable, complete: true, now: now, report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}}}).decide().(*inventoryChange)
+			require.True(t, sameCh.lifecycle.quarantined)
+			require.Equal(t, "tenant-a", sameCh.lifecycle.localTenant)
+			otherAssessed := follow.assess(inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}, principal: runtimePrincipal{tenant: "tenant-b", providerUUID: freshTestProviderUUID}}, "")
+			require.Equal(t, ownerContradiction, otherAssessed.identity)
 		}
+
+		// Omitted storageID on Unknown attempt read over storage-pinned incumbent places a reversible hold unless tenant contradicts both.
+		attPin := inventoryOwner{
+			lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true,
+			record:     Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 6},
+			capability: lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+		}
+		for _, ten := range []string{"", "tenant-old", req.Tenant()} {
+			ch := (inventoryInput{
+				owner: attPin, observed: true, protection: inventoryWritable, complete: true, now: now,
+				report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: runtimePrincipal{tenant: ten, providerUUID: freshTestProviderUUID}},
+			}).decide().(*inventoryChange)
+			require.True(t, ch.placement.untrustedPositive, "tenant=%q must place reversible hold", ten)
+			require.False(t, ch.placement.ConflictOwnersUnknown, "tenant=%q must not permanently brick attempt", ten)
+		}
+		contra := (inventoryInput{
+			owner: attPin, observed: true, protection: inventoryWritable, complete: true, now: now,
+			report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: runtimePrincipal{tenant: "tenant-third", providerUUID: freshTestProviderUUID}},
+		}).decide().(*inventoryChange)
+		require.True(t, contra.placement.ConflictOwnersUnknown)
 	})
 }

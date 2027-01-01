@@ -217,12 +217,11 @@ func (input inventoryInput) decide() inventoryDecision {
 		}
 		if change != nil && owner.firstDiscovery(report.name) && change.lifecycle != nil &&
 			change.lifecycle.backend == "" && !change.lifecycle.localStorage.Valid() {
-			// An unanchored quarantined capability cannot persist localTenant;
-			// keep the unowned hold and durable restriction instead of promoting.
-			return &inventoryChange{
-				placement: projectUntrustedPositive(record, owner.exists, report.reporters, input.now),
-				dispute:   denial,
-			}
+			// Anchor the quarantined row to the reporter so localTenant persists
+			// without clearing quarantine or leaving firstDiscovery open.
+			anchored := *change.lifecycle
+			anchored.backend = report.name
+			change.lifecycle = &anchored
 		}
 		if change != nil && !owner.hasCapability && change.lifecycle == nil {
 			if change.placement.isUnownedHold() {

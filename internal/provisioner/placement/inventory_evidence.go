@@ -412,7 +412,7 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 	unknown := generation.Kind == LifecycleObservationUnknown
 	current := c.backend == name && lifecycleObservationConsistent(generation, true, c)
 	if unknown && c.backend == "" && record.Backend == name && c.localStorage.Valid() &&
-		c.localStorage == report.storageID {
+		(!report.storageID.Valid() || c.localStorage == report.storageID) {
 		current = true
 	}
 	attempt := marker != markerInvalid && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == c.attemptID))
@@ -427,8 +427,11 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		attempt = attempt && request.Tenant() == observed.tenant
 	}
 	if unknown && (c.backend == name || (c.backend == "" && record.Backend == name && c.localStorage.Valid())) {
-		if c.backend == "" && c.localStorage != report.storageID {
+		if c.backend == "" && report.storageID.Valid() && c.localStorage != report.storageID {
 			return ownerContradiction
+		}
+		if c.backend == "" && !report.storageID.Valid() {
+			return ownerRejected
 		}
 		// For a tenant-bound incumbent, place a durable hold on cross-tenant or
 		// omitted-tenant Unknown reads (while letting exact Typed(attemptID) settle).
