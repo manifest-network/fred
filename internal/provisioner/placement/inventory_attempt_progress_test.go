@@ -1,0 +1,228 @@
+package placement
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend"
+)
+
+func TestInventoryAttemptBarrierDuringOperation(t *testing.T) {
+	const lease, sibling = reconciliationSweepLease, fencedAvailabilitySibling
+	for _, scenario := range []string{"exact", "after hold", "missing principal", "wrong tenant", "unknown generation", "missing peer"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newReaffirmationFixture(t, false)
+			setProviderControlPlaneForTest(t, f.coordinator.execution, nil)
+			row := scenario
+			if scenario == "after hold" {
+				f.quarantine(t)
+				row = "exact"
+			}
+			for pass := range 2 {
+				sweep := f.observeWithSibling(t, row, sibling)
+				require.True(t, sweep.WasInFlight(lease))
+				projected, err := sweep.Project()
+				require.NoError(t, err)
+				require.True(t, projected.fenced(lease))
+				if row != "exact" {
+					require.False(t, projected.AdmissionBaseline().Valid())
+					sweep.End()
+					return
+				}
+				require.True(t, projected.AdmissionBaseline().Valid())
+				action, disposition, err := projected.ObserveLiveAction(t.Context(), sibling)
+				require.NoError(t, err)
+				require.Equal(t, ReconciliationObservationReady, disposition)
+				require.True(t, f.reconciliation.ReleaseAction(action))
+				sweep.End()
+				require.Equal(t, StateAttempting, f.store.Lookup(lease).State())
+				require.NoError(t, f.store.leaseSideEffectError(sibling))
+				require.NotZero(t, f.store.pendingInventorySweepID)
+				require.Len(t, f.store.unprojectedPositives[lease], 1, "pass %d", pass)
+				blocked := f.store.leaseSideEffectError(lease)
+				require.ErrorIs(t, blocked, ErrUnprojectedInventoryPositive)
+				require.False(t, inventorySweepPending(blocked), "the sweep has already projected")
+			}
+			admission := f.coordinator.tryClaimCallback(lease, f.initiation.ID())
+			require.True(t, admission.Claimed())
+			require.ErrorIs(t, f.coordinator.finishRefusedCallback(admission.Claim()), ErrUnprojectedInventoryPositive)
+		})
+	}
+}
+
+func TestInventoryAttemptBarrierWithRetainedSibling(t *testing.T) {
+	const lease, sibling = reconciliationSweepLease, fencedAvailabilitySibling
+	for _, next := range []string{"covered", "missing reporter", "abandoned", "restart", "interrupted restart"} {
+		t.Run(next, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			s := f.store
+			saved := requireTypedAttempt(t, s, sibling, "backend-b", requireOperationID(t, "9835"))
+			ok, err := confirmAttemptForTest(s, saved)
+			require.NoError(t, err)
+			require.True(t, ok)
+			id := requireOperationID(t, "9836")
+			requireTypedAttempt(t, s, lease, "backend-a", id)
+			claim, ok, err := s.claimAttempt(lease, id)
+			require.NoError(t, err)
+			require.True(t, ok)
+			live := []backend.ProvisionInfo{{
+				LeaseUUID: lease, BackendName: "backend-a", Tenant: "tenant-test", ProviderUUID: freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id.String()},
+			}}
+			retained := []backend.RetainedLease{{LeaseUUID: sibling}}
+			for range 3 {
+				f.projectFull(t, live, nil, nil, retained)
+				require.True(t, s.CurrentAdmissionBaseline().Valid())
+				require.Len(t, s.unprojectedPositives[lease], 1)
+				res, err := s.reserveRestoreSource(sibling)
+				require.NoError(t, err)
+				require.NotNil(t, res.retention)
+				require.True(t, s.releaseRestoreSource(res))
+			}
+			require.True(t, s.releaseAttemptClaim(claim))
+			if next == "covered" {
+				f.projectFull(t, nil, nil, nil, retained)
+				require.Zero(t, s.pendingInventorySweepID)
+				require.NoError(t, s.leaseSideEffectError(lease))
+				applied, err := refuseOperationForTest(s, lease, "backend-a", id)
+				require.NoError(t, err)
+				require.True(t, applied)
+				return
+			}
+			if next == "abandoned" || next == "interrupted restart" {
+				sweep, err := f.reconciler.BeginSweep()
+				require.NoError(t, err)
+				require.NoError(t, sweep.SealInventory())
+				sweep.End()
+				require.False(t, s.CurrentAdmissionBaseline().Valid())
+			}
+			if next == "missing reporter" {
+				sweep, err := f.reconciler.BeginSweep()
+				require.NoError(t, err)
+				storage := testBackendStorageID("backend-b")
+				require.NoError(t, sweep.RecordProvision("backend-b", storage, nil))
+				require.NoError(t, sweep.RecordRetention("backend-b", storage, []string{sibling}))
+				require.NoError(t, sweep.SealInventory())
+				projected, err := sweep.Project()
+				require.NoError(t, err)
+				require.False(t, projected.Complete())
+				require.False(t, projected.HasPruneAbsence(lease))
+				sweep.End()
+				require.NoError(t, s.leaseSideEffectError(sibling))
+				res, err := s.reserveRestoreSource(sibling)
+				require.ErrorIs(t, err, ErrRestoreSourceUnavailable, "an incomplete sweep cannot renew a retention proof")
+				require.Nil(t, res)
+			}
+			require.NotZero(t, s.pendingInventorySweepID)
+			require.ErrorIs(t, s.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive)
+			path := s.db.Path()
+			require.NoError(t, s.Close())
+			reopened, err := newStoreForTest(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+			require.False(t, reopened.CurrentAdmissionBaseline().Valid())
+			require.ErrorIs(t, reopened.leaseSideEffectError(sibling), ErrUnprojectedInventoryPositive)
+			applied, err := refuseOperationForTest(reopened, lease, "backend-a", id)
+			require.ErrorIs(t, err, ErrUnprojectedInventoryPositive)
+			require.False(t, applied)
+			requireAdmissionBaseline(t, reopened, "backend-a", "backend-b")
+			require.NoError(t, reopened.leaseSideEffectError(sibling))
+			require.Zero(t, reopened.pendingInventorySweepID)
+		})
+	}
+}
+
+func TestRestartRecoversHealthySiblingsWhileQuarantinedAttemptStaysPending(t *testing.T) {
+	const lease, sibling = reconciliationSweepLease, fencedAvailabilitySibling
+	f := newR5SweepFixture(t)
+	s := f.store
+
+	// Confirm sibling on backend-b so it can use pinned retention after restart.
+	saved := requireTypedAttempt(t, s, sibling, "backend-b", requireOperationID(t, "9837"))
+	ok, err := confirmAttemptForTest(s, saved)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Retention quarantines the older generation while preserving the pending attempt.
+	id := requireOperationID(t, "9838")
+	requireTypedAttempt(t, s, lease, "backend-a", id)
+	f.projectFull(t, []backend.ProvisionInfo{{
+		LeaseUUID: lease, BackendName: "backend-a", Tenant: "tenant-test", ProviderUUID: freshTestProviderUUID,
+		LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy},
+	}}, nil, nil, nil)
+	retained := []backend.RetainedLease{{LeaseUUID: sibling}}
+	f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease}}, nil, retained)
+	require.True(t, s.lifecycleCache[lease].quarantined)
+	require.Equal(t, "backend-a", s.Lookup(lease).Attempt)
+
+	liveAttempt := []backend.ProvisionInfo{{
+		LeaseUUID: lease, BackendName: "backend-a", Tenant: "tenant-test", ProviderUUID: freshTestProviderUUID,
+		LifecycleGeneration: &backend.LifecycleGenerationObservation{
+			Kind: backend.LifecycleGenerationTyped, ID: lifecycleIDFromOperation(t, id).String(),
+		},
+	}}
+	// Before restart, observing the quarantined pending attempt keeps the lease fenced
+	// and pendingInventorySweepID non-zero without stalling healthy siblings.
+	f.projectFull(t, liveAttempt, nil, nil, retained)
+	require.NotZero(t, s.pendingInventorySweepID)
+	require.False(t, s.inventoryRecoveryRequired)
+	require.True(t, s.CurrentAdmissionBaseline().Valid())
+
+	// The durable sweep marker requires recovery on every restart.
+	path := s.db.Path()
+	require.NoError(t, s.Close())
+	reopened, err := newStoreForTest(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	require.True(t, reopened.inventoryRecoveryRequired)
+	require.False(t, reopened.CurrentAdmissionBaseline().Valid())
+	require.ErrorIs(t, reopened.leaseSideEffectError(sibling), ErrUnprojectedInventoryPositive)
+
+	rf := bindR5SweepFixture(t, reopened)
+
+	// An incomplete sweep after restart must keep global recovery active.
+	rf.backendB.retentions = retained
+	partial, err := rf.reconciler.BeginSweep()
+	require.NoError(t, err)
+	pB, err := partial.CollectProvisionInventory(t.Context(), "backend-b")
+	require.NoError(t, err)
+	rB, err := partial.CollectRetentionInventory(t.Context(), "backend-b")
+	require.NoError(t, err)
+	_, err = partial.RecordBackendInventory(pB, rB)
+	require.NoError(t, err)
+	require.NoError(t, partial.SealInventory())
+	_, err = partial.Project()
+	require.NoError(t, err)
+	partial.End()
+	require.True(t, reopened.inventoryRecoveryRequired)
+	require.False(t, reopened.CurrentAdmissionBaseline().Valid())
+
+	// Once every backend answers, only the identified target needs to wait.
+	before := reopened.lifecycleCache[lease]
+	for range 2 {
+		rf.projectFull(t, liveAttempt, nil, nil, retained)
+		require.False(t, reopened.inventoryRecoveryRequired)
+		require.NotZero(t, reopened.pendingInventorySweepID)
+		require.True(t, reopened.CurrentAdmissionBaseline().Valid())
+		require.NoError(t, reopened.leaseSideEffectError(sibling))
+		res, err := reopened.reserveRestoreSource(sibling)
+		require.NoError(t, err)
+		require.NotNil(t, res.retention)
+		require.True(t, reopened.releaseRestoreSource(res))
+		require.ErrorIs(t, reopened.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive)
+		require.Equal(t, before, reopened.lifecycleCache[lease])
+		require.Equal(t, id, reopened.Lookup(lease).AttemptOperationID())
+	}
+	refused, err := refuseOperationForTest(reopened, lease, "backend-a", id)
+	require.ErrorIs(t, err, ErrUnprojectedInventoryPositive)
+	require.False(t, refused)
+
+	// A subsequent restart must still re-enter recovery mode from the durable marker.
+	require.NoError(t, reopened.Close())
+	reopened2, err := newStoreForTest(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened2.Close()) })
+	require.True(t, reopened2.inventoryRecoveryRequired)
+	require.False(t, reopened2.CurrentAdmissionBaseline().Valid())
+}

@@ -59,12 +59,26 @@ type inventoryWrite struct {
 // A batch is assembled in lease order. A lifecycle change always has
 // its own new placement revision, including on a placement conflict.
 type inventoryBatch struct {
-	revision      uint64
-	result        projectionResult
-	writes        []inventoryWrite
-	disputes      map[string]inventoryDispute
-	retained      map[string]string
-	exactAttempts []string
+	revision         uint64
+	result           projectionResult
+	writes           []inventoryWrite
+	disputes         map[string]inventoryDispute
+	retained         map[string]string
+	exactAttempts    []string
+	requiresRecovery bool
+}
+
+func (batch *inventoryBatch) withhold(lease string, barrier inventoryBarrier) {
+	batch.result.markFenced(lease)
+	batch.result.unresolvedPositives[lease] = struct{}{}
+	switch barrier {
+	case claimedAttempt:
+		batch.exactAttempts = append(batch.exactAttempts, lease)
+	case identifiedAttempt:
+		// Keep the lease barrier and the durable restart marker.
+	default:
+		batch.requiresRecovery = true
+	}
 }
 
 func (batch *inventoryBatch) stage(input inventoryInput) error {
@@ -77,19 +91,14 @@ func (batch *inventoryBatch) stage(input inventoryInput) error {
 		batch.result.markFenced(lease)
 		dispute = d.dispute
 	case inventoryUnresolved:
-		batch.result.markFenced(lease)
-		batch.result.unresolvedPositives[lease] = struct{}{}
-		if d.exactAttempt {
-			batch.exactAttempts = append(batch.exactAttempts, lease)
-		}
+		batch.withhold(lease, d.barrier)
 		dispute = d.dispute
 	case *inventoryChange:
 		if d == nil {
 			return ErrInvalidInventoryEvidence
 		}
-		if d.keepPositive {
-			batch.result.markFenced(lease)
-			batch.result.unresolvedPositives[lease] = struct{}{}
+		if d.keepPositive != noBarrier {
+			batch.withhold(lease, d.keepPositive)
 		}
 		return batch.stageChange(input.owner, d)
 	default:
@@ -113,6 +122,11 @@ func (batch *inventoryBatch) stageChange(owner inventoryOwner, change *inventory
 		batch.retained[owner.lease] = change.placement.Backend
 	}
 	current := owner.capability
+	if !owner.hasCapability && change.lifecycle == nil &&
+		change.placement.Conflict && !change.placement.untrustedPositive {
+		sentinel := quarantinedLifecycle()
+		change.lifecycle = &sentinel
+	}
 	if change.lifecycle != nil {
 		write.capability = *change.lifecycle
 	}
@@ -188,7 +202,7 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 		recoveryCovered, excusedReporters = s.inheritedFenceCoveredLocked(projection.AbsenceEvidence)
 	}
 	abandonedReporters := []string(nil)
-	if (!s.inventoryRecoveryRequired || recoveryCovered) && !unresolvedPositive {
+	if (!fence.inheritedPending && !s.inventoryRecoveryRequired || recoveryCovered) && !unresolvedPositive {
 		// Clear only this exact live sweep. When an earlier sweep was abandoned,
 		// missing or mismatched endpoints cannot account for lost observations.
 		// Paired topology coverage can recover the marker despite lease-local
@@ -255,7 +269,10 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 			s.emptyInventoryBackends[backendName] = struct{}{}
 		}
 	}
-	s.setInventoryRecoveryRequiredLocked(nextMetadata.PendingInventorySweepID != 0)
+	// A full projection can account for the interrupted sweep while a
+	// known attempt remains pending. Keep its journal across restarts.
+	s.setInventoryRecoveryRequiredLocked(s.pendingInventorySweepID != 0 &&
+		((s.inventoryRecoveryRequired && !recoveryCovered) || batch.requiresRecovery))
 	s.clearInventoryPositiveBarriersLocked(
 		fence.sweepID, recoveryCovered, unresolvedPositives,
 	)

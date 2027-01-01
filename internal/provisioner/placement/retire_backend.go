@@ -94,6 +94,9 @@ func retirePlacement(p Placement, retired string) (Placement, retirementDisposit
 			}
 		}
 		switch {
+		case !extra && next.untrustedPositive:
+			// A hold on the survivor still needs the survivor's own evidence.
+			next.ConflictBackends = candidates
 		case !extra:
 			// Only the owner remains: the contradiction was the retired
 			// backend's, and the row returns to its uncontested shape.

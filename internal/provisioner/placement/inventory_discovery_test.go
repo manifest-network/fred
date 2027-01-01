@@ -168,7 +168,7 @@ func TestPendingTenantRestrictionWithPartialRetention(t *testing.T) {
 			observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
 			protection: inventoryOperationActive, prior: inventoryDispute{Revision: 15, Backends: []string{"backend-a"}, RestrictTenant: "older-tenant"},
 		}
-		require.Equal(t, inventoryUnresolved{dispute: in.prior}, in.decide())
+		require.Equal(t, inventoryUnresolved{dispute: in.prior, barrier: unaccountedPositive}, in.decide())
 		if kind == unpairedRetentionReport {
 			in.report.untrusted = true
 			change, ok := in.decide().(*inventoryChange)
@@ -196,7 +196,7 @@ func TestActiveAttemptWithDifferentIncumbent(t *testing.T) {
 	in.report = inventoryReport{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, principal: principal,
 		generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: nextID}}
 	in.only = inventoryPositiveObservation{backendName: "backend-b", class: inventoryPositiveProvision}
-	require.Equal(t, inventoryUnresolved{}, in.decide())
+	require.Equal(t, inventoryUnresolved{barrier: unaccountedPositive}, in.decide())
 	in.report.name, in.report.reporters, in.only.backendName = "backend-a", []string{"backend-a"}, "backend-a"
 	in.report.generation.ID = oldID
 	require.Equal(t, inventoryFenced{}, in.decide())

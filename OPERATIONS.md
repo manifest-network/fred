@@ -1639,13 +1639,20 @@ one-shot sweep receipt, and the sweep cannot seal until every receipt is paired
 with its other endpoint or conservatively rejected as untrusted. This is why a
 crash or local collection failure cannot silently reinterpret a buffered
 positive as absence.
-A trusted provision report that identifies the confirmed incumbent can leave
-unrelated leases free to use healthy answering backends. A report that could
-identify an unsettled attempt keeps recovery pending while the claim or live
-operation prevents projection. This includes a report that clears a temporary
-hold without settling the attempt. Let the operation finish and check the
-next covering sweep. A restriction attributed to the older owner survives
-refusal, even if a later inventory omits the tenant.
+A complete sweep can identify an unsettled attempt without confirming it.
+The only provision reporter must match the saved backend, typed operation,
+tenant and provider. If every other positive is accounted for, healthy leases
+can proceed while the target stays fenced. This also applies after a restart
+once a complete sweep accounts for the interrupted collection. An incomplete
+identity, a conflicting reporter or a superseded observation cannot establish
+this exception.
+
+The sweep marker remains on disk while the attempt is unresolved. Restarting
+or interrupting the next collection can therefore block the fleet again.
+An exact report can lift an observation hold while leaving the older lifecycle
+quarantined. In that case the matching callback can still confirm the attempt,
+but inventory cannot promote it. A tenant limit on the older owner survives
+refusal even if a later inventory omits the tenant.
 
 Docker reads each retention page's records and continuation cursor in one
 identity-bound database snapshot. A concurrent restore finalizer cannot remove
@@ -1860,7 +1867,9 @@ no proof, so its records stay in the index and are counted under
 `fred_reconciler_cleanup_skips_total{pass="placement",reason="backend_silent"}`.
 They are the only surviving pointers to where that machine's data may be. A
 lease ever reported by multiple backends retains the sorted union of every
-candidate in conflict quarantine. Fred also preserves a positive fact from a
+candidate in conflict quarantine. Retiring a competing backend preserves any
+existing hold, tenant limit or independent contradiction on the surviving
+owner. Fred also preserves a positive fact from a
 rejected inventory response as `untrusted_positive`, including when it has only
 one candidate. That narrow one-candidate quarantine can regain its owner from a
 later identity-valid matching positive from the same backend, with paired

@@ -984,8 +984,8 @@ chain, and it cannot be undone.
    |---|---|
    | `lost_leases` | Leases the backend owned, and leases with no surviving owner whose only other evidence is one survivor's report. Each is closed (ACTIVE) or rejected (PENDING) on chain with reason `backend storage lost` |
    | `lost_with_survivor_copies` | Lost leases that a surviving backend also reported. Once such a lease has ended, the survivor deprovisions its copy under its retention policy |
-   | `stripped_leases` | Leases that keep a surviving owner, or two or more surviving candidates, and only forget the backend's name. Several candidates stay an operator-only quarantine for `-resolve-conflict` |
-   | `unknown_owner_conflicts`, `uninterpretable_leases` | Legacy quarantines and unreadable rows. Their placement rows are left exactly as they are, even when they name this backend, because a survivor may hold their data; they stay operator-only |
+   | `stripped_leases` | Leases that keep a surviving owner or multiple surviving candidates. A hold on the survivor still needs its own evidence. Multiple candidates stay quarantined for `-resolve-conflict` |
+   | `unknown_owner_conflicts`, `uninterpretable_leases` | Unknown owners, independently disputed owners and unreadable rows. Retirement leaves these rows unchanged even when they name this backend. A survivor may hold their data. They require operator resolution |
    | `lifecycle_scrubbed` | Leases whose lifecycle authority is revoked: a lost lease's authority, and any authority that names the backend. A lease with no placement row loses the authority row entirely |
    | `reclaimed_receipt_leases` | Leases that lose their last authority row, so their settled restart and update receipts are deleted with it |
    | `maintenance_settled` | Pending restarts and updates that settle as `backend_lost`; a retried request answers 410 |
@@ -1036,19 +1036,19 @@ lease that a survivor still reports is never adopted while the lease is live;
 once the lease has ended and its row is pruned, the survivor deprovisions that
 copy as an ordinary orphan, under its retention policy.
 
-`pending_inventory_sweep` is true when `providerd` stopped in the middle of a
-sweep, and the retirement then sets `recordless_unproven`. To avoid that, start
-`providerd`, stop it right after the next `reconciliation complete` log line,
-and plan again. A SIGTERM lets an in-flight sweep finish for up to half of
-`shutdown_timeout`, so a sweep is left interrupted by a crash, a SIGKILL, or a
-sweep that outlasted that grace. `placement-repair -classify` shows the pending
-sweep (`pending_inventory_sweep_id`) and the backends it waits on
-(`fence_restart_would_record`). If `pending_inventory_sweep` stays true, the
-marker is waiting on an answer that cannot arrive, typically from the lost
-backend, and the retirement must set the flag. Fencing the lost backend lets
-the marker clear without that answer; the database then records the backend as
-an unprojected reporter, new leases wait until it is retired, and its
-retirement still sets the flag.
+When `pending_inventory_sweep` is true, retirement sets `recordless_unproven`.
+A crash, SIGKILL or a sweep that outlasts the SIGTERM grace period (half of
+`shutdown_timeout`) can leave the marker behind. A completed sweep can also
+retain it for an unsettled attempt, even while healthy leases make progress.
+Let `providerd` account for the outstanding observations and any pending
+attempt, then stop it after reconciliation and plan again. Check the new plan
+even if the log says `reconciliation complete`.
+
+`placement-repair -classify` shows `pending_inventory_sweep_id` and the
+reporters a fenced restart would record in `fence_restart_would_record`.
+If the lost backend cannot answer, fencing it can let recovery finish without
+that answer. The database then records the backend as an unprojected reporter.
+New leases wait until retirement, which still sets `recordless_unproven`.
 
 `recordless_unproven` is true when the database had no current admission
 baseline: a sweep was interrupted, or the retirement follows another retirement
@@ -1674,7 +1674,7 @@ provider/topology, sorted storage bindings, topology/baseline/inventory epochs,
 counts, and up to 128 lexicographically sorted per-lease state/revision,
 owner-or-attempt/lifecycle verdicts, and the always-present
 `untrusted_positive` quarantine flag (plus an omitted-row count). It also reports
-an interrupted reconciliation sweep (`pending_inventory_sweep_id`, with the
+a pending reconciliation sweep (`pending_inventory_sweep_id`, with the
 reporters of its unresolved sweep chain in `inventory_sweep_reporters`, or
 `inventory_sweep_untracked`) and the
 always-present `fence_restart_would_record` list; see SECURITY.md, "Containing

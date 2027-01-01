@@ -3,6 +3,7 @@ package placement
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/provisioner/inventory"
@@ -124,8 +125,19 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 	case 1:
 		report.name = report.reporters[0]
 	default:
-		report.kind = multipleReporters
-		return report
+		// A competing reporter cannot erase independent evidence from
+		// the incumbent. Keep all candidates, never elect a winner.
+		p := s.cache[lease]
+		for _, name := range [...]string{p.Backend, p.Attempt, s.lifecycleCache[lease].backend} {
+			if name != "" && slices.Contains(report.reporters, name) {
+				report.name = name
+				break
+			}
+		}
+		if report.name == "" {
+			report.kind = multipleReporters
+			return report
+		}
 	}
 	name := report.name
 	report.sole = projection.coverage.SingleReporter(lease).Matches(s.inventoryEvidence, lease, name)

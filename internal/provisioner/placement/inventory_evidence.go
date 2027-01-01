@@ -19,12 +19,13 @@ const (
 	ownerNeutral
 	ownerMatching
 	ownerContradiction
+	ownerPending // exact request, quarantined lifecycle, no inventory promotion
 	ownerEarlier // a previously unknown owner alongside a distinct, intact attempt
 )
 
 // A report is built once per lease from the sealed inventory under the Store
-// lock. Multiple reporters have no selectable payload. An overlap can refute
-// an owner, but its two observations can never promote a generation.
+// lock. With multiple reporters only the current owner's evidence may
+// narrow existing rights. It cannot select or promote any generation.
 type inventoryReportKind uint8
 
 const (
@@ -60,7 +61,19 @@ type assessedReport struct {
 	incumbentTenant string
 	foreignBackend  bool
 	requireConflict bool
+	survivor        survivorEvidence
 }
+
+// A peer may later be retired. Its presence cannot erase independent
+// evidence against the incumbent or grant a new lifecycle.
+type survivorEvidence uint8
+
+const (
+	survivorUnchanged survivorEvidence = iota
+	survivorHeld
+	survivorRetained
+	survivorRefuted
+)
 
 func (report inventoryReport) overlaps() bool {
 	return report.kind == overlapReport || (report.kind == unpairedProvisionReport && report.hasRetention)
@@ -106,6 +119,21 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		result.identity, result.incumbentTenant = owner.compare(report)
 	}
 	result.requireConflict = report.overlaps() && result.identity == ownerContradiction
+	if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name) {
+		switch {
+		case result.identity == ownerContradiction:
+			result.survivor = survivorRefuted
+		case result.identity == ownerRejected || report.kind == unpairedProvisionReport ||
+			(report.kind == unpairedRetentionReport && report.untrusted):
+			result.survivor = survivorHeld
+		case report.kind == retentionReport:
+			result.survivor = survivorRetained
+		}
+	}
+	if len(report.reporters) > 1 {
+		// Once compared, the incumbent's report is denial evidence only.
+		result.kind = multipleReporters
+	}
 	return result
 }
 
@@ -255,13 +283,30 @@ func (owner inventoryOwner) compareProvision(report inventoryReport) ownerEviden
 	return evidence
 }
 
-// A quarantined marker cannot establish a generation from inventory.
-// Its journaled request remains available to exact callback recovery.
-func (owner inventoryOwner) hasAttemptMarker(name string) bool {
+// A retained incumbent loses lifecycle authority without changing the
+// identity of the request beside it. Only a usable marker can authorize
+// promotion or attribution of a previously unknown incumbent.
+type attemptMarker uint8
+
+const (
+	markerInvalid attemptMarker = iota
+	markerQuarantined
+	markerUsable
+)
+
+func (owner inventoryOwner) attemptMarker(name string) attemptMarker {
 	record, c := owner.record, owner.capability
-	id, err := lifecycleIDForOperation(record.attemptOperationID)
-	return err == nil && record.Attempt == name && record.attemptRequestSnapshot.Valid() &&
-		owner.hasCapability && c.usable() && c.attemptBackend == name && c.attemptID == id
+	if record.Attempt == "" || record.Attempt != name || !record.attemptRequestSnapshot.Valid() ||
+		!owner.hasCapability || c.rawCorrupt || lifecycleBindingProblem(record, c) != "" {
+		return markerInvalid
+	}
+	if c.usable() {
+		return markerUsable
+	}
+	if c.quarantined && (c.backend == "" || c.backend == name) {
+		return markerQuarantined
+	}
+	return markerInvalid
 }
 
 // Decide which generation the observation describes before interpreting its
@@ -271,14 +316,14 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 	name, generation, observed := report.name, report.generation, report.principal
 	record, c := owner.record, owner.capability
 	request := record.attemptRequestSnapshot
-	marked := owner.hasAttemptMarker(name)
+	marker := owner.attemptMarker(name)
 	unknown := generation.Kind == LifecycleObservationUnknown
 	current := c.backend == name && lifecycleObservationConsistent(generation, true, c)
 	if unknown && c.backend == "" && record.Backend == name && c.localStorage.Valid() &&
 		c.localStorage == report.storageID {
 		current = true
 	}
-	attempt := marked && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == c.attemptID))
+	attempt := marker != markerInvalid && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == c.attemptID))
 	if strings.TrimSpace(observed.tenant) != "" {
 		current = current && c.acceptsTenant(observed.tenant)
 		if !current && request.Valid() && request.Tenant() != observed.tenant {
@@ -291,12 +336,15 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		if strings.TrimSpace(observed.providerUUID) != "" && request.ProviderUUID() != observed.providerUUID {
 			return ownerContradiction
 		}
+		if marker == markerQuarantined {
+			return ownerPending
+		}
 		return ownerMatching
 	case current || attempt:
 		return ownerNeutral
 	case c.backend != "":
 		return ownerContradiction
-	case !marked:
+	case marker != markerUsable:
 		// Preserve the original request, never reconstruct its marker.
 		if !generation.validKind() {
 			return ownerRejected

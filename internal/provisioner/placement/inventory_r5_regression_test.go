@@ -22,6 +22,11 @@ func newR5SweepFixture(t *testing.T) *r5SweepFixture {
 	t.Helper()
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	requireAdmissionBaseline(t, store, "backend-a", "backend-b")
+	return bindR5SweepFixture(t, store)
+}
+
+func bindR5SweepFixture(t *testing.T, store *Store) *r5SweepFixture {
+	t.Helper()
 	base, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
 	clientA := &unrecordedPositiveInventoryBackend{

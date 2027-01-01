@@ -20,29 +20,36 @@ func (owner inventoryOwner) firstDiscovery(name string) bool {
 	return name != "" && !owner.hasCapability && (!owner.exists || owner.record.unownedHoldReporter() == name)
 }
 
+// A competing backend can later be retired. Keep any narrower rights
+// established by the incumbent in the same sweep or a later one.
+func (owner inventoryOwner) preserveSurvivor(report assessedReport, conflict Placement, complete bool) *inventoryChange {
+	if (report.survivor == survivorHeld || (report.survivor == survivorRetained && !complete)) &&
+		!conflict.ConflictOwnersUnknown {
+		conflict.untrustedPositive = true
+	}
+	if report.survivor == survivorRetained && complete && owner.record.Backend == report.name &&
+		owner.capability.backend == report.name && !owner.capability.retired {
+		return owner.retain(report, complete, conflict)
+	}
+	return &inventoryChange{placement: conflict}
+}
+
 // adopt is reached only for a trusted provision or retention after the
 // owner, hold and dispute checks. Decide the placement and the lifecycle
 // together so that an attempt and its marker cannot be promoted separately.
 func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time.Time) *inventoryChange {
 	record, c := owner.record, owner.capability
 	name := report.name
-	change := &inventoryChange{placement: projectPositivePlacement(record, owner.exists, name, now)}
+	candidate := projectPositivePlacement(record, owner.exists, name, now)
+	if report.kind == retentionReport {
+		return owner.retain(report, complete, candidate)
+	}
+	change := &inventoryChange{placement: candidate}
 	if c.rawCorrupt {
 		return change // Preserve the undecodable row verbatim.
 	}
 	change.lifecycle = &c
 	switch {
-	case report.kind == retentionReport:
-		// There is no live observation. An attempt-only marker can
-		// still settle, but retention cannot establish its generation.
-		if record.Attempt != "" && c.backend == "" && owner.hasAttemptMarker(name) {
-			return change
-		}
-		if owner.canPinRetention(report, change.placement, complete) {
-			c.localStorage = report.storageID
-		}
-		c.quarantined = true
-		change.retained = record.Attempt == "" && c.localStorage.Valid()
 	case record.Attempt != "":
 		switch report.identity {
 		case ownerMatching:
@@ -52,7 +59,7 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 		case ownerEarlier:
 			c.backend, c.id = name, report.generation.ID
 		case ownerNeutral:
-			if !owner.hasAttemptMarker(name) {
+			if owner.attemptMarker(name) != markerUsable {
 				c.quarantined = true
 			}
 		default:
@@ -80,10 +87,33 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 		report.principal.providerUUID == owner.providerUUID && c.principal == (runtimePrincipal{}) {
 		c.principal = report.principal
 	}
-	if tenant := report.incumbentTenant; tenant != "" &&
-		!c.principal.valid() && c.localTenant == "" && (c.backend == name || c.localStorage.Valid()) {
-		c.localTenant = tenant
+	report.narrow(&c)
+	return change
+}
+
+func (report assessedReport) narrow(c *lifecycleCapability) {
+	if report.incumbentTenant != "" && !c.principal.valid() && c.localTenant == "" && report.namesOwner(*c) {
+		c.localTenant = report.incumbentTenant
 	}
+}
+
+// Retention can preserve an attempt marker, never promote its generation.
+func (owner inventoryOwner) retain(report assessedReport, complete bool, candidate Placement) *inventoryChange {
+	record, c := owner.record, owner.capability
+	change := &inventoryChange{placement: candidate}
+	if c.rawCorrupt {
+		return change
+	}
+	change.lifecycle = &c
+	if record.Attempt != "" && c.backend == "" && owner.attemptMarker(report.name) == markerUsable {
+		return change // Preserve the attempt marker and any existing storage pin.
+	}
+	if owner.canPinRetention(report, candidate, complete) {
+		c.localStorage = report.storageID
+	}
+	c.quarantined = true
+	report.narrow(&c)
+	change.retained = !candidate.Conflict && record.Attempt == "" && c.backend != "" && c.localStorage.Valid()
 	return change
 }
 
@@ -104,7 +134,7 @@ func (owner inventoryOwner) canPinRetention(report assessedReport, candidate Pla
 	}
 	if record.Attempt != "" {
 		return complete && report.sole && record.Backend == report.name && report.incumbentTenant != "" &&
-			owner.hasAttemptMarker(report.name)
+			owner.attemptMarker(report.name) == markerUsable
 	}
 	return record.Backend == report.name || (record.Backend == "" && complete && report.sole)
 }

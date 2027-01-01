@@ -71,6 +71,15 @@
 // A later sole reporter can resolve an observation-only hold. Multiple
 // owners or a contradictory identity require a stronger disposition. A
 // known owner can retain its teardown route after losing lifecycle authority.
+// A competing reporter may later be retired. Keep any independent denial
+// or tenant limit on the surviving owner through that transition.
+//
+// A complete sweep can identify a pending attempt without settling it.
+// Its exact provision and principal let other leases proceed. The target
+// stays fenced and the durable journal survives. A restart loses this
+// per-lease distinction until another sweep accounts for the reporters.
+// An intact quarantined marker can identify an exact callback, but cannot
+// promote the attempt from inventory.
 //
 // A claim may prevent a row change. Record the denial against the exact
 // placement revision and withhold authority immediately. Include this key
@@ -90,6 +99,8 @@
 // sendRestore accepts a first dispatch or an exact recovery attempt. The
 // final admission checks the current Store and Registry claims after
 // external reads, then consumes one send right. Copies cannot send again.
+// Synchronous refusal checks for exact confirmation in the same critical
+// section that releases the source claim.
 // A pre-call refusal releases only the matching ownership. A lost response
 // leaves the journaled attempt recoverable even after the source was
 // consumed. Recovery must still respect any evidence against that source.

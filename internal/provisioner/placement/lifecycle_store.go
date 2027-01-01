@@ -489,22 +489,27 @@ func (s *Store) authorizeLifecycle(
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.authorizeLifecycleLocked(leaseUUID, id), nil
+}
+
+// Caller holds at least s.mu.RLock after attesting runtime authority.
+func (s *Store) authorizeLifecycleLocked(leaseUUID string, id lifecycle.ID) LifecycleAuthorization {
 	if s.lifecyclePlacementUnusableLocked(leaseUUID) {
-		return LifecycleAuthorization{verdict: LifecycleVerdictUnusable}, nil
+		return LifecycleAuthorization{verdict: LifecycleVerdictUnusable}
 	}
 	capability, exists := s.lifecycleCache[leaseUUID]
 	if !exists {
-		return LifecycleAuthorization{verdict: LifecycleVerdictMissing}, nil
+		return LifecycleAuthorization{verdict: LifecycleVerdictMissing}
 	}
 	if !capability.usable() {
-		return LifecycleAuthorization{verdict: LifecycleVerdictUnusable}, nil
+		return LifecycleAuthorization{verdict: LifecycleVerdictUnusable}
 	}
 	result := authorizeLifecycleCapability(capability, id)
 	if !s.lifecycleHasRuntimeOwnerLocked(leaseUUID, capability.backend) &&
 		(result.Authorized() || result.verdict == LifecycleVerdictLegacy) {
 		result.verdict = LifecycleVerdictTeardownOnly
 	}
-	return result, nil
+	return result
 }
 
 // CurrentLifecycle returns the store-authoritative callback capability for a
@@ -522,28 +527,13 @@ func (s *Store) CurrentLifecycle(leaseUUID string) LifecycleAuthorization {
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.lifecyclePlacementUnusableLocked(leaseUUID) {
-		return LifecycleAuthorization{verdict: LifecycleVerdictUnusable}
-	}
-	capability, exists := s.lifecycleCache[leaseUUID]
-	if !exists {
-		return LifecycleAuthorization{verdict: LifecycleVerdictMissing}
-	}
-	if !capability.usable() {
-		return LifecycleAuthorization{verdict: LifecycleVerdictUnusable}
-	}
-	result := authorizeLifecycleCapability(capability, capability.id)
+	result := s.authorizeLifecycleLocked(leaseUUID, s.lifecycleCache[leaseUUID].id)
 	if current, placementExists := s.cache[leaseUUID]; placementExists &&
 		current.Attempt != "" &&
 		(result.Authorized() || result.verdict == LifecycleVerdictLegacy) {
 		// The old generation remains valid for authenticated backend observations,
 		// but it cannot be copied onto a new maintenance request while another
 		// exact operation owns the durable reconstruction window.
-		result.verdict = LifecycleVerdictTeardownOnly
-		return result
-	}
-	if !s.lifecycleHasRuntimeOwnerLocked(leaseUUID, capability.backend) &&
-		(result.Authorized() || result.verdict == LifecycleVerdictLegacy) {
 		result.verdict = LifecycleVerdictTeardownOnly
 	}
 	return result

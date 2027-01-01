@@ -266,30 +266,14 @@ func (coordinator *OperationCoordinator) completeRestoreAccepted(
 	return DispatchResult{disposition: DispatchApplied}
 }
 
-func (coordinator *OperationCoordinator) restoreTargetPositivelyConfirmed(
-	dispatch RestoreDispatch,
-) bool {
-	current := coordinator.store.Lookup(dispatch.restore.target.leaseUUID)
-	if current.State() != StateConfirmed || current.Backend != dispatch.restore.target.backendName ||
-		current.Attempt != "" {
-		return false
-	}
-	id, err := lifecycleIDForOperation(dispatch.restore.target.operationID)
-	if err != nil {
-		return false
-	}
-	authorization, err := coordinator.store.authorizeLifecycle(dispatch.restore.target.leaseUUID, id)
-	return err == nil && authorization.Authorized() && authorization.Backend() == dispatch.restore.target.backendName
-}
-
 // completeRestoreRefused consumes the Store's source reservation and clears
 // the target Attempt before retiring the volatile initiation. A crash after
 // the durable commit therefore cannot resurrect a known-unsent restore.
 func (coordinator *OperationCoordinator) completeRestoreRefused(
 	dispatch RestoreDispatch,
 ) DispatchResult {
-	settled, err := coordinator.store.refuseRestore(dispatch.restore)
-	if err != nil || !settled {
+	settled, err := coordinator.store.settleRestore(dispatch.restore, restoreSettlementRefuse)
+	if err != nil || !settled.consumed() {
 		if err == nil {
 			err = ErrOperationSettlementGenerationUnavailable
 		}
@@ -301,7 +285,7 @@ func (coordinator *OperationCoordinator) completeRestoreRefused(
 		}
 		return DispatchResult{disposition: DispatchPreserved, err: err}
 	}
-	if coordinator.restoreTargetPositivelyConfirmed(dispatch) {
+	if settled == restoreTargetConfirmed {
 		completion := coordinator.operations.ActivateDispatch(dispatch.operation)
 		if completion != operation.InitiationActivated {
 			return DispatchResult{disposition: DispatchInvalid, err: fmt.Errorf(
@@ -400,14 +384,14 @@ func (coordinator *OperationCoordinator) abortRestoreDispatch(
 			"restore dispatch is not awaiting its backend call",
 		)}
 	}
-	settled, err := coordinator.store.refuseRestore(dispatch.restore)
-	if err == nil && !settled {
+	settled, err := coordinator.store.settleRestore(dispatch.restore, restoreSettlementRefuse)
+	if err == nil && !settled.consumed() {
 		err = ErrOperationSettlementGenerationUnavailable
 	}
 	disposition := DispatchApplied
 	if err != nil {
 		disposition = DispatchPreserved
-	} else if coordinator.restoreTargetPositivelyConfirmed(dispatch) {
+	} else if settled == restoreTargetConfirmed {
 		disposition = DispatchSuperseded
 	}
 	completion := coordinator.operations.AbortDispatch(dispatch.operation)

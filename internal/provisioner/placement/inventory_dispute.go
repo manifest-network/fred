@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/manifest-network/fred/internal/backendidentity"
@@ -91,23 +90,47 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		names = append(names, prior.Backends...)
 	}
 	names = normalizeBackendNames(names)
+	// A contradiction about this owner remains a contradiction even
+	// when a peer appears first or last while the revision is claimed.
+	priorRefuted := pending && prior.RestrictTenant == "" && len(prior.Backends) == 1
+	if len(names) > 1 && (priorRefuted || report.survivor == survivorRefuted) {
+		hard = true
+	}
 	return inventoryDispute{
 		Revision: record.revision, Backends: names, RequireConflict: hard,
 	}
 }
 
+// If a claim prevents recording an independent restriction, retiring a
+// peer alone cannot prove the survivor's rights.
+func (input inventoryInput) deferDispute(d inventoryDispute, report assessedReport) inventoryDispute {
+	if len(d.Backends) > 1 && (report.survivor != survivorUnchanged || input.prior.RestrictTenant != "" ||
+		report.newTenant(input.owner.record, input.owner.capability) != "") {
+		d.RequireConflict = true
+	}
+	return d
+}
+
 // A known live generation can preserve a teardown owner while losing
 // lifecycle authority. An ambiguous placement instead requires resolution.
-func disputeInventory(record Placement, c lifecycleCapability, dispute inventoryDispute, now time.Time) *inventoryChange {
+func (input inventoryInput) disputeInventory(report assessedReport, dispute inventoryDispute) inventoryDecision {
+	owner := input.owner
+	record, c := owner.record, owner.capability
 	switch {
-	case len(dispute.Backends) > 1:
-		record = projectConflict(record, true, dispute.Backends, now)
+	case len(dispute.Backends) > 1 && !dispute.RequireConflict:
+		conflict := projectConflict(record, owner.exists, dispute.Backends, input.now)
+		change := owner.preserveSurvivor(report, conflict, input.complete)
+		limit := report.newTenant(record, c)
+		if input.prior.RestrictTenant != "" {
+			limit = input.prior.RestrictTenant
+		}
+		return owner.restrictTenant(change, limit)
 	case dispute.RequireConflict || record.Attempt != "" || record.Backend == "" || c.retired ||
 		(c.backend == "" && !record.attemptOperationID.Valid()):
-		record = projectConflict(record, true, dispute.Backends, now)
-		if len(record.ConflictBackends) < 2 {
-			record.ConflictOwnersUnknown = true
-		}
+		record = projectConflict(record, owner.exists, dispute.Backends, input.now)
+		// This reporter's own identity is disputed independently of
+		// any competing backend that might later be retired.
+		record.ConflictOwnersUnknown, record.untrustedPositive = true, false
 	}
 	result := &inventoryChange{placement: record}
 	if len(dispute.Backends) == 1 && !c.rawCorrupt && !c.retired && c.attemptBackend == "" && c != (lifecycleCapability{}) {

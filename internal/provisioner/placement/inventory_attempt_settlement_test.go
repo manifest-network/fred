@@ -334,7 +334,7 @@ func TestRecoveryRefusalOrdersExactPositiveOnce(t *testing.T) {
 	for _, scenario := range []string{
 		"earlier", "later", "active", "billing only", "not projected", "partial sweep",
 		"unnamed", "unknown generation", "replaced before project", "replaced after project",
-		"later then replaced", "new sweep", "duplicate", "overlap", "ordinary claim",
+		"later then replaced", "new sweep", "covered repeat", "duplicate", "overlap", "ordinary claim",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newR5SweepFixture(t)
@@ -403,6 +403,26 @@ func TestRecoveryRefusalOrdersExactPositiveOnce(t *testing.T) {
 				next, e := f.reconciler.BeginSweep()
 				require.NoError(t, e)
 				defer next.End()
+			case "covered repeat":
+				require.True(t, c.releaseRecoveryCallback(live))
+				next, e := f.reconciler.BeginSweep()
+				require.NoError(t, e)
+				defer next.End()
+				for _, name := range []string{"backend-a", "backend-b"} {
+					p, e := next.CollectProvisionInventory(t.Context(), name)
+					require.NoError(t, e)
+					r, e := next.CollectRetentionInventory(t.Context(), name)
+					require.NoError(t, e)
+					_, e = next.RecordBackendInventory(p, r)
+					require.NoError(t, e)
+				}
+				require.NoError(t, next.SealInventory())
+				live = claim()
+				_, e = next.Project()
+				require.NoError(t, e)
+				next.End()
+				require.Len(t, s.unprojectedPositives[lease], 1)
+				require.Nil(t, s.earlierProvisionLocked(live.placement))
 			case "active":
 				leaseClass = callbackLeaseActive
 			case "billing only":
