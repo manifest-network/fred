@@ -83,6 +83,14 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 			if owner.attemptMarker(name) != markerUsable {
 				c.quarantined = true
 			}
+			// An Unknown live report over an unbound incumbent during an attempt
+			// cannot separate the attempt from the incumbent; withdraw restore
+			// lineage (matching retain) without blocking legacy attempt redelivery.
+			if report.generation.Kind == LifecycleObservationUnknown &&
+				(c.backend == name || (c.backend == "" && record.Backend == name && c.localStorage.Valid())) &&
+				!owner.incumbentRetentionBound(report) {
+				c = c.withoutRestoreLineage()
+			}
 		default:
 			c.quarantined = true
 		}

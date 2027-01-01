@@ -2770,3 +2770,100 @@ func TestR28PolicyDeferredTenantUnknownAttemptUncoveredRefuteAndConflictBarrier(
 		require.Equal(t, unaccountedPositive, partial.keepPositive)
 	})
 }
+
+func TestR29PolicyPeerConflictRetentionAndUnboundUnknownAttempt(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-4466554406a7"
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op2 := requireOperationID(t, "10017")
+	id1, id2 := requireLifecycleID(t, "10018"), lifecycleIDFromOperation(t, op2)
+	pinA := testBackendStorageID("backend-a")
+	now := time.Unix(1700000000, 0)
+
+	t.Run("peer-conflict-unchanged-retention-represented-and-recoverable", func(t *testing.T) {
+		rec := Placement{Backend: "backend-a", Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 9}
+		for _, tc := range []struct {
+			name string
+			cap  lifecycleCapability
+		}{
+			{"retired", lifecycleCapability{backend: "backend-a", id: id1, retired: true, principal: runtimePrincipal{tenant: req.Tenant(), providerUUID: freshTestProviderUUID}}},
+			{"pinned", lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, localStorage: pinA, principal: runtimePrincipal{tenant: req.Tenant(), providerUUID: freshTestProviderUUID}}},
+			{"storage-only", lifecycleCapability{quarantined: true, localStorage: pinA}},
+			{"withdrawn", lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, principal: runtimePrincipal{tenant: req.Tenant(), providerUUID: freshTestProviderUUID}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				owner := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: rec, capability: tc.cap, exists: true, hasCapability: true}
+				// Covered unchanged retention under maintenance/claimed must stay fenced (not stall siblings).
+				covRep := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-b"}, storageID: pinA}
+				fenced, ok := (inventoryInput{owner: owner, report: covRep, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryFenced)
+				require.True(t, ok, "expected inventoryFenced for %s", tc.name)
+				require.False(t, fenced.dispute.active())
+				require.False(t, fenced.retained)
+
+				// Third competing peer under claim must defer disputePeers WITHOUT RequireConflict.
+				peerRep := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-c"}, storageID: pinA}
+				unres, ok := (inventoryInput{owner: owner, report: peerRep, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+				require.True(t, ok)
+				require.False(t, unres.dispute.RequireConflict, "unchanged %s retention must not escalate peer dispute to RequireConflict", tc.name)
+				require.Equal(t, []string{"backend-a", "backend-b", "backend-c"}, unres.dispute.Backends)
+			})
+		}
+		// Control: live unquarantined incumbent transitioning to retention MUST still escalate RequireConflict.
+		liveOwner := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: rec, capability: lifecycleCapability{backend: "backend-a", id: id1}, exists: true, hasCapability: true}
+		peerRep := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-c"}, storageID: pinA}
+		unres, ok := (inventoryInput{owner: liveOwner, report: peerRep, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+		require.True(t, ok)
+		require.True(t, unres.dispute.RequireConflict)
+	})
+
+	t.Run("unbound-incumbent-unknown-attempt-withdraws-lineage", func(t *testing.T) {
+		rec := Placement{
+			Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2,
+			attemptOperationKind: 1, attemptRequestSnapshot: req,
+			attemptCallbackPair: testCallbackPair(op2), revision: 9,
+		}
+		for _, tc := range []struct {
+			name      string
+			cap       lifecycleCapability
+			tenant    string
+			reporters []string
+			wantQuar  bool
+			wantHold  bool
+			wantTen   string
+		}{
+			{"storage-only-attempt-tenant", lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), nil, true, false, ""},
+			{"storage-only-omitted-tenant", lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}, "", nil, true, false, ""},
+			{"unbound-legacy-attempt-tenant", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), nil, true, false, ""},
+			{"unbound-legacy-other-tenant-narrows", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, "tenant-old", nil, false, false, "tenant-old"},
+			{"unbound-peer-conflict-holds", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), []string{"backend-a", "backend-b"}, false, true, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var p runtimePrincipal
+				if tc.tenant != "" {
+					p = runtimePrincipal{tenant: tc.tenant, providerUUID: freshTestProviderUUID}
+				}
+				reps := tc.reporters
+				if len(reps) == 0 {
+					reps = []string{"backend-a"}
+				}
+				in := inventoryInput{
+					owner:      inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: rec, capability: tc.cap, exists: true, hasCapability: true},
+					report:     inventoryReport{kind: provisionReport, name: "backend-a", reporters: reps, sole: len(reps) == 1, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: p},
+					observed:   true,
+					only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+					protection: inventoryWritable, complete: true, now: now,
+				}
+				ch, ok := in.decide().(*inventoryChange)
+				require.True(t, ok, "got %T", in.decide())
+				require.Equal(t, tc.wantHold, ch.placement.untrustedPositive)
+				if tc.wantHold {
+					return
+				}
+				require.NotNil(t, ch.lifecycle)
+				require.NoError(t, validateLifecycleCapability(*ch.lifecycle))
+				require.Equal(t, tc.wantQuar, ch.lifecycle.quarantined)
+				require.False(t, ch.lifecycle.localStorage.Valid())
+				require.Equal(t, tc.wantTen, ch.lifecycle.localTenant)
+			})
+		}
+	})
+}

@@ -347,9 +347,9 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 	case rejectedReport, unpairedProvisionReport:
 		return hold()
 	case retentionReport:
-		// A known live incumbent may transition to retention while an
-		// attempt shares its backend (quarantining the incumbent); an
-		// attempt-only or retired owner cannot lift its hold on retention.
+		// A known unretired incumbent (live or pinned) may settle retention
+		// while an attempt shares its backend; attempt-only, storage-only,
+		// and retired owners cannot lift a hold on retention.
 		known := record.Backend == report.name && record.CanResolveUntrustedPositive(report.name) && report.sole &&
 			(record.Attempt == "" || (c.backend == report.name && !c.retired))
 		if !complete && !known {

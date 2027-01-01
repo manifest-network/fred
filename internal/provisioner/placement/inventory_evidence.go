@@ -156,10 +156,15 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		peer := result.foreignBackend
 		result.requireConflict = report.overlaps() && result.identity == ownerContradiction && !peer
 		if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name || p.unownedHoldReporter() == report.name) {
+			ambiguousUnknown := report.kind == provisionReport && p.Attempt != "" &&
+				report.generation.Kind == LifecycleObservationUnknown && result.identity == ownerNeutral &&
+				result.incumbentTenant == "" && !c.principal.valid() && c.localTenant == "" &&
+				(c.usable() || c.localStorage.Valid()) &&
+				(c.backend == report.name || (c.backend == "" && p.Backend == report.name && c.localStorage.Valid()))
 			switch {
 			case result.identity == ownerContradiction:
 				result.survivor = survivorRefuted
-			case result.identity == ownerRejected || report.kind == unpairedProvisionReport ||
+			case result.identity == ownerRejected || ambiguousUnknown || report.kind == unpairedProvisionReport ||
 				((report.kind == overlapReport || report.kind == unpairedRetentionReport) && !result.repeatsOwner(p)):
 				result.survivor = survivorHeld
 			case report.kind == retentionReport:
@@ -395,6 +400,9 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		current = true
 	}
 	attempt := marker != markerInvalid && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == c.attemptID))
+	if observed.tenant != "" && !utf8.ValidString(observed.tenant) {
+		return ownerRejected
+	}
 	if strings.TrimSpace(observed.tenant) != "" {
 		current = current && c.acceptsTenant(observed.tenant)
 		if !current && request.Valid() && request.Tenant() != observed.tenant {
@@ -406,8 +414,10 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		if c.backend == "" && c.localStorage != report.storageID {
 			return ownerContradiction
 		}
-		// Place a durable hold blocking refusal and incumbent restore while
-		// still letting exact Typed(attemptID) settle the pending attempt.
+		// For a tenant-bound incumbent, place a durable hold on cross-tenant or
+		// omitted-tenant Unknown reads (while letting exact Typed(attemptID) settle).
+		// Unbound incumbents stay ownerNeutral so legacy Unknown-only backends can
+		// redeliver ambiguous attempts while adopt withdraws their restore lineage.
 		if !current || (strings.TrimSpace(observed.tenant) == "" && request.Valid() && !c.acceptsTenant(request.Tenant())) {
 			return ownerRejected
 		}

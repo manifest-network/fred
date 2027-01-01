@@ -197,14 +197,11 @@ func (p Placement) representsRetentionFrom(name string) bool {
 	return p.State() == StateConfirmed && p.Attempt == "" && p.Backend == name
 }
 
-// Repeated retention can leave a retired, storage-local or previously
-// pinned owner unchanged. It must never withdraw a live generation or
-// establish a new pin; a clean complete sole retention read can still
-// renew the current projection's retention proof for an already-pinned owner.
-func (input inventoryInput) preservesRetention(report assessedReport) bool {
+// retentionRepresented reports whether c already carries the exact storage-local
+// or pinned-retention route for report without needing a quarantine or pin write.
+func (input inventoryInput) retentionRepresented(report assessedReport) bool {
 	p, c := input.owner.record, input.owner.capability
-	if !input.complete || report.identity != ownerNeutral || !report.storageID.Valid() ||
-		!p.representsRetentionFrom(report.name) {
+	if !input.complete || report.identity != ownerNeutral || !report.storageID.Valid() {
 		return false
 	}
 	if c.retired || c.backend == "" {
@@ -213,16 +210,33 @@ func (input inventoryInput) preservesRetention(report assessedReport) bool {
 	return c.pinnedRetention(p, input.owner.providerUUID, report.storageID)
 }
 
+// Repeated retention can leave a retired, storage-local or previously
+// pinned owner unchanged. It must never withdraw a live generation or
+// establish a new pin; a clean complete sole retention read can still
+// renew the current projection's retention proof for an already-pinned owner.
+func (input inventoryInput) preservesRetention(report assessedReport) bool {
+	return input.owner.record.representsRetentionFrom(report.name) && input.retentionRepresented(report)
+}
+
 // An observation that would quarantine retention or create a hold on
 // the incumbent carries independent state beyond narrowing its tenant.
 func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 	if report.survivor == survivorUnchanged {
 		return false
 	}
-	p := input.owner.record
-	if report.survivor == survivorHeld && p.Conflict && p.untrustedPositive &&
-		!p.ConflictOwnersUnknown && len(p.ConflictBackends) > 1 {
-		return false
+	p, c := input.owner.record, input.owner.capability
+	if p.Conflict && !p.ConflictOwnersUnknown && len(p.ConflictBackends) > 1 {
+		if report.survivor == survivorHeld && p.untrustedPositive {
+			return false
+		}
+		if report.survivor == survivorRetained && p.Attempt == "" && p.Backend == report.name &&
+			!p.unusable && report.identity == ownerNeutral {
+			withdrawn := c.backend == report.name && c.quarantined && !c.retired &&
+				!c.localStorage.Valid() && !c.needsPersistence && !c.rawCorrupt
+			if withdrawn || input.retentionRepresented(report) {
+				return false
+			}
+		}
 	}
 	return report.survivor != survivorRetained || !input.preservesRetention(report)
 }

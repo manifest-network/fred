@@ -90,6 +90,16 @@ func TestUnknownProvisionFirstNamesIncumbentDuringAttempt(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 			projectRetentionOnlyInventoryForTest(t, reopened, lease, "backend-a")
 			held, err := reopened.reserveRestoreSource(lease)
+			if tenant != "older-tenant" {
+				// Without a distinct incumbent tenant, Unknown live evidence
+				// during a pending attempt withdraws the unbound owner's restore
+				// lineage so refusal cannot expose ambiguous bytes to any tenant.
+				require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+				require.True(t, reopened.lifecycleCache[lease].quarantined)
+				require.False(t, reopened.lifecycleCache[lease].localStorage.Valid())
+				require.Empty(t, reopened.lifecycleCache[lease].localTenant)
+				return
+			}
 			require.NoError(t, err)
 			defer reopened.releaseRestoreSource(held)
 			request := testBackendRequestSnapshot(t)
@@ -98,16 +108,9 @@ func TestUnknownProvisionFirstNamesIncumbentDuringAttempt(t *testing.T) {
 			require.True(t, held.allows(reopened.Lookup(lease), incumbent, reopened.providerUUID))
 			id := requireOperationID(t, "8109")
 			claim, err := reopened.beginReservedRestore(reopened.CurrentAdmissionBaseline(), held, "target", id, request, testCallbackPair(id))
-			if tenant == "older-tenant" {
-				require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
-				require.False(t, claim.Valid())
-				require.Equal(t, StateAbsent, reopened.Lookup("target").State())
-			} else {
-				require.NoError(t, err)
-				require.True(t, claim.Valid())
-				_, err = reopened.refuseRestore(claim)
-				require.NoError(t, err)
-			}
+			require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+			require.False(t, claim.Valid())
+			require.Equal(t, StateAbsent, reopened.Lookup("target").State())
 		})
 	}
 }
