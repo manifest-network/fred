@@ -185,8 +185,13 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 	return d
 }
 
-// Retention on the same confirmed owner can be redundant. This test says
-// nothing about other reporters, pin identity or lifecycle transitions.
+// Retention on the same confirmed owner is deliberately treated as
+// already represented during partial sweeps (!complete) and clean
+// unpaired retention reads so an unreachable peer or provision endpoint
+// does not rewrite a stable revision or stall healthy sibling admission;
+// live-to-retention withdrawal and pinning occur on a complete sweep
+// (see TestRepresentedCausalRetentionKeepsHealthySiblingAdmission and
+// TestIncompleteRetentionIdentity).
 func (p Placement) representsRetentionFrom(name string) bool {
 	return p.State() == StateConfirmed && p.Attempt == "" && p.Backend == name
 }

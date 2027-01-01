@@ -114,26 +114,53 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		}
 	}
 	provision := report.kind == provisionReport || report.kind == unpairedProvisionReport || report.kind == overlapReport
+	detachedIncumbent := p.Backend == "" && p.Attempt != "" && c.backend != "" && c.backend != p.Attempt && report.name == c.backend
 	wrongGeneration := provision && p.Attempt == "" && c.backend != "" &&
 		(c.backend != report.name || !lifecycleObservationConsistent(report.generation, true, c))
-	if result.foreignBackend || foreignProvider || wrongGeneration {
+	if detachedIncumbent {
+		// A detached owner conflicts with an attempt on another backend,
+		// yet its own report still validates, narrows, or refutes c.
+		detachedOwner := owner
+		detachedOwner.record = Placement{}
+		detachedOwner.capability.attemptBackend = ""
+		detachedOwner.capability.attemptID = lifecycleCapability{}.attemptID
+		detachedIdentity := ownerContradiction
+		if !foreignProvider && (!provision || lifecycleObservationConsistent(report.generation, owner.hasCapability, c)) {
+			detachedIdentity, result.incumbentTenant = detachedOwner.compare(report)
+		}
 		result.identity = ownerContradiction
-	} else {
-		result.identity, result.incumbentTenant = owner.compare(report)
-	}
-	// An overlap at a competing backend says nothing about the incumbent's
-	// own generation. Keep the ordinary peer dispute until that peer retires.
-	peer := result.foreignBackend && (p.Backend != "" || p.Attempt != "")
-	result.requireConflict = report.overlaps() && result.identity == ownerContradiction && !peer
-	if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name) {
+		result.requireConflict = report.overlaps() && detachedIdentity == ownerContradiction
+		detachedResult := result
+		detachedResult.identity = detachedIdentity
 		switch {
-		case result.identity == ownerContradiction:
+		case detachedIdentity == ownerContradiction:
 			result.survivor = survivorRefuted
-		case result.identity == ownerRejected || report.kind == unpairedProvisionReport ||
-			((report.kind == overlapReport || report.kind == unpairedRetentionReport) && !result.repeatsOwner(p)):
+		case detachedIdentity == ownerRejected || report.kind == unpairedProvisionReport ||
+			((report.kind == overlapReport || report.kind == unpairedRetentionReport) && !detachedResult.repeatsOwner(p)):
 			result.survivor = survivorHeld
 		case report.kind == retentionReport:
 			result.survivor = survivorRetained
+		}
+	} else {
+		if result.foreignBackend || foreignProvider || wrongGeneration {
+			result.identity = ownerContradiction
+		} else {
+			result.identity, result.incumbentTenant = owner.compare(report)
+		}
+		// An overlap at a competing backend says nothing about the incumbent's
+		// own generation. Keep the ordinary peer dispute until that peer retires.
+		peer := result.foreignBackend && (p.Backend != "" || p.Attempt != "")
+		result.requireConflict = report.overlaps() && result.identity == ownerContradiction && !peer
+		if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name) {
+			switch {
+			case result.identity == ownerContradiction:
+				result.survivor = survivorRefuted
+			case result.identity == ownerRejected || report.kind == unpairedProvisionReport ||
+				((report.kind == overlapReport || report.kind == unpairedRetentionReport) && !result.repeatsOwner(p)):
+				result.survivor = survivorHeld
+			case report.kind == retentionReport:
+				result.survivor = survivorRetained
+			}
 		}
 	}
 	if len(report.reporters) > 1 {

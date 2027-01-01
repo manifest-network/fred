@@ -846,3 +846,233 @@ func TestDetachedSpentOrCorruptOwnerWithAttemptCannotReattachBackend(t *testing.
 		})
 	}
 }
+
+func TestDetachedLiveOwnerWithCrossBackendAttemptDoesNotCorruptBinding(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440691"
+	id1 := requireLifecycleID(t, "9981")
+	op2 := requireOperationID(t, "9982")
+	id2 := lifecycleIDFromOperation(t, op2)
+	req := testBackendRequestSnapshot(t)
+
+	for _, mode := range []string{"unknown-provision", "complete-retention"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			s := f.store
+			f.projectFull(t, []backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-a",
+				Tenant:              "tenant-a",
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id1.String()},
+			}}, nil, nil, nil)
+			requireDeleteRecord(t, s, lease)
+			require.True(t, s.lifecycleCache[lease].usable())
+			require.Equal(t, "backend-a", s.lifecycleCache[lease].backend)
+
+			// Start new attempt op2 on backend-b over the absent placement with detached backend-a capability.
+			requireTypedAttempt(t, s, lease, "backend-b", op2)
+			require.Empty(t, lifecycleBindingProblem(s.Lookup(lease), s.lifecycleCache[lease]))
+
+			// Observe backend-b reporting Unknown-generation provision or complete retention.
+			if mode == "unknown-provision" {
+				f.projectFull(t, nil, nil, []backend.ProvisionInfo{{
+					LeaseUUID:    lease,
+					BackendName:  "backend-b",
+					Tenant:       req.Tenant(),
+					ProviderUUID: freshTestProviderUUID,
+				}}, nil)
+			} else {
+				f.projectFull(t, nil, nil, nil, []backend.RetainedLease{{
+					LeaseUUID: lease,
+					Tenant:    req.Tenant(),
+				}})
+			}
+
+			// Durable binding must stay intact (Backend == "", held, no lifecycleBindingProblem).
+			got := s.Lookup(lease)
+			require.Empty(t, got.Backend, "must not bind Backend=backend-b alongside detached c.backend=backend-a")
+			require.True(t, got.CanResolveUntrustedPositive("backend-b"))
+			require.Empty(t, lifecycleBindingProblem(got, s.lifecycleCache[lease]))
+
+			// Reopen and observe exact Typed(id2) on backend-b -> must still promote cleanly!
+			path := s.db.Path()
+			require.NoError(t, s.Close())
+			reopened, err := newStoreForTest(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+			require.NoError(t, configureBackendTopologyForTest(reopened, []string{"backend-a", "backend-b"}))
+			require.Empty(t, lifecycleBindingProblem(reopened.Lookup(lease), reopened.lifecycleCache[lease]))
+
+			rf := bindR5SweepFixture(t, reopened)
+			rf.projectFull(t, nil, nil, []backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-b",
+				Tenant:              req.Tenant(),
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id2.String()},
+			}}, nil)
+			require.Equal(t, StateConfirmed, reopened.Lookup(lease).State())
+			require.Equal(t, "backend-b", reopened.Lookup(lease).Backend)
+			require.Empty(t, reopened.Lookup(lease).Attempt)
+			require.Equal(t, id2, reopened.CurrentLifecycle(lease).ID())
+		})
+	}
+}
+
+func TestDetachedOwnerComparedAndNotShadowedDuringCrossBackendAttempt(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440692"
+	id1 := requireLifecycleID(t, "9983")
+	wrongID := requireLifecycleID(t, "9984")
+	op2 := requireOperationID(t, "9985")
+	id2 := lifecycleIDFromOperation(t, op2)
+
+	setupDetachedWithCrossAttempt := func(t *testing.T, withPrincipal bool) (*r5SweepFixture, *Store) {
+		t.Helper()
+		f := newR5SweepFixture(t)
+		s := f.store
+		row := backend.ProvisionInfo{
+			LeaseUUID:           lease,
+			BackendName:         "backend-a",
+			LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id1.String()},
+		}
+		if withPrincipal {
+			row.Tenant = "tenant-a"
+			row.ProviderUUID = freshTestProviderUUID
+		}
+		f.projectFull(t, []backend.ProvisionInfo{row}, nil, nil, nil)
+		requireDeleteRecord(t, s, lease)
+		requireTypedAttempt(t, s, lease, "backend-b", op2)
+		return f, s
+	}
+
+	t.Run("solo-detached-contradiction-sets-unknown-owners", func(t *testing.T) {
+		f, s := setupDetachedWithCrossAttempt(t, true)
+		f.projectFull(t, []backend.ProvisionInfo{{
+			LeaseUUID:           lease,
+			BackendName:         "backend-a",
+			Tenant:              "tenant-other",
+			ProviderUUID:        freshTestProviderUUID,
+			LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: wrongID.String()},
+		}}, nil, nil, nil)
+		got := s.Lookup(lease)
+		require.True(t, got.Conflict)
+		require.True(t, got.ConflictOwnersUnknown, "contradiction from detached c.backend during cross-backend attempt must set ConflictOwnersUnknown")
+		require.Equal(t, []string{"backend-a", "backend-b"}, got.ConflictBackends)
+	})
+
+	t.Run("both-reporters-c-backend-not-shadowed-by-attempt", func(t *testing.T) {
+		f, s := setupDetachedWithCrossAttempt(t, true)
+		f.projectFull(t,
+			[]backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-a",
+				Tenant:              "tenant-other",
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: wrongID.String()},
+			}},
+			nil,
+			[]backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-b",
+				Tenant:              "tenant-test",
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id2.String()},
+			}},
+			nil,
+		)
+		got := s.Lookup(lease)
+		require.True(t, got.Conflict)
+		require.True(t, got.ConflictOwnersUnknown, "contradiction from detached c.backend alongside p.Attempt must not be shadowed")
+		require.Equal(t, []string{"backend-a", "backend-b"}, got.ConflictBackends)
+	})
+
+	t.Run("solo-detached-learns-tenant-and-retention-sets-hold", func(t *testing.T) {
+		f, s := setupDetachedWithCrossAttempt(t, false)
+		f.projectFull(t, nil, []backend.RetainedLease{{
+			LeaseUUID: lease,
+			Tenant:    "tenant-older",
+		}}, nil, nil)
+		got := s.Lookup(lease)
+		require.True(t, got.Conflict)
+		require.False(t, got.ConflictOwnersUnknown)
+		require.True(t, got.untrustedPositive, "detached live owner retention alongside cross-backend attempt must preserve hold")
+		require.Equal(t, []string{"backend-a", "backend-b"}, got.ConflictBackends)
+		require.Equal(t, "tenant-older", s.lifecycleCache[lease].localTenant, "detached tenantless owner must learn tenant during cross-backend attempt")
+	})
+
+	t.Run("second-sweep-detached-contradiction-on-existing-peer-conflict", func(t *testing.T) {
+		f, s := setupDetachedWithCrossAttempt(t, true)
+		// Sweep 1: clean matching report from backend-a establishes ordinary peer conflict [backend-a, backend-b].
+		f.projectFull(t, []backend.ProvisionInfo{{
+			LeaseUUID:           lease,
+			BackendName:         "backend-a",
+			Tenant:              "tenant-a",
+			ProviderUUID:        freshTestProviderUUID,
+			LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id1.String()},
+		}}, nil, nil, nil)
+		require.True(t, s.Lookup(lease).Conflict)
+		require.False(t, s.Lookup(lease).ConflictOwnersUnknown)
+
+		// Sweep 2: backend-a now contradicts c -> must escalate ConflictOwnersUnknown.
+		f.projectFull(t, []backend.ProvisionInfo{{
+			LeaseUUID:           lease,
+			BackendName:         "backend-a",
+			Tenant:              "tenant-other",
+			ProviderUUID:        freshTestProviderUUID,
+			LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id1.String()},
+		}}, nil, nil, nil)
+		require.True(t, s.Lookup(lease).ConflictOwnersUnknown, "subsequent contradiction from detached c.backend on existing peer conflict must escalate ConflictOwnersUnknown")
+	})
+}
+
+func TestPrincipalLessConfirmedLegacyOwnerRecoversFromTransientHold(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440693"
+	for _, kind := range []string{"legacy", "typed-omitted"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			s := f.store
+			gen := &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy}
+			if kind == "typed-omitted" {
+				gen = &backend.LifecycleGenerationObservation{
+					Kind: backend.LifecycleGenerationTyped,
+					ID:   requireLifecycleID(t, "9986").String(),
+				}
+			}
+			row := backend.ProvisionInfo{
+				LeaseUUID:           lease,
+				BackendName:         "backend-a",
+				LifecycleGeneration: gen,
+			}
+			f.projectFull(t, []backend.ProvisionInfo{row}, nil, nil, nil)
+			require.Equal(t, StateConfirmed, s.Lookup(lease).State())
+			require.False(t, s.lifecycleCache[lease].principal.valid())
+			require.False(t, s.Lookup(lease).attemptOperationID.Valid())
+
+			// Transient untrusted observation places a reversible hold.
+			sweep, err := f.reconciler.BeginSweep()
+			require.NoError(t, err)
+			require.NoError(t, sweep.RecordUntrusted("backend-a", []string{lease}))
+			require.NoError(t, sweep.SealInventory())
+			_, err = sweep.Project()
+			require.NoError(t, err)
+			sweep.End()
+			require.True(t, s.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
+
+			// Unknown generation must NOT lift the hold.
+			f.projectFull(t, []backend.ProvisionInfo{{
+				LeaseUUID:   lease,
+				BackendName: "backend-a",
+			}}, nil, nil, nil)
+			require.Equal(t, StateUnusable, s.Lookup(lease).State())
+			require.True(t, s.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
+
+			// Clean explicit-generation omitted-principal provision DOES recover the hold.
+			f.projectFull(t, []backend.ProvisionInfo{row}, nil, nil, nil)
+			require.Equal(t, StateConfirmed, s.Lookup(lease).State())
+			require.Equal(t, "backend-a", s.Lookup(lease).Backend)
+			res, err := s.reserveRestoreSource(lease)
+			require.NoError(t, err)
+			s.releaseRestoreSource(res)
+		})
+	}
+}

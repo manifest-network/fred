@@ -27,7 +27,8 @@ func (owner inventoryOwner) firstDiscovery(name string) bool {
 // A competing backend can later be retired. Keep any narrower rights
 // established by the incumbent in the same sweep or a later one.
 func (owner inventoryOwner) preserveSurvivor(report assessedReport, conflict Placement, complete bool) *inventoryChange {
-	needHold := report.survivor == survivorHeld || (report.survivor == survivorRetained && !complete)
+	needHold := report.survivor == survivorHeld ||
+		(report.survivor == survivorRetained && (!complete || (owner.capability.backend == report.name && !owner.capability.retired)))
 	if report.survivor == survivorRetained && complete && owner.record.Backend == report.name &&
 		owner.capability.backend == report.name && !owner.capability.retired {
 		if owner.record.Attempt == "" || owner.capability.quarantined ||

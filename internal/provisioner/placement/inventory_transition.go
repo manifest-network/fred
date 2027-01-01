@@ -244,7 +244,7 @@ func (owner inventoryOwner) restrictTenant(change *inventoryChange, tenant strin
 			copied := owner.capability
 			c = &copied
 		}
-		if !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" {
+		if !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" && (c.backend != "" || c.localStorage.Valid()) {
 			c.localTenant = tenant
 			change.lifecycle = c
 		}
@@ -313,9 +313,10 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 	default:
 		return nil
 	}
-	if record.Backend == "" && (c.retired || c.rawCorrupt) &&
+	if record.Backend == "" && (c.retired || c.rawCorrupt || (c.backend != "" && c.backend != report.name)) &&
 		(record.Attempt == "" || report.identity != ownerMatching) {
-		// Preserve terminal absence proof for a detached, spent owner.
+		// Preserve terminal absence proof for a detached spent owner, and never
+		// bind Backend to a different endpoint than a surviving detached owner.
 		return hold()
 	}
 	switch report.identity {
@@ -381,7 +382,8 @@ func (report assessedReport) refutes(record Placement) bool {
 		return true
 	}
 	if record.Conflict && !record.untrustedPositive {
-		return !record.ConflictOwnersUnknown && report.name != "" && !report.foreignBackend && report.identity == ownerContradiction
+		return !record.ConflictOwnersUnknown && report.name != "" &&
+			(report.survivor == survivorRefuted || (!report.foreignBackend && report.identity == ownerContradiction))
 	}
 	return report.identity == ownerContradiction
 }
@@ -401,10 +403,12 @@ func (report assessedReport) releasesHold(record Placement, c lifecycleCapabilit
 	if report.reaffirmsOwner() {
 		return true
 	}
-	// A detached owner originally discovered without a principal can
-	// reattach on its exact observed generation (never Unknown), preserving
-	// any learned localTenant; a principal-bound owner requires reaffirmation.
-	if record.Backend == "" && record.Attempt == "" && c.backend == report.name &&
+	// An attached or detached non-attempt-backed owner originally discovered
+	// without a principal can recover on its exact observed generation (never
+	// Unknown), preserving any learned localTenant; a principal-bound or
+	// operation-backed owner requires full reaffirmation.
+	if (record.Backend == "" || record.Backend == report.name) && record.Attempt == "" &&
+		!record.attemptOperationID.Valid() && c.usable() && c.backend == report.name &&
 		!c.principal.valid() && report.generation.Kind != LifecycleObservationUnknown &&
 		report.identity == ownerNeutral {
 		return true

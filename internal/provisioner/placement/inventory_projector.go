@@ -128,7 +128,7 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 		// A competing reporter cannot erase independent evidence from
 		// the incumbent. Keep all candidates, never elect a winner.
 		p := s.cache[lease]
-		for _, name := range [...]string{p.Backend, p.Attempt, s.lifecycleCache[lease].backend} {
+		for _, name := range [...]string{p.Backend, s.lifecycleCache[lease].backend, p.Attempt} {
 			if name != "" && slices.Contains(report.reporters, name) {
 				report.name = name
 				break

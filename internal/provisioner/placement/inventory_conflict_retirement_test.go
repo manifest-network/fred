@@ -576,8 +576,8 @@ func TestDetachedRefusedOtherBackendCannotBindTenant(t *testing.T) {
 	require.Equal(t, "backend-b", f.store.lifecycleCache[lease].backend)
 	op := requireOperationID(t, "8194")
 	requireTypedAttempt(t, f.store, lease, "backend-a", op)
-	f.projectFull(t, []backend.ProvisionInfo{{LeaseUUID: lease, BackendName: "backend-a"}}, nil, nil, nil)
-	require.Equal(t, "backend-a", f.store.Lookup(lease).Backend)
+	// Refusing the cross-backend attempt keeps detached backend-b intact;
+	// retention from backend-a must not bind localTenant onto backend-b.
 	ok, err := refuseOperationForTest(f.store, lease, "backend-a", op)
 	require.NoError(t, err)
 	require.True(t, ok)
