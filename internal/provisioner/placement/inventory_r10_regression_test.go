@@ -12,6 +12,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backendidentity"
 	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/maintenanceid"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
@@ -820,5 +821,348 @@ func TestRepresentedDoesNotDropSurvivorRestrictionOrLiveRetention(t *testing.T) 
 		sweep.End()
 		require.True(t, f.store.inventoryRecoveryRequired, "complete-sweep retention on live held owner must not be dropped")
 		require.NotEmpty(t, f.store.unprojectedPositives[lease])
+	})
+}
+
+func TestCallbackOwnedRestoreDoesNotFalselyAcceptOrLeakSourceClaim(t *testing.T) {
+	t.Run("failed callback finished before refused http", func(t *testing.T) {
+		f := newRestoreDispatchFixture(t, "restore-src-fail-ref", "restore-dst-fail-ref")
+		call := requireRestoreCall(t, f.coordinator, f.bound)
+		cb := f.coordinator.tryClaimCallback("restore-dst-fail-ref", f.initiation.ID())
+		require.True(t, cb.Claimed())
+		require.NoError(t, f.coordinator.finishRefusedCallback(cb.Claim()))
+
+		result := f.coordinator.completeRestore(call, refusedRestoreOutcomeForTest(t))
+		require.NoError(t, result.Err())
+		require.Equal(t, DispatchPreserved, result.Disposition())
+		require.False(t, result.Superseded())
+		require.False(t, result.Applied())
+		require.Empty(t, f.store.restoreClaims)
+		require.Equal(t, StateAbsent, f.store.Lookup("restore-dst-fail-ref").State())
+		require.False(t, f.coordinator.RuntimeController().Contains("restore-dst-fail-ref"))
+	})
+
+	t.Run("failed callback finished before ambiguous http", func(t *testing.T) {
+		f := newRestoreDispatchFixture(t, "restore-src-fail-amb", "restore-dst-fail-amb")
+		call := requireRestoreCall(t, f.coordinator, f.bound)
+		cb := f.coordinator.tryClaimCallback("restore-dst-fail-amb", f.initiation.ID())
+		require.True(t, cb.Claimed())
+		require.NoError(t, f.coordinator.finishRefusedCallback(cb.Claim()))
+
+		result := f.coordinator.completeRestore(call, backend.ConservativeRestoreCallOutcome(backend.ErrMalformedErrorBody))
+		require.NoError(t, result.Err())
+		require.Equal(t, DispatchPreserved, result.Disposition())
+		require.False(t, result.Superseded())
+		require.Empty(t, f.store.restoreClaims)
+		require.Equal(t, StateAbsent, f.store.Lookup("restore-dst-fail-amb").State())
+		require.False(t, f.coordinator.RuntimeController().Contains("restore-dst-fail-amb"))
+	})
+
+	t.Run("in-flight callback claimed before refused http", func(t *testing.T) {
+		f := newRestoreDispatchFixture(t, "restore-src-claim-ref", "restore-dst-claim-ref")
+		call := requireRestoreCall(t, f.coordinator, f.bound)
+		cb := f.coordinator.tryClaimCallback("restore-dst-claim-ref", f.initiation.ID())
+		require.True(t, cb.Claimed())
+
+		result := f.coordinator.completeRestore(call, refusedRestoreOutcomeForTest(t))
+		require.NoError(t, result.Err())
+		require.Equal(t, DispatchPreserved, result.Disposition())
+		require.False(t, result.Superseded())
+		require.Empty(t, f.store.restoreClaims)
+		require.True(t, f.coordinator.RuntimeController().Contains("restore-dst-claim-ref"))
+		require.Equal(t, StateAttempting, f.store.Lookup("restore-dst-claim-ref").State())
+
+		require.NoError(t, f.coordinator.finishRefusedCallback(cb.Claim()))
+		require.Equal(t, StateAbsent, f.store.Lookup("restore-dst-claim-ref").State())
+		require.False(t, f.coordinator.RuntimeController().Contains("restore-dst-claim-ref"))
+	})
+
+	t.Run("in-flight callback claimed before ambiguous http", func(t *testing.T) {
+		f := newRestoreDispatchFixture(t, "restore-src-claim-amb", "restore-dst-claim-amb")
+		call := requireRestoreCall(t, f.coordinator, f.bound)
+		cb := f.coordinator.tryClaimCallback("restore-dst-claim-amb", f.initiation.ID())
+		require.True(t, cb.Claimed())
+
+		result := f.coordinator.completeRestore(call, backend.ConservativeRestoreCallOutcome(backend.ErrMalformedErrorBody))
+		require.NoError(t, result.Err())
+		require.Equal(t, DispatchPreserved, result.Disposition())
+		require.False(t, result.Superseded())
+		require.Empty(t, f.store.restoreClaims)
+		require.True(t, f.coordinator.RuntimeController().Contains("restore-dst-claim-amb"))
+
+		require.NoError(t, f.coordinator.finishConfirmedCallback(cb.Claim()))
+		require.Equal(t, StateConfirmed, f.store.Lookup("restore-dst-claim-amb").State())
+		require.False(t, f.coordinator.RuntimeController().Contains("restore-dst-claim-amb"))
+	})
+
+	t.Run("confirmed callback finished then disputed before refused http", func(t *testing.T) {
+		f := newRestoreDispatchFixture(t, "restore-src-disp", "restore-dst-disp")
+		call := requireRestoreCall(t, f.coordinator, f.bound)
+		cb := f.coordinator.tryClaimCallback("restore-dst-disp", f.initiation.ID())
+		require.True(t, cb.Claimed())
+		require.NoError(t, f.coordinator.finishConfirmedCallback(cb.Claim()))
+
+		f.store.mu.Lock()
+		if f.store.inventoryDisputes == nil {
+			f.store.inventoryDisputes = make(map[string]inventoryDispute)
+		}
+		f.store.inventoryDisputes["restore-dst-disp"] = inventoryDispute{
+			Revision: f.store.cache["restore-dst-disp"].revision,
+			Backends: []string{"backend-a"},
+		}
+		f.store.mu.Unlock()
+
+		result := f.coordinator.completeRestore(call, refusedRestoreOutcomeForTest(t))
+		require.ErrorIs(t, result.Err(), ErrOperationSettlementGenerationUnavailable)
+		require.Equal(t, DispatchPreserved, result.Disposition())
+		require.False(t, result.Superseded())
+		require.Empty(t, f.store.restoreClaims)
+	})
+
+	t.Run("invalid registry completion still releases restore source claim", func(t *testing.T) {
+		f := newRestoreDispatchFixture(t, "restore-src-inv", "restore-dst-inv")
+		// Abort the Registry initiation while leaving the Store source claim live,
+		// then pass a mismatched DispatchOperation (wrong phase / already completed).
+		other := newRestoreDispatchFixture(t, "restore-src-other", "restore-dst-other")
+		bad := f.dispatch
+		bad.operation = other.dispatch.operation
+
+		f.coordinator.dispatchMu.Lock()
+		result := f.coordinator.completeCallbackOwnedRestore(bad, false)
+		f.coordinator.dispatchMu.Unlock()
+		require.Equal(t, DispatchInvalid, result.Disposition())
+		require.Error(t, result.Err())
+		require.Empty(t, f.store.restoreClaims, "source reservation must never leak on invalid Registry completion")
+	})
+}
+
+func TestSoleIncumbentContradictionOnPeerConflictPreservesUnknownOwners(t *testing.T) {
+	const lease = reconciliationSweepLease
+
+	enterPeerConflict := func(t *testing.T, withHold bool) quarantineReaffirmationFixture {
+		t.Helper()
+		f := newReaffirmationFixture(t, true)
+		f = f.reopen(t)
+		sweep, err := f.reconciliation.BeginSweep()
+		require.NoError(t, err)
+		var rowsA []backend.ProvisionInfo
+		if withHold {
+			rowA := f.row
+			rowA.ProviderUUID = ""
+			rowsA = []backend.ProvisionInfo{rowA}
+		}
+		require.NoError(t, sweep.RecordProvision("backend-a", testBackendStorageID("backend-a"), rowsA))
+		require.NoError(t, sweep.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
+		require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), []backend.ProvisionInfo{
+			{LeaseUUID: lease, BackendName: "backend-b", Tenant: "tenant-test", ProviderUUID: freshTestProviderUUID},
+		}))
+		require.NoError(t, sweep.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+		got := f.store.Lookup(lease)
+		require.True(t, got.Conflict)
+		require.False(t, got.ConflictOwnersUnknown)
+		require.Equal(t, withHold, got.untrustedPositive)
+		require.Equal(t, []string{"backend-a", "backend-b"}, got.ConflictBackends)
+		return f
+	}
+
+	contradictingRow := func(f quarantineReaffirmationFixture, reason string) backend.ProvisionInfo {
+		row := f.row
+		switch reason {
+		case "wrong generation":
+			row.LifecycleGeneration = &backend.LifecycleGenerationObservation{
+				Kind: backend.LifecycleGenerationTyped, ID: requireOperationID(t, "9999").String(),
+			}
+		case "wrong provider":
+			row.ProviderUUID = "other-provider-uuid"
+		case "wrong tenant":
+			row.Tenant = "other-tenant"
+		default:
+			t.Fatalf("unexpected reason %q", reason)
+		}
+		return row
+	}
+
+	for _, withHold := range []bool{false, true} {
+		mode := "ordinary"
+		if withHold {
+			mode = "hold"
+		}
+		for _, reason := range []string{"wrong generation", "wrong provider", "wrong tenant"} {
+			t.Run(mode+"/"+reason, func(t *testing.T) {
+				f := enterPeerConflict(t, withHold)
+				// Peer backend-b goes offline/silent; only backend-a reports contradiction.
+				bad := contradictingRow(f, reason)
+				sweep, err := f.reconciliation.BeginSweep()
+				require.NoError(t, err)
+				require.NoError(t, sweep.RecordProvision("backend-a", testBackendStorageID("backend-a"), []backend.ProvisionInfo{bad}))
+				require.NoError(t, sweep.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
+				require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+				require.NoError(t, sweep.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+				require.NoError(t, sweep.SealInventory())
+				_, err = sweep.Project()
+				require.NoError(t, err)
+				sweep.End()
+
+				after := f.store.Lookup(lease)
+				require.True(t, after.Conflict)
+				require.True(t, after.ConflictOwnersUnknown, "sole incumbent contradiction on peer conflict must mark ConflictOwnersUnknown")
+				require.False(t, after.untrustedPositive)
+				require.Equal(t, []string{"backend-a", "backend-b"}, after.ConflictBackends)
+
+				// Repeating the same sweep must not rewrite or bump revision.
+				revBefore := after.revision
+				sweep2, err := f.reconciliation.BeginSweep()
+				require.NoError(t, err)
+				require.NoError(t, sweep2.RecordProvision("backend-a", testBackendStorageID("backend-a"), []backend.ProvisionInfo{bad}))
+				require.NoError(t, sweep2.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
+				require.NoError(t, sweep2.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+				require.NoError(t, sweep2.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+				require.NoError(t, sweep2.SealInventory())
+				_, err = sweep2.Project()
+				require.NoError(t, err)
+				sweep2.End()
+				require.Equal(t, revBefore, f.store.Lookup(lease).revision, "repeated contradiction must not cause a write loop")
+
+				// Retiring silent peer backend-b must preserve ConflictOwnersUnknown.
+				reopened := retirePeerBeforeInventory(t, f.store)
+				retired := reopened.Lookup(lease)
+				require.True(t, retired.Conflict)
+				require.True(t, retired.ConflictOwnersUnknown)
+				require.False(t, retired.CanResolveUntrustedPositive("backend-a"))
+			})
+		}
+	}
+
+	t.Run("deferred sole contradiction on quarantined peer conflict is not dropped", func(t *testing.T) {
+		f := enterPeerConflict(t, false)
+		f.store.mu.Lock()
+		cap := f.store.lifecycleCache[lease]
+		cap.quarantined = true
+		cap.localStorage = backendidentity.ID{}
+		f.store.lifecycleCache[lease] = cap
+		f.store.mu.Unlock()
+		// Re-install a live Registry operation so the lease is protected by inventoryOperationActive.
+		lc := f.coordinator.operations.TryClaimLeaseNow(lease)
+		require.True(t, lc.Acquired())
+		init := f.coordinator.operations.TryInitiateProvisionClaimed(
+			lc.Claim(), testProvisionInitiation(t, lease, "tenant-test", "backend-a"),
+		)
+		require.True(t, init.Started())
+		defer func() {
+			f.coordinator.operations.AbortInitiation(init.Capability())
+			f.coordinator.operations.ReleaseLease(lc.Claim())
+		}()
+
+		bad := contradictingRow(f, "wrong generation")
+		sweep, err := f.reconciliation.BeginSweep()
+		require.NoError(t, err)
+		require.True(t, sweep.WasInFlight(lease))
+		require.NoError(t, sweep.RecordProvision("backend-a", testBackendStorageID("backend-a"), []backend.ProvisionInfo{bad}))
+		require.NoError(t, sweep.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
+		require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+
+		f.store.mu.RLock()
+		d, hasDispute := f.store.inventoryDisputes[lease]
+		f.store.mu.RUnlock()
+		require.True(t, hasDispute, "refutation on quarantined peer conflict must not be dropped by represented()")
+		require.True(t, d.RequireConflict)
+		require.Equal(t, []string{"backend-a", "backend-b"}, d.Backends)
+
+		reopened := retirePeerBeforeInventory(t, f.store)
+		require.True(t, reopened.Lookup(lease).Conflict)
+		require.True(t, reopened.Lookup(lease).ConflictOwnersUnknown)
+	})
+
+	t.Run("persisted 1-backend incumbent dispute on peer conflict escalates on peer retirement", func(t *testing.T) {
+		f := enterPeerConflict(t, false)
+		f.store.mu.Lock()
+		p := f.store.cache[lease]
+		nextMeta := f.store.topologyMetadataLocked()
+		nextMeta.InventoryDisputes = map[string]inventoryDispute{
+			lease: {Revision: p.revision, Backends: []string{"backend-a"}},
+		}
+		require.NoError(t, f.store.updateRuntimeAuthority(func(tx *bolt.Tx) error {
+			return putTopologyMetadata(tx, nextMeta)
+		}))
+		f.store.inventoryDisputes = nextMeta.InventoryDisputes
+		f.store.mu.Unlock()
+
+		reopened := retirePeerBeforeInventory(t, f.store)
+		require.True(t, reopened.Lookup(lease).Conflict)
+		require.True(t, reopened.Lookup(lease).ConflictOwnersUnknown)
+	})
+
+	t.Run("unowned hold and unowned peer conflict with foreign provider become unknown owners", func(t *testing.T) {
+		for _, mode := range []string{"unowned hold", "unowned peer conflict"} {
+			t.Run(mode, func(t *testing.T) {
+				s := newTestStore(t)
+				requireAdmissionBaseline(t, s, "backend-a", "backend-b")
+				c, err := s.BindOperationCoordinator(nil)
+				require.NoError(t, err)
+				e := bindExecutionForTest(t, c, executionRuntime("backend-a", "backend-b"))
+				rec, err := reconciliationCoordinatorWithReaderForTest(t, e, &reconciliationSweepReader{})
+				require.NoError(t, err)
+
+				// Step 1: establish unowned hold on backend-a (or unowned peer conflict on a+b).
+				sweep1, err := rec.BeginSweep()
+				require.NoError(t, err)
+				require.NoError(t, sweep1.RecordProvision("backend-a", testBackendStorageID("backend-a"), []backend.ProvisionInfo{
+					{LeaseUUID: lease, BackendName: "backend-a", LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationUnusable}},
+				}))
+				require.NoError(t, sweep1.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
+				if mode == "unowned peer conflict" {
+					require.NoError(t, sweep1.RecordProvision("backend-b", testBackendStorageID("backend-b"), []backend.ProvisionInfo{
+						{LeaseUUID: lease, BackendName: "backend-b"},
+					}))
+					require.NoError(t, sweep1.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+				} else {
+					require.NoError(t, sweep1.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+					require.NoError(t, sweep1.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+				}
+				require.NoError(t, sweep1.SealInventory())
+				_, err = sweep1.Project()
+				require.NoError(t, err)
+				sweep1.End()
+				setup := s.Lookup(lease)
+				require.Empty(t, setup.Backend)
+				require.True(t, setup.Conflict)
+				require.False(t, setup.ConflictOwnersUnknown)
+
+				// Step 2: foreign provider reported on one backend while the other is silent.
+				reporter := "backend-b"
+				if mode == "unowned peer conflict" {
+					reporter = "backend-a"
+				}
+				sweep2, err := rec.BeginSweep()
+				require.NoError(t, err)
+				for _, name := range []string{"backend-a", "backend-b"} {
+					var rows []backend.ProvisionInfo
+					if name == reporter {
+						rows = []backend.ProvisionInfo{{
+							LeaseUUID: lease, BackendName: name, Tenant: "tenant-test", ProviderUUID: "other-provider-uuid",
+						}}
+					}
+					require.NoError(t, sweep2.RecordProvision(name, testBackendStorageID(name), rows))
+					require.NoError(t, sweep2.RecordRetention(name, testBackendStorageID(name), nil))
+				}
+				require.NoError(t, sweep2.SealInventory())
+				_, err = sweep2.Project()
+				require.NoError(t, err)
+				sweep2.End()
+				after := s.Lookup(lease)
+				require.True(t, after.Conflict)
+				require.True(t, after.ConflictOwnersUnknown, "foreign provider on %s must set ConflictOwnersUnknown", mode)
+				require.Equal(t, []string{"backend-a", "backend-b"}, after.ConflictBackends)
+			})
+		}
 	})
 }

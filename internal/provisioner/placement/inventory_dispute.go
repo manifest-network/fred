@@ -63,7 +63,8 @@ func (d inventoryDispute) unknownOwners(record Placement, c lifecycleCapability)
 		return true
 	case disputeIncumbent:
 		return record.Attempt != "" || record.Backend == "" || c.retired ||
-			(c.backend == "" && !record.attemptOperationID.Valid())
+			(c.backend == "" && !record.attemptOperationID.Valid()) ||
+			(record.Conflict && !record.CanResolveUntrustedPositive(d.Backends[0]))
 	default:
 		return false
 	}
@@ -133,6 +134,9 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 	if record.Backend == "" && c.backend != "" {
 		names = append(names, c.backend)
 	}
+	if record.Conflict && !record.ConflictOwnersUnknown {
+		names = append(names, record.ConflictBackends...)
+	}
 	if pending {
 		names = append(names, prior.Backends...)
 	}
@@ -142,7 +146,9 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 	// A contradiction about this owner remains a contradiction even
 	// when a peer appears first or last while the revision is claimed.
 	priorRefuted := pending && prior.kind() == disputeIncumbent
-	if d.kind() == disputePeers && (priorRefuted || report.survivor == survivorRefuted) {
+	if d.kind() == disputePeers &&
+		(priorRefuted || report.survivor == survivorRefuted ||
+			(!report.foreignBackend && report.identity == ownerContradiction)) {
 		d.RequireConflict = true
 	}
 	return d

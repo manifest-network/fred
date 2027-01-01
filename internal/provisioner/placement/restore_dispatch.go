@@ -237,20 +237,26 @@ func (coordinator *OperationCoordinator) completeCallbackOwnedRestore(
 	dispatch RestoreDispatch,
 	accepted bool,
 ) DispatchResult {
-	result := coordinator.completeCallbackOwnedDispatch(dispatch.operation, accepted)
-	if !result.Superseded() {
-		return result
+	successAuthenticated := coordinator.operations.CallbackSuccessAuthenticated(dispatch.operation)
+	registry := coordinator.completeCallbackOwnedDispatch(dispatch.operation, accepted)
+	settlement := restoreSettlementCallbackOwned
+	if accepted || successAuthenticated {
+		settlement = restoreSettlementAbandon
 	}
-	settled, err := coordinator.store.abandonRestore(dispatch.restore)
-	if err != nil {
+	outcome, err := coordinator.store.settleRestore(dispatch.restore, settlement)
+	if !outcome.consumed() && err == nil {
+		err = errors.New("inline callback won but restore source reservation was already consumed")
+	}
+	if !registry.Superseded() {
+		return DispatchResult{
+			disposition: registry.disposition,
+			err:         errors.Join(registry.err, err),
+		}
+	}
+	if accepted || successAuthenticated || outcome == restoreTargetConfirmed {
 		return DispatchResult{disposition: DispatchSuperseded, err: err}
 	}
-	if !settled {
-		return DispatchResult{disposition: DispatchSuperseded, err: errors.New(
-			"inline callback won but restore source reservation was already consumed",
-		)}
-	}
-	return result
+	return DispatchResult{disposition: DispatchPreserved, err: err}
 }
 
 // completeRestoreAccepted promotes the target Attempt before activating the

@@ -403,7 +403,8 @@ func (input inventoryInput) represented(report assessedReport) bool {
 	// A committed lifecycle withdrawal cannot be undone by this or a
 	// later positive. A repeated contradiction adds no new authority.
 	c, present := input.owner.capability, input.owner.hasCapability
-	if report.identity == ownerContradiction && record.Backend == report.name && record.Attempt == "" &&
+	if (!record.Conflict || record.CanResolveUntrustedPositive(report.name)) &&
+		report.identity == ownerContradiction && record.Backend == report.name && record.Attempt == "" &&
 		c.backend == report.name && c.quarantined && !c.retired && c.attemptBackend == "" &&
 		!c.localStorage.Valid() && !c.needsPersistence {
 		return true

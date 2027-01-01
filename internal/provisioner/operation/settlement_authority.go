@@ -209,6 +209,13 @@ func (authority SettlementAuthority) CallbackOwnsDispatch(dispatch DispatchOpera
 		authority.registry.callbackOwnsDispatch(dispatch.initiation)
 }
 
+// CallbackSuccessAuthenticated reports whether an exact still-settling
+// dispatch recorded an authenticated success callback.
+func (authority SettlementAuthority) CallbackSuccessAuthenticated(dispatch DispatchOperation) bool {
+	return authority.validDispatch(dispatch) &&
+		authority.registry.callbackSuccessAuthenticated(dispatch.initiation)
+}
+
 // ActivateDispatch completes an accepted synchronous return.
 func (authority SettlementAuthority) ActivateDispatch(
 	dispatch DispatchOperation,

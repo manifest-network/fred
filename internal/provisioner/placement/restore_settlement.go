@@ -26,6 +26,7 @@ const (
 	restoreSettlementConfirm restoreSettlement = iota + 1
 	restoreSettlementRefuse
 	restoreSettlementAbandon
+	restoreSettlementCallbackOwned
 )
 
 // The result binds source consumption to the target observed under the
@@ -62,7 +63,7 @@ func (s *Store) settledPromotedRestoreLocked(
 
 func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) (restoreSettlementResult, error) {
 	switch settlement {
-	case restoreSettlementConfirm, restoreSettlementRefuse, restoreSettlementAbandon:
+	case restoreSettlementConfirm, restoreSettlementRefuse, restoreSettlementAbandon, restoreSettlementCallbackOwned:
 	default:
 		return restoreClaimMissing, ErrInvalidRestoreClaim
 	}
@@ -86,6 +87,17 @@ func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) 
 	}
 
 	if settlement == restoreSettlementAbandon {
+		return restoreSourceConsumed, nil
+	}
+	if settlement == restoreSettlementCallbackOwned {
+		if s.attemptClaimedLocked(claim.target.leaseUUID) {
+			return restoreSourceConsumed, nil
+		}
+		target := s.cache[claim.target.leaseUUID]
+		if target.Backend == claim.target.backendName && target.Attempt == "" &&
+			target.matchesOperation(claim.target) {
+			return s.settledPromotedRestoreLocked(target, claim.target)
+		}
 		return restoreSourceConsumed, nil
 	}
 	if s.attemptClaimedLocked(claim.target.leaseUUID) {

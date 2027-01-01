@@ -138,7 +138,7 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 		"cancel source", "cancel target", "cancel prepared", "cancel and rollback fails",
 		"source dispute", "target dispute", "unprojected source", "unprojected target", "retirement", "retention proof expired",
 		"unrelated sweep", "unrelated attempt", "accepted after admission", "lost response after admission",
-		"unsent", "unsent rollback blocked", "callback finished", "callback claimed",
+		"unsent", "unsent rollback blocked", "callback finished", "callback claimed", "callback failed", "callback claimed failed",
 	} {
 		t.Run(when, func(t *testing.T) {
 			s := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
@@ -176,7 +176,7 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 					policy, backend.HTTPClientOptions{}, causalOutcomeTestIdentity{},
 				)
 				require.NoError(t, err)
-			case "callback finished", "callback claimed":
+			case "callback finished", "callback claimed", "callback failed", "callback claimed failed":
 				// An exact callback can finish before a coded refusal arrives
 				// or still own its claim when the initiator returns.
 				rt.backends["backend-a"] = causalOutcomeHTTPClient(t, http.StatusBadRequest, `{"error":"invalid request"}`)
@@ -246,12 +246,15 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 				switch when {
 				case "unsent rollback blocked":
 					dispute(target)
-				case "callback finished", "callback claimed":
+				case "callback finished", "callback claimed", "callback failed", "callback claimed failed":
 					admission := c.tryClaimCallback(target, s.Lookup(target).AttemptOperationID())
 					require.True(t, admission.Claimed())
 					callback = admission.Claim()
-					if when == "callback finished" {
+					switch when {
+					case "callback finished":
 						require.NoError(t, c.finishConfirmedCallback(callback))
+					case "callback failed":
+						require.NoError(t, c.finishRefusedCallback(callback))
 					}
 				case "accepted after admission", "lost response after admission":
 					dispute(source)
@@ -278,16 +281,31 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 					require.True(t, c.RuntimeController().Contains(target))
 					require.Equal(t, RestoreApplicationServiceUnavailable, result.Disposition())
 				}
-			case "callback finished", "callback claimed":
+			case "callback finished":
 				require.Equal(t, RestoreApplicationAccepted, result.Disposition(), result.Err())
 				require.NoError(t, result.Err())
 				require.False(t, result.DefinitivelyRefused())
-				if when == "callback claimed" {
-					require.True(t, c.RuntimeController().Contains(target))
-					require.NoError(t, c.finishConfirmedCallback(callback))
-				}
 				require.False(t, c.RuntimeController().Contains(target))
 				require.Equal(t, StateConfirmed, s.Lookup(target).State())
+			case "callback claimed", "callback claimed failed":
+				require.Equal(t, RestoreApplicationServiceUnavailable, result.Disposition(), result.Err())
+				require.NoError(t, result.Err())
+				require.False(t, result.DefinitivelyRefused())
+				require.True(t, c.RuntimeController().Contains(target))
+				if when == "callback claimed" {
+					require.NoError(t, c.finishConfirmedCallback(callback))
+					require.Equal(t, StateConfirmed, s.Lookup(target).State())
+				} else {
+					require.NoError(t, c.finishRefusedCallback(callback))
+					require.Equal(t, StateAbsent, s.Lookup(target).State())
+				}
+				require.False(t, c.RuntimeController().Contains(target))
+			case "callback failed":
+				require.Equal(t, RestoreApplicationServiceUnavailable, result.Disposition(), result.Err())
+				require.NoError(t, result.Err())
+				require.False(t, result.DefinitivelyRefused())
+				require.False(t, c.RuntimeController().Contains(target))
+				require.Equal(t, StateAbsent, s.Lookup(target).State())
 			case "accepted after admission", "unrelated sweep", "unrelated attempt":
 				require.Equal(t, RestoreApplicationAccepted, result.Disposition(), result.Err())
 				require.Equal(t, 1, calls)
