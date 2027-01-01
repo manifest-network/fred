@@ -297,7 +297,11 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 	case rejectedReport, unpairedProvisionReport:
 		return hold()
 	case retentionReport:
-		known := record.Backend == report.name && record.CanResolveUntrustedPositive(report.name) && report.sole
+		// A known live incumbent may transition to retention while an
+		// attempt shares its backend (quarantining the incumbent); an
+		// attempt-only or retired owner cannot lift its hold on retention.
+		known := record.Backend == report.name && record.CanResolveUntrustedPositive(report.name) && report.sole &&
+			(record.Attempt == "" || (c.backend == report.name && !c.retired))
 		if !complete && !known {
 			if report.identity == ownerNeutral && record.representsRetentionFrom(report.name) {
 				return nil
@@ -309,7 +313,8 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 	default:
 		return nil
 	}
-	if record.Attempt == "" && record.Backend == "" && (c.retired || c.rawCorrupt) {
+	if record.Backend == "" && (c.retired || c.rawCorrupt) &&
+		(record.Attempt == "" || report.identity != ownerMatching) {
 		// Preserve terminal absence proof for a detached, spent owner.
 		return hold()
 	}
@@ -323,7 +328,7 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 		if record.unusable || record.Backend != report.name || !c.routesRestore(record) {
 			conflict := projectConflict(record, true, report.reporters, now)
 			if len(conflict.ConflictBackends) < 2 {
-				conflict.ConflictOwnersUnknown = true
+				conflict.ConflictOwnersUnknown, conflict.untrustedPositive = true, false
 			}
 			return &inventoryChange{placement: conflict}
 		}
@@ -367,7 +372,7 @@ func (report assessedReport) canReaffirm(lease string, record Placement, c lifec
 			record.attemptRestoreSourceLeaseUUID, record.attemptPayloadFingerprint,
 			record.attemptRequestSnapshot, record.attemptCallbackPair)
 	}
-	return record.Backend == report.name && (c.retired ||
+	return record.Backend == report.name && ((c.retired && c.routesRestore(record)) ||
 		(report.generation.Kind == LifecycleObservationTyped && report.principal == c.principal))
 }
 
@@ -388,13 +393,23 @@ func (report assessedReport) releasesHold(record Placement, c lifecycleCapabilit
 		return false
 	}
 	if report.kind == retentionReport {
-		return record.Backend == report.name || (complete && record.Attempt == "")
+		if record.Attempt != "" {
+			return record.Backend == report.name && c.backend == report.name && !c.retired
+		}
+		return record.Backend == report.name || complete
 	}
-	if record.Backend == "" && record.Attempt == "" {
+	if report.reaffirmsOwner() {
 		return true
 	}
-	return report.reaffirmsOwner() ||
-		(c.backend == "" && !record.attemptOperationID.Valid() && report.identity == ownerNeutral)
+	// A detached owner originally discovered without a principal can
+	// reattach on its exact observed generation (never Unknown), preserving
+	// any learned localTenant; a principal-bound owner requires reaffirmation.
+	if record.Backend == "" && record.Attempt == "" && c.backend == report.name &&
+		!c.principal.valid() && report.generation.Kind != LifecycleObservationUnknown &&
+		report.identity == ownerNeutral {
+		return true
+	}
+	return c.backend == "" && !record.attemptOperationID.Valid() && report.identity == ownerNeutral
 }
 
 // Look only at the issued barriers for this sweep and the same comparison
