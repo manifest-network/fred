@@ -560,23 +560,48 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 	return plan, nil
 }
 
+// onlySurvivingOwners reports whether every remaining backend in a peer-only
+// dispute is already one of after's surviving durable owners.
+func onlySurvivingOwners(after Placement, backends []string) bool {
+	if len(backends) == 0 {
+		return false
+	}
+	for _, name := range backends {
+		if name != after.Backend && name != after.Attempt {
+			return false
+		}
+	}
+	return true
+}
+
 // A retired backend cannot be a candidate in a later projection. Keep a
 // surviving denial bound to its row, including a revision advanced by
-// this retirement. The original plan remains immutable.
-func (plan BackendRetirementPlan) survivingDisputes(before, updated map[string]Placement) map[string]inventoryDispute {
+// this retirement. A deferred peer-only competition whose competing backend
+// is removed leaves only the surviving owner(s) and must be dropped rather
+// than reclassified as an incumbent self-contradiction. The original plan
+// remains immutable.
+func (plan BackendRetirementPlan) survivingDisputes(before, updated map[string]Placement) (map[string]inventoryDispute, []string) {
 	var surviving map[string]inventoryDispute
+	var droppedPeer []string
 	for lease, d := range plan.current.InventoryDisputes {
 		if d.Revision != before[lease].revision {
 			continue
 		}
-		if after, changed := updated[lease]; changed {
-			if _, lost := after.LostBackend(); lost {
+		after := before[lease]
+		if changedRow, changed := updated[lease]; changed {
+			if _, lost := changedRow.LostBackend(); lost {
 				continue
 			}
+			after = changedRow
 			d.Revision = after.revision
 		}
+		peerOnly := len(d.Backends) > 1 && !d.RequireConflict && d.RestrictTenant == ""
 		d.Backends = slices.DeleteFunc(slices.Clone(d.Backends), func(name string) bool { return name == plan.backendName })
 		if len(d.Backends) == 0 {
+			continue
+		}
+		if peerOnly && onlySurvivingOwners(after, d.Backends) {
+			droppedPeer = append(droppedPeer, lease)
 			continue
 		}
 		if surviving == nil {
@@ -584,14 +609,15 @@ func (plan BackendRetirementPlan) survivingDisputes(before, updated map[string]P
 		}
 		surviving[lease] = d
 	}
-	return surviving
+	return surviving, droppedPeer
 }
 
-// When a retirement strips a competing conflict backend and returns a
-// surviving unresolved attempt to an uncontested shape, keep refusal withheld
-// for that exact attempt until it settles or its backend proves absence.
+// When a retirement strips a competing conflict backend (or drops a deferred
+// peer-only dispute) and leaves a surviving unresolved attempt uncontested,
+// keep refusal withheld for that exact attempt until it settles or its backend
+// proves absence.
 func (plan BackendRetirementPlan) nextAttemptAbsenceWaits(
-	before, updated map[string]Placement,
+	before, updated map[string]Placement, droppedPeer []string,
 ) map[string]attemptAbsenceWait {
 	var waits map[string]attemptAbsenceWait
 	put := func(lease string, wait attemptAbsenceWait) {
@@ -608,11 +634,7 @@ func (plan BackendRetirementPlan) nextAttemptAbsenceWaits(
 		if !changed {
 			after = before[lease]
 		}
-		if _, lost := after.LostBackend(); lost {
-			continue
-		}
-		if after.Attempt == wait.Backend && after.attemptOperationID.Valid() &&
-			after.attemptOperationID.String() == wait.OperationID {
+		if wait.matches(after) {
 			put(lease, wait)
 		}
 	}
@@ -626,7 +648,19 @@ func (plan BackendRetirementPlan) nextAttemptAbsenceWaits(
 			after.Attempt != "" && after.attemptOperationID.Valid() {
 			put(row.leaseUUID, attemptAbsenceWait{
 				Backend:     after.Attempt,
-				OperationID: after.attemptOperationID.String(),
+				OperationID: after.attemptOperationID,
+			})
+		}
+	}
+	for _, lease := range droppedPeer {
+		after, changed := updated[lease]
+		if !changed {
+			after = before[lease]
+		}
+		if _, lost := after.LostBackend(); !lost && after.Attempt != "" && after.attemptOperationID.Valid() {
+			put(lease, attemptAbsenceWait{
+				Backend:     after.Attempt,
+				OperationID: after.attemptOperationID,
 			})
 		}
 	}
@@ -795,8 +829,9 @@ func (repair *AttemptRepair) RetireBackend(
 		placementsAfter[row.leaseUUID] = p
 		dispositions[row.leaseUUID] = row.disposition
 	}
-	next.InventoryDisputes = plan.survivingDisputes(store.cache, placementsAfter)
-	next.AttemptAbsenceWaits = plan.nextAttemptAbsenceWaits(store.cache, placementsAfter)
+	var droppedPeer []string
+	next.InventoryDisputes, droppedPeer = plan.survivingDisputes(store.cache, placementsAfter)
+	next.AttemptAbsenceWaits = plan.nextAttemptAbsenceWaits(store.cache, placementsAfter, droppedPeer)
 	if err := validateTopologyMetadata(next); err != nil {
 		return BackendRetirementResult{}, fmt.Errorf("%w: retired metadata is invalid: %w", ErrBackendRetirementTarget, err)
 	}

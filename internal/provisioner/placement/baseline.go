@@ -842,6 +842,15 @@ func (s *Store) configureBackendTopology(
 			known[backendName] = struct{}{}
 		}
 		metadata.KnownBackends = slices.Sorted(maps.Keys(known))
+		// An offline repair can settle an attempt before the first sweep.
+		// Drop only obsolete waits on this private copy. The transaction
+		// checks every durable placement and lifecycle before removal.
+		maps.DeleteFunc(metadata.AttemptAbsenceWaits, func(lease string, wait attemptAbsenceWait) bool {
+			return !wait.matches(s.cache[lease])
+		})
+		if len(metadata.AttemptAbsenceWaits) == 0 {
+			metadata.AttemptAbsenceWaits = nil
+		}
 	}
 	identitiesChanged := false
 	if metadata.KnownBackendStorageIDs == nil {
@@ -919,6 +928,7 @@ func (s *Store) configureBackendTopology(
 
 	s.backendTopology = slices.Clone(metadata.Topology)
 	s.backendTopologySet = proposed
+	s.attemptAbsenceWaits = metadata.AttemptAbsenceWaits
 	s.topologyFingerprint = metadata.TopologyFingerprint
 	s.topologyID = metadata.TopologyID
 	s.baselineFingerprint = metadata.BaselineFingerprint
@@ -959,12 +969,6 @@ func (s *Store) rejectUnsafeBackendRemovalLocked(tx *bolt.Tx, proposed map[strin
 				if _, removing := removed[name]; removing {
 					return fmt.Errorf("%w: lease %q disputes backend %q", ErrBackendTopologyInUse, lease, name)
 				}
-			}
-		}
-		for lease, wait := range s.attemptAbsenceWaits {
-			if _, removing := removed[wait.Backend]; removing {
-				return fmt.Errorf("%w: lease %q awaits post-retirement inventory from backend %q",
-					ErrBackendTopologyInUse, lease, wait.Backend)
 			}
 		}
 		for backendName := range removed {

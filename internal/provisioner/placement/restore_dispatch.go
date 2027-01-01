@@ -158,12 +158,29 @@ func (coordinator *OperationCoordinator) joinRestoreDispatch(
 	}, nil
 }
 
-func (coordinator *OperationCoordinator) refuseUnjoinedRestore(claim RestoreClaim) error {
+// A released source says nothing on its own about whether a rollback
+// succeeded. Interpret the paired outcome once for every refusal path.
+func (coordinator *OperationCoordinator) settleRestoreRefusal(claim RestoreClaim) DispatchResult {
 	settled, err := coordinator.store.settleRestore(claim, restoreSettlementRefuse)
-	if err == nil && settled != restoreSourceConsumed {
+	if err != nil {
+		return DispatchResult{disposition: DispatchPreserved, err: err}
+	}
+	switch settled {
+	case restoreSourceConsumed:
+		return DispatchResult{disposition: DispatchApplied}
+	case restoreTargetConfirmed:
+		return DispatchResult{disposition: DispatchSuperseded}
+	default:
+		return DispatchResult{disposition: DispatchPreserved, err: ErrOperationSettlementGenerationUnavailable}
+	}
+}
+
+func (coordinator *OperationCoordinator) refuseUnjoinedRestore(claim RestoreClaim) error {
+	result := coordinator.settleRestoreRefusal(claim)
+	if result.Superseded() {
 		return ErrOperationSettlementGenerationUnavailable
 	}
-	return err
+	return result.Err()
 }
 
 func (coordinator *OperationCoordinator) disposeUnjoinedRestore(
@@ -272,27 +289,15 @@ func (coordinator *OperationCoordinator) completeRestoreAccepted(
 func (coordinator *OperationCoordinator) completeRestoreRefused(
 	dispatch RestoreDispatch,
 ) DispatchResult {
-	settled, err := coordinator.store.settleRestore(dispatch.restore, restoreSettlementRefuse)
-	if err != nil || !settled.consumed() || settled == restoreTargetPreserved {
-		if err == nil {
-			err = ErrOperationSettlementGenerationUnavailable
-		}
+	result := coordinator.settleRestoreRefusal(dispatch.restore)
+	if !result.Applied() {
 		completion := coordinator.operations.ActivateDispatch(dispatch.operation)
 		if completion != operation.InitiationActivated {
-			return DispatchResult{disposition: DispatchInvalid, err: fmt.Errorf(
-				"preserve restore after placement refusal failure: outcome %d: %w", completion, err,
+			return DispatchResult{disposition: DispatchInvalid, err: errors.Join(
+				result.Err(), fmt.Errorf("activate surviving restore: Registry outcome %d", completion),
 			)}
 		}
-		return DispatchResult{disposition: DispatchPreserved, err: err}
-	}
-	if settled == restoreTargetConfirmed {
-		completion := coordinator.operations.ActivateDispatch(dispatch.operation)
-		if completion != operation.InitiationActivated {
-			return DispatchResult{disposition: DispatchInvalid, err: fmt.Errorf(
-				"activate positively confirmed restore: Registry outcome %d", completion,
-			)}
-		}
-		return DispatchResult{disposition: DispatchSuperseded}
+		return result
 	}
 	completion := coordinator.operations.AbortDispatch(dispatch.operation)
 	if completion != operation.InitiationAborted {
@@ -300,7 +305,7 @@ func (coordinator *OperationCoordinator) completeRestoreRefused(
 			"abort durably refused restore: Registry outcome %d", completion,
 		)}
 	}
-	return DispatchResult{disposition: DispatchApplied}
+	return result
 }
 
 // completeRestoreAmbiguous consumes only the process-local source reservation;
@@ -384,25 +389,14 @@ func (coordinator *OperationCoordinator) abortRestoreDispatch(
 			"restore dispatch is not awaiting its backend call",
 		)}
 	}
-	settled, err := coordinator.store.settleRestore(dispatch.restore, restoreSettlementRefuse)
-	if err == nil && (!settled.consumed() || settled == restoreTargetPreserved) {
-		err = ErrOperationSettlementGenerationUnavailable
-	}
-	disposition := DispatchApplied
-	if err != nil {
-		disposition = DispatchPreserved
-	} else if settled == restoreTargetConfirmed {
-		disposition = DispatchSuperseded
-	}
+	result := coordinator.settleRestoreRefusal(dispatch.restore)
+	// This operation never crossed the call barrier. A preserved target
+	// stays durable for recovery, but has no active call to track.
 	completion := coordinator.operations.AbortDispatch(dispatch.operation)
 	if completion != operation.InitiationAborted && completion != operation.InitiationFinished {
 		return DispatchResult{disposition: DispatchInvalid, err: errors.Join(
-			err, fmt.Errorf("abort unsent restore: Registry outcome %d", completion),
+			result.Err(), fmt.Errorf("abort unsent restore: Registry outcome %d", completion),
 		)}
 	}
-	return withCallOutcome(
-		DispatchResult{disposition: disposition, err: err},
-		dispatchCallNotDispatched,
-		nil,
-	)
+	return withCallOutcome(result, dispatchCallNotDispatched, nil)
 }

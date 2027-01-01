@@ -1109,7 +1109,7 @@ func (r *Reconciler) doStartProvisioning(
 	}
 	if errors.Is(provisionErr, backend.ErrInsufficientResources) {
 		capacityVerdict(metrics.ForBackend(result.BackendName()).InsufficientResources,
-			settlement.ProvisionRefusal()).Inc()
+			settlement.CallProvisionRefusal()).Inc()
 	}
 	if settlement.Superseded() {
 		// The exact callback owns every terminal side effect. In particular,

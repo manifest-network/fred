@@ -93,7 +93,7 @@ func TestRetirementBeforeFirstInventoryCallback(t *testing.T) {
 				before := s.Lookup(lease)
 				require.Equal(t, initiation.ID(), before.AttemptOperationID())
 				require.Equal(t, map[string]attemptAbsenceWait{
-					lease: {Backend: "backend-a", OperationID: initiation.ID().String()},
+					lease: {Backend: "backend-a", OperationID: initiation.ID()},
 				}, s.attemptAbsenceWaits)
 				if scenario == "after absence" {
 					requireAdmissionBaseline(t, s, "backend-a")
@@ -226,6 +226,68 @@ func retirementOwnerRow(t *testing.T) backend.ProvisionInfo {
 		LifecycleGeneration: &backend.LifecycleGenerationObservation{
 			Kind: backend.LifecycleGenerationTyped, ID: requireLifecycleID(t, "8193").String(),
 		},
+	}
+}
+
+// A probe on an expanded topology can certify a drain before runtime
+// reconciliation ever runs. Only the surviving attempt can still own a wait.
+func TestRetirementAttemptWaitAfterOfflineRepair(t *testing.T) {
+	const lease = reconciliationSweepLease
+	for _, scenario := range []string{"live", "repaired"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			op := requireOperationID(t, "8193")
+			requireTypedAttempt(t, f.store, lease, "backend-a", op)
+			f.projectFull(t, []backend.ProvisionInfo{retirementOwnerRow(t)}, nil, nil,
+				[]backend.RetainedLease{{LeaseUUID: lease}})
+			s := retirePeerBeforeInventory(t, f.store)
+			require.Contains(t, s.attemptAbsenceWaits, lease)
+			path := s.db.Path()
+			reopen := func() *Store {
+				t.Helper()
+				store, err := OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = store.Close() })
+				return store
+			}
+			if scenario == "repaired" {
+				require.NoError(t, s.Close())
+				repair, err := OpenAttemptRepair(path, freshTestProviderUUID)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = repair.Close() })
+				candidate, err := repair.MatchAttempt(lease, "backend-a", op)
+				require.NoError(t, err)
+				ctx, evidence, drain, probe := requireAttemptRepairAuthorities(t, repair, candidate)
+				_, err = repair.RefuseContext(ctx, candidate, evidence, drain, probe)
+				require.NoError(t, err)
+				require.NoError(t, repair.Sync())
+				require.NoError(t, repair.Close())
+				s = reopen()
+				require.Equal(t, StateAbsent, s.Lookup(lease).State())
+			}
+			configureEmpty := func(names ...string) error {
+				t.Helper()
+				observations := make(map[string]CompleteBackendObservation)
+				for _, name := range names {
+					observations[name] = completeBackendObservationForTest(t,
+						testBackendStorageID(name), []string{}, []string{})
+				}
+				return s.ConfigureBackendTopologyWithCompleteObservations(names, observations)
+			}
+			require.NoError(t, configureEmpty("backend-a", "backend-c"))
+			require.NoError(t, s.Close())
+			s = reopen()
+			err := configureEmpty("backend-c")
+			if scenario == "live" {
+				require.ErrorIs(t, err, ErrBackendTopologyInUse)
+				require.True(t, s.leaseAwaitsAttemptAbsenceLocked(lease))
+				return
+			}
+			require.NoError(t, err)
+			require.Empty(t, s.attemptAbsenceWaits)
+			require.NoError(t, s.Close())
+			require.Empty(t, reopen().attemptAbsenceWaits)
+		})
 	}
 }
 
@@ -478,7 +540,7 @@ func TestRetirementAttemptAbsenceWaitScopedToAffectedAttempt(t *testing.T) {
 
 		s = retireBackendBeforeInventory(t, s, "backend-b")
 		require.Equal(t, map[string]attemptAbsenceWait{
-			affected: {Backend: "backend-a", OperationID: initAffected.ID().String()},
+			affected: {Backend: "backend-a", OperationID: initAffected.ID()},
 		}, s.attemptAbsenceWaits)
 		return s, initAffected, initUnrelatedA, initUnrelatedC, row
 	}
@@ -631,7 +693,7 @@ func TestRetirementAttemptAbsenceWaitScopedToAffectedAttempt(t *testing.T) {
 		// Inject the exact wait for target before synchronous refusal.
 		s.mu.Lock()
 		s.attemptAbsenceWaits = map[string]attemptAbsenceWait{
-			target: {Backend: "backend-a", OperationID: targetOp.String()},
+			target: {Backend: "backend-a", OperationID: targetOp},
 		}
 		s.mu.Unlock()
 

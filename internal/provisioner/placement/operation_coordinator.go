@@ -741,7 +741,19 @@ func (result DispatchResult) CallAmbiguous() bool {
 	return result.callOutcome == dispatchCallAmbiguous
 }
 
+// ProvisionRefusal returns the settled refusal verdict. A coded backend
+// response whose durable rollback could not be applied never authorizes
+// downstream chain rejection or terminal failure handling.
 func (result DispatchResult) ProvisionRefusal() backend.ProvisionRefusal {
+	if !result.CallDefinitivelyRefused() || !result.Applied() {
+		return backend.ProvisionRefusalNone
+	}
+	return result.provisionRefusal
+}
+
+// CallProvisionRefusal reports the backend's transport refusal classification
+// for metrics, even when durable settlement preserved the attempt.
+func (result DispatchResult) CallProvisionRefusal() backend.ProvisionRefusal {
 	if !result.CallDefinitivelyRefused() {
 		return backend.ProvisionRefusalNone
 	}

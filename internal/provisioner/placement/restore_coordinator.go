@@ -85,7 +85,7 @@ type RestoreApplicationResult struct {
 	backendName   string
 	callErr       error
 	err           error
-	refusal       backend.RestoreRefusal
+	callRefusal   backend.RestoreRefusal
 	notDispatched bool
 }
 
@@ -96,11 +96,24 @@ func (result RestoreApplicationResult) BackendName() string { return result.back
 func (result RestoreApplicationResult) CallErr() error      { return result.callErr }
 func (result RestoreApplicationResult) Err() error          { return result.err }
 func (result RestoreApplicationResult) DefinitivelyRefused() bool {
-	return result.refusal != backend.RestoreRefusalNone
+	return result.Refusal() != backend.RestoreRefusalNone
 }
+
+// Refusal is the settled application verdict. A coded backend response alone
+// cannot authorize a permanent rejection or a failed lifecycle event.
 func (result RestoreApplicationResult) Refusal() backend.RestoreRefusal {
-	return result.refusal
+	if result.disposition != RestoreApplicationBackendRejected {
+		return backend.RestoreRefusalNone
+	}
+	return result.callRefusal
 }
+
+// CallRefusedForCapacity records the backend's transport verdict for metrics,
+// including a response whose rollback could not be committed.
+func (result RestoreApplicationResult) CallRefusedForCapacity() bool {
+	return result.callRefusal == backend.RestoreRefusalCapacity
+}
+
 func (result RestoreApplicationResult) NotDispatched() bool { return result.notDispatched }
 
 // RestoreCoordinator is the construction-bound authority for one restore
@@ -350,10 +363,15 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		failure.backendName = backendName
 		return failure
 	}
+	disposition := RestoreApplicationBackendRejected
+	if settlement.CallDefinitivelyRefused() && !settlement.Applied() {
+		// Recovery or an exact callback may still complete the attempt.
+		disposition = RestoreApplicationServiceUnavailable
+	}
 	return RestoreApplicationResult{
-		disposition: RestoreApplicationBackendRejected,
+		disposition: disposition,
 		backendName: backendName, callErr: callErr, err: settlement.Err(),
-		refusal: settlement.RestoreRefusal(), notDispatched: settlement.CallNotDispatched(),
+		callRefusal: settlement.RestoreRefusal(), notDispatched: settlement.CallNotDispatched(),
 	}
 }
 

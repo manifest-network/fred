@@ -2,7 +2,7 @@ package placement
 
 import "fmt"
 
-// ConfirmRestore consumes the exact live source claim and promotes the target
+// confirmRestore consumes the exact live source claim and promotes the target
 // attempt after synchronous backend acceptance. If an exact fast callback has
 // already settled the target, it leaves that result untouched and still
 // consumes the source claim successfully.
@@ -11,15 +11,7 @@ func (s *Store) confirmRestore(claim RestoreClaim) (bool, error) {
 	return outcome.consumed(), err
 }
 
-// RefuseRestore consumes the exact live source claim and clears the target
-// attempt after a definitive synchronous refusal. An exact fast callback wins:
-// its already-settled target is never deleted or rewritten.
-func (s *Store) refuseRestore(claim RestoreClaim) (bool, error) {
-	outcome, err := s.settleRestore(claim, restoreSettlementRefuse)
-	return outcome.consumed(), err
-}
-
-// AbandonRestore consumes the exact live source claim without changing the
+// abandonRestore consumes the exact live source claim without changing the
 // durable target attempt. Call it for an ambiguous synchronous outcome: the
 // exact backend callback or a later matching paired-generation inventory
 // observation owns settlement after dispatch.
@@ -51,35 +43,17 @@ func (r restoreSettlementResult) consumed() bool {
 	return r == restoreSourceConsumed || r == restoreTargetConfirmed || r == restoreTargetPreserved
 }
 
-// Caller holds s.mu after runtime authority has been attested.
-func (s *Store) confirmedRestoreLocked(target Placement, token AttemptToken) bool {
-	if target.State() != StateConfirmed || target.Backend != token.backendName ||
-		target.Attempt != "" || !target.matchesOperation(token) {
-		return false
-	}
-	id, err := lifecycleIDForOperation(token.operationID)
-	if err != nil {
-		return false
-	}
-	auth := s.authorizeLifecycleLocked(token.leaseUUID, id)
-	return auth.Authorized() && auth.Backend() == token.backendName
-}
-
-// Classify an already-promoted exact restore target independently of later
-// transient holds, terminal retirement, disputes, or quarantine so a late
-// synchronous refusal can never misreport a live workload as rolled back.
+// An exact promotion survives retirement or a sole transient hold. A second
+// candidate, even alongside a prior hold, requires independent resolution.
 // Caller holds s.mu after runtime authority has been attested.
 func (s *Store) settledPromotedRestoreLocked(
 	target Placement, token AttemptToken,
 ) (restoreSettlementResult, error) {
-	if s.confirmedRestoreLocked(target, token) {
-		return restoreTargetConfirmed, nil
-	}
 	id, err := lifecycleIDForOperation(token.operationID)
 	c, hasCap := s.lifecycleCache[token.leaseUUID]
 	if err == nil && hasCap && !c.rawCorrupt && c.backend == token.backendName && c.id == id &&
 		!c.quarantined && !s.inventoryDisputedLocked(token.leaseUUID) &&
-		(!target.Conflict || target.untrustedPositive) {
+		(target.State() == StateConfirmed || target.CanResolveUntrustedPositive(token.backendName)) {
 		return restoreTargetConfirmed, nil
 	}
 	return restoreSourceConsumed, ErrOperationSettlementGenerationUnavailable
@@ -130,7 +104,7 @@ func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) 
 		if target.Attempt == claim.target.backendName && target.attemptOperationID == claim.target.operationID {
 			if s.inventoryDisputedLocked(claim.target.leaseUUID) ||
 				len(s.unprojectedPositives[claim.target.leaseUUID]) != 0 ||
-				s.attemptAwaitsBackendInventoryLocked(claim.target.leaseUUID, claim.target.backendName, claim.target.operationID) {
+				s.leaseAwaitsAttemptAbsenceLocked(claim.target.leaseUUID) {
 				return restoreSourceConsumed, ErrUnprojectedInventoryPositive
 			}
 			if settlement == restoreSettlementRefuse && target.State() == StateConfirmed &&

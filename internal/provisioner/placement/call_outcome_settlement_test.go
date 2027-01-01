@@ -64,6 +64,71 @@ func TestLegacyValidationErrorCannotAuthorizeProvisionEventRejection(t *testing.
 	assert.Equal(t, StateAttempting, store.Lookup(leaseUUID).State())
 }
 
+func TestProvisionValidationCannotRejectAfterCompetingInventory(t *testing.T) {
+	const lease = "61638ef8-1401-4f14-a355-1ae02afeb35b"
+	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	requireAdmissionBaseline(t, store, "backend-a", "backend-b")
+	requireConfirmedPlacement(t, store, lease, "backend-a")
+	coordinator, err := store.BindOperationCoordinator(nil)
+	require.NoError(t, err)
+	client := causalOutcomeHTTPClient(t, http.StatusBadRequest, `{"error":"invalid request"}`)
+	execution := bindExecutionForTest(t, coordinator, newExecutionTestRuntime(
+		client, &executionTestBackend{name: "backend-b"},
+	))
+	rejected := 0
+	setProviderControlPlaneForTest(t, execution, timeoutRejecterFunc(func(
+		_ context.Context, leases []string, _ string,
+	) (uint64, []string, error) {
+		rejected++
+		return 1, leases, nil
+	}))
+	authority, err := execution.ProvisionCoordinatorWithPayloads(func(uuid, name string) {
+		require.Equal(t, lease, uuid)
+		require.Equal(t, "backend-a", name)
+		projectInventoryForTest(t, store, InventoryProjection{Placements: map[string]string{lease: "backend-b"}})
+	}, nil)
+	require.NoError(t, err)
+	request, err := NewProvisionEventRequest(lease, "tenant-test")
+	require.NoError(t, err)
+	result := authority.ExecuteCurrentLease(t.Context(), request)
+	t.Logf("result=%v error=%v rejects=%d state=%v attempt=%q", result.Disposition(), result.Err(), rejected, store.Lookup(lease).State(), store.Lookup(lease).Attempt)
+	require.Equal(t, StateUnusable, store.Lookup(lease).State())
+	require.Equal(t, "backend-a", store.Lookup(lease).Attempt)
+	require.True(t, coordinator.RuntimeController().Contains(lease))
+	require.NoError(t, store.leaseSideEffectError(lease))
+	require.Zero(t, rejected)
+	require.Equal(t, ProvisionEventUncertain, result.Disposition())
+	require.Error(t, result.Err())
+}
+
+func TestDispatchResultProvisionRefusalRequiresAppliedRollback(t *testing.T) {
+	preserved := DispatchResult{
+		disposition:      DispatchPreserved,
+		callOutcome:      dispatchCallRefused,
+		provisionRefusal: backend.ProvisionRefusalValidation,
+		err:              ErrUnusablePlacement,
+	}
+	assert.Equal(t, backend.ProvisionRefusalNone, preserved.ProvisionRefusal())
+	assert.Equal(t, backend.ProvisionRefusalValidation, preserved.CallProvisionRefusal())
+
+	preservedCap := DispatchResult{
+		disposition:      DispatchPreserved,
+		callOutcome:      dispatchCallRefused,
+		provisionRefusal: backend.ProvisionRefusalCapacity,
+		err:              ErrUnusablePlacement,
+	}
+	assert.Equal(t, backend.ProvisionRefusalNone, preservedCap.ProvisionRefusal())
+	assert.Equal(t, backend.ProvisionRefusalCapacity, preservedCap.CallProvisionRefusal())
+
+	applied := DispatchResult{
+		disposition:      DispatchApplied,
+		callOutcome:      dispatchCallRefused,
+		provisionRefusal: backend.ProvisionRefusalValidation,
+	}
+	assert.Equal(t, backend.ProvisionRefusalValidation, applied.ProvisionRefusal())
+	assert.Equal(t, backend.ProvisionRefusalValidation, applied.CallProvisionRefusal())
+}
+
 func TestFreshNoDispatchClearsAttemptWithoutBecomingARefusal(t *testing.T) {
 	fixture := newProvisionDispatchFixture(t, "lease-known-unsent")
 	policy, err := backend.NewConnectionPolicy(backend.ConnectionConfig{

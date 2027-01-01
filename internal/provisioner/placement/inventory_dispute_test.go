@@ -72,7 +72,7 @@ func TestAttemptAbsenceWaitMetadata(t *testing.T) {
 	requireAdmissionBaseline(t, s, "backend-a", "backend-b")
 	op := requireOperationID(t, "10")
 	m := s.topologyMetadataLocked()
-	valid := attemptAbsenceWait{Backend: "backend-a", OperationID: op.String()}
+	valid := attemptAbsenceWait{Backend: "backend-a", OperationID: op}
 	m.AttemptAbsenceWaits = map[string]attemptAbsenceWait{"lease": valid}
 	data, err := encodeTopologyMetadata(m)
 	require.NoError(t, err)
@@ -81,6 +81,8 @@ func TestAttemptAbsenceWaitMetadata(t *testing.T) {
 	require.Equal(t, m.AttemptAbsenceWaits, actual.AttemptAbsenceWaits)
 	for _, raw := range []string{
 		`null`, `{"a":null}`,
+		`{"a":{"backend":"backend-a","operation_id":"not-a-uuid"}}`,
+		`{"a":{"backend":"backend-a","operation_id":"` + strings.ToUpper(op.String()) + `"}}`,
 		`{"a":{"backend":"backend-a","operation_id":"` + op.String() + `"},"a":{"backend":"backend-b","operation_id":"` + op.String() + `"}}`,
 		`{"a":{"backend":"backend-a","backend":"backend-b","operation_id":"` + op.String() + `"}}`,
 		`{"a":{"Backend":"backend-a","operation_id":"` + op.String() + `"}}`,
@@ -99,11 +101,9 @@ func TestAttemptAbsenceWaitMetadata(t *testing.T) {
 		"empty":            {},
 		"blank lease":      {" ": valid},
 		"invalid utf8":     {"\xff": valid},
-		"blank backend":    {"lease": {Backend: " ", OperationID: op.String()}},
-		"inactive backend": {"lease": {Backend: "missing", OperationID: op.String()}},
+		"blank backend":    {"lease": {Backend: " ", OperationID: op}},
+		"inactive backend": {"lease": {Backend: "missing", OperationID: op}},
 		"missing op":       {"lease": {Backend: "backend-a"}},
-		"bad op":           {"lease": {Backend: "backend-a", OperationID: "not-a-uuid"}},
-		"uppercase op":     {"lease": {Backend: "backend-a", OperationID: strings.ToUpper(op.String())}},
 		"oversized":        {strings.Repeat("x", maxAuthorityMetadataValueBytes): valid},
 	} {
 		copy := m
@@ -116,7 +116,8 @@ func TestAttemptAbsenceWaitMetadata(t *testing.T) {
 	_, err = encodeTopologyMetadata(unconfigured)
 	require.Error(t, err)
 
-	// Ordinary backend drain/removal refuses to drop a backend named in a wait.
+	// Ordinary backend drain/removal cannot drop the waiting attempt.
+	requireTypedAttempt(t, s, "lease", "backend-a", op)
 	s.attemptAbsenceWaits = map[string]attemptAbsenceWait{"lease": valid}
 	require.ErrorIs(t, configureBackendTopologyForTest(s, []string{"backend-b"}), ErrBackendTopologyInUse)
 }
@@ -195,7 +196,7 @@ func TestMaintenanceFencedAcceptedUpdateKeepsExactReceipt(t *testing.T) {
 }
 
 func TestInventoryDisputeAcrossTopologyChange(t *testing.T) {
-	for _, target := range []string{"normal removal", "retire reporter", "retire owner"} {
+	for _, target := range []string{"normal removal", "retire reporter", "retire reporter with contradiction", "retire owner"} {
 		t.Run(target, func(t *testing.T) {
 			f := newRetirementFixture(t)
 			open := func() *Store {
@@ -210,7 +211,16 @@ func TestInventoryDisputeAcrossTopologyChange(t *testing.T) {
 			prior := []string{"backend-a", "backend-b", owner}
 			all := []string{"backend-a", "backend-b", owner, other}
 			requireAdmissionBaseline(t, s, all...)
-			projectInventoryForTest(t, s, InventoryProjection{complete: true, Conflicts: map[string][]string{f.owned: {owner, other}}})
+			if target == "retire reporter with contradiction" {
+				// Contradict the incumbent (legacy generation against typed seed) while peer competes.
+				projectInventoryForTest(t, s, InventoryProjection{
+					complete:   true,
+					Conflicts:  map[string][]string{f.owned: {owner, other}},
+					lifecycles: map[string]LifecycleObservation{f.owned: {Kind: LifecycleObservationLegacy}},
+				})
+			} else {
+				projectInventoryForTest(t, s, InventoryProjection{complete: true, Conflicts: map[string][]string{f.owned: {owner, other}}})
+			}
 			requireAdmissionBaseline(t, s, all...)
 			require.NoError(t, s.Close())
 			s = open()
@@ -240,13 +250,23 @@ func TestInventoryDisputeAcrossTopologyChange(t *testing.T) {
 			require.NoError(t, repair.Sync())
 			require.NoError(t, repair.Close())
 			s = open()
-			if name == owner {
+			switch target {
+			case "retire owner":
 				_, lost := s.Lookup(f.owned).LostBackend()
 				require.True(t, lost)
 				require.NotContains(t, s.inventoryDisputes, f.owned)
-			} else {
+			case "retire reporter":
+				// Peer-only competition resolved by retiring the competing peer must not
+				// turn into a single-backend self-contradiction on the healthy owner.
+				require.NotContains(t, s.inventoryDisputes, f.owned)
+				requireAdmissionBaseline(t, s, prior...)
+				require.NoError(t, s.leaseSideEffectError(f.owned))
+				require.True(t, s.CurrentLifecycle(f.owned).Authorized())
+				require.NoError(t, s.leaseSideEffectError(f.unrelated))
+			case "retire reporter with contradiction":
 				requireAdmissionBaseline(t, s, prior...)
 				require.Equal(t, []string{owner}, s.inventoryDisputes[f.owned].Backends)
+				require.True(t, s.inventoryDisputes[f.owned].RequireConflict)
 				require.ErrorIs(t, s.leaseSideEffectError(f.owned), ErrUnprojectedInventoryPositive)
 				require.NoError(t, s.leaseSideEffectError(f.unrelated))
 			}

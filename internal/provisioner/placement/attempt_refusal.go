@@ -17,8 +17,14 @@ import (
 // storage identity, destructive refusal and chain rejection stay withheld for
 // this exact lease, backend, and operation.
 type attemptAbsenceWait struct {
-	Backend     string `json:"backend"`
-	OperationID string `json:"operation_id"`
+	Backend     string                `json:"backend"`
+	OperationID operation.OperationID `json:"operation_id"`
+}
+
+func (wait attemptAbsenceWait) matches(p Placement) bool {
+	_, lost := p.LostBackend()
+	return !lost && p.Attempt != "" && p.Attempt == wait.Backend &&
+		p.attemptOperationID.Valid() && p.attemptOperationID == wait.OperationID
 }
 
 func validateAttemptAbsenceWaits(metadata topologyMetadata) error {
@@ -39,8 +45,8 @@ func validateAttemptAbsenceWaits(metadata topologyMetadata) error {
 		if !slices.Contains(metadata.Topology, wait.Backend) {
 			return fmt.Errorf("attempt absence wait names inactive backend %q", wait.Backend)
 		}
-		if _, err := operation.ParseID(wait.OperationID); err != nil {
-			return fmt.Errorf("invalid attempt absence wait operation ID: %w", err)
+		if !wait.OperationID.Valid() {
+			return errors.New("invalid attempt absence wait operation ID")
 		}
 	}
 	return nil
@@ -86,27 +92,12 @@ func (s *Store) refuseClaimedAttempt(claim AttemptClaim) (bool, error) {
 	return s.refuseUnderClaim(claim, nil)
 }
 
-// Caller holds at least s.mu.RLock. Stopped-store retirement can strip a
-// competing conflict backend without observing the surviving attempt. Keep
-// refusal and chain rejection withheld for that exact attempt until it
-// settles or its backend proves absence with its pinned storage identity.
-func (s *Store) attemptAwaitsBackendInventoryLocked(
-	leaseUUID, backendName string, operationID operation.OperationID,
-) bool {
-	wait, exists := s.attemptAbsenceWaits[leaseUUID]
-	return exists && backendName != "" && operationID.Valid() &&
-		wait.Backend == backendName && wait.OperationID == operationID.String()
-}
-
+// A wait outlives a successful callback or offline repair until the next
+// inventory or topology commit. It never applies to a replacement attempt.
 // Caller holds at least s.mu.RLock.
 func (s *Store) leaseAwaitsAttemptAbsenceLocked(leaseUUID string) bool {
 	wait, exists := s.attemptAbsenceWaits[leaseUUID]
-	if !exists {
-		return false
-	}
-	p := s.cache[leaseUUID]
-	return p.Attempt == wait.Backend && p.attemptOperationID.Valid() &&
-		p.attemptOperationID.String() == wait.OperationID
+	return exists && wait.matches(s.cache[leaseUUID])
 }
 
 func (s *Store) checkAttemptRejection(claim AttemptClaim) error {
@@ -115,8 +106,7 @@ func (s *Store) checkAttemptRejection(claim AttemptClaim) error {
 	if !s.matchAttemptClaimLocked(claim) {
 		return ErrOperationSettlementGenerationUnavailable
 	}
-	if claim.kind == attemptClaimUnresolved &&
-		s.attemptAwaitsBackendInventoryLocked(claim.leaseUUID, claim.backendName, claim.operationID) {
+	if claim.kind == attemptClaimUnresolved && s.leaseAwaitsAttemptAbsenceLocked(claim.leaseUUID) {
 		return ErrUnprojectedInventoryPositive
 	}
 	return nil
@@ -158,7 +148,7 @@ func (s *Store) refuseAttemptLocked(token AttemptToken, terminal *terminalRecove
 	// Refusal is destructive. A target seen in inventory may already
 	// be live, even when the sender or an exact callback says otherwise.
 	// Unrelated positives (including a source dispute) do not block it.
-	if s.attemptAwaitsBackendInventoryLocked(token.leaseUUID, token.backendName, token.operationID) {
+	if s.leaseAwaitsAttemptAbsenceLocked(token.leaseUUID) {
 		return false, ErrUnprojectedInventoryPositive
 	}
 	if len(s.unprojectedPositives[token.leaseUUID]) != 0 && !s.supersedesProvisionLocked(token, terminal) {

@@ -140,7 +140,7 @@ func (service *Service) Execute(ctx context.Context, command Command) Result {
 	if errors.Is(execution.CallErr(), backend.ErrInsufficientResources) {
 		verdicts := metrics.ForBackend(backendName).InsufficientResources
 		verdict := verdicts.Ambiguous
-		if execution.Refusal() == backend.RestoreRefusalCapacity {
+		if execution.CallRefusedForCapacity() {
 			verdict = verdicts.CodedRefusal
 		}
 		verdict.Inc()

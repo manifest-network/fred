@@ -34,7 +34,7 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 	const source, target = "restore-source", "restore-target"
 	for _, phase := range []string{"abort", "refusal"} {
 		for _, state := range []string{
-			"exact", "retired", "transient hold", "disputed", "quarantined", "only physical", "rediscovered",
+			"exact", "retired", "transient hold", "hold and peer", "disputed", "quarantined", "only physical", "rediscovered",
 		} {
 			t.Run(phase+"/"+state, func(t *testing.T) {
 				f := newRestoreDispatchFixture(t, source, target)
@@ -59,11 +59,22 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 						result, err := s.retireLifecycle(target, id)
 						require.NoError(t, err)
 						require.True(t, result.RetiredNow())
-					case "transient hold":
+					case "transient hold", "hold and peer":
+						if state == "hold and peer" {
+							requireAdmissionBaseline(t, s, "backend-a", "backend-b")
+						}
 						projectInventoryForTest(t, s, InventoryProjection{
 							UntrustedPositives: map[string][]string{target: {"backend-a"}},
 						})
 						require.True(t, s.Lookup(target).CanResolveUntrustedPositive("backend-a"))
+						if state == "hold and peer" {
+							projectInventoryForTest(t, s, InventoryProjection{
+								Placements: map[string]string{target: "backend-b"},
+							})
+							require.Len(t, s.Lookup(target).ConflictBackends, 2)
+							require.True(t, s.Lookup(target).untrustedPositive)
+							require.False(t, s.Lookup(target).CanResolveUntrustedPositive("backend-a"))
+						}
 					case "disputed":
 						s.mu.Lock()
 						if s.inventoryDisputes == nil {
@@ -102,14 +113,12 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 					require.NoError(t, result.Err())
 					require.True(t, result.Superseded())
 					require.False(t, result.Applied())
-				case "disputed", "quarantined", "only physical":
+				case "hold and peer", "disputed", "quarantined", "only physical":
 					require.ErrorIs(t, result.Err(), ErrOperationSettlementGenerationUnavailable)
 					require.False(t, result.Superseded())
 					require.False(t, result.Applied())
-					if phase == "refusal" {
-						_, stillActive := c.operations.Lookup(target)
-						require.True(t, stillActive, "preserved target must remain tracked in Registry")
-					}
+					_, stillActive := c.operations.Lookup(target)
+					require.Equal(t, phase == "refusal", stillActive, "only a dispatched restore stays active for callbacks")
 				case "rediscovered":
 					require.NoError(t, result.Err())
 					require.False(t, result.Superseded())

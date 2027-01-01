@@ -3,10 +3,13 @@ package placement
 import (
 	"testing"
 
+	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/maintenanceid"
+	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
 func TestQuarantineSentinelCannotUpgradeToLocalRouteViaRetention(t *testing.T) {
@@ -157,4 +160,209 @@ func TestSameBackendAttemptRetentionPreservesPinnedRestoreForBoundIncumbent(t *t
 			require.False(t, res.allows(reopened.Lookup(lease), foreignReq, reopened.providerUUID))
 		})
 	}
+}
+
+// Retiring the competing peer from a deferred peer-only dispute must drop that
+// dispute rather than shrinking Backends to [owner] and misclassifying it as an
+// incumbent self-contradiction. For a surviving unresolved attempt, retirement
+// must also install an attemptAbsenceWait so premature refusal stays withheld.
+func TestRetirementDropsDeferredPeerOnlyDisputes(t *testing.T) {
+	const lease = reconciliationSweepLease
+
+	for _, scenario := range []string{
+		"claimed confirmed owner",
+		"maintenance confirmed owner",
+		"retired retained owner",
+		"local route owner",
+		"claimed unresolved attempt",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			s := f.store
+			op := requireOperationID(t, "9930")
+			var attemptOp operation.OperationID
+			var release func()
+
+			switch scenario {
+			case "claimed confirmed owner":
+				tok := requireTypedAttempt(t, s, lease, "backend-a", op)
+				ok, err := confirmAttemptForTest(s, tok)
+				require.NoError(t, err)
+				require.True(t, ok)
+				claim, claimed, err := s.claimAttempt(lease, op)
+				require.NoError(t, err)
+				require.True(t, claimed)
+				release = func() { require.True(t, s.releaseAttemptClaim(claim)) }
+			case "maintenance confirmed owner":
+				tok := requireTypedAttempt(t, s, lease, "backend-a", op)
+				ok, err := confirmAttemptForTest(s, tok)
+				require.NoError(t, err)
+				require.True(t, ok)
+				mid, err := maintenanceid.Parse(maintenanceIDA)
+				require.NoError(t, err)
+				prep, err := s.prepareMaintenanceCommand(mid, lease, MaintenanceCommandRestart, nil)
+				require.NoError(t, err)
+				adm, err := s.beginMaintenanceCommand(prep)
+				require.NoError(t, err)
+				require.True(t, adm.Pending())
+			case "retired retained owner":
+				tok := requireTypedAttempt(t, s, lease, "backend-a", op)
+				ok, err := confirmAttemptForTest(s, tok)
+				require.NoError(t, err)
+				require.True(t, ok)
+				res, err := s.retireLifecycle(lease, lifecycleIDFromOperation(t, op))
+				require.NoError(t, err)
+				require.True(t, res.RetiredNow())
+				held, err := s.reserveRestoreSource(lease)
+				require.NoError(t, err)
+				release = func() { s.releaseRestoreSource(held) }
+			case "local route owner":
+				f.projectFull(t, []backend.ProvisionInfo{{
+					LeaseUUID: lease, BackendName: "backend-a",
+				}}, nil, nil, nil)
+				require.Empty(t, s.lifecycleCache[lease].backend)
+				require.True(t, s.lifecycleCache[lease].localStorage.Valid())
+				held, err := s.reserveRestoreSource(lease)
+				require.NoError(t, err)
+				release = func() { s.releaseRestoreSource(held) }
+			case "claimed unresolved attempt":
+				attemptOp = op
+				requireTypedAttempt(t, s, lease, "backend-a", op)
+				claim, claimed, err := s.claimAttempt(lease, op)
+				require.NoError(t, err)
+				require.True(t, claimed)
+				release = func() { require.True(t, s.releaseAttemptClaim(claim)) }
+			}
+
+			// Peer backend-b reports lease while backend-a is silent (pure peer-only dispute).
+			f.projectFull(t, nil, nil, nil, []backend.RetainedLease{{LeaseUUID: lease}})
+			require.Contains(t, s.inventoryDisputes, lease)
+			require.Equal(t, []string{"backend-a", "backend-b"}, s.inventoryDisputes[lease].Backends)
+			require.False(t, s.inventoryDisputes[lease].RequireConflict)
+			if release != nil {
+				release()
+			}
+			if scenario == "maintenance confirmed owner" {
+				// Maintenance deferral clears PendingInventorySweepID via inventoryFenced.
+				require.Zero(t, s.pendingInventorySweepID)
+			}
+
+			reopened := retirePeerBeforeInventory(t, s)
+			require.NotContains(t, reopened.inventoryDisputes, lease)
+
+			if scenario == "claimed unresolved attempt" {
+				require.Equal(t, map[string]attemptAbsenceWait{
+					lease: {Backend: "backend-a", OperationID: attemptOp},
+				}, reopened.attemptAbsenceWaits)
+				require.ErrorIs(t, reopened.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive)
+
+				// Failed callback before absence is blocked, NOT wedged into ConflictOwnersUnknown.
+				control := &callbackMutationControlPlane{
+					leases: []billingtypes.Lease{callbackLeaseForTest(lease, billingtypes.LEASE_STATE_PENDING)},
+				}
+				c, err := NewOperationCoordinator(reopened, operation.NewRegistryWithCountObserver(nil))
+				require.NoError(t, err)
+				claim, claimed, err := reopened.claimAttempt(lease, attemptOp)
+				require.NoError(t, err)
+				require.True(t, claimed)
+				applied, err := reopened.refuseClaimedAttempt(claim)
+				require.False(t, applied)
+				require.ErrorIs(t, err, ErrUnprojectedInventoryPositive)
+				_ = control
+				_ = c
+
+				// Complete sweep proving absence clears the wait cleanly without creating ConflictOwnersUnknown.
+				requireAdmissionBaseline(t, reopened, "backend-a")
+				require.False(t, reopened.Lookup(lease).Conflict)
+				require.Empty(t, reopened.attemptAbsenceWaits)
+				require.NoError(t, reopened.leaseSideEffectError(lease))
+				return
+			}
+
+			require.Empty(t, reopened.attemptAbsenceWaits)
+			requireAdmissionBaseline(t, reopened, "backend-a")
+			after := reopened.Lookup(lease)
+			require.Equal(t, StateConfirmed, after.State())
+			require.False(t, after.Conflict)
+			require.False(t, after.ConflictOwnersUnknown)
+			switch scenario {
+			case "claimed confirmed owner", "maintenance confirmed owner":
+				require.True(t, reopened.CurrentLifecycle(lease).Authorized())
+			case "retired retained owner", "local route owner":
+				res, err := reopened.reserveRestoreSource(lease)
+				require.NoError(t, err)
+				reopened.releaseRestoreSource(res)
+			}
+		})
+	}
+
+	t.Run("three-backend peer dispute preserves remaining competitor", func(t *testing.T) {
+		s := newTestStore(t)
+		requireAdmissionBaseline(t, s, "backend-a", "backend-b", "backend-c")
+		op := requireOperationID(t, "9931")
+		tok := requireTypedAttempt(t, s, lease, "backend-a", op)
+		ok, err := confirmAttemptForTest(s, tok)
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		claim, claimed, err := s.claimAttempt(lease, op)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		c, err := NewOperationCoordinator(s, operation.NewRegistryWithCountObserver(nil))
+		require.NoError(t, err)
+		exec := bindExecutionForTest(t, c, executionRuntime("backend-a", "backend-b", "backend-c"))
+		rec, err := reconciliationCoordinatorWithReaderForTest(t, exec, &reconciliationSweepReader{})
+		require.NoError(t, err)
+		sweep, err := rec.BeginSweep()
+		require.NoError(t, err)
+		for _, name := range []string{"backend-a", "backend-b", "backend-c"} {
+			pin := testBackendStorageID(name)
+			var retained []string
+			if name != "backend-a" {
+				retained = []string{lease}
+			}
+			require.NoError(t, sweep.RecordProvision(name, pin, nil))
+			require.NoError(t, sweep.RecordRetention(name, pin, retained))
+		}
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+		require.True(t, s.releaseAttemptClaim(claim))
+		require.Equal(t, []string{"backend-a", "backend-b", "backend-c"}, s.inventoryDisputes[lease].Backends)
+		require.False(t, s.inventoryDisputes[lease].RequireConflict)
+
+		reopened := retireBackendBeforeInventory(t, s, "backend-b")
+		require.Contains(t, reopened.inventoryDisputes, lease)
+		require.Equal(t, []string{"backend-a", "backend-c"}, reopened.inventoryDisputes[lease].Backends)
+		require.False(t, reopened.inventoryDisputes[lease].RequireConflict)
+	})
+}
+
+// Multi-reporter overlap with an omitted principal (ownerNeutral) holds the
+// incumbent so peer retirement cannot silently drop the hold without reaffirmation.
+func TestMultiReporterOverlapHoldSurvivesPeerRetirement(t *testing.T) {
+	const lease = reconciliationSweepLease
+	f := newR5SweepFixture(t)
+	row := retirementOwnerRow(t)
+	f.projectFull(t, []backend.ProvisionInfo{row}, nil, nil, nil)
+	require.True(t, f.store.CurrentLifecycle(lease).Authorized())
+
+	// backend-a reports overlap with omitted principal (ownerNeutral -> hold when single-reporter),
+	// while backend-b competes in the same sweep.
+	omitted := row
+	omitted.Tenant, omitted.ProviderUUID = "", ""
+	f.projectFull(
+		t,
+		[]backend.ProvisionInfo{omitted},
+		[]backend.RetainedLease{{LeaseUUID: lease}},
+		nil,
+		[]backend.RetainedLease{{LeaseUUID: lease}},
+	)
+	require.True(t, f.store.Lookup(lease).Conflict)
+	require.True(t, f.store.Lookup(lease).untrustedPositive)
+
+	reopened := retirePeerBeforeInventory(t, f.store)
+	require.True(t, reopened.Lookup(lease).Conflict)
+	require.True(t, reopened.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
 }

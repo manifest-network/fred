@@ -14,6 +14,13 @@ import (
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
+// Store tests use this boolean to check source consumption. The coordinator
+// must also account for the exact target outcome before reporting refusal.
+func (s *Store) refuseRestore(claim RestoreClaim) (bool, error) {
+	outcome, err := s.settleRestore(claim, restoreSettlementRefuse)
+	return outcome.consumed(), err
+}
+
 func TestRestoreCoordinatorExportsOnlyApplicationBoundary(t *testing.T) {
 	storeType := reflect.TypeOf((*Store)(nil))
 	_, unchecked := storeType.MethodByName("BeginRestore")

@@ -2848,8 +2848,9 @@ validated `already_provisioned` response proves only that some generation
 exists, so the new target attempt remains until its exact callback or an
 upgraded inventory report carrying that exact paired generation arrives. Each
 later sweep reconstructs the durable source, operation ID, and immutable target
-request snapshot and redelivers only to the attempted backend. A contract-conforming synchronous domain refusal
-trusted under the configured backend transport clears it. A timeout, transport error, panic, generic
+request snapshot and redelivers only to the attempted backend. A trusted
+synchronous domain refusal clears the attempt once Fred commits the rollback.
+A timeout, transport error, panic, generic
 5xx, malformed error
 envelope, or unvalidated 503 is ambiguous, so providerd releases the source
 reservation but retains the target attempt. An immediate same-target retry then
@@ -2864,11 +2865,12 @@ explicit operator proof and repair only when none can do so.
 
 The tenant event stream publishes `restarting` immediately before backend
 dispatch so an inline `ready`/`failed` callback cannot be followed by a stale
-start event. If the synchronous result definitively refuses the restore
-(including a coded capacity refusal), Fred follows that hint with `failed`.
-The compensating event uses the neutral diagnostic `restore did not start`, since
-the refusal class also includes local pre-dispatch conditions such as an open
-circuit breaker.
+start event. After a definitive refusal and a successful rollback, Fred follows
+that hint with `failed` and the diagnostic `restore did not start`. If conflicting
+inventory or a write failure prevents rollback, Fred returns HTTP 503 and
+withholds the failure event. A coded capacity response still counts in the
+backend metrics. An exact callback that already settled the operation takes
+precedence over the synchronous response.
 
 Ambiguous outcomes intentionally keep `restarting`; REST and backend inventory
 remain authoritative because WebSocket delivery is best-effort and lossy.

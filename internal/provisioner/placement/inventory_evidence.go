@@ -127,7 +127,8 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		case result.identity == ownerContradiction:
 			result.survivor = survivorRefuted
 		case result.identity == ownerRejected || report.kind == unpairedProvisionReport ||
-			(report.kind == unpairedRetentionReport && report.untrusted):
+			(report.kind == overlapReport && !result.reaffirmsOwner()) ||
+			(report.kind == unpairedRetentionReport && (report.untrusted || result.identity != ownerNeutral || !p.representsRetention([]string{report.name}))):
 			result.survivor = survivorHeld
 		case report.kind == retentionReport:
 			result.survivor = survivorRetained

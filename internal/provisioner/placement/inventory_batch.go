@@ -184,7 +184,7 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 	unresolvedPositive := len(unresolvedPositives) != 0
 	nextMetadata := s.topologyMetadataLocked()
 	nextMetadata.InventoryDisputes = batch.disputes
-	nextMetadata.AttemptAbsenceWaits = s.nextAttemptAbsenceWaitsLocked(projection, batch)
+	s.reconcileAttemptWaitsLocked(&nextMetadata, projection, batch)
 	if projection.complete {
 		if nextMetadata.KnownBackendStorageIDs == nil {
 			nextMetadata.KnownBackendStorageIDs = make(map[string]string, len(projection.backendStorageIdentities))
@@ -291,36 +291,29 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 // Clear a post-retirement attempt wait only when the attempt has settled or
 // its backend proved the lease absent across both endpoints with its pinned
 // storage identity without leaving an unresolved positive. Caller holds s.mu.
-func (s *Store) nextAttemptAbsenceWaitsLocked(
-	projection inventoryProjection, batch *inventoryBatch,
-) map[string]attemptAbsenceWait {
-	if len(s.attemptAbsenceWaits) == 0 {
-		return nil
+func (s *Store) reconcileAttemptWaitsLocked(
+	next *topologyMetadata, projection inventoryProjection, batch *inventoryBatch,
+) {
+	waits := next.AttemptAbsenceWaits
+	if len(waits) == 0 {
+		return
 	}
-	written := make(map[string]Placement, len(batch.writes))
+	// Projection may settle an existing attempt. It cannot create a new
+	// one. Filter the private metadata copy without indexing every write.
 	for _, write := range batch.writes {
-		written[write.lease] = write.placement
+		if wait, ok := waits[write.lease]; ok && !wait.matches(write.placement) {
+			delete(waits, write.lease)
+		}
 	}
-	var remaining map[string]attemptAbsenceWait
-	for lease, wait := range s.attemptAbsenceWaits {
-		after, changed := written[lease]
-		if !changed {
-			after = s.cache[lease]
-		}
-		if _, lost := after.LostBackend(); lost || after.Attempt != wait.Backend ||
-			!after.attemptOperationID.Valid() || after.attemptOperationID.String() != wait.OperationID {
-			continue
-		}
+	for lease, wait := range waits {
 		_, unresolved := batch.result.unresolvedPositives[lease]
-		if !unresolved && projection.AbsenceEvidence.OwnerAbsent(
+		if !wait.matches(s.cache[lease]) || (!unresolved && projection.AbsenceEvidence.OwnerAbsent(
 			s.inventoryEvidence, wait.Backend, s.backendStorageIDs[wait.Backend], lease,
-		) {
-			continue
+		)) {
+			delete(waits, lease)
 		}
-		if remaining == nil {
-			remaining = make(map[string]attemptAbsenceWait)
-		}
-		remaining[lease] = wait
 	}
-	return remaining
+	if len(waits) == 0 {
+		next.AttemptAbsenceWaits = nil
+	}
 }
