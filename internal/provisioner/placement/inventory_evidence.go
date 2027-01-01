@@ -308,6 +308,9 @@ func (owner inventoryOwner) comparePrincipal(observed runtimePrincipal) ownerEvi
 	if observed == (runtimePrincipal{}) {
 		return ownerNeutral
 	}
+	if observed.tenant != "" && !utf8.ValidString(observed.tenant) {
+		return ownerRejected
+	}
 	if strings.TrimSpace(observed.tenant) != "" && (!c.acceptsTenant(observed.tenant) ||
 		(record.attemptOperationID.Valid() && record.attemptRequestSnapshot.Tenant() != observed.tenant)) {
 		return ownerContradiction
@@ -398,7 +401,8 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 	}
 	switch {
 	case attempt && !unknown:
-		if strings.TrimSpace(observed.providerUUID) != "" && request.ProviderUUID() != observed.providerUUID {
+		if request.ProviderUUID() != owner.providerUUID ||
+			(strings.TrimSpace(observed.providerUUID) != "" && request.ProviderUUID() != observed.providerUUID) {
 			return ownerContradiction
 		}
 		if marker == markerQuarantined {

@@ -652,9 +652,13 @@ func TestRepresentedDoesNotDropSurvivorRestrictionOrLiveRetention(t *testing.T) 
 		require.False(t, before.untrustedPositive)
 		require.Equal(t, []string{"backend-a", "backend-b"}, before.ConflictBackends)
 
-		// Sweep 2 (still inventoryOperationActive): backend-a reports retention only.
+		// Sweep 2 (under inventorySuperseded): backend-a reports retention only.
+		// Protected sweep cannot write yet, so survivor retention must not be dropped.
 		sweep2, err := f.reconciliation.BeginSweep()
 		require.NoError(t, err)
+		f.store.mu.Lock()
+		f.store.inventoryRevisions[lease] = f.store.revision + 1
+		f.store.mu.Unlock()
 		require.NoError(t, sweep2.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
 		require.NoError(t, sweep2.RecordRetention("backend-a", testBackendStorageID("backend-a"), []string{lease}))
 		require.NoError(t, sweep2.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
@@ -663,11 +667,12 @@ func TestRepresentedDoesNotDropSurvivorRestrictionOrLiveRetention(t *testing.T) 
 		_, err = sweep2.Project()
 		require.NoError(t, err)
 		sweep2.End()
-		require.True(t, f.store.inventoryRecoveryRequired, "complete-sweep survivor retention on peer conflict must not be dropped while protected")
+		require.True(t, f.store.inventoryRecoveryRequired, "complete-sweep survivor retention on peer conflict must not be dropped while superseded")
 		require.NotEmpty(t, f.store.unprojectedPositives[lease])
 
-		// Once unprotected and swept, preserveSurvivor quarantines lifecycle so retiring backend-b cannot restore live authority.
-		f = f.reopen(t)
+		// Sweep 3 (still inventoryOperationActive, no longer superseded):
+		// preserveSurvivor immediately commits retention quarantine without stalling siblings,
+		// so retiring backend-b cannot resurrect live authority even before reopen.
 		sweep3, err := f.reconciliation.BeginSweep()
 		require.NoError(t, err)
 		require.NoError(t, sweep3.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
@@ -675,8 +680,9 @@ func TestRepresentedDoesNotDropSurvivorRestrictionOrLiveRetention(t *testing.T) 
 		require.NoError(t, sweep3.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
 		require.NoError(t, sweep3.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
 		require.NoError(t, sweep3.SealInventory())
-		_, err = sweep3.Project()
+		projected3, err := sweep3.Project()
 		require.NoError(t, err)
+		require.True(t, projected3.AdmissionBaseline().Valid(), "peer-conflict retention under inventoryOperationActive must not stall siblings")
 		sweep3.End()
 		require.False(t, f.store.inventoryRecoveryRequired)
 		reopened := retireInventoryPeer(t, f.store)
@@ -816,11 +822,13 @@ func TestRepresentedDoesNotDropSurvivorRestrictionOrLiveRetention(t *testing.T) 
 		require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
 		require.NoError(t, sweep.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
 		require.NoError(t, sweep.SealInventory())
-		_, err = sweep.Project()
+		projected, err := sweep.Project()
 		require.NoError(t, err)
+		require.True(t, projected.AdmissionBaseline().Valid(), "lease-scoped retention barrier on live held owner must not stall siblings")
 		sweep.End()
-		require.True(t, f.store.inventoryRecoveryRequired, "complete-sweep retention on live held owner must not be dropped")
-		require.NotEmpty(t, f.store.unprojectedPositives[lease])
+		require.False(t, f.store.inventoryRecoveryRequired)
+		require.NotZero(t, f.store.pendingInventorySweepID, "complete-sweep retention on live held owner must keep restart journal")
+		require.NotEmpty(t, f.store.unprojectedPositives[lease], "complete-sweep retention on live held owner must not be dropped")
 	})
 }
 
