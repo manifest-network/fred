@@ -30,17 +30,18 @@ const (
 
 // The result binds source consumption to the target observed under the
 // same lock. Only an exact positive may supersede a synchronous refusal.
+// Releasing the source alone never proves the target was rolled back.
 type restoreSettlementResult uint8
 
 const (
 	restoreClaimMissing restoreSettlementResult = iota
 	restoreSourceConsumed
 	restoreTargetConfirmed
-	restoreTargetPreserved
+	restoreRollbackApplied
 )
 
 func (r restoreSettlementResult) consumed() bool {
-	return r == restoreSourceConsumed || r == restoreTargetConfirmed || r == restoreTargetPreserved
+	return r == restoreSourceConsumed || r == restoreTargetConfirmed || r == restoreRollbackApplied
 }
 
 // An exact promotion survives retirement or a sole transient hold. A second
@@ -112,7 +113,7 @@ func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) 
 				// Inventory established a physical owner at a newer revision
 				// while the attempt stays live; release the source without
 				// rolling back that owner or reporting rollback applied.
-				return restoreTargetPreserved, nil
+				return restoreSourceConsumed, nil
 			}
 			return restoreSourceConsumed, ErrOperationSettlementGenerationUnavailable
 		}
@@ -124,8 +125,11 @@ func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) 
 		return restoreSourceConsumed, err
 
 	case restoreSettlementRefuse:
-		_, err := s.refuseAttemptLocked(claim.target, nil)
-		return restoreSourceConsumed, err
+		applied, err := s.refuseAttemptLocked(claim.target, nil)
+		if !applied || err != nil {
+			return restoreSourceConsumed, err
+		}
+		return restoreRollbackApplied, nil
 
 	default:
 		return restoreSourceConsumed, ErrInvalidRestoreClaim

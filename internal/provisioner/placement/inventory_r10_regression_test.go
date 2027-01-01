@@ -3,7 +3,7 @@ package placement
 import (
 	"testing"
 
-	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
 
@@ -169,14 +169,25 @@ func TestSameBackendAttemptRetentionPreservesPinnedRestoreForBoundIncumbent(t *t
 func TestRetirementDropsDeferredPeerOnlyDisputes(t *testing.T) {
 	const lease = reconciliationSweepLease
 
-	for _, scenario := range []string{
-		"claimed confirmed owner",
-		"maintenance confirmed owner",
-		"retired retained owner",
-		"local route owner",
-		"claimed unresolved attempt",
+	for _, tc := range []struct{ scenario, report string }{
+		{"claimed confirmed owner", "peer retention"},
+		{"claimed confirmed owner", "peer overlap"},
+		{"maintenance confirmed owner", "peer retention"},
+		{"maintenance confirmed owner", "peer overlap"},
+		{"retired retained owner", "peer retention"},
+		{"retired retained owner", "peer overlap"},
+		{"retired retained owner", "both retained"},
+		{"local route owner", "peer retention"},
+		{"local route owner", "peer overlap"},
+		{"local route owner", "both retained"},
+		{"pinned retained owner", "peer retention"},
+		{"pinned retained owner", "peer overlap"},
+		{"pinned retained owner", "both retained"},
+		{"claimed unresolved attempt", "peer retention"},
+		{"claimed unresolved attempt", "peer overlap"},
 	} {
-		t.Run(scenario, func(t *testing.T) {
+		scenario, report := tc.scenario, tc.report
+		t.Run(scenario+"/"+report, func(t *testing.T) {
 			f := newR5SweepFixture(t)
 			s := f.store
 			op := requireOperationID(t, "9930")
@@ -225,6 +236,14 @@ func TestRetirementDropsDeferredPeerOnlyDisputes(t *testing.T) {
 				held, err := s.reserveRestoreSource(lease)
 				require.NoError(t, err)
 				release = func() { s.releaseRestoreSource(held) }
+			case "pinned retained owner":
+				f.projectFull(t, []backend.ProvisionInfo{retirementOwnerRow(t)}, nil, nil, nil)
+				f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease}}, nil, nil)
+				require.True(t, s.lifecycleCache[lease].quarantined)
+				require.Equal(t, "backend-a", s.lifecycleCache[lease].backend)
+				held, err := s.reserveRestoreSource(lease)
+				require.NoError(t, err)
+				release = func() { s.releaseRestoreSource(held) }
 			case "claimed unresolved attempt":
 				attemptOp = op
 				requireTypedAttempt(t, s, lease, "backend-a", op)
@@ -234,11 +253,20 @@ func TestRetirementDropsDeferredPeerOnlyDisputes(t *testing.T) {
 				release = func() { require.True(t, s.releaseAttemptClaim(claim)) }
 			}
 
-			// Peer backend-b reports lease while backend-a is silent (pure peer-only dispute).
-			f.projectFull(t, nil, nil, nil, []backend.RetainedLease{{LeaseUUID: lease}})
+			retained := []backend.RetainedLease{{LeaseUUID: lease}}
+			switch report {
+			case "peer retention":
+				f.projectFull(t, nil, nil, nil, retained)
+			case "peer overlap":
+				row := retirementOwnerRow(t)
+				row.BackendName = "backend-b"
+				f.projectFull(t, nil, nil, []backend.ProvisionInfo{row}, retained)
+			case "both retained":
+				f.projectFull(t, nil, retained, nil, retained)
+			}
 			require.Contains(t, s.inventoryDisputes, lease)
 			require.Equal(t, []string{"backend-a", "backend-b"}, s.inventoryDisputes[lease].Backends)
-			require.False(t, s.inventoryDisputes[lease].RequireConflict)
+			assert.False(t, s.inventoryDisputes[lease].RequireConflict)
 			if release != nil {
 				release()
 			}
@@ -248,7 +276,7 @@ func TestRetirementDropsDeferredPeerOnlyDisputes(t *testing.T) {
 			}
 
 			reopened := retirePeerBeforeInventory(t, s)
-			require.NotContains(t, reopened.inventoryDisputes, lease)
+			assert.NotContains(t, reopened.inventoryDisputes, lease)
 
 			if scenario == "claimed unresolved attempt" {
 				require.Equal(t, map[string]attemptAbsenceWait{
@@ -256,20 +284,13 @@ func TestRetirementDropsDeferredPeerOnlyDisputes(t *testing.T) {
 				}, reopened.attemptAbsenceWaits)
 				require.ErrorIs(t, reopened.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive)
 
-				// Failed callback before absence is blocked, NOT wedged into ConflictOwnersUnknown.
-				control := &callbackMutationControlPlane{
-					leases: []billingtypes.Lease{callbackLeaseForTest(lease, billingtypes.LEASE_STATE_PENDING)},
-				}
-				c, err := NewOperationCoordinator(reopened, operation.NewRegistryWithCountObserver(nil))
-				require.NoError(t, err)
+				// Refusal must wait for fresh evidence from the survivor.
 				claim, claimed, err := reopened.claimAttempt(lease, attemptOp)
 				require.NoError(t, err)
 				require.True(t, claimed)
 				applied, err := reopened.refuseClaimedAttempt(claim)
 				require.False(t, applied)
 				require.ErrorIs(t, err, ErrUnprojectedInventoryPositive)
-				_ = control
-				_ = c
 
 				// Complete sweep proving absence clears the wait cleanly without creating ConflictOwnersUnknown.
 				requireAdmissionBaseline(t, reopened, "backend-a")
@@ -292,6 +313,18 @@ func TestRetirementDropsDeferredPeerOnlyDisputes(t *testing.T) {
 				res, err := reopened.reserveRestoreSource(lease)
 				require.NoError(t, err)
 				reopened.releaseRestoreSource(res)
+			case "pinned retained owner":
+				requireRetiredSource(t, reopened, false)
+				projectRetentionOnlyInventoryForTest(t, reopened, lease, "backend-a")
+				require.False(t, reopened.CurrentLifecycle(lease).Authorized())
+				res, err := reopened.reserveRestoreSource(lease)
+				require.NoError(t, err)
+				defer reopened.releaseRestoreSource(res)
+				right := testBackendRequestSnapshot(t)
+				wrong, err := newBackendRequestSnapshot("other-tenant", right.ProviderUUID(), right.Items())
+				require.NoError(t, err)
+				require.True(t, res.allows(reopened.Lookup(lease), right, reopened.providerUUID))
+				require.False(t, res.allows(reopened.Lookup(lease), wrong, reopened.providerUUID))
 			}
 		})
 	}
@@ -339,6 +372,63 @@ func TestRetirementDropsDeferredPeerOnlyDisputes(t *testing.T) {
 	})
 }
 
+// Dropping the competing reporter must never erase an independent denial
+// from the incumbent while the original evidence cannot be committed.
+func TestDeferredPeerRetirementKeepsIndependentDenials(t *testing.T) {
+	const lease, name = reconciliationSweepLease, "backend-a"
+	f := newR5SweepFixture(t)
+	f.projectFull(t, []backend.ProvisionInfo{{LeaseUUID: lease, BackendName: name}}, nil, nil, nil)
+	owner := inventoryOwner{
+		lease: lease, providerUUID: freshTestProviderUUID,
+		record: f.store.cache[lease], capability: f.store.lifecycleCache[lease],
+		exists: true, hasCapability: true,
+	}
+	pin := testBackendStorageID(name)
+	require.Equal(t, pin, owner.capability.localStorage)
+	for _, scenario := range []string{
+		"live generation", "partial sweep", "different pin", "different retained pin", "corrupt lifecycle",
+		"new tenant", "deferred limit", "prior contradiction", "foreign provider",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			in := inventoryInput{
+				protection: inventoryClaimed, complete: true, owner: owner,
+				report: inventoryReport{kind: retentionReport, reporters: []string{name, "backend-b"}, name: name, storageID: pin},
+			}
+			switch scenario {
+			case "live generation":
+				in.owner.capability = lifecycleCapability{backend: name, id: requireLifecycleID(t, "9941")}
+			case "partial sweep":
+				in.complete = false
+			case "different pin":
+				in.report.storageID = testBackendStorageID("backend-b")
+			case "different retained pin":
+				in.owner.capability.backend = name
+				in.report.storageID = testBackendStorageID("backend-b")
+			case "corrupt lifecycle":
+				in.owner.capability.rawCorrupt = true
+			case "new tenant":
+				in.report.principal.tenant = "tenant-new"
+			case "deferred limit":
+				in.prior = inventoryDispute{Revision: owner.record.revision, Backends: []string{name}, RestrictTenant: "tenant-old"}
+			case "prior contradiction":
+				in.prior = inventoryDispute{Revision: owner.record.revision, Backends: []string{name}}
+			case "foreign provider":
+				in.report.principal.providerUUID = "other-provider"
+			}
+			decision, ok := in.decide().(inventoryUnresolved)
+			require.True(t, ok)
+			require.True(t, decision.dispute.RequireConflict)
+			plan := BackendRetirementPlan{backendName: "backend-b"}
+			plan.current.InventoryDisputes = map[string]inventoryDispute{lease: decision.dispute}
+			disputes, waits := plan.inventoryAfterRetirement(f.store.cache, nil)
+			require.Empty(t, waits)
+			require.True(t, disputes[lease].RequireConflict)
+			require.Equal(t, []string{name}, disputes[lease].Backends)
+			require.Equal(t, []string{name, "backend-b"}, decision.dispute.Backends)
+		})
+	}
+}
+
 // Multi-reporter overlap with an omitted principal (ownerNeutral) holds the
 // incumbent so peer retirement cannot silently drop the hold without reaffirmation.
 func TestMultiReporterOverlapHoldSurvivesPeerRetirement(t *testing.T) {
@@ -365,4 +455,44 @@ func TestMultiReporterOverlapHoldSurvivesPeerRetirement(t *testing.T) {
 	reopened := retirePeerBeforeInventory(t, f.store)
 	require.True(t, reopened.Lookup(lease).Conflict)
 	require.True(t, reopened.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
+}
+
+func TestMultiReporterOverlapKeepsIncumbentEvidence(t *testing.T) {
+	const lease = reconciliationSweepLease
+	for _, scenario := range []string{"exact", "retention tenant", "retention provider", "provision tenant", "generation"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			row := retirementOwnerRow(t)
+			f.projectFull(t, []backend.ProvisionInfo{row}, nil, nil, nil)
+			before := f.store.lifecycleCache[lease]
+			retained := backend.RetainedLease{LeaseUUID: lease, Tenant: row.Tenant}
+			switch scenario {
+			case "retention tenant":
+				retained.Tenant = "other-tenant"
+			case "retention provider":
+				retained.ProviderUUID = "other-provider"
+			case "provision tenant":
+				row.Tenant = "other-tenant"
+			case "generation":
+				row.LifecycleGeneration = &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy}
+			}
+			f.projectFull(t, []backend.ProvisionInfo{row}, []backend.RetainedLease{retained},
+				nil, []backend.RetainedLease{{LeaseUUID: lease}})
+			require.True(t, f.store.Lookup(lease).Conflict)
+			require.False(t, f.store.CurrentLifecycle(lease).Authorized())
+			requireRetiredSource(t, f.store, false)
+
+			s := retireInventoryPeer(t, f.store)
+			if scenario == "exact" {
+				require.Equal(t, before, s.lifecycleCache[lease])
+				require.True(t, s.CurrentLifecycle(lease).Authorized())
+				requireRetiredSource(t, s, true)
+				return
+			}
+			assert.False(t, s.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
+			projectRetentionOnlyInventoryForTest(t, s, lease, "backend-a")
+			require.False(t, s.CurrentLifecycle(lease).Authorized())
+			requireRetiredSource(t, s, false)
+		})
+	}
 }

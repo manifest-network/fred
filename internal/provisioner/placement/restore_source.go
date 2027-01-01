@@ -109,10 +109,10 @@ func (s *Store) restoreRouteLocked(lease string) (restoreSourceIdentity, restore
 		if record.Attempt != "" || !current.revision.Valid() {
 			return none, routeUnavailable
 		}
-		if current.localRoute(record, s.providerUUID) {
+		if current.generation.localRoute(record, s.providerUUID, current.storageID) {
 			return current, routeLocal
 		}
-		if current.pinnedRetention(record, s.providerUUID) {
+		if current.generation.pinnedRetention(record, s.providerUUID, current.storageID) {
 			return current, routePinnedRetention
 		}
 		return none, routeUnavailable
@@ -164,9 +164,8 @@ func (c lifecycleCapability) matchesRetentionIdentity(record Placement, provider
 	return !c.principal.valid() || c.principal.providerUUID == provider
 }
 
-func (source restoreSourceIdentity) pinnedRetention(record Placement, provider string) bool {
-	c := source.generation
-	return record.Attempt == "" && c.quarantined && c.localStorage.Valid() && c.localStorage == source.storageID &&
+func (c lifecycleCapability) pinnedRetention(record Placement, provider string, storageID backendidentity.ID) bool {
+	return record.Attempt == "" && c.quarantined && c.localStorage.Valid() && c.localStorage == storageID &&
 		c.matchesRetentionIdentity(record, provider)
 }
 
@@ -183,7 +182,7 @@ func (s *Store) committedProjectionLocked(projection inventoryProjection, retain
 		record := s.cache[lease]
 		current := s.sourceIdentityLocked(lease, record)
 		if record.State() != StateConfirmed || record.Backend != owner ||
-			!current.pinnedRetention(record, s.providerUUID) {
+			!current.generation.pinnedRetention(record, s.providerUUID, current.storageID) {
 			continue
 		}
 		if marker.retained == nil {
@@ -196,12 +195,11 @@ func (s *Store) committedProjectionLocked(projection inventoryProjection, retain
 
 // A clean discovery without a generation grants storage-local affinity.
 // Empty or damaged lifecycle rows by themselves confer no rights.
-func (source restoreSourceIdentity) localRoute(record Placement, provider string) bool {
-	c := source.generation
+func (c lifecycleCapability) localRoute(record Placement, provider string, storageID backendidentity.ID) bool {
 	if c.backend != "" {
 		return c.routesRestore(record) && (!c.principal.valid() || c.principal.providerUUID == provider)
 	}
-	return c.localStorage.Valid() && c.localStorage == source.storageID && c.quarantined &&
+	return c.localStorage.Valid() && c.localStorage == storageID && c.quarantined &&
 		!c.rawCorrupt && !c.needsPersistence && !c.id.Valid() && !c.retired && !c.principal.valid() &&
 		c.attemptBackend == "" && !record.attemptOperationID.Valid()
 }

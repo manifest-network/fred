@@ -121,14 +121,16 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 	} else {
 		result.identity, result.incumbentTenant = owner.compare(report)
 	}
-	result.requireConflict = report.overlaps() && result.identity == ownerContradiction
+	// An overlap at a competing backend says nothing about the incumbent's
+	// own generation. Keep the ordinary peer dispute until that peer retires.
+	peer := result.foreignBackend && (p.Backend != "" || p.Attempt != "")
+	result.requireConflict = report.overlaps() && result.identity == ownerContradiction && !peer
 	if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name) {
 		switch {
 		case result.identity == ownerContradiction:
 			result.survivor = survivorRefuted
 		case result.identity == ownerRejected || report.kind == unpairedProvisionReport ||
-			(report.kind == overlapReport && !result.reaffirmsOwner()) ||
-			(report.kind == unpairedRetentionReport && (report.untrusted || result.identity != ownerNeutral || !p.representsRetention([]string{report.name}))):
+			((report.kind == overlapReport || report.kind == unpairedRetentionReport) && !result.repeatsOwner(p)):
 			result.survivor = survivorHeld
 		case report.kind == retentionReport:
 			result.survivor = survivorRetained
@@ -139,6 +141,20 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		result.kind = multipleReporters
 	}
 	return result
+}
+
+// A mixed or incomplete observation can repeat facts without establishing
+// authority. Compare only the incumbent here. Competing reporters still
+// require a dispute, even if this particular owner is unchanged.
+func (report assessedReport) repeatsOwner(p Placement) bool {
+	switch report.kind {
+	case overlapReport:
+		return report.reaffirmsOwner()
+	case unpairedRetentionReport:
+		return !report.untrusted && report.identity == ownerNeutral && p.representsRetentionFrom(report.name)
+	default:
+		return false
+	}
 }
 
 // Attribute each half before deciding whether the pair can reaffirm

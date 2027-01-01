@@ -166,7 +166,7 @@ func (coordinator *OperationCoordinator) settleRestoreRefusal(claim RestoreClaim
 		return DispatchResult{disposition: DispatchPreserved, err: err}
 	}
 	switch settled {
-	case restoreSourceConsumed:
+	case restoreRollbackApplied:
 		return DispatchResult{disposition: DispatchApplied}
 	case restoreTargetConfirmed:
 		return DispatchResult{disposition: DispatchSuperseded}
@@ -283,9 +283,9 @@ func (coordinator *OperationCoordinator) completeRestoreAccepted(
 	return DispatchResult{disposition: DispatchApplied}
 }
 
-// completeRestoreRefused consumes the Store's source reservation and clears
-// the target Attempt before retiring the volatile initiation. A crash after
-// the durable commit therefore cannot resurrect a known-unsent restore.
+// completeRestoreRefused retires the initiation only after a durable rollback.
+// completeRestore already handled terminal callbacks under dispatchMu. An
+// unexpected finished Registry operation here cannot prove supersession.
 func (coordinator *OperationCoordinator) completeRestoreRefused(
 	dispatch RestoreDispatch,
 ) DispatchResult {

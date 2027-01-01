@@ -149,39 +149,32 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 	case retained:
 		report.kind = retentionReport
 	default:
-		if pair, ok := rows.PairedOverlap(name, s.backendStorageIDs[name]); ok {
+		pin := s.backendStorageIDs[name]
+		if pair, ok := rows.PairedOverlap(name, pin); ok {
 			report.kind = overlapReport
 			provision, retention = pair.Provision(), pair.Retention()
 			break
 		}
-		report.untrusted = projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease)
-		unpairedProv, hasProv := rows.UnpairedProvision(name, s.backendStorageIDs[name])
-		unpairedRet, hasRet := rows.UnpairedRetention(name, s.backendStorageIDs[name])
-		// A rejected half can identify an existing pin, never create one.
-		if hasProv || hasRet {
-			report.storageID = s.backendStorageIDs[name]
+		if prov, ret, ok := rows.CompetingOverlap(name, pin); ok {
+			// The peer still forces a conflict. Compare both halves before
+			// deciding what independent evidence survives its retirement.
+			report.kind, report.storageID = overlapReport, pin
+			return report.withHalves(prov, ret)
 		}
+		report.untrusted = projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease)
+		unpairedProv, hasProv := rows.UnpairedProvision(name, pin)
+		unpairedRet, hasRet := rows.UnpairedRetention(name, pin)
 		switch {
-		case hasProv && hasRet:
-			report.kind = unpairedProvisionReport
-			report.hasRetention = true
-			report.generation = sealedLifecycleObservation(unpairedProv.LifecycleGeneration())
-			report.principal = runtimePrincipal{tenant: unpairedProv.Tenant(), providerUUID: unpairedProv.ProviderUUID()}
-			report.retention = runtimePrincipal{tenant: unpairedRet.Tenant(), providerUUID: unpairedRet.ProviderUUID()}
-			return report
 		case hasProv:
-			report.kind = unpairedProvisionReport
-			report.generation = sealedLifecycleObservation(unpairedProv.LifecycleGeneration())
-			report.principal = runtimePrincipal{tenant: unpairedProv.Tenant(), providerUUID: unpairedProv.ProviderUUID()}
-			return report
+			report.kind, report.hasRetention = unpairedProvisionReport, hasRet
 		case hasRet:
 			report.kind = unpairedRetentionReport
-			report.retention = runtimePrincipal{tenant: unpairedRet.Tenant(), providerUUID: unpairedRet.ProviderUUID()}
-			report.principal = report.retention
+		default:
+			report.kind = rejectedReport
 			return report
 		}
-		report.kind = rejectedReport
-		return report
+		report.storageID = pin
+		return report.withHalves(unpairedProv, unpairedRet)
 	}
 	report.storageID = projection.backendStorageIdentities[name]
 	report.retention = runtimePrincipal{tenant: retention.Tenant(), providerUUID: retention.ProviderUUID()}
@@ -190,6 +183,17 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 	} else {
 		report.generation = sealedLifecycleObservation(provision.LifecycleGeneration())
 		report.principal = runtimePrincipal{tenant: provision.Tenant(), providerUUID: provision.ProviderUUID()}
+	}
+	return report
+}
+
+func (report inventoryReport) withHalves(prov inventory.UnpairedProvision, ret inventory.UnpairedRetention) inventoryReport {
+	report.retention = runtimePrincipal{tenant: ret.Tenant(), providerUUID: ret.ProviderUUID()}
+	if report.kind == unpairedRetentionReport {
+		report.principal = report.retention
+	} else {
+		report.generation = sealedLifecycleObservation(prov.LifecycleGeneration())
+		report.principal = runtimePrincipal{tenant: prov.Tenant(), providerUUID: prov.ProviderUUID()}
 	}
 	return report
 }

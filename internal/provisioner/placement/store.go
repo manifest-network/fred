@@ -913,16 +913,6 @@ func (p Placement) CanResolveUntrustedPositive(backendName string) bool {
 		p.ConflictBackends[0] == backendName
 }
 
-// representsRetention is the shared semantic rule for preserving a confirmed
-// owner and discharging its redundant inventory evidence. Accepted retention
-// from that sole owner adds no placement or lifecycle authority. An attempt,
-// quarantine, or different reporter is not equivalent to this retained owner.
-// Callers must derive reporters from accepted sealed retention evidence.
-func (p Placement) representsRetention(reporters []string) bool {
-	return p.State() == StateConfirmed && p.Attempt == "" &&
-		len(reporters) == 1 && reporters[0] == p.Backend
-}
-
 // Revision returns the opaque per-record revision used by conditional writes.
 func (p Placement) Revision() uint64 { return p.revision }
 

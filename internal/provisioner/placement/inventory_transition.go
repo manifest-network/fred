@@ -162,10 +162,6 @@ func (input inventoryInput) decide() inventoryDecision {
 	return owner.restrictTenant(change, denial.RestrictTenant)
 }
 
-func (dispute inventoryDispute) stronger() bool {
-	return dispute.RestrictTenant != "" || dispute.RequireConflict || len(dispute.Backends) > 1
-}
-
 // A prior withdrawal can cover a repeated contradiction. It cannot
 // cover a new tenant limit or a physical ownership dispute.
 func (input inventoryInput) deferObservation(report assessedReport, denial inventoryDispute) inventoryDecision {
@@ -255,22 +251,17 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 		return &inventoryChange{placement: projectUntrustedPositive(record, exists, report.reporters, now)}
 	}
 	switch report.kind {
-	case overlapReport:
-		if report.reaffirmsOwner() {
+	case overlapReport, unpairedRetentionReport:
+		if report.repeatsOwner(record) {
 			return nil
 		}
 		return hold()
 	case rejectedReport, unpairedProvisionReport:
 		return hold()
-	case unpairedRetentionReport:
-		if !report.untrusted && report.identity == ownerNeutral && record.representsRetention(report.reporters) {
-			return nil
-		}
-		return hold()
 	case retentionReport:
 		known := record.Backend == report.name && record.CanResolveUntrustedPositive(report.name) && report.sole
 		if !complete && !known {
-			if report.identity == ownerNeutral && record.representsRetention(report.reporters) {
+			if report.identity == ownerNeutral && record.representsRetentionFrom(report.name) {
 				return nil
 			}
 			return hold()
@@ -386,7 +377,7 @@ func (input inventoryInput) represented(report assessedReport) bool {
 		return true
 	}
 	if report.kind == overlapReport {
-		return report.reaffirmsOwner()
+		return report.repeatsOwner(record)
 	}
 	if input.only.class == 0 || len(report.reporters) != 1 {
 		return false
@@ -415,14 +406,11 @@ func (input inventoryInput) represented(report assessedReport) bool {
 	}
 	switch report.kind {
 	case unpairedRetentionReport:
-		if report.untrusted {
-			return false
-		}
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveRetention})
-		return seen && record.representsRetention(report.reporters)
+		return seen && report.repeatsOwner(record)
 	case retentionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveRetention})
-		return seen && (held || record.representsRetention(report.reporters))
+		return seen && (held || record.representsRetentionFrom(report.name))
 	case provisionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveProvision})
 		if !seen || !present {

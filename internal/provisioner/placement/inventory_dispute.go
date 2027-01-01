@@ -22,6 +22,53 @@ type inventoryDispute struct {
 	Backends        []string `json:"backends"`
 }
 
+// The persisted fields predate this distinction. Interpret them once, before
+// filtering a retired peer. A zero revision can still describe an immediate
+// denial on a detached lifecycle.
+type disputeKind uint8
+
+const (
+	disputeNone disputeKind = iota
+	disputeTenant
+	disputeIncumbent
+	disputePeers
+	disputeOwnership
+)
+
+func (d inventoryDispute) kind() disputeKind {
+	switch {
+	case d.RequireConflict:
+		return disputeOwnership
+	case d.RestrictTenant != "":
+		return disputeTenant
+	case len(d.Backends) == 0:
+		return disputeNone
+	case len(d.Backends) == 1:
+		return disputeIncumbent
+	default:
+		return disputePeers
+	}
+}
+
+func (d inventoryDispute) stronger() bool {
+	kind := d.kind()
+	return kind != disputeNone && kind != disputeIncumbent
+}
+
+// unknownOwners reports whether committing this dispute leaves physical
+// ownership unresolved independently of any later backend retirement.
+func (d inventoryDispute) unknownOwners(record Placement, c lifecycleCapability) bool {
+	switch d.kind() {
+	case disputeOwnership:
+		return true
+	case disputeIncumbent:
+		return record.Attempt != "" || record.Backend == "" || c.retired ||
+			(c.backend == "" && !record.attemptOperationID.Valid())
+	default:
+		return false
+	}
+}
+
 // Caller holds at least s.mu.RLock. An outstanding dispute withdraws
 // authority immediately, including between reopen and first projection.
 func (s *Store) inventoryDisputedLocked(lease string) bool {
@@ -89,23 +136,49 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 	if pending {
 		names = append(names, prior.Backends...)
 	}
-	names = normalizeBackendNames(names)
+	d := inventoryDispute{
+		Revision: record.revision, Backends: normalizeBackendNames(names), RequireConflict: hard,
+	}
 	// A contradiction about this owner remains a contradiction even
 	// when a peer appears first or last while the revision is claimed.
-	priorRefuted := pending && prior.RestrictTenant == "" && len(prior.Backends) == 1
-	if len(names) > 1 && (priorRefuted || report.survivor == survivorRefuted) {
-		hard = true
+	priorRefuted := pending && prior.kind() == disputeIncumbent
+	if d.kind() == disputePeers && (priorRefuted || report.survivor == survivorRefuted) {
+		d.RequireConflict = true
 	}
-	return inventoryDispute{
-		Revision: record.revision, Backends: names, RequireConflict: hard,
+	return d
+}
+
+// Retention on the same confirmed owner can be redundant. This test says
+// nothing about other reporters, pin identity or lifecycle transitions.
+func (p Placement) representsRetentionFrom(name string) bool {
+	return p.State() == StateConfirmed && p.Attempt == "" && p.Backend == name
+}
+
+// Repeated retention can leave a retired, storage-local or previously
+// pinned owner unchanged. It must never withdraw a live generation here,
+// establish a new pin or renew the proof needed for a restore.
+func (input inventoryInput) preservesRetention(report assessedReport) bool {
+	p, c := input.owner.record, input.owner.capability
+	if !input.complete || report.identity != ownerNeutral || !report.storageID.Valid() ||
+		!p.representsRetentionFrom(report.name) {
+		return false
 	}
+	if c.retired || c.backend == "" {
+		return c.localRoute(p, input.owner.providerUUID, report.storageID)
+	}
+	return c.pinnedRetention(p, input.owner.providerUUID, report.storageID)
 }
 
 // If a claim prevents recording an independent restriction, retiring a
 // peer alone cannot prove the survivor's rights.
 func (input inventoryInput) deferDispute(d inventoryDispute, report assessedReport) inventoryDispute {
-	if len(d.Backends) > 1 && (report.survivor != survivorUnchanged || input.prior.RestrictTenant != "" ||
-		report.newTenant(input.owner.record, input.owner.capability) != "") {
+	if d.kind() != disputePeers {
+		return d
+	}
+	independent := report.survivor != survivorUnchanged &&
+		(report.survivor != survivorRetained || !input.preservesRetention(report))
+	if independent || input.prior.RestrictTenant != "" ||
+		report.newTenant(input.owner.record, input.owner.capability) != "" {
 		d.RequireConflict = true
 	}
 	return d
@@ -116,8 +189,8 @@ func (input inventoryInput) deferDispute(d inventoryDispute, report assessedRepo
 func (input inventoryInput) disputeInventory(report assessedReport, dispute inventoryDispute) inventoryDecision {
 	owner := input.owner
 	record, c := owner.record, owner.capability
-	switch {
-	case len(dispute.Backends) > 1 && !dispute.RequireConflict:
+	switch kind := dispute.kind(); {
+	case kind == disputePeers:
 		conflict := projectConflict(record, owner.exists, dispute.Backends, input.now)
 		change := owner.preserveSurvivor(report, conflict, input.complete)
 		limit := report.newTenant(record, c)
@@ -125,8 +198,7 @@ func (input inventoryInput) disputeInventory(report assessedReport, dispute inve
 			limit = input.prior.RestrictTenant
 		}
 		return owner.restrictTenant(change, limit)
-	case dispute.RequireConflict || record.Attempt != "" || record.Backend == "" || c.retired ||
-		(c.backend == "" && !record.attemptOperationID.Valid()):
+	case dispute.unknownOwners(record, c):
 		record = projectConflict(record, owner.exists, dispute.Backends, input.now)
 		// This reporter's own identity is disputed independently of
 		// any competing backend that might later be retired.

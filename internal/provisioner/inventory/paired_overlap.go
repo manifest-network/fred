@@ -27,6 +27,35 @@ func (snapshot Snapshot) PairedOverlap(
 	backendName, leaseUUID string,
 	storageID backendidentity.ID,
 ) (PairedOverlapObservation, bool) {
+	row, ok := snapshot.pinnedOverlap(binding, backendName, leaseUUID, storageID)
+	if !ok {
+		return PairedOverlapObservation{}, false
+	}
+	reporters := snapshot.LeaseReporters(binding, leaseUUID)
+	if len(reporters) != 1 || reporters[0] != backendName {
+		return PairedOverlapObservation{}, false
+	}
+	return row, true
+}
+
+// CompetingOverlap exposes only the two identities from a sealed overlap
+// when another backend also reports this lease. A peer cannot erase the
+// incumbent's own evidence. Neither half can become a trusted row.
+func (lease LeaseObservation) CompetingOverlap(
+	backendName string, storageID backendidentity.ID,
+) (UnpairedProvision, UnpairedRetention, bool) {
+	row, ok := lease.snapshot.pinnedOverlap(lease.binding, backendName, lease.leaseUUID, storageID)
+	if !ok || len(lease.Reporters()) < 2 {
+		return UnpairedProvision{}, UnpairedRetention{}, false
+	}
+	return UnpairedProvision{row: row.provision}, UnpairedRetention{row: row.retention}, true
+}
+
+func (snapshot Snapshot) pinnedOverlap(
+	binding Binding,
+	backendName, leaseUUID string,
+	storageID backendidentity.ID,
+) (PairedOverlapObservation, bool) {
 	if !snapshot.ValidFor(binding) || !storageID.Valid() {
 		return PairedOverlapObservation{}, false
 	}
@@ -35,13 +64,6 @@ func (snapshot Snapshot) PairedOverlap(
 	if !provisioned || !retained || provision.storageID != storageID || retention.storageID != storageID {
 		return PairedOverlapObservation{}, false
 	}
-	row, overlaps := snapshot.overlaps[backendName][leaseUUID]
-	if !overlaps {
-		return PairedOverlapObservation{}, false
-	}
-	reporters := snapshot.LeaseReporters(binding, leaseUUID)
-	if len(reporters) != 1 || reporters[0] != backendName {
-		return PairedOverlapObservation{}, false
-	}
-	return row, true
+	row, ok := snapshot.overlaps[backendName][leaseUUID]
+	return row, ok
 }

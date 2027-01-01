@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -145,6 +146,58 @@ func TestMalformedRetentionsCannotPartiallyRecordEndpoint(t *testing.T) {
 	}
 }
 
+func TestLeaseObservationCompetingOverlapOnlyExposesPinnedIdentities(t *testing.T) {
+	storage := testStorageID(t, "418f47a2-8b1c-4def-8123-456789abcdef")
+	other := testStorageID(t, "418f47a2-8b1c-4def-8123-456789abcdee")
+	for _, scenario := range []string{"peer", "sole", "reject first", "reject last", "mismatched", "foreign pin", "stale"} {
+		t.Run(scenario, func(t *testing.T) {
+			collector, err := NewCollector([]string{"backend-a", "backend-b"})
+			require.NoError(t, err)
+			session := collector.Begin()
+			if scenario == "reject first" {
+				require.NoError(t, session.RecordUntrusted("backend-a", []string{"lease"}))
+			}
+			provisions, retentions := testProvisions("backend-a", "lease"), testRetentions("lease")
+			provisions[0].Tenant, retentions[0].Tenant = "live", "retained"
+			if scenario == "mismatched" {
+				require.NoError(t, session.RecordProvision("backend-a", storage, provisions))
+				require.NoError(t, session.RecordRetention("backend-a", other, []string{"lease"}))
+			} else {
+				_, err = session.RecordBackend("backend-a", storage, provisions, retentions)
+				require.NoError(t, err)
+			}
+			if scenario == "reject last" {
+				require.NoError(t, session.RecordUntrusted("backend-a", []string{"lease"}))
+			}
+			if scenario != "sole" {
+				require.NoError(t, session.RecordUntrusted("backend-b", []string{"lease"}))
+			}
+			snapshot, err := session.Seal()
+			require.NoError(t, err)
+			view := snapshot.Lease(collector.Binding(), "lease")
+			pin := storage
+			if scenario == "foreign pin" {
+				pin = other
+			}
+			if scenario == "stale" {
+				collector.Begin()
+			}
+			prov, ret, ok := view.CompetingOverlap("backend-a", pin)
+			require.Equal(t, scenario == "peer", ok)
+			if ok {
+				require.Equal(t, "live", prov.Tenant())
+				require.Equal(t, "retained", ret.Tenant())
+				_, trusted := view.Provision("backend-a")
+				require.False(t, trusted)
+				_, trusted = view.Retention("backend-a")
+				require.False(t, trusted)
+			}
+			_, sole := view.PairedOverlap("backend-a", pin)
+			require.Equal(t, scenario == "sole", sole)
+		})
+	}
+}
+
 func TestLeaseObservationUnpairedHalvesRequireStoragePinAndStayUntrusted(t *testing.T) {
 	storage := testStorageID(t, "418f47a2-8b1c-4def-8123-456789abcdef")
 	other := testStorageID(t, "418f47a2-8b1c-4def-8123-456789abcdee")
@@ -172,6 +225,7 @@ func TestLeaseObservationUnpairedHalvesRequireStoragePinAndStayUntrusted(t *test
 	require.False(t, ok)
 	gotProv, ok := provView.UnpairedProvision("backend-a", storage)
 	require.True(t, ok)
+	require.False(t, reflect.TypeOf(gotProv).ConvertibleTo(reflect.TypeFor[ProvisionObservation]()))
 	require.Equal(t, "tenant-p", gotProv.Tenant())
 	require.Equal(t, "provider-p", gotProv.ProviderUUID())
 
@@ -183,6 +237,7 @@ func TestLeaseObservationUnpairedHalvesRequireStoragePinAndStayUntrusted(t *test
 	require.False(t, ok)
 	gotRet, ok := retView.UnpairedRetention("backend-a", storage)
 	require.True(t, ok)
+	require.False(t, reflect.TypeOf(gotRet).ConvertibleTo(reflect.TypeFor[RetentionObservation]()))
 	require.Equal(t, "tenant-r", gotRet.Tenant())
 	require.Equal(t, "provider-r", gotRet.ProviderUUID())
 

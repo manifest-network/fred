@@ -364,8 +364,9 @@ func (authority *RestoreCoordinator) ExecuteApplication(
 		return failure
 	}
 	disposition := RestoreApplicationBackendRejected
-	if settlement.CallDefinitivelyRefused() && !settlement.Applied() {
-		// Recovery or an exact callback may still complete the attempt.
+	if (settlement.CallDefinitivelyRefused() || settlement.CallNotDispatched()) && !settlement.Applied() {
+		// Even if the transport never sent this request, recovery can still
+		// deliver a durable attempt whose rollback did not commit.
 		disposition = RestoreApplicationServiceUnavailable
 	}
 	return RestoreApplicationResult{

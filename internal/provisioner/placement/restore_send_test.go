@@ -3,6 +3,7 @@ package placement
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
@@ -34,7 +35,7 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 	const source, target = "restore-source", "restore-target"
 	for _, phase := range []string{"abort", "refusal"} {
 		for _, state := range []string{
-			"exact", "retired", "transient hold", "hold and peer", "disputed", "quarantined", "only physical", "rediscovered",
+			"exact", "retired", "transient hold", "hold and peer", "disputed", "quarantined", "only physical", "rediscovered", "replaced",
 		} {
 			t.Run(phase+"/"+state, func(t *testing.T) {
 				f := newRestoreDispatchFixture(t, source, target)
@@ -91,6 +92,10 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 						cap.quarantined = true
 						s.lifecycleCache[target] = cap
 						s.mu.Unlock()
+					case "replaced":
+						// The real lease pair excludes a replacement. Exercise the
+						// Store boundary independently of that Registry protection.
+						requireTypedAttempt(t, s, target, "backend-a", requireOperationID(t, "9777"))
 					case "rediscovered":
 						requireDeleteRecord(t, s, target)
 						projectInventoryForTest(t, s, InventoryProjection{
@@ -113,16 +118,11 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 					require.NoError(t, result.Err())
 					require.True(t, result.Superseded())
 					require.False(t, result.Applied())
-				case "hold and peer", "disputed", "quarantined", "only physical":
+				case "hold and peer", "disputed", "quarantined", "only physical", "rediscovered", "replaced":
 					require.ErrorIs(t, result.Err(), ErrOperationSettlementGenerationUnavailable)
-					require.False(t, result.Superseded())
-					require.False(t, result.Applied())
+					require.Equal(t, DispatchPreserved, result.Disposition())
 					_, stillActive := c.operations.Lookup(target)
 					require.Equal(t, phase == "refusal", stillActive, "only a dispatched restore stays active for callbacks")
-				case "rediscovered":
-					require.NoError(t, result.Err())
-					require.False(t, result.Superseded())
-					require.True(t, result.Applied())
 				}
 				require.Equal(t, before, s.Lookup(target))
 				require.NotContains(t, s.restoreClaims, source)
@@ -138,6 +138,7 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 		"cancel source", "cancel target", "cancel prepared", "cancel and rollback fails",
 		"source dispute", "target dispute", "unprojected source", "unprojected target", "retirement", "retention proof expired",
 		"unrelated sweep", "unrelated attempt", "accepted after admission", "lost response after admission",
+		"unsent", "unsent rollback blocked", "callback finished", "callback claimed",
 	} {
 		t.Run(when, func(t *testing.T) {
 			s := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
@@ -165,6 +166,21 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 					return nil
 				},
 			})}
+			switch when {
+			case "unsent", "unsent rollback blocked":
+				policy, err := backend.NewConnectionPolicy(backend.ConnectionConfig{
+					Name: "backend-a", BaseURL: "https://backend.invalid", Secret: causalOutcomeTestSecret,
+				})
+				require.NoError(t, err)
+				rt.backends["backend-a"], err = backend.NewIdentityBoundHTTPClient(
+					policy, backend.HTTPClientOptions{}, causalOutcomeTestIdentity{},
+				)
+				require.NoError(t, err)
+			case "callback finished", "callback claimed":
+				// An exact callback can finish before a coded refusal arrives
+				// or still own its claim when the initiator returns.
+				rt.backends["backend-a"] = causalOutcomeHTTPClient(t, http.StatusBadRequest, `{"error":"invalid request"}`)
+			}
 			e := bindExecutionForTest(t, c, rt)
 			reader := executionLeaseReaderFunc(func(_ context.Context, lease string) (*billingtypes.Lease, error) {
 				reads++
@@ -224,9 +240,20 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 					projectOtherClaimedAttempt(t, reconciliation, s)
 				}
 			}
+			var callback CallbackSettlementClaim
 			authority, err := restoreAuthorityForTest(e, func(string, string) {
 				starts++
-				if when == "accepted after admission" || when == "lost response after admission" {
+				switch when {
+				case "unsent rollback blocked":
+					dispute(target)
+				case "callback finished", "callback claimed":
+					admission := c.tryClaimCallback(target, s.Lookup(target).AttemptOperationID())
+					require.True(t, admission.Claimed())
+					callback = admission.Claim()
+					if when == "callback finished" {
+						require.NoError(t, c.finishConfirmedCallback(callback))
+					}
+				case "accepted after admission", "lost response after admission":
 					dispute(source)
 					cancel()
 				}
@@ -237,6 +264,30 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 			result := authority.ExecuteApplication(ctx, request)
 			require.Empty(t, s.restoreClaims)
 			switch when {
+			case "unsent", "unsent rollback blocked":
+				require.True(t, result.NotDispatched())
+				require.ErrorIs(t, result.CallErr(), backend.ErrBackendStorageIdentityUnbound)
+				require.False(t, result.DefinitivelyRefused())
+				if when == "unsent" {
+					require.NoError(t, result.Err())
+					require.Equal(t, StateAbsent, s.Lookup(target).State())
+					require.False(t, c.RuntimeController().Contains(target))
+				} else {
+					require.ErrorIs(t, result.Err(), ErrUnprojectedInventoryPositive)
+					require.NotEmpty(t, s.Lookup(target).Attempt)
+					require.True(t, c.RuntimeController().Contains(target))
+					require.Equal(t, RestoreApplicationServiceUnavailable, result.Disposition())
+				}
+			case "callback finished", "callback claimed":
+				require.Equal(t, RestoreApplicationAccepted, result.Disposition(), result.Err())
+				require.NoError(t, result.Err())
+				require.False(t, result.DefinitivelyRefused())
+				if when == "callback claimed" {
+					require.True(t, c.RuntimeController().Contains(target))
+					require.NoError(t, c.finishConfirmedCallback(callback))
+				}
+				require.False(t, c.RuntimeController().Contains(target))
+				require.Equal(t, StateConfirmed, s.Lookup(target).State())
 			case "accepted after admission", "unrelated sweep", "unrelated attempt":
 				require.Equal(t, RestoreApplicationAccepted, result.Disposition(), result.Err())
 				require.Equal(t, 1, calls)
@@ -267,6 +318,8 @@ func TestRestoreFirstSendAdmission(t *testing.T) {
 					require.NotEmpty(t, s.cache[target].Attempt)
 					return
 				case "target dispute", "unprojected target":
+					require.NoError(t, result.CallErr(), "pre-call abort has no transport error")
+					require.NotEqual(t, RestoreApplicationBackendRejected, result.Disposition())
 					require.NotEmpty(t, s.Lookup(target).Attempt, "never erase disputed evidence")
 					return
 				}

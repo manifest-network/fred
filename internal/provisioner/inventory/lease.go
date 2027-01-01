@@ -64,54 +64,72 @@ func (lease LeaseObservation) PairedOverlap(backendName string, storageID backen
 	return lease.snapshot.PairedOverlap(lease.binding, backendName, lease.leaseUUID, storageID)
 }
 
+// UnpairedProvision carries only the identity needed to challenge an
+// incumbent. Keeping the sealed row private prevents its use as a provision
+// from paired inventory, even by explicit conversion.
+type UnpairedProvision struct{ row ProvisionObservation }
+
+func (p UnpairedProvision) Tenant() string       { return p.row.Tenant() }
+func (p UnpairedProvision) ProviderUUID() string { return p.row.ProviderUUID() }
+func (p UnpairedProvision) LifecycleGeneration() *backend.LifecycleGenerationObservation {
+	return p.row.LifecycleGeneration()
+}
+
+// UnpairedRetention can narrow the incumbent's tenant without granting
+// retention authority.
+type UnpairedRetention struct{ row RetentionObservation }
+
+func (r UnpairedRetention) Tenant() string       { return r.row.Tenant() }
+func (r UnpairedRetention) ProviderUUID() string { return r.row.ProviderUUID() }
+
 // UnpairedProvision exposes a sealed, storage-pinned provision half solely for
 // refutation and tenant-narrowing checks when the paired endpoint was missing
 // or rejected. It never authorizes ownership, settlement, or hold release.
-func (lease LeaseObservation) UnpairedProvision(backendName string, storageID backendidentity.ID) (ProvisionObservation, bool) {
+func (lease LeaseObservation) UnpairedProvision(backendName string, storageID backendidentity.ID) (UnpairedProvision, bool) {
 	if !lease.snapshot.ValidFor(lease.binding) || !storageID.Valid() || lease.leaseUUID == "" {
-		return ProvisionObservation{}, false
+		return UnpairedProvision{}, false
 	}
 	if endpoint, ok := lease.snapshot.untrustedProvisions[backendName]; ok {
 		if row, present := endpoint.rows[lease.leaseUUID]; present {
 			if endpoint.storageID != storageID {
-				return ProvisionObservation{}, false
+				return UnpairedProvision{}, false
 			}
-			return row, true
+			return UnpairedProvision{row: row}, true
 		}
 	}
 	if lease.snapshot.TrustedReporter(lease.binding, backendName, lease.leaseUUID) {
-		return ProvisionObservation{}, false
+		return UnpairedProvision{}, false
 	}
 	endpoint, recorded := lease.snapshot.provision[backendName]
 	if !recorded || endpoint.storageID != storageID {
-		return ProvisionObservation{}, false
+		return UnpairedProvision{}, false
 	}
 	row, ok := endpoint.provisions[lease.leaseUUID]
-	return row, ok
+	return UnpairedProvision{row: row}, ok
 }
 
 // UnpairedRetention exposes a sealed, storage-pinned retention half solely for
 // refutation and tenant-narrowing checks when the paired provision endpoint was
 // missing or rejected. It never authorizes ownership, settlement, or hold release.
-func (lease LeaseObservation) UnpairedRetention(backendName string, storageID backendidentity.ID) (RetentionObservation, bool) {
+func (lease LeaseObservation) UnpairedRetention(backendName string, storageID backendidentity.ID) (UnpairedRetention, bool) {
 	if !lease.snapshot.ValidFor(lease.binding) || !storageID.Valid() || lease.leaseUUID == "" {
-		return RetentionObservation{}, false
+		return UnpairedRetention{}, false
 	}
 	if endpoint, ok := lease.snapshot.untrustedRetentions[backendName]; ok {
 		if row, present := endpoint.rows[lease.leaseUUID]; present {
 			if endpoint.storageID != storageID {
-				return RetentionObservation{}, false
+				return UnpairedRetention{}, false
 			}
-			return row, true
+			return UnpairedRetention{row: row}, true
 		}
 	}
 	if lease.snapshot.TrustedReporter(lease.binding, backendName, lease.leaseUUID) {
-		return RetentionObservation{}, false
+		return UnpairedRetention{}, false
 	}
 	endpoint, recorded := lease.snapshot.retention[backendName]
 	if !recorded || endpoint.storageID != storageID {
-		return RetentionObservation{}, false
+		return UnpairedRetention{}, false
 	}
 	row, ok := endpoint.retentions[lease.leaseUUID]
-	return row, ok
+	return UnpairedRetention{row: row}, ok
 }

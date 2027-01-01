@@ -3,6 +3,7 @@ package placement
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,12 @@ import (
 
 // Retire one backend using the same stopped-store procedure as placement-repair.
 func retireBackendBeforeInventory(t *testing.T, s *Store, backendName string) *Store {
+	t.Helper()
+	reopened, _ := retireBackendWithFacts(t, s, backendName)
+	return reopened
+}
+
+func retireBackendWithFacts(t *testing.T, s *Store, backendName string) (*Store, BackendRetirementFacts) {
 	t.Helper()
 	path := s.db.Path()
 	require.NoError(t, s.Close())
@@ -37,7 +44,7 @@ func retireBackendBeforeInventory(t *testing.T, s *Store, backendName string) *S
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
 	require.False(t, reopened.CurrentAdmissionBaseline().Valid())
-	return reopened
+	return reopened, plan.Facts()
 }
 
 func retirePeerBeforeInventory(t *testing.T, s *Store) *Store {
@@ -50,6 +57,131 @@ func retireInventoryPeer(t *testing.T, s *Store) *Store {
 	reopened := retirePeerBeforeInventory(t, s)
 	requireAdmissionBaseline(t, reopened, "backend-a")
 	return reopened
+}
+
+// A reservation may delay projection until after the store stops. The
+// operator and the reopened store must see the same ownership consequences
+// as a sweep that committed the conflict before retirement.
+func TestRetirementOfDisputedIncumbent(t *testing.T) {
+	const lease, a, b, c = reconciliationSweepLease, "backend-a", "backend-b", "backend-c"
+	for _, tc := range []struct {
+		name, owner string
+		contradict  bool
+		retained    []string
+		denial      disputeKind
+		want        string
+	}{
+		{"owner overlap", "live", true, []string{a}, disputeOwnership, "unknown"},
+		{"owner contradiction with peer", "live", true, []string{b}, disputeOwnership, "unknown"},
+		{"attempt contradiction", "attempt", true, nil, disputeIncumbent, "unknown"},
+		{"retired generation", "retired", true, nil, disputeIncumbent, "unknown"},
+		{"storage only", "local", true, nil, disputeIncumbent, "unknown"},
+		{"attempt with two peers", "attempt", false, []string{b, c}, disputePeers, "stripped"},
+		{"owner with one peer", "live", false, []string{b}, disputePeers, "lost"},
+		{"owner lifecycle withdrawal", "live", true, nil, disputeIncumbent, "lost"},
+	} {
+		for _, timing := range []string{"immediate", "deferred"} {
+			t.Run(tc.name+"/"+timing, func(t *testing.T) {
+				s := newTestStore(t)
+				requireAdmissionBaseline(t, s, a, b, c)
+				op := requireOperationID(t, "8193")
+				if tc.owner == "local" {
+					projectRetentionOnlyInventoryForTest(t, s, lease, a)
+				} else {
+					token := requireTypedAttempt(t, s, lease, a, op)
+					if tc.owner != "attempt" {
+						applied, err := confirmAttemptForTest(s, token)
+						require.NoError(t, err)
+						require.True(t, applied)
+					}
+					if tc.owner == "retired" {
+						result, err := s.retireLifecycle(lease, lifecycleIDFromOperation(t, op))
+						require.NoError(t, err)
+						require.True(t, result.RetiredNow())
+					}
+				}
+
+				before := s.Lookup(lease)
+				var release func()
+				if timing == "deferred" {
+					if tc.owner == "attempt" {
+						claim, claimed, err := s.claimAttempt(lease, op)
+						require.NoError(t, err)
+						require.True(t, claimed)
+						release = func() { require.True(t, s.releaseAttemptClaim(claim)) }
+					} else {
+						reservation, err := s.reserveRestoreSource(lease)
+						require.NoError(t, err)
+						release = func() { require.True(t, s.releaseRestoreSource(reservation)) }
+					}
+				}
+
+				coordinator, err := NewOperationCoordinator(s, operation.NewRegistryWithCountObserver(nil))
+				require.NoError(t, err)
+				exec := bindExecutionForTest(t, coordinator, executionRuntime(a, b, c))
+				rec, err := reconciliationCoordinatorWithReaderForTest(t, exec, &reconciliationSweepReader{})
+				require.NoError(t, err)
+				sweep, err := rec.BeginSweep()
+				require.NoError(t, err)
+				for _, name := range []string{a, b, c} {
+					pin := testBackendStorageID(name)
+					var provisions []backend.ProvisionInfo
+					if name == a && tc.contradict {
+						row := retirementOwnerRow(t)
+						row.ProviderUUID = "different-provider"
+						provisions = []backend.ProvisionInfo{row}
+					}
+					var retained []string
+					if slices.Contains(tc.retained, name) {
+						retained = []string{lease}
+					}
+					require.NoError(t, sweep.RecordProvision(name, pin, provisions))
+					require.NoError(t, sweep.RecordRetention(name, pin, retained))
+				}
+				require.NoError(t, sweep.SealInventory())
+				_, err = sweep.Project()
+				require.NoError(t, err)
+				sweep.End()
+				if release != nil {
+					release()
+					require.Equal(t, before, s.Lookup(lease))
+					require.Equal(t, tc.denial, s.inventoryDisputes[lease].kind())
+					require.Equal(t, before.Revision(), s.inventoryDisputes[lease].Revision)
+				} else {
+					require.Equal(t, tc.want == "unknown", s.Lookup(lease).ConflictOwnersUnknown)
+				}
+
+				reopened, facts := retireBackendWithFacts(t, s, a)
+				after := reopened.Lookup(lease)
+				lostBackend, lost := after.LostBackend()
+				t.Logf("lost=%q unknown=%t candidates=%v plan lost=%v copies=%v stripped=%v unknown=%v",
+					lostBackend, after.ConflictOwnersUnknown, after.ConflictBackends, facts.LostLeases,
+					facts.LostWithSurvivorCopies, facts.StrippedLeases, facts.UnknownOwnerConflicts)
+				require.NotContains(t, reopened.inventoryDisputes, lease)
+				require.NotContains(t, reopened.attemptAbsenceWaits, lease)
+				require.False(t, reopened.CurrentLifecycle(lease).Authorized())
+				require.Equal(t, tc.want == "lost", lost)
+				require.Equal(t, lost, slices.Contains(facts.LostLeases, lease))
+				require.Equal(t, lost && slices.Contains(tc.retained, b), slices.Contains(facts.LostWithSurvivorCopies, lease))
+				require.Equal(t, tc.want == "unknown", slices.Contains(facts.UnknownOwnerConflicts, lease))
+				require.Equal(t, tc.want == "stripped", slices.Contains(facts.StrippedLeases, lease))
+				switch tc.want {
+				case "lost":
+					require.Equal(t, a, lostBackend)
+				case "unknown":
+					require.True(t, after.Conflict)
+					require.True(t, after.ConflictOwnersUnknown)
+				case "stripped":
+					require.True(t, after.Conflict)
+					require.False(t, after.ConflictOwnersUnknown)
+					require.Empty(t, after.Attempt)
+					require.Equal(t, []string{b, c}, after.ConflictBackends)
+				}
+				requireAdmissionBaseline(t, reopened, b, c)
+				require.Equal(t, after, reopened.Lookup(lease))
+			})
+		}
+	}
 }
 
 // Callback delivery can precede the first inventory after stopped-store
