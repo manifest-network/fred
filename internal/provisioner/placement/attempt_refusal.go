@@ -78,14 +78,17 @@ func (s *Store) earlierProvisionLocked(claim AttemptClaim) *earlierProvision {
 // an earlier exact observation. Ordinary refusals have no such authority.
 type terminalRecovery struct{ claim RecoveryCallbackClaim }
 
+func (s *Store) supersedesEarlierProvisionLocked(claim AttemptClaim) bool {
+	earlier := s.earlierProvisionLocked(claim)
+	return earlier != nil && earlier.nonce == claim.nonce && earlier.projection != nil &&
+		earlier.projection == s.currentInventoryProjection && earlier.projection.epoch == s.authorityEpoch
+}
+
 func (s *Store) supersedesProvisionLocked(token AttemptToken, terminal *terminalRecovery) bool {
 	if terminal == nil || !terminal.claim.Valid() || terminal.claim.placement.attemptToken() != token {
 		return false
 	}
-	claim := terminal.claim.placement
-	earlier := s.earlierProvisionLocked(claim)
-	return earlier != nil && earlier.nonce == claim.nonce && earlier.projection != nil &&
-		earlier.projection == s.currentInventoryProjection && earlier.projection.epoch == s.authorityEpoch
+	return s.supersedesEarlierProvisionLocked(terminal.claim.placement)
 }
 
 func (s *Store) refuseClaimedAttempt(claim AttemptClaim) (bool, error) {
@@ -100,16 +103,64 @@ func (s *Store) leaseAwaitsAttemptAbsenceLocked(leaseUUID string) bool {
 	return exists && wait.matches(s.cache[leaseUUID])
 }
 
-func (s *Store) checkAttemptRejection(claim AttemptClaim) error {
+// Preflight chain rejection with the exact typed claim so an in-flight
+// callback cannot borrow recovery's earlier-provision exception.
+func (s *Store) checkCallbackAttemptRejection(claim CallbackSettlementClaim) error {
+	if !claim.Valid() || claim.placement.issuer != s {
+		return ErrInvalidAttemptToken
+	}
+	return s.checkAttemptRejection(claim.placement, false)
+}
+
+func (s *Store) checkRecoveryAttemptRejection(claim RecoveryCallbackClaim) error {
+	if !claim.Valid() || claim.placement.issuer != s {
+		return ErrInvalidAttemptToken
+	}
+	return s.checkAttemptRejection(claim.placement, true)
+}
+
+func (s *Store) checkAttemptRejection(claim AttemptClaim, allowEarlierRecovery bool) error {
+	if err := s.reattestRuntimeAuthority(); err != nil {
+		return err
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if !s.matchAttemptClaimLocked(claim) {
 		return ErrOperationSettlementGenerationUnavailable
 	}
-	if claim.kind == attemptClaimUnresolved && s.leaseAwaitsAttemptAbsenceLocked(claim.leaseUUID) {
-		return ErrUnprojectedInventoryPositive
+	if claim.kind != attemptClaimUnresolved {
+		return nil
+	}
+	maySupersede := allowEarlierRecovery && s.supersedesEarlierProvisionLocked(claim)
+	_, matches, err := s.checkAttemptRefusalLocked(claim.attemptToken(), maySupersede)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return ErrOperationSettlementGenerationUnavailable
 	}
 	return nil
+}
+
+// Caller holds at least s.mu.RLock.
+func (s *Store) checkAttemptRefusalLocked(token AttemptToken, maySupersede bool) (Placement, bool, error) {
+	p, matches := s.matchAttemptTokenLocked(token)
+	if !matches {
+		return Placement{}, false, nil
+	}
+	if p.State() == StateUnusable {
+		return Placement{}, false, fmt.Errorf("%w: lease %q", ErrUnusablePlacement, token.leaseUUID)
+	}
+	// Refusal is destructive. A target seen in inventory may already
+	// be live, even when the sender or an exact callback says otherwise.
+	// Unrelated positives (including a source dispute) do not block it.
+	if s.leaseAwaitsAttemptAbsenceLocked(token.leaseUUID) {
+		return Placement{}, false, ErrUnprojectedInventoryPositive
+	}
+	if len(s.unprojectedPositives[token.leaseUUID]) != 0 && !maySupersede {
+		return Placement{}, false, ErrUnprojectedInventoryPositive
+	}
+	return p, true, nil
 }
 
 // refuseUnderClaim clears only the exact unresolved attempt reserved by
@@ -138,21 +189,9 @@ func (s *Store) refuseUnderClaim(claim AttemptClaim, terminal *terminalRecovery)
 
 // Caller holds s.mu.
 func (s *Store) refuseAttemptLocked(token AttemptToken, terminal *terminalRecovery) (bool, error) {
-	p, matches := s.matchAttemptTokenLocked(token)
-	if !matches {
-		return false, nil
-	}
-	if p.State() == StateUnusable {
-		return false, fmt.Errorf("%w: lease %q", ErrUnusablePlacement, token.leaseUUID)
-	}
-	// Refusal is destructive. A target seen in inventory may already
-	// be live, even when the sender or an exact callback says otherwise.
-	// Unrelated positives (including a source dispute) do not block it.
-	if s.leaseAwaitsAttemptAbsenceLocked(token.leaseUUID) {
-		return false, ErrUnprojectedInventoryPositive
-	}
-	if len(s.unprojectedPositives[token.leaseUUID]) != 0 && !s.supersedesProvisionLocked(token, terminal) {
-		return false, ErrUnprojectedInventoryPositive
+	p, matches, err := s.checkAttemptRefusalLocked(token, s.supersedesProvisionLocked(token, terminal))
+	if err != nil || !matches {
+		return false, err
 	}
 
 	if p.Backend == "" {

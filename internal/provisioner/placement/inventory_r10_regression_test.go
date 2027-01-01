@@ -1,13 +1,18 @@
 package placement
 
 import (
+	"fmt"
+	"net/http"
 	"testing"
+	"time"
 
+	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/hmacauth"
 	"github.com/manifest-network/fred/internal/maintenanceid"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
@@ -493,6 +498,131 @@ func TestMultiReporterOverlapKeepsIncumbentEvidence(t *testing.T) {
 			projectRetentionOnlyInventoryForTest(t, s, lease, "backend-a")
 			require.False(t, s.CurrentLifecycle(lease).Authorized())
 			requireRetiredSource(t, s, false)
+		})
+	}
+}
+
+// A failed callback must not reject a pending chain lease when inventory
+// evidence would prevent the Store from clearing the attempt. Only an earlier
+// exact provision committed during the same recovery claim may proceed.
+func TestFailedCallbackPreflightsAttemptRefusalBeforeChainRejection(t *testing.T) {
+	const lease = reconciliationSweepLease
+	for _, scenario := range []string{
+		"in-flight positive during chain read",
+		"recovery positive during chain read",
+		"recovery peer positive during chain read",
+		"recovery unprojected peer positive during chain read",
+		"recovery unprojected positive before claim",
+		"recovery earlier projected positive control",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newReaffirmationFixture(t, false)
+			initiation := f.initiation
+			if scenario != "in-flight positive during chain read" {
+				f = f.reopen(t)
+			}
+			sealSweep := func(owner, peer bool) *ReconciliationSweep {
+				t.Helper()
+				sweep, err := f.reconciliation.BeginSweep()
+				require.NoError(t, err)
+				for _, name := range []string{"backend-a", "backend-b"} {
+					pin := testBackendStorageID(name)
+					var rows []backend.ProvisionInfo
+					var retained []string
+					if name == "backend-a" && owner {
+						rows = []backend.ProvisionInfo{f.row}
+					}
+					if name == "backend-b" && peer {
+						retained = []string{lease}
+					}
+					require.NoError(t, sweep.RecordProvision(name, pin, rows))
+					require.NoError(t, sweep.RecordRetention(name, pin, retained))
+				}
+				require.NoError(t, sweep.SealInventory())
+				return sweep
+			}
+
+			var priorSweep *ReconciliationSweep
+			if scenario == "recovery unprojected positive before claim" ||
+				scenario == "recovery earlier projected positive control" {
+				priorSweep = sealSweep(true, false)
+				defer priorSweep.End()
+			}
+
+			control := &callbackMutationControlPlane{
+				leases: []billingtypes.Lease{callbackLeaseForTest(lease, billingtypes.LEASE_STATE_PENDING)},
+			}
+			var unprojectedPeerSweep *ReconciliationSweep
+			defer func() {
+				if unprojectedPeerSweep != nil {
+					unprojectedPeerSweep.End()
+				}
+			}()
+			switch scenario {
+			case "in-flight positive during chain read", "recovery positive during chain read":
+				control.onGetLease = func() {
+					sweep := sealSweep(true, false)
+					defer sweep.End()
+					_, err := sweep.Project()
+					require.NoError(t, err)
+				}
+			case "recovery peer positive during chain read":
+				control.onGetLease = func() {
+					sweep := sealSweep(false, true)
+					defer sweep.End()
+					_, err := sweep.Project()
+					require.NoError(t, err)
+				}
+			case "recovery unprojected peer positive during chain read":
+				control.onGetLease = func() {
+					unprojectedPeerSweep = sealSweep(false, true)
+				}
+			case "recovery earlier projected positive control":
+				control.onGetLease = func() {
+					_, err := priorSweep.Project()
+					require.NoError(t, err)
+					priorSweep.End()
+				}
+			}
+
+			before := f.store.Lookup(lease)
+			exec := f.coordinator.execution
+			setProviderControlPlaneForTest(t, exec, control)
+			verifier, consumer := hmacauth.NewCallbackProofBoundary()
+			callbacks, err := exec.AuthenticatedCallbackCoordinator(consumer)
+			require.NoError(t, err)
+			storageID, ok := f.coordinator.ExpectedBackendStorageIdentity("backend-a")
+			require.True(t, ok)
+			body := []byte(fmt.Sprintf(
+				`{"lease_uuid":%q,"status":"failed","error":"backend failed","backend_storage_id":%q}`,
+				lease, storageID.String(),
+			))
+			uri := "/callbacks/provision?operation_id=" + initiation.ID().String()
+			now := time.Unix(1700000000, 0)
+			secret := "callback-apply-test-secret-0123456789"
+			proof, err := verifier.VerifyRoutedWithTime(
+				secret, http.MethodPost, uri, body,
+				hmacauth.SignWithTime(secret, http.MethodPost, uri, body, now),
+				storageID.String(), "/callbacks/provision", 5*time.Minute, time.Minute, now,
+			)
+			require.NoError(t, err)
+			result, err := callbacks.Apply(t.Context(), proof)
+
+			if scenario == "recovery earlier projected positive control" {
+				require.NoError(t, err)
+				require.Equal(t, 1, control.rejects)
+				require.True(t, result.DeletePayload())
+				require.Equal(t, StateAbsent, f.store.Lookup(lease).State())
+				return
+			}
+			wantErr := ErrUnprojectedInventoryPositive
+			if scenario == "recovery peer positive during chain read" {
+				wantErr = ErrOperationSettlementGenerationUnavailable
+			}
+			require.ErrorIs(t, err, wantErr)
+			require.Zero(t, control.rejects, "pending chain lease must not be rejected before refusal is allowed")
+			require.False(t, result.DeletePayload())
+			require.Equal(t, before, f.store.Lookup(lease))
 		})
 	}
 }
