@@ -190,7 +190,7 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 			case "fence":
 				s.unprojectedFencedReporters = map[string]struct{}{"removed": {}}
 			case "inventory":
-				s.unprojectedPositives = map[string]map[uint64]map[inventoryPositiveObservation]struct{}{lease: {42: {}}}
+				s.unprojectedPositives = map[string]map[uint64]inventoryReceipts{lease: {42: {}}}
 			case "pending-maintenance", "disk-placement", "disk-lifecycle":
 				require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
 					switch what {

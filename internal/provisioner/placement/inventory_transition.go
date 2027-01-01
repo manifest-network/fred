@@ -2,9 +2,7 @@ package placement
 
 import (
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // These are disjoint results of deciding one lease. A deferred denial
@@ -13,11 +11,15 @@ import (
 type inventoryDecision interface{ inventoryDecision() }
 type inventoryPreserved struct{}
 type inventoryFenced struct{ dispute inventoryDispute }
-type inventoryUnresolved struct{ dispute inventoryDispute }
+type inventoryUnresolved struct {
+	dispute      inventoryDispute
+	exactAttempt bool
+}
 type inventoryChange struct {
-	placement Placement
-	lifecycle *lifecycleCapability // nil preserves the existing lifecycle
-	retained  bool
+	placement    Placement
+	lifecycle    *lifecycleCapability // nil preserves the existing lifecycle
+	retained     bool
+	keepPositive bool // same attempt survives a non-settling update
 }
 
 func (inventoryPreserved) inventoryDecision()  {}
@@ -50,8 +52,8 @@ type inventoryInput struct {
 }
 
 func (input inventoryInput) decide() inventoryDecision {
-	owner, report := input.owner, input.report
-	switch report.kind {
+	owner := input.owner
+	switch input.report.kind {
 	case noReport, rejectedReport, multipleReporters, overlapReport,
 		unpairedProvisionReport, unpairedRetentionReport, retentionReport, provisionReport:
 	default:
@@ -67,7 +69,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	if _, lost := record.LostBackend(); lost {
 		return inventoryPreserved{}
 	}
-	report.identity = owner.compare(report, input.prior.RestrictTenant)
+	report := owner.assess(input.report, input.prior.RestrictTenant)
 	denial := owner.reconcileDispute(input.prior, report)
 	pending := input.prior.Revision != 0
 	var inFlight bool
@@ -85,6 +87,10 @@ func (input inventoryInput) decide() inventoryDecision {
 		}
 		return input.deferObservation(report, denial)
 	case inventoryClaimed:
+		if input.complete && !pending && denial.Revision == 0 && record.Attempt != "" &&
+			report.kind == provisionReport && report.sole && report.reaffirmsOwner() {
+			return inventoryUnresolved{exactAttempt: true}
+		}
 		return input.deferObservation(report, denial)
 	case inventoryOperationActive:
 		inFlight = true
@@ -92,25 +98,36 @@ func (input inventoryInput) decide() inventoryDecision {
 	default:
 		return nil
 	}
-	if (!pending || denial.RestrictTenant != "") && (inFlight || (c.retired && record.Attempt == "")) && report.canReaffirm(owner.lease, record, c) {
+	if inFlight && !owner.exists && denial.RestrictTenant != "" {
+		// A detached generation has no placement revision to fence. Bind
+		// its restriction to a hold without reattaching a busy owner.
+		hold := projectUntrustedPositive(record, false, report.reporters, input.now)
+		return owner.restrictTenant(&inventoryChange{placement: hold}, denial.RestrictTenant)
+	}
+	if inFlight && (!pending || denial.RestrictTenant != "") && report.canReaffirm(owner.lease, record, c) {
 		record.Conflict, record.ConflictOwnersUnknown, record.untrustedPositive = false, false, false
 		record.ConflictBackends = nil
-		return owner.restrictTenant(&inventoryChange{placement: record}, denial.RestrictTenant)
+		return owner.restrictTenant(&inventoryChange{placement: record, keepPositive: record.Attempt != ""}, denial.RestrictTenant)
 	}
 	// An active operation can only delay a positive on the same owner.
 	// A different backend, a partial retention, or a contradiction on an
 	// absent placement row (which has no revision to defer a dispute on)
 	// is denial-only evidence.
-	conflictingName := (record.Backend != "" && record.Backend != report.name) ||
-		(record.Attempt != "" && record.Attempt != report.name) ||
-		(record.Backend == "" && record.Attempt == "" && c.backend != "" && c.backend != report.name)
-	active := inFlight && !conflictingName && (record.revision != 0 || len(denial.Backends) == 0) &&
+	active := inFlight && !report.foreignBackend && (record.revision != 0 || len(denial.Backends) == 0) &&
 		(report.kind == provisionReport ||
 			(report.kind == retentionReport && (input.complete || record.CanResolveUntrustedPositive(report.name))))
-	if active && (!pending || denial.RestrictTenant != "") {
-		return input.deferObservation(report, denial)
+	if inFlight && record.Attempt != "" && denial.RestrictTenant != "" &&
+		(active || report.kind == noReport) {
+		// A pending restriction denies the very callback which can end
+		// this operation. With no Store claim, commit only the narrowing.
+		// Never let that consume evidence of an unsettled target.
+		change := &inventoryChange{placement: record, keepPositive: active && !input.represented(report)}
+		if report.identity == ownerRejected && report.kind != noReport {
+			change.placement = projectUntrustedPositive(record, owner.exists, report.reporters, input.now)
+		}
+		return owner.restrictTenant(change, denial.RestrictTenant)
 	}
-	if inFlight && report.kind == noReport && denial.RestrictTenant != "" {
+	if active && (!pending || denial.RestrictTenant != "") {
 		return input.deferObservation(report, denial)
 	}
 	if len(denial.Backends) != 0 && denial.RestrictTenant == "" {
@@ -119,6 +136,9 @@ func (input inventoryInput) decide() inventoryDecision {
 	var change *inventoryChange
 	if !active && report.kind != noReport {
 		change = owner.project(report, input.complete, input.now)
+	}
+	if inFlight && change == nil && denial.RestrictTenant != "" {
+		return input.deferObservation(report, denial)
 	}
 	return owner.restrictTenant(change, denial.RestrictTenant)
 }
@@ -129,7 +149,7 @@ func (dispute inventoryDispute) stronger() bool {
 
 // A prior withdrawal can cover a repeated contradiction. It cannot
 // cover a new tenant limit or a physical ownership dispute.
-func (input inventoryInput) deferObservation(report inventoryReport, denial inventoryDispute) inventoryDecision {
+func (input inventoryInput) deferObservation(report assessedReport, denial inventoryDispute) inventoryDecision {
 	if input.prior.Revision == 0 && !denial.stronger() && input.represented(report) {
 		return inventoryFenced{}
 	}
@@ -155,68 +175,18 @@ func (owner inventoryOwner) restrictTenant(change *inventoryChange, tenant strin
 	return change
 }
 
-func validRetentionTenant(tenant string) bool {
-	return tenant != "" && strings.TrimSpace(tenant) != "" && utf8.ValidString(tenant)
-}
-
-func (report inventoryReport) retentionTenantForOwner(record Placement, tenant string) string {
-	if !validRetentionTenant(tenant) {
-		return ""
-	}
-	if record.Attempt != "" && (!record.attemptRequestSnapshot.Valid() ||
-		tenant == record.attemptRequestSnapshot.Tenant()) {
-		return ""
-	}
-	return tenant
-}
-
-// A newly learned restriction is not redundant while an operation owns
-// the record, even if the reporting backend is unchanged.
-// tenantForOwner excludes an observation of the new attempt itself.
-// It can narrow only the generation that survives a refusal.
-func (report inventoryReport) tenantForOwner(record Placement) string {
-	if report.identity == ownerContradiction {
-		return ""
-	}
-	switch report.kind {
-	case retentionReport, unpairedRetentionReport:
-		if report.identity != ownerNeutral {
-			return ""
-		}
-		return report.retentionTenantForOwner(record, report.principal.tenant)
-	case provisionReport, unpairedProvisionReport:
-		if report.identity == ownerNeutral || report.identity == ownerMatching || report.identity == ownerEarlier {
-			if report.principal.valid() && (record.Attempt == "" ||
-				(report.identity != ownerMatching && report.generation.Kind != LifecycleObservationUnknown)) {
-				return report.principal.tenant
-			}
-		}
-		if report.kind == unpairedProvisionReport && report.hasRetention {
-			return report.retentionTenantForOwner(record, report.retention.tenant)
-		}
-		return ""
-	case overlapReport:
-		if report.principal.valid() && report.generation.validKind() && (record.Attempt == "" ||
-			(report.generation.Kind != LifecycleObservationUnknown &&
-				record.attemptRequestSnapshot.Valid() &&
-				report.principal.tenant != record.attemptRequestSnapshot.Tenant())) {
-			return report.principal.tenant
-		}
-		return report.retentionTenantForOwner(record, report.retention.tenant)
-	default:
-		return ""
-	}
-}
-
-func (report inventoryReport) newTenant(record Placement, c lifecycleCapability) string {
-	if record.Backend != report.name || (record.Attempt == "" && record.attemptOperationID.Valid()) ||
+// Deletion can leave a durable generation behind. A reversible hold
+// must preserve a tenant restriction on that generation through recovery.
+func (report assessedReport) newTenant(record Placement, c lifecycleCapability) string {
+	known := record.Backend == report.name || (record.Backend == "" && c.backend == report.name && c.usable())
+	if !known || (record.Attempt == "" && record.attemptOperationID.Valid()) ||
 		c.localTenant != "" || c.principal.valid() || c.rawCorrupt || (c.backend == "" && !c.localStorage.Valid()) {
 		return ""
 	}
-	return report.tenantForOwner(record)
+	return report.incumbentTenant
 }
 
-func (owner inventoryOwner) project(report inventoryReport, complete bool, now time.Time) *inventoryChange {
+func (owner inventoryOwner) project(report assessedReport, complete bool, now time.Time) *inventoryChange {
 	record, exists, c := owner.record, owner.exists, owner.capability
 	if record.unusable && !record.Conflict && (c.backend == "" || c.backend != report.name) {
 		// A damaged placement needs a surviving independent owner before
@@ -245,7 +215,7 @@ func (owner inventoryOwner) project(report inventoryReport, complete bool, now t
 	case retentionReport:
 		known := record.Backend == report.name && record.CanResolveUntrustedPositive(report.name) && report.sole
 		if !complete && !known {
-			if record.representsRetention(report.reporters) {
+			if report.identity == ownerNeutral && record.representsRetention(report.reporters) {
 				return nil
 			}
 			return hold()
@@ -286,13 +256,13 @@ func (owner inventoryOwner) project(report inventoryReport, complete bool, now t
 	return owner.adopt(report, complete, now)
 }
 
-func (report inventoryReport) reaffirmsOwner() bool {
+func (report assessedReport) reaffirmsOwner() bool {
 	return report.identity == ownerMatching && report.principal.valid()
 }
 
 // A sole reporter can account for the endpoint named by an existing
 // transient hold. Resolving that hold also needs evidence of the owner.
-func (report inventoryReport) coversHold(record Placement, c lifecycleCapability) bool {
+func (report assessedReport) coversHold(record Placement, c lifecycleCapability) bool {
 	return report.sole && !record.unusable && record.CanResolveUntrustedPositive(report.name) &&
 		c.usable() && lifecycleBindingProblem(record, c) == ""
 }
@@ -300,7 +270,7 @@ func (report inventoryReport) coversHold(record Placement, c lifecycleCapability
 // A busy operation may recover from an observation-only hold without
 // replacing any owner, principal, operation field or generation. This
 // decision and its consumption both occur under the Store lock.
-func (report inventoryReport) canReaffirm(lease string, record Placement, c lifecycleCapability) bool {
+func (report assessedReport) canReaffirm(lease string, record Placement, c lifecycleCapability) bool {
 	if report.kind != provisionReport || !report.reaffirmsOwner() || !report.coversHold(record, c) {
 		return false
 	}
@@ -313,7 +283,7 @@ func (report inventoryReport) canReaffirm(lease string, record Placement, c life
 		(report.generation.Kind == LifecycleObservationTyped && report.principal == c.principal))
 }
 
-func (report inventoryReport) refutes(record Placement) bool {
+func (report assessedReport) refutes(record Placement) bool {
 	if record.Conflict && !record.untrustedPositive {
 		return false
 	}
@@ -325,7 +295,7 @@ func (report inventoryReport) refutes(record Placement) bool {
 
 // Only an already known retention owner may be reaffirmed on a partial
 // sweep. A retained row cannot settle or establish an attempt.
-func (report inventoryReport) releasesHold(record Placement, c lifecycleCapability, complete bool) bool {
+func (report assessedReport) releasesHold(record Placement, c lifecycleCapability, complete bool) bool {
 	if !record.CanResolveUntrustedPositive(report.name) || (!complete && !report.sole) {
 		return false
 	}
@@ -342,7 +312,7 @@ func (report inventoryReport) releasesHold(record Placement, c lifecycleCapabili
 // Look only at the issued barriers for this sweep and the same comparison
 // used by the ordinary transition. A reversible hold does not cover a
 // contradictory identity, even if the reporter name is unchanged.
-func (input inventoryInput) represented(report inventoryReport) bool {
+func (input inventoryInput) represented(report assessedReport) bool {
 	record := input.owner.record
 	if !input.observed || len(report.reporters) == 0 {
 		return false
@@ -411,53 +381,4 @@ func (input inventoryInput) represented(report inventoryReport) bool {
 		return record.Backend == report.name || slices.Contains(record.ConflictBackends, report.name)
 	}
 	return false
-}
-
-func (owner inventoryOwner) adopt(report inventoryReport, complete bool, now time.Time) *inventoryChange {
-	record, exists := owner.record, owner.exists
-	prior, hadLifecycle := owner.capability, owner.hasCapability
-	name := report.name
-	candidate := projectPositivePlacement(record, exists, name, now)
-	c, persist, settled := owner.positiveLifecycle(report)
-	if settled {
-		// Preserve the exact operation fields for callback recovery.
-		candidate.Attempt = ""
-	}
-	if report.kind == provisionReport && complete &&
-		c.usable() && !c.retired && c.attemptBackend == "" && c.backend == name &&
-		(!exists || record.Attempt == "" || settled) && canonicalLeaseUUID(owner.lease) &&
-		(report.generation.Kind == LifecycleObservationLegacy || report.generation.Kind == LifecycleObservationTyped) &&
-		report.principal.valid() && report.principal.providerUUID == owner.providerUUID &&
-		lifecycleObservationConsistent(report.generation, true, c) && c.principal == (runtimePrincipal{}) {
-		c.principal = report.principal
-		persist = true
-	}
-	if persist && record.Attempt == "" && !record.unusable && !prior.rawCorrupt {
-		// Local routing is positive evidence. A generic quarantine, a
-		// missing lifecycle, or an outstanding operation never suffices.
-		// A clean retention read can bind an older anonymous placement.
-		switch {
-		case report.kind == retentionReport && prior.backend == name &&
-			record.Backend == name && prior.usable() && prior.boundRetentionOwner(record, owner.providerUUID):
-			c.localStorage = report.storageID
-		case report.kind == retentionReport && complete &&
-			!record.attemptOperationID.Valid() && prior.backend == "" && prior.attemptBackend == "" &&
-			(!exists || record.Backend == name || record.CanResolveUntrustedPositive(name)):
-			c.localStorage = report.storageID
-		case report.kind == provisionReport && report.generation.Kind == LifecycleObservationUnknown &&
-			!exists && !hadLifecycle:
-			c.localStorage = report.storageID
-		}
-	}
-	// A newly discovered incumbent can predate the outstanding attempt.
-	// Only its own observed tenant may constrain its future local route.
-	if tenant := report.tenantForOwner(record); tenant != "" && persist && !settled &&
-		!c.principal.valid() && c.localTenant == "" && (c.backend == name || c.localStorage.Valid()) {
-		c.localTenant = tenant
-	}
-	change := &inventoryChange{placement: candidate, retained: report.kind == retentionReport && c.localStorage.Valid()}
-	if persist {
-		change.lifecycle = &c
-	}
-	return change
 }

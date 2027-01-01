@@ -58,7 +58,7 @@ func validateInventoryDisputes(metadata topologyMetadata) error {
 
 // Merge only refutations of this exact revision. The eventual denial must
 // be at least as strong as an immediate projection of the same reporters.
-func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report inventoryReport) inventoryDispute {
+func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report assessedReport) inventoryDispute {
 	record, c := owner.record, owner.capability
 	limit := report.newTenant(record, c)
 	refuted := report.refutes(record)
@@ -66,8 +66,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report inve
 	if !pending && !refuted && limit == "" {
 		return inventoryDispute{}
 	}
-	hard := (report.kind == overlapReport || (report.kind == unpairedProvisionReport && report.hasRetention)) &&
-		report.identity == ownerContradiction
+	hard := report.requireConflict
 	if pending {
 		hard = hard || prior.RequireConflict
 		if prior.RestrictTenant == "" || (limit != "" && limit != prior.RestrictTenant) {
@@ -76,8 +75,12 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report inve
 		limit = prior.RestrictTenant
 	}
 	if !refuted && limit != "" {
+		incumbent := record.Backend
+		if incumbent == "" {
+			incumbent = c.backend
+		}
 		return inventoryDispute{
-			Revision: record.revision, Backends: []string{record.Backend}, RestrictTenant: limit,
+			Revision: record.revision, Backends: []string{incumbent}, RestrictTenant: limit,
 		}
 	}
 	names := append(slices.Clone(report.reporters), record.Backend, record.Attempt)

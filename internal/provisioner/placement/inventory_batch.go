@@ -59,11 +59,12 @@ type inventoryWrite struct {
 // A batch is assembled in lease order. A lifecycle change always has
 // its own new placement revision, including on a placement conflict.
 type inventoryBatch struct {
-	revision uint64
-	result   projectionResult
-	writes   []inventoryWrite
-	disputes map[string]inventoryDispute
-	retained map[string]string
+	revision      uint64
+	result        projectionResult
+	writes        []inventoryWrite
+	disputes      map[string]inventoryDispute
+	retained      map[string]string
+	exactAttempts []string
 }
 
 func (batch *inventoryBatch) stage(input inventoryInput) error {
@@ -78,10 +79,17 @@ func (batch *inventoryBatch) stage(input inventoryInput) error {
 	case inventoryUnresolved:
 		batch.result.markFenced(lease)
 		batch.result.unresolvedPositives[lease] = struct{}{}
+		if d.exactAttempt {
+			batch.exactAttempts = append(batch.exactAttempts, lease)
+		}
 		dispute = d.dispute
 	case *inventoryChange:
 		if d == nil {
 			return ErrInvalidInventoryEvidence
+		}
+		if d.keepPositive {
+			batch.result.markFenced(lease)
+			batch.result.unresolvedPositives[lease] = struct{}{}
 		}
 		return batch.stageChange(input.owner, d)
 	default:
@@ -252,5 +260,11 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 		fence.sweepID, recoveryCovered, unresolvedPositives,
 	)
 	s.currentInventoryProjection = s.committedProjectionLocked(projection, batch.retained)
+	for _, lease := range batch.exactAttempts {
+		claim := s.attemptClaims[lease].claim
+		if earlier := s.earlierProvisionLocked(claim); earlier != nil && earlier.nonce == claim.nonce {
+			earlier.projection = s.currentInventoryProjection
+		}
+	}
 	return nil
 }

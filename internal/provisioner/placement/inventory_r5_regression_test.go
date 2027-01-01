@@ -341,7 +341,7 @@ func TestUnusableOrUnknownLifecycleObservationCannotLiftHold(t *testing.T) {
 		generation: unknownGen,
 		principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
 	}
-	require.Equal(t, ownerRejected, owner.compare(report, ""))
+	require.Equal(t, ownerRejected, owner.assess(report, "").identity)
 
 	owner.record.Attempt = "backend-a"
 	owner.record.attemptOperationID = requireOperationID(t, "6245")
@@ -350,7 +350,7 @@ func TestUnusableOrUnknownLifecycleObservationCannotLiftHold(t *testing.T) {
 		tenant:       owner.record.attemptRequestSnapshot.Tenant(),
 		providerUUID: owner.record.attemptRequestSnapshot.ProviderUUID(),
 	}
-	require.Equal(t, ownerRejected, owner.compare(report, ""))
+	require.Equal(t, ownerRejected, owner.assess(report, "").identity)
 }
 
 func TestDetachedOwnerContradictionDuringActiveOperationIsNotDropped(t *testing.T) {
@@ -461,9 +461,8 @@ func TestReconcileDisputeBenignTenantNarrowingDoesNotIncludeAttemptBackend(t *te
 		reporters:  []string{"backend-a"},
 		generation: LifecycleObservation{Kind: LifecycleObservationLegacy},
 		principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
-		identity:   ownerNeutral,
 	}
-	got := owner.reconcileDispute(inventoryDispute{}, report)
+	got := owner.reconcileDispute(inventoryDispute{}, owner.assess(report, ""))
 	require.Equal(t, uint64(5), got.Revision)
 	require.Equal(t, []string{"backend-a"}, got.Backends)
 	require.Equal(t, "tenant-a", got.RestrictTenant)

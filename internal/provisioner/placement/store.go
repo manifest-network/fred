@@ -1072,12 +1072,12 @@ type Store struct {
 	// positive of the sweep chain pending at open. A fenced backend is never
 	// asked in this process, so no later chain can involve it.
 	inheritedFencedReporters map[string]struct{}
-	// unprojectedPositives is the lease-local same-process half of the durable
+	// unprojectedPositives is the lease-local half of the durable
 	// sweep marker. Sweep-owned collection installs typed reporter affinity here
 	// before an opaque endpoint receipt returns, so policy code cannot race the
-	// observation-to-projection window. A crash loses this map but not the durable
-	// pending marker.
-	unprojectedPositives map[string]map[uint64]map[inventoryPositiveObservation]struct{}
+	// observation-to-projection window. At open, empty observations protect
+	// unresolved attempts on reporters whose responses could have been lost.
+	unprojectedPositives map[string]map[uint64]inventoryReceipts
 	// restoreClaims holds one closed reservation stage per source: authorization
 	// reserves its exact record before target chain I/O; durable admission then
 	// replaces that stage with the full synchronous dispatch claim. The durable
@@ -1371,7 +1371,7 @@ func loadStoreWithExpectedAuthority(
 		lifecycleCache:        lifecycleCache,
 		inventoryRevisions:    make(map[string]uint64),
 		activeSnapshots:       make(map[uint64]uint64),
-		unprojectedPositives:  make(map[string]map[uint64]map[inventoryPositiveObservation]struct{}),
+		unprojectedPositives:  make(map[string]map[uint64]inventoryReceipts),
 		now:                   time.Now,
 		revision:              revision,
 		authorityEpoch:        1,
@@ -1438,6 +1438,17 @@ func loadStoreWithExpectedAuthority(
 	s.publishUnprojectedFencedReporters()
 	s.setInventoryRecoveryRequiredLocked(s.inventoryRecoveryRequired)
 	if s.inventoryRecoveryRequired {
+		// A refusal must not remove a target seen before the crash. The
+		// journal identifies possible reporters, never a positive identity.
+		// An empty set prevents rollback until a covering sweep accounts
+		// for the old boundary, without preventing exact confirmation.
+		for lease, p := range s.cache {
+			if p.Attempt != "" && (!s.inventoryReporters.tracked || s.inventoryReporters.recorded(p.Attempt)) {
+				s.unprojectedPositives[lease] = map[uint64]inventoryReceipts{
+					s.pendingInventorySweepID: nil,
+				}
+			}
+		}
 		s.logInventoryRecoveryPendingLocked()
 	}
 	s.logInheritedFencedReporters()
@@ -2041,18 +2052,22 @@ func (s *Store) installUnprojectedPositivesLocked(
 		}
 		boundaries := s.unprojectedPositives[leaseUUID]
 		if boundaries == nil {
-			boundaries = make(map[uint64]map[inventoryPositiveObservation]struct{})
+			boundaries = make(map[uint64]inventoryReceipts)
 			s.unprojectedPositives[leaseUUID] = boundaries
 		}
 		reporters := boundaries[recorded.sweepID]
 		if reporters == nil {
-			reporters = make(map[inventoryPositiveObservation]struct{})
+			reporters = make(inventoryReceipts)
 			boundaries[recorded.sweepID] = reporters
 		}
-		reporters[inventoryPositiveObservation{
-			backendName: recorded.backendName,
-			class:       class,
-		}] = struct{}{}
+		key := inventoryPositiveObservation{backendName: recorded.backendName, class: class}
+		var earlier *earlierProvision
+		if _, duplicate := reporters[key]; !duplicate && class == inventoryPositiveProvision &&
+			!s.inventoryRecoveryRequired && !s.attemptClaimedLocked(leaseUUID) &&
+			s.cache[leaseUUID].Attempt == recorded.backendName {
+			earlier = &earlierProvision{}
+		}
+		reporters[key] = earlier
 	}
 }
 
@@ -2423,6 +2438,9 @@ func (s *Store) claimAttempt(
 		return AttemptClaim{}, false, ErrInvalidAttemptToken
 	}
 	s.attemptClaims[leaseUUID] = attemptReservation{claim: claim}
+	if earlier := s.earlierProvisionLocked(claim); earlier != nil && earlier.nonce == 0 {
+		earlier.nonce = claim.nonce
+	}
 	return claim, true, nil
 }
 
@@ -2471,30 +2489,6 @@ func (s *Store) confirmClaimedAttempt(claim AttemptClaim) (bool, error) {
 		return true, nil
 	}
 	return s.confirmAttemptLocked(claim.attemptToken())
-}
-
-// RefuseClaimedAttempt clears only the exact unresolved attempt reserved by
-// claim. An already-confirmed generation is verified without demoting it. The
-// live claim is consumed for every valid settlement attempt; a failed durable
-// write leaves unresolved authority intact for callback retry.
-func (s *Store) refuseClaimedAttempt(claim AttemptClaim) (bool, error) {
-	if !claim.Valid() || claim.issuer != s {
-		return false, ErrInvalidAttemptToken
-	}
-	if err := s.reattestRuntimeAuthority(); err != nil {
-		s.releaseAttemptClaim(claim)
-		return false, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.consumeAttemptClaimLocked(claim) {
-		return false, nil
-	}
-	if claim.kind == attemptClaimConfirmedGeneration {
-		return true, nil
-	}
-	return s.refuseAttemptLocked(claim.attemptToken())
 }
 
 func (claim AttemptClaim) attemptToken() AttemptToken {
@@ -2722,45 +2716,33 @@ func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) 
 		return true, fmt.Errorf("%w: lease %q", ErrAttemptClaimed, claim.target.leaseUUID)
 	}
 
-	target, matches := s.matchAttemptTokenLocked(claim.target)
-	if !matches {
-		// Exact callback settlement (or a later authoritative mutation) wins. A
-		// synchronous response must never recreate or delete that result.
+	if _, matches := s.matchAttemptTokenLocked(claim.target); !matches {
+		// An exact callback or a replacement has already settled this
+		// target. A disputed or revised attempt that is still present
+		// needs recovery. Never report a successful rollback for it.
+		target := s.cache[claim.target.leaseUUID]
+		if target.Attempt == claim.target.backendName && target.attemptOperationID == claim.target.operationID {
+			if s.inventoryDisputedLocked(claim.target.leaseUUID) || len(s.unprojectedPositives[claim.target.leaseUUID]) != 0 {
+				return true, ErrUnprojectedInventoryPositive
+			}
+			if settlement == restoreSettlementRefuse && target.State() == StateConfirmed &&
+				target.Backend == claim.target.backendName {
+				// Inventory established a physical owner at a newer revision.
+				// Release the source without rolling back that owner.
+				return true, nil
+			}
+			return true, ErrOperationSettlementGenerationUnavailable
+		}
 		return true, nil
 	}
-	if target.State() == StateUnusable {
-		return true, fmt.Errorf("%w: lease %q", ErrUnusablePlacement, claim.target.leaseUUID)
-	}
-
 	switch settlement {
 	case restoreSettlementConfirm:
-		_, err := s.promoteExactAttemptLocked(attemptPromotionGuard{
-			leaseUUID:        claim.target.leaseUUID,
-			backendName:      claim.target.backendName,
-			operationID:      claim.target.operationID,
-			expectedRevision: claim.target.revision,
-			mutation:         "confirm restore placement",
-		})
+		_, err := s.confirmAttemptLocked(claim.target)
 		return true, err
 
 	case restoreSettlementRefuse:
-		// An observed target may already have a physical owner. Preserve
-		// its journal until that lease's evidence is projected. A dispute
-		// confined to the source does not block exact target rollback.
-		if len(s.unprojectedPositives[claim.target.leaseUUID]) != 0 ||
-			s.inventoryDisputedLocked(claim.target.leaseUUID) {
-			return true, ErrUnprojectedInventoryPositive
-		}
-		if target.Backend == "" {
-			if err := s.deleteLocked(claim.target.leaseUUID, "refuse restore placement"); err != nil {
-				return true, err
-			}
-			return true, nil
-		}
-		return true, s.clearRefusedAttemptLocked(
-			claim.target.leaseUUID, target, claim.target.backendName, claim.target.operationID,
-			"refuse restore placement",
-		)
+		_, err := s.refuseAttemptLocked(claim.target, nil)
+		return true, err
 
 	default:
 		return true, ErrInvalidRestoreClaim
@@ -2913,32 +2895,6 @@ func (s *Store) confirmAttemptLocked(token AttemptToken) (bool, error) {
 		expectedRevision: token.revision,
 		mutation:         "confirm typed placement attempt",
 	})
-}
-
-// Caller holds s.mu.
-func (s *Store) refuseAttemptLocked(token AttemptToken) (bool, error) {
-	p, matches := s.matchAttemptTokenLocked(token)
-	if !matches {
-		return false, nil
-	}
-	if p.State() == StateUnusable {
-		return false, fmt.Errorf("%w: lease %q", ErrUnusablePlacement, token.leaseUUID)
-	}
-
-	if p.Backend == "" {
-		if err := s.deleteLocked(token.leaseUUID, "refuse typed placement attempt"); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-
-	if err := s.clearRefusedAttemptLocked(
-		token.leaseUUID, p, token.backendName, token.operationID,
-		"refuse typed placement attempt",
-	); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // clearRefusedAttemptLocked clears a refused exact attempt from a placement

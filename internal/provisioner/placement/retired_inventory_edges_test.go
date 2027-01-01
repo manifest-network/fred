@@ -19,6 +19,11 @@ func TestRestoreSourceAuthorityConstructors(t *testing.T) {
 		"restoreSourceReservation":  "reserveRestoreSourceLocked",
 		"inventoryProjectionMarker": "committedProjectionLocked",
 		"inventoryDispute":          "reconcileDispute",
+		"inventoryInput":            "inventoryInputLocked",
+		"inventoryReport":           "inspectInventoryLocked",
+		"assessedReport":            "assess",
+		"terminalRecovery":          "finishRefusedRecoveryCallback",
+		"earlierProvision":          "installUnprojectedPositivesLocked",
 	}) {
 		t.Error(violation)
 	}

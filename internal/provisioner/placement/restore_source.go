@@ -150,8 +150,8 @@ func (s *Store) sourceIdentityLocked(lease string, record Placement) restoreSour
 // Compare every durable identity available at the transition and at use.
 // An older owner may have only the original request, or a tokenless
 // backend binding. Never manufacture a principal or a callback generation.
-func (c lifecycleCapability) boundRetentionOwner(record Placement, provider string) bool {
-	if record.unusable || record.Attempt != "" || record.Backend == "" || c.retired || c.rawCorrupt ||
+func (c lifecycleCapability) matchesRetentionIdentity(record Placement, provider string) bool {
+	if record.unusable || record.Backend == "" || c.retired || c.rawCorrupt ||
 		!c.principal.validOptional() || lifecycleBindingProblem(record, c) != "" {
 		return false
 	}
@@ -166,8 +166,8 @@ func (c lifecycleCapability) boundRetentionOwner(record Placement, provider stri
 
 func (source restoreSourceIdentity) pinnedRetention(record Placement, provider string) bool {
 	c := source.generation
-	return c.quarantined && c.localStorage.Valid() && c.localStorage == source.storageID &&
-		c.boundRetentionOwner(record, provider)
+	return record.Attempt == "" && c.quarantined && c.localStorage.Valid() && c.localStorage == source.storageID &&
+		c.matchesRetentionIdentity(record, provider)
 }
 
 // A terminal lease can retain data after its callback generation was

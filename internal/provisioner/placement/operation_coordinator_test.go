@@ -1073,7 +1073,7 @@ func TestRefusalCrashWindowRecoversFromDurableAttempt(t *testing.T) {
 		"lease-refuse", fixture.initiation.ID(),
 	)
 	require.True(t, recovery.Claimed())
-	require.NoError(t, fixture.coordinator.finishRefusedRecoveryCallback(recovery.Claim()))
+	require.NoError(t, fixture.coordinator.finishRefusedRecoveryCallback(recovery.Claim(), callbackLeaseActive))
 	assert.Equal(t, StateAbsent, fixture.store.Lookup("lease-refuse").State())
 }
 

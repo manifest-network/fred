@@ -46,10 +46,24 @@ type inventoryReport struct {
 	principal    runtimePrincipal
 	retention    runtimePrincipal
 	storageID    backendidentity.ID
-	identity     ownerEvidence
 	sole         bool
 	untrusted    bool
 	hasRetention bool
+}
+
+// An assessedReport carries both the authority verdict and the one
+// restriction attributable to the incumbent. The latter may survive a
+// failed attempt even when the observation grants no new authority.
+type assessedReport struct {
+	inventoryReport
+	identity        ownerEvidence
+	incumbentTenant string
+	foreignBackend  bool
+	requireConflict bool
+}
+
+func (report inventoryReport) overlaps() bool {
+	return report.kind == overlapReport || (report.kind == unpairedProvisionReport && report.hasRetention)
 }
 
 // An inventoryOwner contains one pre-transaction view. Comparisons never
@@ -61,62 +75,91 @@ type inventoryOwner struct {
 	exists, hasCapability bool
 }
 
-func (owner inventoryOwner) compare(report inventoryReport, priorTenant string) ownerEvidence {
+func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) assessedReport {
 	if owner.capability.localTenant == "" && priorTenant != "" {
 		owner.capability.localTenant = priorTenant
 	}
-	record, c, name := owner.record, owner.capability, report.name
-	switch report.kind {
-	case provisionReport, retentionReport, overlapReport, unpairedProvisionReport, unpairedRetentionReport, rejectedReport:
-	default:
-		return ownerRejected
+	result := assessedReport{inventoryReport: report}
+	p, c := owner.record, owner.capability
+	if report.name != "" {
+		if p.Backend != "" || p.Attempt != "" {
+			result.foreignBackend = report.name != p.Backend && report.name != p.Attempt
+		} else {
+			result.foreignBackend = c.backend != "" && c.backend != report.name
+		}
 	}
-	if record.Backend == "" && record.Attempt == "" && c.backend != "" && c.backend != name {
-		return ownerContradiction
-	}
-	if (record.Backend != "" || record.Attempt != "") && name != record.Backend && name != record.Attempt {
-		return ownerContradiction
-	}
-	if report.kind == rejectedReport {
-		return ownerRejected
-	}
-	// A malformed or omitted peer field cannot hide an independently
-	// contradictory provider. This check covers both halves of an overlap.
+	// Compare independent facts before choosing the strength of a denial.
+	// Either half can contradict the provider. An unsettled generation
+	// needs comparison with both the attempt and its incumbent below.
+	foreignProvider := false
 	for _, principal := range [...]runtimePrincipal{report.principal, report.retention} {
 		if strings.TrimSpace(principal.providerUUID) != "" && principal.providerUUID != owner.providerUUID {
-			return ownerContradiction
+			foreignProvider = true
 		}
 	}
-	if report.kind == retentionReport || report.kind == unpairedRetentionReport {
-		return owner.compareRetention(report.principal)
+	provision := report.kind == provisionReport || report.kind == unpairedProvisionReport || report.kind == overlapReport
+	wrongGeneration := provision && p.Attempt == "" && c.backend != "" &&
+		(c.backend != report.name || !lifecycleObservationConsistent(report.generation, true, c))
+	if result.foreignBackend || foreignProvider || wrongGeneration {
+		result.identity = ownerContradiction
+	} else {
+		result.identity, result.incumbentTenant = owner.compare(report)
+	}
+	result.requireConflict = report.overlaps() && result.identity == ownerContradiction
+	return result
+}
+
+// Attribute each half before deciding whether the pair can reaffirm
+// ownership. A weak peer cannot erase an independently established
+// restriction. A contradiction always overrides both halves.
+func (owner inventoryOwner) compare(report inventoryReport) (ownerEvidence, string) {
+	record, c, name := owner.record, owner.capability, report.name
+	switch report.kind {
+	case retentionReport, unpairedRetentionReport:
+		return owner.compareRetention(name, report.principal)
+	case provisionReport, unpairedProvisionReport, overlapReport:
+	default:
+		return ownerRejected, ""
 	}
 	identity := owner.compareProvision(report)
-	// Omitted legacy fields are valid. A partial principal can refute an
-	// owner, but cannot establish one, even with a damaged attempt marker.
-	if identity != ownerContradiction && !report.principal.validOptional() {
+	if identity == ownerContradiction {
+		return identity, ""
+	}
+	if !report.principal.validOptional() {
 		identity = ownerRejected
 	}
-	if report.kind == unpairedProvisionReport && report.hasRetention && identity != ownerContradiction {
-		other := owner.compareRetention(report.retention)
-		if other == ownerContradiction || incompatibleTenants(report.principal, report.retention) {
-			return ownerContradiction
-		}
-		if other == ownerRejected {
-			return ownerRejected
+	var tenant string
+	if report.principal.valid() {
+		switch identity {
+		case ownerEarlier, ownerNeutral, ownerMatching:
+			// An explicit older generation identifies its owner even
+			// when both tenants match. Without it, exclude the attempt.
+			known := report.generation.Kind != LifecycleObservationUnknown && identity != ownerMatching
+			if known || !record.mayNameAttempt(name, report.principal.tenant) {
+				tenant = report.principal.tenant
+			}
 		}
 	}
-	if report.kind != overlapReport || identity == ownerContradiction {
-		return identity
+	if !report.overlaps() {
+		return identity, tenant
 	}
-	other := owner.compareRetention(report.retention)
+	other, retained := owner.compareRetention(name, report.retention)
 	if other == ownerContradiction || incompatibleTenants(report.principal, report.retention) {
-		return ownerContradiction
+		return ownerContradiction, ""
 	}
-	if other == ownerRejected || record.Attempt != "" || record.State() != StateConfirmed ||
-		!c.principal.valid() || !c.routesRestore(record) {
-		return ownerRejected
+	if tenant == "" {
+		tenant = retained
 	}
-	return identity
+	if other == ownerRejected || (report.kind == overlapReport &&
+		(record.Attempt != "" || record.State() != StateConfirmed || !c.principal.valid() || !c.routesRestore(record))) {
+		return ownerRejected, tenant
+	}
+	return identity, tenant
+}
+
+func (p Placement) mayNameAttempt(backend, tenant string) bool {
+	return p.Attempt != "" && p.Attempt == backend &&
+		(!p.attemptRequestSnapshot.Valid() || p.attemptRequestSnapshot.Tenant() == tenant)
 }
 
 // A tenant learned without a runtime principal is still binding for
@@ -128,30 +171,36 @@ func (c lifecycleCapability) acceptsTenant(tenant string) bool {
 
 // Both fields on old retention responses are independently optional.
 // A named tenant restricts future requests even without a provider field.
-func (owner inventoryOwner) compareRetention(observed runtimePrincipal) ownerEvidence {
+func (owner inventoryOwner) compareRetention(name string, observed runtimePrincipal) (ownerEvidence, string) {
 	record, c := owner.record, owner.capability
-	if observed.tenant != "" && (strings.TrimSpace(observed.tenant) == "" || !utf8.ValidString(observed.tenant)) {
-		return ownerRejected
-	}
+	// Old retention endpoints can omit the provider entirely. An explicit
+	// blank is a different provider. A truncated live pair is retryable.
 	if observed.providerUUID != "" && strings.TrimSpace(observed.providerUUID) == "" {
-		return ownerContradiction
+		return ownerContradiction, ""
 	}
-	if observed.tenant == "" {
-		return ownerNeutral
+	tenant := observed.tenant
+	if tenant == "" {
+		return ownerNeutral, ""
+	}
+	if strings.TrimSpace(tenant) == "" || !utf8.ValidString(tenant) {
+		return ownerRejected, ""
 	}
 	if record.Attempt != "" {
-		// Retention may describe the independent older owner or the
-		// unresolved operation. A name matching neither refutes both.
-		if observed.tenant == record.attemptRequestSnapshot.Tenant() ||
-			((c.backend != "" || c.localStorage.Valid()) && c.acceptsTenant(observed.tenant)) {
-			return ownerNeutral
+		if record.mayNameAttempt(name, tenant) {
+			if !record.attemptRequestSnapshot.Valid() {
+				return ownerRejected, ""
+			}
+			return ownerNeutral, ""
 		}
-		return ownerContradiction
+		if (c.backend == name || (c.localStorage.Valid() && record.Backend == name)) && c.acceptsTenant(tenant) {
+			return ownerNeutral, tenant
+		}
+		return ownerContradiction, ""
 	}
-	if !c.matchesRestorePrincipal(record, runtimePrincipal{tenant: observed.tenant, providerUUID: owner.providerUUID}) {
-		return ownerContradiction
+	if !c.matchesRestorePrincipal(record, runtimePrincipal{tenant: tenant, providerUUID: owner.providerUUID}) {
+		return ownerContradiction, ""
 	}
-	return ownerNeutral
+	return ownerNeutral, tenant
 }
 
 func incompatibleTenants(a, b runtimePrincipal) bool {
@@ -191,10 +240,7 @@ func (observation LifecycleObservation) validKind() bool {
 func (owner inventoryOwner) compareProvision(report inventoryReport) ownerEvidence {
 	record, c := owner.record, owner.capability
 	if record.Attempt != "" {
-		return owner.compareAttemptOwner(report.name, report.generation, report.principal)
-	}
-	if c.backend != "" && (c.backend != report.name || !lifecycleObservationConsistent(report.generation, true, c)) {
-		return ownerContradiction
+		return owner.compareAttemptOwner(report)
 	}
 	evidence := owner.comparePrincipal(report.principal)
 	if evidence == ownerContradiction {
@@ -221,14 +267,17 @@ func (owner inventoryOwner) hasAttemptMarker(name string) bool {
 // Decide which generation the observation describes before interpreting its
 // tenant. An omitted legacy principal can settle the exact pending generation
 // but cannot release a prior hold.
-func (owner inventoryOwner) compareAttemptOwner(
-	name string, generation LifecycleObservation, observed runtimePrincipal,
-) ownerEvidence {
+func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvidence {
+	name, generation, observed := report.name, report.generation, report.principal
 	record, c := owner.record, owner.capability
 	request := record.attemptRequestSnapshot
 	marked := owner.hasAttemptMarker(name)
 	unknown := generation.Kind == LifecycleObservationUnknown
 	current := c.backend == name && lifecycleObservationConsistent(generation, true, c)
+	if unknown && c.backend == "" && record.Backend == name && c.localStorage.Valid() &&
+		c.localStorage == report.storageID {
+		current = true
+	}
 	attempt := marked && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == c.attemptID))
 	if strings.TrimSpace(observed.tenant) != "" {
 		current = current && c.acceptsTenant(observed.tenant)
@@ -239,7 +288,7 @@ func (owner inventoryOwner) compareAttemptOwner(
 	}
 	switch {
 	case attempt && !unknown:
-		if observed.valid() && request.ProviderUUID() != observed.providerUUID {
+		if strings.TrimSpace(observed.providerUUID) != "" && request.ProviderUUID() != observed.providerUUID {
 			return ownerContradiction
 		}
 		return ownerMatching

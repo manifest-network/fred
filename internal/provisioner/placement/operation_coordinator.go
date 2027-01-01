@@ -1810,13 +1810,21 @@ func (coordinator *OperationCoordinator) finishConfirmedRecoveryCallback(
 }
 
 func (coordinator *OperationCoordinator) finishRefusedRecoveryCallback(
-	claim RecoveryCallbackClaim,
+	claim RecoveryCallbackClaim, lease callbackLeaseClass,
 ) error {
 	if !coordinator.validRecoveryClaim(claim) ||
 		generationOf(claim.placement) != OperationGenerationAttempt {
 		return errors.New("exact unresolved recovery attempt is required")
 	}
-	applied, err := coordinator.store.refuseClaimedAttempt(claim.placement)
+	var terminal *terminalRecovery
+	switch lease {
+	case callbackLeaseTerminal:
+		terminal = &terminalRecovery{claim: claim}
+	case callbackLeaseActive, callbackLeasePending:
+	default:
+		return ErrCallbackSettlementLost
+	}
+	applied, err := coordinator.store.refuseUnderClaim(claim.placement, terminal)
 	if err != nil {
 		coordinator.operations.ReleaseRecoveryLease(claim.registry)
 		return err

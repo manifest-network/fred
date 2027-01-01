@@ -714,6 +714,10 @@ func TestStore_RetentionOnlyProjectionCannotReactivateDetachedLifecycle(t *testi
 	projectRetentionOnlyInventoryForTest(t, s, "lease", "backend-a")
 	assert.Equal(t, StateConfirmed, s.Lookup("lease").State(),
 		"retained data remains routable for restore")
+	held, err := s.reserveRestoreSource("lease")
+	require.NoError(t, err)
+	require.True(t, held.allows(s.Lookup("lease"), testBackendRequestSnapshot(t), s.providerUUID))
+	require.True(t, s.releaseRestoreSource(held))
 	requireLifecycleVerdict(t, s, "lease", id, LifecycleVerdictUnusable)
 	assert.Equal(t, LifecycleVerdictUnusable, s.CurrentLifecycle("lease").Verdict())
 	assert.True(t, s.lifecycleCache["lease"].quarantined)

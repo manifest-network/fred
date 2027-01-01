@@ -101,6 +101,10 @@ func TestLeaseObservationWithholdsUnpairedAndRejectedIdentities(t *testing.T) {
 			binding := collector.Binding()
 			for _, id := range keys {
 				view := snapshot.Lease(binding, id)
+				if reason == "rejected before" || reason == "rejected after" {
+					require.True(t, snapshot.UntrustedReporter(binding, "backend-a", id))
+					require.False(t, snapshot.TrustedReporter(binding, "backend-a", id))
+				}
 				require.Equal(t, []string{"backend-a"}, view.Reporters())
 				_, trusted := view.Provision("backend-a")
 				require.False(t, trusted)

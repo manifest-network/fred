@@ -145,6 +145,10 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 		report.untrusted = projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease)
 		unpairedProv, hasProv := rows.UnpairedProvision(name, s.backendStorageIDs[name])
 		unpairedRet, hasRet := rows.UnpairedRetention(name, s.backendStorageIDs[name])
+		// A rejected half can identify an existing pin, never create one.
+		if hasProv || hasRet {
+			report.storageID = s.backendStorageIDs[name]
+		}
 		switch {
 		case hasProv && hasRet:
 			report.kind = unpairedProvisionReport

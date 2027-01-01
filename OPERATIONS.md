@@ -1621,8 +1621,16 @@ recorded no lease without a placement row is admitted (`/readyz`:
 `placement inventory waits on a fenced backend`). The coverage proof can retire
 this inherited fence even when individual leases remain quarantined; it cannot
 establish a new admission baseline or prove an empty backend.
-Exact authenticated callback settlement and replay of already-durable attempts
-or maintenance commands remain available. An increase in
+Exact authenticated confirmations remain available for undisputed attempts.
+A refusal normally preserves an attempt whose target may already have been
+observed. A recovered failure callback can supersede an earlier exact provision
+only after the chain lease ends. Fred must have received that sole provision
+before the claim and committed a complete inventory during the same claim.
+Later observations, a replacement claim and a restart invalidate that ordering.
+After a restart, this protection covers unresolved attempts at reporters in
+the interrupted sweep's journal until a covering sweep accounts for them.
+Older journals without reporter tracking require coverage of the full topology.
+An increase in
 `fred_placement_write_failures_total` accompanied by “inventory sweep marker
 remains recovery-required” identifies a failed marker-clear write.
 The marker is written after chain inventory succeeds and immediately before
@@ -1631,11 +1639,13 @@ one-shot sweep receipt, and the sweep cannot seal until every receipt is paired
 with its other endpoint or conservatively rejected as untrusted. This is why a
 crash or local collection failure cannot silently reinterpret a buffered
 positive as absence.
-An ordinary in-flight operation whose trusted provision report exactly matches
-its durable owner/attempt generation does not trigger this global recovery
-state, so unrelated leases may still use healthy answering backends. Retention,
-untrusted identity, novel reporters, and generation/principal contradictions
-remain unresolved and fail closed.
+A trusted provision report that identifies the confirmed incumbent can leave
+unrelated leases free to use healthy answering backends. A report that could
+identify an unsettled attempt keeps recovery pending while the claim or live
+operation prevents projection. This includes a report that clears a temporary
+hold without settling the attempt. Let the operation finish and check the
+next covering sweep. A restriction attributed to the older owner survives
+refusal, even if a later inventory omits the tenant.
 
 Docker reads each retention page's records and continuation cursor in one
 identity-bound database snapshot. A concurrent restore finalizer cannot remove

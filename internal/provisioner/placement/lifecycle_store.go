@@ -309,6 +309,10 @@ func quarantineLifecycleBindings(
 	for leaseUUID, placement := range placements {
 		capability, exists := capabilities[leaseUUID]
 		if !exists {
+			if placement.unownedHoldReporter() != "" {
+				// The first rejected observation supplied no generation.
+				continue
+			}
 			quarantine(leaseUUID, "placement has no lifecycle capability")
 			continue
 		}
@@ -770,57 +774,6 @@ func clearAttemptLifecycle(
 	return capability
 }
 
-// Consume the classification made before projection. A reported older
-// generation cannot settle a pending attempt on the same backend.
-func (owner inventoryOwner) positiveLifecycle(report inventoryReport) (lifecycleCapability, bool, bool) {
-	capability, capabilityExists := owner.capability, owner.hasCapability
-	existing, exists := owner.record, owner.exists
-	backendName, observation, observationPresent := report.name, report.generation, report.kind == provisionReport
-	if existing.Attempt != "" {
-		if observationPresent {
-			switch report.identity {
-			case ownerMatching:
-				return promoteAttemptLifecycle(backendName, existing.attemptOperationID, existing.attemptRequestSnapshot), true, true
-			case ownerEarlier:
-				capability.backend, capability.id = backendName, observation.ID
-				return capability, true, false
-			case ownerNeutral:
-				if owner.hasAttemptMarker(backendName) {
-					return capability, true, false
-				}
-			}
-		} else if capability.backend == "" && owner.hasAttemptMarker(backendName) {
-			// Retention does not establish a live generation.
-			return capability, true, false
-		}
-		quarantined, persist := quarantineProjectedLifecycle(capability, capabilityExists)
-		return quarantined, persist, false
-	}
-	if capabilityExists && capability.usable() && capability.backend == backendName &&
-		lifecycleObservationConsistent(observation, observationPresent, capability) {
-		// A capability intentionally outlives placement deletion. Rediscovering
-		// that same backend must preserve both its typed identity and retirement
-		// state; inventory neither delivers a new token nor proves that a retired
-		// generation is safe to resurrect. This also prevents a delete/recreate
-		// cycle from silently downgrading typed authority to legacy.
-		return capability, true, false
-	}
-	if !capabilityExists && !exists && observationPresent {
-		switch observation.Kind {
-		case LifecycleObservationLegacy:
-			return lifecycleCapability{backend: backendName}, true, false
-		case LifecycleObservationTyped:
-			return lifecycleCapability{backend: backendName, id: observation.ID}, true, false
-		}
-	}
-	// Inventory discovered an owner without an exact durable capability it can
-	// prove the backend received, or contradicted existing durable evidence.
-	// Preserve routing and diagnostic evidence, but quarantine lifecycle
-	// authority instead of manufacturing or downgrading a token.
-	quarantined, persist := quarantineProjectedLifecycle(capability, capabilityExists)
-	return quarantined, persist, false
-}
-
 func lifecycleObservationConsistent(
 	observation LifecycleObservation,
 	present bool,
@@ -845,22 +798,6 @@ func lifecycleObservationConsistent(
 	default:
 		return false
 	}
-}
-
-func quarantineProjectedLifecycle(
-	capability lifecycleCapability,
-	capabilityExists bool,
-) (lifecycleCapability, bool) {
-	if capabilityExists && capability.rawCorrupt {
-		// Keep undecodable bytes intact. The cache remains fail-closed, and every
-		// reopen reconstructs the same raw-corruption quarantine.
-		return capability, false
-	}
-	// Persist the quarantine flag together with all decodable current/attempt
-	// evidence. Authorization reads usable first, while an operator or future
-	// explicit repair path can still inspect the exact conflicting generations.
-	capability.quarantined = true
-	return capability, true
 }
 
 // lifecycleAfterPlacementDelete reports the capability a placement deletion
