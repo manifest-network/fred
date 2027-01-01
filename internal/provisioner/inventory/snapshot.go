@@ -389,7 +389,37 @@ func (session *Session) partitionBackend(backendName string) BackendObservation 
 	}
 	// Explicitly rejected observations use the same exclusive arm regardless
 	// of whether rejection was recorded before or after an endpoint response.
+	// Preserve clean, storage-pinned endpoint rows for refutation checks when
+	// the peer endpoint was untrusted or mismatched.
 	for leaseUUID := range session.untrusted[backendName] {
+		if _, overlapped := session.overlaps[backendName][leaseUUID]; !overlapped {
+			if row, ok := provision.provisions[leaseUUID]; ok && provision.storageID.Valid() {
+				endpoint, exists := session.untrustedProvisions[backendName]
+				if !exists {
+					endpoint = untrustedProvisionEndpoint{
+						storageID: provision.storageID,
+						rows:      make(map[string]ProvisionObservation),
+					}
+				}
+				if endpoint.storageID == provision.storageID {
+					endpoint.rows[leaseUUID] = row
+					session.untrustedProvisions[backendName] = endpoint
+				}
+			}
+			if row, ok := retention.retentions[leaseUUID]; ok && retention.storageID.Valid() {
+				endpoint, exists := session.untrustedRetentions[backendName]
+				if !exists {
+					endpoint = untrustedRetentionEndpoint{
+						storageID: retention.storageID,
+						rows:      make(map[string]RetentionObservation),
+					}
+				}
+				if endpoint.storageID == retention.storageID {
+					endpoint.rows[leaseUUID] = row
+					session.untrustedRetentions[backendName] = endpoint
+				}
+			}
+		}
 		delete(provision.present, leaseUUID)
 		delete(provision.provisions, leaseUUID)
 		delete(retention.present, leaseUUID)
@@ -471,6 +501,7 @@ func (session *Session) RecordRejectedProvision(
 	rows := make(map[string]ProvisionObservation, len(provisions))
 	identityValid := storageID.Valid()
 	if _, exists := session.untrustedProvisions[backendName]; exists {
+		delete(session.untrustedProvisions, backendName)
 		identityValid = false
 	}
 	for _, provision := range provisions {
@@ -530,6 +561,7 @@ func (session *Session) RecordRejectedRetention(
 	rows := make(map[string]RetentionObservation, len(retentions))
 	identityValid := storageID.Valid()
 	if _, exists := session.untrustedRetentions[backendName]; exists {
+		delete(session.untrustedRetentions, backendName)
 		identityValid = false
 	}
 	for _, row := range retentions {

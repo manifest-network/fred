@@ -2,7 +2,9 @@ package placement
 
 import (
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // These are disjoint results of deciding one lease. A deferred denial
@@ -105,7 +107,10 @@ func (input inventoryInput) decide() inventoryDecision {
 	active := inFlight && !conflictingName && (record.revision != 0 || len(denial.Backends) == 0) &&
 		(report.kind == provisionReport ||
 			(report.kind == retentionReport && (input.complete || record.CanResolveUntrustedPositive(report.name))))
-	if active && !pending {
+	if active && (!pending || denial.RestrictTenant != "") {
+		return input.deferObservation(report, denial)
+	}
+	if inFlight && report.kind == noReport && denial.RestrictTenant != "" {
 		return input.deferObservation(report, denial)
 	}
 	if len(denial.Backends) != 0 && denial.RestrictTenant == "" {
@@ -150,28 +155,54 @@ func (owner inventoryOwner) restrictTenant(change *inventoryChange, tenant strin
 	return change
 }
 
+func validRetentionTenant(tenant string) bool {
+	return tenant != "" && strings.TrimSpace(tenant) != "" && utf8.ValidString(tenant)
+}
+
+func (report inventoryReport) retentionTenantForOwner(record Placement, tenant string) string {
+	if !validRetentionTenant(tenant) {
+		return ""
+	}
+	if record.Attempt != "" && (!record.attemptRequestSnapshot.Valid() ||
+		tenant == record.attemptRequestSnapshot.Tenant()) {
+		return ""
+	}
+	return tenant
+}
+
 // A newly learned restriction is not redundant while an operation owns
 // the record, even if the reporting backend is unchanged.
 // tenantForOwner excludes an observation of the new attempt itself.
 // It can narrow only the generation that survives a refusal.
 func (report inventoryReport) tenantForOwner(record Placement) string {
-	switch report.kind {
-	case retentionReport, unpairedRetentionReport:
-		if record.Attempt != "" {
-			return ""
-		}
-	case provisionReport, unpairedProvisionReport:
-		if record.Attempt != "" &&
-			(report.identity == ownerMatching ||
-				report.generation.Kind == LifecycleObservationUnknown || !report.principal.valid()) {
-			return ""
-		}
-	default:
+	if report.identity == ownerContradiction {
 		return ""
 	}
-	switch report.identity {
-	case ownerNeutral, ownerMatching, ownerEarlier:
-		return report.principal.tenant
+	switch report.kind {
+	case retentionReport, unpairedRetentionReport:
+		if report.identity != ownerNeutral {
+			return ""
+		}
+		return report.retentionTenantForOwner(record, report.principal.tenant)
+	case provisionReport, unpairedProvisionReport:
+		if report.identity == ownerNeutral || report.identity == ownerMatching || report.identity == ownerEarlier {
+			if report.principal.valid() && (record.Attempt == "" ||
+				(report.identity != ownerMatching && report.generation.Kind != LifecycleObservationUnknown)) {
+				return report.principal.tenant
+			}
+		}
+		if report.kind == unpairedProvisionReport && report.hasRetention {
+			return report.retentionTenantForOwner(record, report.retention.tenant)
+		}
+		return ""
+	case overlapReport:
+		if report.principal.valid() && report.generation.validKind() && (record.Attempt == "" ||
+			(report.generation.Kind != LifecycleObservationUnknown &&
+				record.attemptRequestSnapshot.Valid() &&
+				report.principal.tenant != record.attemptRequestSnapshot.Tenant())) {
+			return report.principal.tenant
+		}
+		return report.retentionTenantForOwner(record, report.retention.tenant)
 	default:
 		return ""
 	}
@@ -365,8 +396,19 @@ func (input inventoryInput) represented(report inventoryReport) bool {
 		return seen && (held || record.representsRetention(report.reporters))
 	case provisionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveProvision})
-		return seen && present && (record.Backend == report.name || record.Attempt == report.name ||
-			slices.Contains(record.ConflictBackends, report.name))
+		if !seen || !present {
+			return false
+		}
+		if record.Attempt != "" {
+			// An unsettled attempt is not represented until projected; only
+			// an explicit observation of the already-confirmed incumbent
+			// generation on the same backend is already represented.
+			return record.Backend == report.name && report.identity == ownerNeutral &&
+				report.generation.Kind != LifecycleObservationUnknown &&
+				c.usable() && !c.retired && c.backend == report.name &&
+				lifecycleObservationConsistent(report.generation, true, c)
+		}
+		return record.Backend == report.name || slices.Contains(record.ConflictBackends, report.name)
 	}
 	return false
 }

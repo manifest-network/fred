@@ -66,7 +66,8 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report inve
 	if !pending && !refuted && limit == "" {
 		return inventoryDispute{}
 	}
-	hard := report.kind == overlapReport && report.identity == ownerContradiction
+	hard := (report.kind == overlapReport || (report.kind == unpairedProvisionReport && report.hasRetention)) &&
+		report.identity == ownerContradiction
 	if pending {
 		hard = hard || prior.RequireConflict
 		if prior.RestrictTenant == "" || (limit != "" && limit != prior.RestrictTenant) {

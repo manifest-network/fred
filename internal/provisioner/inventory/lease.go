@@ -71,12 +71,15 @@ func (lease LeaseObservation) UnpairedProvision(backendName string, storageID ba
 	if !lease.snapshot.ValidFor(lease.binding) || !storageID.Valid() || lease.leaseUUID == "" {
 		return ProvisionObservation{}, false
 	}
-	if endpoint, ok := lease.snapshot.untrustedProvisions[backendName]; ok && endpoint.storageID == storageID {
-		row, present := endpoint.rows[lease.leaseUUID]
-		return row, present
+	if endpoint, ok := lease.snapshot.untrustedProvisions[backendName]; ok {
+		if row, present := endpoint.rows[lease.leaseUUID]; present {
+			if endpoint.storageID != storageID {
+				return ProvisionObservation{}, false
+			}
+			return row, true
+		}
 	}
-	if lease.snapshot.TrustedReporter(lease.binding, backendName, lease.leaseUUID) ||
-		lease.snapshot.UntrustedReporter(lease.binding, backendName, lease.leaseUUID) {
+	if lease.snapshot.TrustedReporter(lease.binding, backendName, lease.leaseUUID) {
 		return ProvisionObservation{}, false
 	}
 	endpoint, recorded := lease.snapshot.provision[backendName]
@@ -94,12 +97,15 @@ func (lease LeaseObservation) UnpairedRetention(backendName string, storageID ba
 	if !lease.snapshot.ValidFor(lease.binding) || !storageID.Valid() || lease.leaseUUID == "" {
 		return RetentionObservation{}, false
 	}
-	if endpoint, ok := lease.snapshot.untrustedRetentions[backendName]; ok && endpoint.storageID == storageID {
-		row, present := endpoint.rows[lease.leaseUUID]
-		return row, present
+	if endpoint, ok := lease.snapshot.untrustedRetentions[backendName]; ok {
+		if row, present := endpoint.rows[lease.leaseUUID]; present {
+			if endpoint.storageID != storageID {
+				return RetentionObservation{}, false
+			}
+			return row, true
+		}
 	}
-	if lease.snapshot.TrustedReporter(lease.binding, backendName, lease.leaseUUID) ||
-		lease.snapshot.UntrustedReporter(lease.binding, backendName, lease.leaseUUID) {
+	if lease.snapshot.TrustedReporter(lease.binding, backendName, lease.leaseUUID) {
 		return RetentionObservation{}, false
 	}
 	endpoint, recorded := lease.snapshot.retention[backendName]

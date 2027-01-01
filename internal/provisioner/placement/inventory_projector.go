@@ -148,6 +148,7 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 		switch {
 		case hasProv && hasRet:
 			report.kind = unpairedProvisionReport
+			report.hasRetention = true
 			report.generation = sealedLifecycleObservation(unpairedProv.LifecycleGeneration())
 			report.principal = runtimePrincipal{tenant: unpairedProv.Tenant(), providerUUID: unpairedProv.ProviderUUID()}
 			report.retention = runtimePrincipal{tenant: unpairedRet.Tenant(), providerUUID: unpairedRet.ProviderUUID()}

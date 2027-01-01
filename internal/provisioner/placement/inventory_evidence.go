@@ -39,16 +39,17 @@ const (
 )
 
 type inventoryReport struct {
-	kind       inventoryReportKind
-	reporters  []string
-	name       string
-	generation LifecycleObservation
-	principal  runtimePrincipal
-	retention  runtimePrincipal
-	storageID  backendidentity.ID
-	identity   ownerEvidence
-	sole       bool
-	untrusted  bool
+	kind         inventoryReportKind
+	reporters    []string
+	name         string
+	generation   LifecycleObservation
+	principal    runtimePrincipal
+	retention    runtimePrincipal
+	storageID    backendidentity.ID
+	identity     ownerEvidence
+	sole         bool
+	untrusted    bool
+	hasRetention bool
 }
 
 // An inventoryOwner contains one pre-transaction view. Comparisons never
@@ -95,7 +96,7 @@ func (owner inventoryOwner) compare(report inventoryReport, priorTenant string) 
 	if identity != ownerContradiction && !report.principal.validOptional() {
 		identity = ownerRejected
 	}
-	if report.kind == unpairedProvisionReport && report.retention != (runtimePrincipal{}) && identity != ownerContradiction {
+	if report.kind == unpairedProvisionReport && report.hasRetention && identity != ownerContradiction {
 		other := owner.compareRetention(report.retention)
 		if other == ownerContradiction || incompatibleTenants(report.principal, report.retention) {
 			return ownerContradiction

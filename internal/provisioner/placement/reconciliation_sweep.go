@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 
@@ -347,16 +349,27 @@ func (sweep *ReconciliationSweep) RecordBackendInventory(
 			disposition = BackendInventoryPartial
 		}
 	} else {
-		leaseUUIDs := make([]string, 0, len(provisioned)+len(seenRetentions))
-		for leaseUUID := range provisioned {
-			leaseUUIDs = append(leaseUUIDs, leaseUUID)
-		}
-		for leaseUUID := range seenRetentions {
-			if _, duplicate := provisioned[leaseUUID]; !duplicate {
-				leaseUUIDs = append(leaseUUIDs, leaseUUID)
+		for _, row := range provision.provisions {
+			if strings.TrimSpace(row.LeaseUUID) == "" || !utf8.ValidString(row.LeaseUUID) {
+				return BackendInventoryResult{}, inventory.ErrInvalidSession
 			}
 		}
-		err = sweep.collection.RecordUntrusted(provision.backendName, leaseUUIDs)
+		for _, row := range retention.retentions {
+			if strings.TrimSpace(row.LeaseUUID) == "" || !utf8.ValidString(row.LeaseUUID) {
+				return BackendInventoryResult{}, inventory.ErrInvalidSession
+			}
+		}
+		provStorageID := provision.storageID
+		if provision.refreshErr != nil {
+			provStorageID = backendidentity.ID{}
+		}
+		if err = sweep.collection.RecordRejectedProvision(
+			provision.backendName, provStorageID, provision.provisions,
+		); err == nil {
+			err = sweep.collection.RecordRejectedRetention(
+				retention.backendName, retention.storageID, retention.retentions,
+			)
+		}
 	}
 	if err != nil {
 		return BackendInventoryResult{}, err
@@ -387,22 +400,18 @@ func (sweep *ReconciliationSweep) RejectProvisionInventory(
 	if !pending {
 		return inventory.ErrInvalidSession
 	}
-	leaseUUIDs := make([]string, 0, len(canonical.provisions))
-	for _, provision := range canonical.provisions {
-		leaseUUIDs = append(leaseUUIDs, provision.LeaseUUID)
-	}
-	if len(leaseUUIDs) != 0 {
+	if len(canonical.provisions) != 0 {
 		if err := sweep.coordinator.coordinator.store.untrackSweepReporters(sweep.fence); err != nil {
 			return err
 		}
 	}
-	if canonical.refreshErr == nil && canonical.storageID.Valid() {
-		if err := sweep.collection.RecordRejectedProvision(
-			canonical.backendName, canonical.storageID, canonical.provisions,
-		); err != nil {
-			return err
-		}
-	} else if err := sweep.collection.RecordUntrusted(canonical.backendName, leaseUUIDs); err != nil {
+	storageID := canonical.storageID
+	if canonical.refreshErr != nil {
+		storageID = backendidentity.ID{}
+	}
+	if err := sweep.collection.RecordRejectedProvision(
+		canonical.backendName, storageID, canonical.provisions,
+	); err != nil {
 		return err
 	}
 	delete(sweep.pendingProvisions, response.receipt)
@@ -433,14 +442,8 @@ func (sweep *ReconciliationSweep) RejectRetentionInventory(
 			return err
 		}
 	}
-	if canonical.storageID.Valid() {
-		if err := sweep.collection.RecordRejectedRetention(
-			canonical.backendName, canonical.storageID, canonical.retentions,
-		); err != nil {
-			return err
-		}
-	} else if err := sweep.collection.RecordUntrusted(
-		canonical.backendName, retentionLeaseUUIDs(canonical.retentions),
+	if err := sweep.collection.RecordRejectedRetention(
+		canonical.backendName, canonical.storageID, canonical.retentions,
 	); err != nil {
 		return err
 	}

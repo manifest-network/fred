@@ -189,3 +189,84 @@ func TestLeaseObservationUnpairedHalvesRequireStoragePinAndStayUntrusted(t *test
 	_, ok = retView.UnpairedRetention("backend-a", storage)
 	require.False(t, ok)
 }
+
+func TestLeaseObservationCleanHalfSurvivesUntrustedPeerEndpoint(t *testing.T) {
+	storage := testStorageID(t, "418f47a2-8b1c-4def-8123-456789abcdef")
+	other := testStorageID(t, "418f47a2-8b1c-4def-8123-456789abcdee")
+
+	t.Run("clean provision survives untrusted peer for one lease and non-untrusted sibling", func(t *testing.T) {
+		collector, err := NewCollector([]string{"backend-a"})
+		require.NoError(t, err)
+		session := collector.Begin()
+		require.NoError(t, session.RecordProvision("backend-a", storage, []backend.ProvisionInfo{
+			{LeaseUUID: "clean-only", BackendName: "backend-a", Tenant: "t1", ProviderUUID: "p1"},
+			{LeaseUUID: "peer-untrusted", BackendName: "backend-a", Tenant: "t2", ProviderUUID: "p2"},
+		}))
+		require.NoError(t, session.RecordRejectedRetention("backend-a", other, []backend.RetainedLease{
+			{LeaseUUID: "peer-untrusted", Tenant: "bad", ProviderUUID: "bad"},
+		}))
+		snapshot, err := session.Seal()
+		require.NoError(t, err)
+		binding := collector.Binding()
+
+		// Both leases remain available via UnpairedProvision with the pinned storage ID.
+		v1 := snapshot.Lease(binding, "clean-only")
+		_, trusted := v1.Provision("backend-a")
+		require.False(t, trusted)
+		p1, ok := v1.UnpairedProvision("backend-a", storage)
+		require.True(t, ok)
+		require.Equal(t, "t1", p1.Tenant())
+		require.Equal(t, "p1", p1.ProviderUUID())
+
+		v2 := snapshot.Lease(binding, "peer-untrusted")
+		_, trusted = v2.Provision("backend-a")
+		require.False(t, trusted)
+		_, overlap := v2.PairedOverlap("backend-a", storage)
+		require.False(t, overlap)
+		p2, ok := v2.UnpairedProvision("backend-a", storage)
+		require.True(t, ok)
+		require.Equal(t, "t2", p2.Tenant())
+		require.Equal(t, "p2", p2.ProviderUUID())
+		// Mismatched retention half stays closed for the expected storage ID.
+		_, ok = v2.UnpairedRetention("backend-a", storage)
+		require.False(t, ok)
+	})
+
+	t.Run("clean retention survives untrusted provision regardless of order", func(t *testing.T) {
+		for _, order := range []string{"ret-then-prov", "prov-then-ret"} {
+			t.Run(order, func(t *testing.T) {
+				collector, err := NewCollector([]string{"backend-a"})
+				require.NoError(t, err)
+				session := collector.Begin()
+				recordRet := func() error {
+					return session.RecordRejectedRetention("backend-a", storage, []backend.RetainedLease{
+						{LeaseUUID: "lease-1", Tenant: "ret-tenant", ProviderUUID: "ret-provider"},
+					})
+				}
+				recordProv := func() error {
+					return session.RecordRejectedProvision("backend-a", backendidentity.ID{}, []backend.ProvisionInfo{
+						{LeaseUUID: "lease-1", BackendName: "backend-a", Tenant: "stale", ProviderUUID: "stale"},
+					})
+				}
+				if order == "ret-then-prov" {
+					require.NoError(t, recordRet())
+					require.NoError(t, recordProv())
+				} else {
+					require.NoError(t, recordProv())
+					require.NoError(t, recordRet())
+				}
+				snapshot, err := session.Seal()
+				require.NoError(t, err)
+				binding := collector.Binding()
+
+				view := snapshot.Lease(binding, "lease-1")
+				_, ok := view.UnpairedProvision("backend-a", storage)
+				require.False(t, ok)
+				ret, ok := view.UnpairedRetention("backend-a", storage)
+				require.True(t, ok)
+				require.Equal(t, "ret-tenant", ret.Tenant())
+				require.Equal(t, "ret-provider", ret.ProviderUUID())
+			})
+		}
+	})
+}
