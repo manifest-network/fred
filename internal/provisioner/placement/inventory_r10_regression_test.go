@@ -1797,3 +1797,202 @@ func TestOwnerEarlierOmittedPrincipalRejectsCrossTenantFollowUp(t *testing.T) {
 		})
 	}
 }
+
+func TestUnusableGenerationOnUnownedAttemptPlacesReversibleHold(t *testing.T) {
+	const lease = reconciliationSweepLease
+	op := requireOperationID(t, "9831")
+	f := newR5SweepFixture(t)
+	s := f.store
+	requireTypedAttempt(t, s, lease, "backend-a", op)
+
+	f.projectFull(t, []backend.ProvisionInfo{{
+		LeaseUUID: lease, BackendName: "backend-a",
+		Tenant: "tenant-test", ProviderUUID: freshTestProviderUUID,
+		LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationUnusable},
+	}}, nil, nil, nil)
+	got := s.Lookup(lease)
+	require.True(t, got.CanResolveUntrustedPositive("backend-a"), "unusable generation on unowned attempt must place reversible hold, not ConflictOwnersUnknown")
+	require.False(t, got.ConflictOwnersUnknown)
+
+	// Subsequent exact attempt observation recovers cleanly.
+	f.projectFull(t, []backend.ProvisionInfo{{
+		LeaseUUID: lease, BackendName: "backend-a",
+		Tenant: "tenant-test", ProviderUUID: freshTestProviderUUID,
+		LifecycleGeneration: &backend.LifecycleGenerationObservation{
+			Kind: backend.LifecycleGenerationTyped, ID: op.String(),
+		},
+	}}, nil, nil, nil)
+	require.Equal(t, StateConfirmed, s.Lookup(lease).State())
+	require.Empty(t, s.Lookup(lease).Attempt)
+	require.Equal(t, lifecycleIDFromOperation(t, op), s.CurrentLifecycle(lease).ID())
+}
+
+func TestAbsentRowDisputesAndRestrictionsSurviveProtectedSweeps(t *testing.T) {
+	const lease = reconciliationSweepLease
+
+	for _, followUp := range []string{"silent-then-omitted", "contradictory-tenant", "competing-peer"} {
+		t.Run("operation-active-absent/"+followUp, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			s := f.store
+			dbPath := s.db.Path()
+
+			lc := f.coordinator.operations.TryClaimLeaseNow(lease)
+			require.True(t, lc.Acquired())
+			init := f.coordinator.operations.TryInitiateProvisionClaimed(
+				lc.Claim(), testProvisionInitiation(t, lease, "tenant-a", "backend-a"),
+			)
+			require.True(t, init.Started())
+
+			// Sweep 1 while operation is active and placement row is absent (revision 0).
+			f.projectFull(t, []backend.ProvisionInfo{{
+				LeaseUUID: lease, BackendName: "backend-a",
+				Tenant: "tenant-a", ProviderUUID: freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy},
+			}}, nil, nil, nil)
+			require.Equal(t, StateAbsent, s.Lookup(lease).State())
+			d, ok := s.inventoryDisputes[lease]
+			require.True(t, ok, "absent-row RestrictTenant must be persisted instead of dropped at Revision==0")
+			require.True(t, d.Absent)
+			require.Zero(t, d.Revision)
+			require.Equal(t, "tenant-a", d.RestrictTenant)
+
+			require.Equal(t, operation.InitiationAborted, f.coordinator.operations.AbortInitiation(init.Capability()))
+			require.True(t, f.coordinator.operations.ReleaseLease(lc.Claim()))
+
+			// Reopen to prove absent-row dispute round-trips cleanly through topology metadata.
+			require.NoError(t, s.Close())
+			reopened, err := OpenStore(dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = reopened.Close() })
+			require.NoError(t, configureBackendTopologyForTest(reopened, []string{"backend-a", "backend-b"}))
+			require.True(t, reopened.inventoryDisputes[lease].Absent)
+			require.Equal(t, "tenant-a", reopened.inventoryDisputes[lease].RestrictTenant)
+			rf := bindR5SweepFixture(t, reopened)
+
+			// Silent sweep keeps absent-row RestrictTenant without stalling sibling leases.
+			rf.projectFull(t, nil, nil, nil, nil)
+			require.Equal(t, StateAbsent, reopened.Lookup(lease).State())
+			require.True(t, reopened.inventoryDisputes[lease].Absent)
+			require.Equal(t, "tenant-a", reopened.inventoryDisputes[lease].RestrictTenant)
+			require.True(t, reopened.CurrentAdmissionBaseline().Valid())
+
+			switch followUp {
+			case "silent-then-omitted":
+				rf.projectFull(t, []backend.ProvisionInfo{{
+					LeaseUUID: lease, BackendName: "backend-a",
+					LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy},
+				}}, nil, nil, nil)
+				require.Equal(t, StateConfirmed, reopened.Lookup(lease).State())
+				require.NotContains(t, reopened.inventoryDisputes, lease)
+				require.Equal(t, "tenant-a", reopened.lifecycleCache[lease].localTenant)
+			case "contradictory-tenant":
+				rf.projectFull(t, []backend.ProvisionInfo{{
+					LeaseUUID: lease, BackendName: "backend-a",
+					Tenant: "tenant-b", ProviderUUID: freshTestProviderUUID,
+					LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy},
+				}}, nil, nil, nil)
+				got := reopened.Lookup(lease)
+				require.Equal(t, StateUnusable, got.State())
+				require.True(t, got.ConflictOwnersUnknown)
+				require.True(t, reopened.lifecycleCache[lease].quarantined)
+				require.NotContains(t, reopened.inventoryDisputes, lease)
+			case "competing-peer":
+				rf.projectFull(t, nil, nil, []backend.ProvisionInfo{{
+					LeaseUUID: lease, BackendName: "backend-b",
+					Tenant: "tenant-a", ProviderUUID: freshTestProviderUUID,
+					LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy},
+				}}, nil)
+				got := reopened.Lookup(lease)
+				require.Equal(t, StateUnusable, got.State())
+				require.Equal(t, []string{"backend-a", "backend-b"}, got.ConflictBackends)
+				require.True(t, reopened.lifecycleCache[lease].quarantined)
+				require.NotContains(t, reopened.inventoryDisputes, lease)
+			}
+		})
+	}
+
+	t.Run("maintenance-pending-absent-detached-contradiction-and-tenant", func(t *testing.T) {
+		oldID := requireLifecycleID(t, "9835")
+		wrongID := requireLifecycleID(t, "9836")
+		owner := inventoryOwner{
+			lease:         lease,
+			providerUUID:  freshTestProviderUUID,
+			exists:        false,
+			hasCapability: true,
+			capability:    lifecycleCapability{backend: "backend-a", id: oldID},
+		}
+
+		// Contradiction on absent detached owner under pending maintenance fences only this lease with Absent=true.
+		badInput := inventoryInput{
+			owner: owner,
+			report: inventoryReport{
+				kind:       provisionReport,
+				name:       "backend-a",
+				reporters:  []string{"backend-a"},
+				sole:       true,
+				generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: wrongID},
+			},
+			observed:   true,
+			only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+			protection: inventoryMaintenancePending,
+			complete:   true,
+			now:        time.Unix(1700000000, 0),
+		}
+		batch := inventoryBatch{result: projectionResult{Fenced: make(map[string]struct{}), unresolvedPositives: make(map[string]struct{})}}
+		require.NoError(t, batch.stage(badInput))
+		require.Empty(t, batch.result.unresolvedPositives, "absent maintenance dispute must not stall sibling leases")
+		d, ok := batch.disputes[lease]
+		require.True(t, ok, "absent maintenance contradiction must be persisted in batch.disputes")
+		require.True(t, d.Absent)
+		require.Zero(t, d.Revision)
+		require.Equal(t, []string{"backend-a"}, d.Backends)
+
+		// Subsequent silent writable sweep materializes ConflictOwnersUnknown and quarantines c.
+		silent := inventoryInput{
+			owner:      owner,
+			prior:      d,
+			protection: inventoryWritable,
+			complete:   true,
+			now:        time.Unix(1700000010, 0),
+		}
+		change, ok := silent.decide().(*inventoryChange)
+		require.True(t, ok)
+		require.True(t, change.placement.ConflictOwnersUnknown)
+		require.NotNil(t, change.lifecycle)
+		require.True(t, change.lifecycle.quarantined)
+
+		// Tenant restriction on absent detached owner under pending maintenance fences with Absent=true, RestrictTenant.
+		tenantInput := badInput
+		tenantInput.report.generation = LifecycleObservation{Kind: LifecycleObservationTyped, ID: oldID}
+		tenantInput.report.principal = runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID}
+		tenantBatch := inventoryBatch{result: projectionResult{Fenced: make(map[string]struct{}), unresolvedPositives: make(map[string]struct{})}}
+		require.NoError(t, tenantBatch.stage(tenantInput))
+		require.Empty(t, tenantBatch.result.unresolvedPositives)
+		td, ok := tenantBatch.disputes[lease]
+		require.True(t, ok)
+		require.True(t, td.Absent)
+		require.Equal(t, "tenant-a", td.RestrictTenant)
+
+		// Silent writable sweep preserves Absent RestrictTenant without writing a zero placement row.
+		silentTenant := silent
+		silentTenant.prior = td
+		fenced, ok := silentTenant.decide().(inventoryFenced)
+		require.True(t, ok, "silent sweep on absent detached RestrictTenant must keep fenced dispute, got %T", silentTenant.decide())
+		require.Equal(t, td, fenced.dispute)
+
+		// Omitted-principal reattachment applies localTenant="tenant-a".
+		reattach := silentTenant
+		reattach.report = inventoryReport{
+			kind:       provisionReport,
+			name:       "backend-a",
+			reporters:  []string{"backend-a"},
+			sole:       true,
+			generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: oldID},
+		}
+		reattached, ok := reattach.decide().(*inventoryChange)
+		require.True(t, ok)
+		require.Equal(t, "backend-a", reattached.placement.Backend)
+		require.NotNil(t, reattached.lifecycle)
+		require.Equal(t, "tenant-a", reattached.lifecycle.localTenant)
+	})
+}

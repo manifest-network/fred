@@ -2978,7 +2978,7 @@ func (s *Store) projectInventory(
 	// when the current sweep found no positive for the lease.
 	keys := snapshot.LeaseUUIDs(s.inventoryEvidence)
 	for lease, dispute := range s.inventoryDisputes {
-		if s.cache[lease].revision == dispute.Revision {
+		if dispute.matches(s.cache[lease]) {
 			keys = append(keys, lease)
 		}
 	}

@@ -93,7 +93,7 @@ func (batch *inventoryBatch) stage(input inventoryInput) error {
 	case inventoryFenced:
 		batch.result.markFenced(lease)
 		dispute = d.dispute
-		if d.retained && d.dispute.Revision == 0 {
+		if d.retained && !d.dispute.active() {
 			if batch.retained == nil {
 				batch.retained = make(map[string]string)
 			}
@@ -113,7 +113,7 @@ func (batch *inventoryBatch) stage(input inventoryInput) error {
 	default:
 		return ErrInvalidInventoryEvidence
 	}
-	if dispute.Revision != 0 {
+	if dispute.active() {
 		if batch.disputes == nil {
 			batch.disputes = make(map[string]inventoryDispute)
 		}
@@ -155,6 +155,7 @@ func (batch *inventoryBatch) stageChange(owner inventoryOwner, change *inventory
 		}
 		d := change.dispute
 		d.Revision = p.revision
+		d.Absent = false
 		if batch.disputes == nil {
 			batch.disputes = make(map[string]inventoryDispute)
 		}

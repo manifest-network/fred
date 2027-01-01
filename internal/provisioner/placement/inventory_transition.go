@@ -88,7 +88,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	}
 	report := owner.assess(input.report, input.prior.RestrictTenant)
 	denial := owner.reconcileDispute(input.prior, report)
-	pending := input.prior.Revision != 0
+	pending := input.prior.active()
 	var deferAdoption bool
 	switch input.protection {
 	case inventorySuperseded:
@@ -99,7 +99,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	case inventoryMaintenancePending:
 		// Preserve the exact command rows. Its durable denial fences
 		// only this lease, leaving other leases free to make progress.
-		if denial.Revision != 0 && denial.RestrictTenant == "" {
+		if denial.active() {
 			return inventoryFenced{dispute: input.deferDispute(denial, report)}
 		}
 		return input.deferObservation(report, denial)
@@ -164,11 +164,11 @@ func (input inventoryInput) decide() inventoryDecision {
 	if deferAdoption && change == nil && denial.RestrictTenant != "" {
 		return input.deferObservation(report, denial)
 	}
-	if denial.RestrictTenant != "" && !owner.hasCapability {
-		if change == nil && owner.record.unownedHoldReporter() != "" {
+	if denial.RestrictTenant != "" {
+		if change == nil && (!owner.exists || (!owner.hasCapability && owner.record.unownedHoldReporter() != "")) {
 			return inventoryFenced{dispute: denial}
 		}
-		if change != nil && change.lifecycle == nil {
+		if change != nil && !owner.hasCapability && change.lifecycle == nil {
 			if change.placement.isUnownedHold() {
 				change.dispute = denial
 			}
@@ -181,7 +181,7 @@ func (input inventoryInput) decide() inventoryDecision {
 // A prior withdrawal can cover a repeated contradiction. It cannot
 // cover a new tenant limit or a physical ownership dispute.
 func (input inventoryInput) deferObservation(report assessedReport, denial inventoryDispute) inventoryDecision {
-	if input.prior.Revision == 0 && !denial.stronger() && input.represented(report) {
+	if !input.prior.active() && !denial.stronger() && input.represented(report) {
 		return inventoryFenced{retained: input.complete && report.kind == retentionReport && input.preservesRetention(report)}
 	}
 	return inventoryUnresolved{dispute: input.deferDispute(denial, report), barrier: input.attemptBarrier(report, denial)}
@@ -193,7 +193,7 @@ func (input inventoryInput) deferObservation(report assessedReport, denial inven
 // still requires store-wide recovery.
 func (input inventoryInput) attemptBarrier(report assessedReport, denial inventoryDispute) inventoryBarrier {
 	p, c := input.owner.record, input.owner.capability
-	if !input.complete || !input.observed || input.prior.Revision != 0 || denial.Revision != 0 ||
+	if !input.complete || !input.observed || input.prior.active() || denial.active() ||
 		!input.owner.exists || p.unusable || p.revision == 0 || !report.sole {
 		return unaccountedPositive
 	}

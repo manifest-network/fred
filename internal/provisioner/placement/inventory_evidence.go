@@ -364,12 +364,13 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		return ownerNeutral
 	case c.backend != "":
 		return ownerContradiction
+	case !generation.validKind():
+		return ownerRejected
 	case marker != markerUsable:
 		// Preserve the original request, never reconstruct its marker.
-		if !generation.validKind() {
-			return ownerRejected
-		}
 		return ownerUnbound
+	// A held attempt can only be reaffirmed by its own exact generation;
+	// observing a different/legacy generation under a hold contradicts the attempt.
 	case !record.Conflict && (record.Backend == "" || record.Backend == name) &&
 		(generation.Kind == LifecycleObservationTyped || generation.Kind == LifecycleObservationLegacy):
 		return ownerEarlier

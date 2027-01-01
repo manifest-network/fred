@@ -14,12 +14,26 @@ import (
 // commits the denial can release the pending marker in the same transaction.
 type inventoryDispute struct {
 	Revision uint64 `json:"revision"`
+	// Absent marks a denial or tenant restriction recorded while the lease
+	// had no durable placement row (Revision == 0).
+	Absent bool `json:"absent,omitempty"`
 	// A contradictory paired overlap makes even the physical owner uncertain.
 	// A newly observed tenant only narrows an already established route.
 	// Any contradictory evidence supersedes the restriction.
 	RestrictTenant  string   `json:"restrict_tenant,omitempty"`
 	RequireConflict bool     `json:"require_conflict,omitempty"`
 	Backends        []string `json:"backends"`
+}
+
+func (d inventoryDispute) active() bool {
+	return d.Revision != 0 || d.Absent
+}
+
+func (d inventoryDispute) matches(record Placement) bool {
+	if d.Absent {
+		return record.revision == 0
+	}
+	return d.Revision != 0 && d.Revision == record.revision
 }
 
 // The persisted fields predate this distinction. Interpret them once, before
@@ -74,7 +88,7 @@ func (d inventoryDispute) unknownOwners(record Placement, c lifecycleCapability)
 // authority immediately, including between reopen and first projection.
 func (s *Store) inventoryDisputedLocked(lease string) bool {
 	dispute, present := s.inventoryDisputes[lease]
-	return present && dispute.Revision == s.cache[lease].revision
+	return present && dispute.matches(s.cache[lease])
 }
 
 func validateInventoryDisputes(metadata topologyMetadata) error {
@@ -86,7 +100,8 @@ func validateInventoryDisputes(metadata topologyMetadata) error {
 		return errors.New("inventory disputes require at least one disputed lease")
 	}
 	for lease, dispute := range disputes {
-		if strings.TrimSpace(lease) == "" || !utf8.ValidString(lease) || dispute.Revision == 0 ||
+		if strings.TrimSpace(lease) == "" || !utf8.ValidString(lease) ||
+			(dispute.Revision == 0) != dispute.Absent ||
 			validateCanonicalBackendNames(dispute.Backends, false) != nil {
 			return errors.New("invalid inventory dispute")
 		}
@@ -112,18 +127,21 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		limit = report.incumbentTenant
 	}
 	refuted := report.refutes(record)
-	pending := prior.Revision != 0
+	pending := prior.active()
 	if !pending && !refuted && limit == "" {
 		return inventoryDispute{}
 	}
 	hard := report.requireConflict
 	if pending {
 		hard = hard || prior.RequireConflict
-		if prior.RestrictTenant == "" || (limit != "" && limit != prior.RestrictTenant) {
+		if prior.RestrictTenant == "" ||
+			(limit != "" && limit != prior.RestrictTenant) ||
+			(report.name != "" && !slices.Contains(prior.Backends, report.name)) {
 			refuted = true
 		}
 		limit = prior.RestrictTenant
 	}
+	absent := record.revision == 0
 	if !refuted && limit != "" {
 		incumbent := record.Backend
 		if incumbent == "" {
@@ -135,8 +153,11 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		if incumbent == "" && owner.firstDiscovery(report.name) {
 			incumbent = report.name
 		}
+		if incumbent == "" && pending && len(prior.Backends) == 1 {
+			incumbent = prior.Backends[0]
+		}
 		return inventoryDispute{
-			Revision: record.revision, Backends: []string{incumbent}, RestrictTenant: limit,
+			Revision: record.revision, Absent: absent, Backends: []string{incumbent}, RestrictTenant: limit,
 		}
 	}
 	names := append(slices.Clone(report.reporters), record.Backend, record.Attempt)
@@ -150,7 +171,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		names = append(names, prior.Backends...)
 	}
 	d := inventoryDispute{
-		Revision: record.revision, Backends: normalizeBackendNames(names), RequireConflict: hard,
+		Revision: record.revision, Absent: absent, Backends: normalizeBackendNames(names), RequireConflict: hard,
 	}
 	// A contradiction about this owner remains a contradiction even
 	// when a peer appears first or last while the revision is claimed.

@@ -128,7 +128,7 @@ func retirePlacementWithDispute(
 	if _, lost := p.LostBackend(); lost || (p.unusable && !p.Conflict) || p.ConflictOwnersUnknown {
 		return p, retirementUnchanged, false
 	}
-	if d.Revision == p.revision &&
+	if d.matches(p) &&
 		(p.Backend == retired || p.Attempt == retired || slices.Contains(p.ConflictBackends, retired)) {
 		switch {
 		case d.unknownOwners(p, c):
@@ -501,7 +501,7 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			switch disposition {
 			case retirementLost:
 				plan.facts.LostLeases = append(plan.facts.LostLeases, leaseUUID)
-				if namesSurvivor(p, backendName) || (dispute.Revision == p.revision &&
+				if namesSurvivor(p, backendName) || (dispute.matches(p) &&
 					slices.ContainsFunc(dispute.Backends, func(name string) bool { return name != backendName })) {
 					plan.facts.LostWithSurvivorCopies = append(plan.facts.LostWithSurvivorCopies, leaseUUID)
 				}
@@ -677,7 +677,7 @@ func (plan BackendRetirementPlan) inventoryAfterRetirement(
 		}
 	}
 	for lease, d := range plan.current.InventoryDisputes {
-		if d.Revision != before[lease].revision {
+		if !d.matches(before[lease]) {
 			continue
 		}
 		if _, done := materialized[lease]; done {
@@ -697,6 +697,7 @@ func (plan BackendRetirementPlan) inventoryAfterRetirement(
 			continue
 		}
 		d.Revision = after.revision
+		d.Absent = after.revision == 0
 		if surviving == nil {
 			surviving = make(map[string]inventoryDispute)
 		}

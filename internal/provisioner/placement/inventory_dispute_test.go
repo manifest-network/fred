@@ -47,6 +47,7 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 		"empty":            {},
 		"blank":            {" ": valid},
 		"unversioned":      {"lease": {Backends: valid.Backends}},
+		"absent versioned": {"lease": {Revision: 1, Absent: true, Backends: valid.Backends}},
 		"no reporters":     {"lease": {Revision: 1}},
 		"unknown":          {"lease": {Revision: 1, Backends: []string{"missing"}}},
 		"repeat":           {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-a"}}},
@@ -65,6 +66,13 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 	m.InventoryDisputes["lease"] = valid
 	_, err = encodeTopologyMetadata(m)
 	require.NoError(t, err, "an unowned hold tenant restriction can outlive its sweep")
+	absent := inventoryDispute{Absent: true, Backends: []string{"backend-a"}, RestrictTenant: "tenant"}
+	m.InventoryDisputes["lease"] = absent
+	data, err = encodeTopologyMetadata(m)
+	require.NoError(t, err)
+	actual, err = decodeTopologyMetadata(data)
+	require.NoError(t, err)
+	require.Equal(t, m.InventoryDisputes, actual.InventoryDisputes)
 }
 
 func TestAttemptAbsenceWaitMetadata(t *testing.T) {
