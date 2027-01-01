@@ -128,6 +128,9 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 	detachedIncumbent := p.Backend == "" && p.Attempt != "" && report.name != p.Attempt && report.namesOwner(c)
 	wrongGeneration := provision && p.Attempt == "" && c.backend != "" &&
 		(c.backend != report.name || !lifecycleObservationConsistent(report.generation, true, c))
+	wrongStorage := c.localStorage.Valid() && report.storageID.Valid() &&
+		c.localStorage != report.storageID &&
+		(p.Backend == report.name || c.backend == report.name)
 	if detachedIncumbent {
 		// A detached owner conflicts with an attempt on another backend,
 		// yet its own report still validates, narrows, or refutes c.
@@ -136,11 +139,11 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		detachedOwner.capability.attemptBackend = ""
 		detachedOwner.capability.attemptID = lifecycleCapability{}.attemptID
 		detachedIdentity := ownerContradiction
-		if !foreignProvider && (!provision || c.backend == "" || lifecycleObservationConsistent(report.generation, owner.hasCapability, c)) {
+		if !foreignProvider && !wrongStorage && (!provision || c.backend == "" || lifecycleObservationConsistent(report.generation, owner.hasCapability, c)) {
 			detachedIdentity, result.incumbentTenant = detachedOwner.compare(report)
 		}
 		result.identity = ownerContradiction
-		result.requireConflict = report.overlaps() && detachedIdentity == ownerContradiction
+		result.requireConflict = (report.overlaps() || wrongStorage) && detachedIdentity == ownerContradiction
 		detachedResult := result
 		detachedResult.identity = detachedIdentity
 		switch {
@@ -153,15 +156,20 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 			result.survivor = survivorRetained
 		}
 	} else {
-		if result.foreignBackend || foreignProvider || wrongGeneration {
+		if result.foreignBackend || foreignProvider || wrongGeneration || wrongStorage {
 			result.identity = ownerContradiction
 		} else {
 			result.identity, result.incumbentTenant = owner.compare(report)
+			if c.backend == "" && c.localStorage.Valid() && !report.storageID.Valid() &&
+				p.Backend == report.name && p.Attempt == "" &&
+				(result.identity == ownerNeutral || result.identity == ownerMatching) {
+				result.identity = ownerRejected
+			}
 		}
 		// An overlap at a competing backend says nothing about the incumbent's
 		// own generation. Keep the ordinary peer dispute until that peer retires.
 		peer := result.foreignBackend
-		result.requireConflict = report.overlaps() && result.identity == ownerContradiction && !peer
+		result.requireConflict = (report.overlaps() || wrongStorage) && result.identity == ownerContradiction && !peer
 		if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || report.namesOwner(c) || p.unownedHoldReporter() == report.name) {
 			ambiguousUnknown := report.kind == provisionReport && p.Attempt != "" && p.Attempt == report.name &&
 				report.generation.Kind == LifecycleObservationUnknown && result.identity == ownerNeutral &&

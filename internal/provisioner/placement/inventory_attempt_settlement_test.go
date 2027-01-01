@@ -553,7 +553,9 @@ func TestAnonymousRetentionCannotReplaceStoragePin(t *testing.T) {
 	s.lifecycleCache[lease] = prior
 	s.mu.Unlock()
 	f.projectFull(t, nil, rows, nil, nil)
-	require.Equal(t, prior, s.lifecycleCache[lease])
+	require.True(t, s.Lookup(lease).ConflictOwnersUnknown)
+	require.Equal(t, prior.withoutRestoreLineage(), s.lifecycleCache[lease])
+	require.False(t, s.lifecycleCache[lease].localStorage.Valid())
 	_, err := s.reserveRestoreSource(lease)
 	require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
 }

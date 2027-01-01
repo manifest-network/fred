@@ -2202,5 +2202,96 @@ func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T
 			observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now,
 		}).decide().(inventoryPreserved)
 		require.True(t, ok)
+
+		// Nested attemptReport is rejected as invalid input.
+		require.Nil(t, (inventoryInput{
+			owner: inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID},
+			report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"},
+				attemptReport: &inventoryReport{kind: provisionReport, attemptReport: &inventoryReport{kind: provisionReport}}},
+			protection: inventoryWritable, complete: true, now: now,
+		}).decide())
+	})
+
+	t.Run("attached-wrong-storage-and-unanchored-restrict-tenant", func(t *testing.T) {
+		// Attached routeLocal and pinnedRetention contradict changed storageID S2 != S1 even on partial/held/claimed sweeps.
+		for _, cap := range []lifecycleCapability{
+			{quarantined: true, localStorage: pinA, localTenant: "tenant-a"},
+			{backend: "backend-a", id: id1, quarantined: true, localStorage: pinA},
+		} {
+			for _, complete := range []bool{false, true} {
+				for _, kind := range []inventoryReportKind{provisionReport, retentionReport} {
+					o := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: Placement{Backend: "backend-a", revision: 5}, capability: cap}
+					ch, ok := (inventoryInput{
+						owner: o, observed: true, protection: inventoryWritable, complete: complete, now: now,
+						report: inventoryReport{kind: kind, name: "backend-a", reporters: []string{"backend-a"}, sole: complete, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID}},
+					}).decide().(*inventoryChange)
+					require.True(t, ok)
+					require.True(t, ch.placement.ConflictOwnersUnknown)
+					require.NotNil(t, ch.lifecycle)
+					require.False(t, ch.lifecycle.localStorage.Valid())
+				}
+			}
+			// Under inventoryClaimed, wrongStorage is not represented and records RequireConflict dispute.
+			o := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: Placement{Backend: "backend-a", revision: 5}, capability: cap}
+			unres, ok := (inventoryInput{
+				owner: o, observed: true, protection: inventoryClaimed, complete: true, now: now,
+				report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}},
+			}).decide().(inventoryUnresolved)
+			require.True(t, ok)
+			require.True(t, unres.dispute.RequireConflict)
+		}
+		// Omitted storageID on attached routeLocal downgrades to ownerRejected and cannot lift a reversible hold.
+		heldLocal := inventoryOwner{
+			lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true,
+			record:     Placement{Backend: "backend-a", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 5},
+			capability: lifecycleCapability{quarantined: true, localStorage: pinA},
+		}
+		heldCh, ok := (inventoryInput{
+			owner: heldLocal, observed: true, protection: inventoryWritable, complete: true, now: now,
+			report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true},
+		}).decide().(*inventoryChange)
+		require.True(t, ok)
+		require.True(t, heldCh.placement.untrustedPositive)
+
+		// Withdrawn owner (!localStorage.Valid()) must not renew retention proof on complete claimed retention.
+		withdrawn := inventoryOwner{
+			lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true,
+			record:     Placement{Backend: "backend-a", revision: 5},
+			capability: lifecycleCapability{backend: "backend-a", id: id1, quarantined: true},
+		}
+		fenced, ok := (inventoryInput{
+			owner: withdrawn, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+			protection: inventoryClaimed, complete: true, now: now,
+			report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+		}).decide().(inventoryFenced)
+		require.True(t, ok)
+		require.False(t, fenced.retained)
+
+		// First sighting or unowned-hold resolution with !storageID.Valid() and RestrictTenant keeps unowned hold + dispute.
+		for _, tc := range []struct {
+			owner inventoryOwner
+			prior inventoryDispute
+			rep   inventoryReport
+		}{
+			{
+				owner: inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID},
+				rep:   inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID}},
+			},
+			{
+				owner: inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID},
+				rep:   inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, principal: runtimePrincipal{tenant: "tenant-a"}},
+			},
+			{
+				owner: inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, record: Placement{SetAt: now, Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 3}},
+				prior: inventoryDispute{Revision: 3, Backends: []string{"backend-a"}, RestrictTenant: "tenant-a"},
+				rep:   inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true},
+			},
+		} {
+			ch, ok := (inventoryInput{owner: tc.owner, report: tc.rep, prior: tc.prior, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+			require.True(t, ok)
+			require.True(t, ch.placement.isUnownedHold())
+			require.Nil(t, ch.lifecycle)
+			require.Equal(t, "tenant-a", ch.dispute.RestrictTenant)
+		}
 	})
 }

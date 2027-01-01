@@ -1831,9 +1831,13 @@ func TestAnonymousPinnedIncumbentAttemptLiftsTransientHold(t *testing.T) {
 	require.Equal(t, "backend-a", change.placement.Attempt)
 	require.Equal(t, identifiedAttempt, change.keepPositive)
 
-	unresolved, ok := makeInput(wrongPin).decide().(inventoryUnresolved)
-	require.True(t, ok, "mismatched storage pin must not lift transient hold")
+	unresolved, ok := makeInput(backendidentity.ID{}).decide().(inventoryUnresolved)
+	require.True(t, ok, "unverified storage pin must not lift transient hold")
 	require.Equal(t, identifiedAttempt, unresolved.barrier)
+
+	wrongChange, ok := makeInput(wrongPin).decide().(*inventoryChange)
+	require.True(t, ok, "mismatched storage pin must escalate to ConflictOwnersUnknown")
+	require.True(t, wrongChange.placement.ConflictOwnersUnknown)
 }
 
 func TestDetachedOwnerSurvivesCompetingPeerOverlap(t *testing.T) {

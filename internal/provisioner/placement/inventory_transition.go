@@ -78,6 +78,9 @@ func (input inventoryInput) decide() inventoryDecision {
 		return nil // Unknown evidence must abort the whole batch.
 	}
 	if input.report.attemptReport != nil {
+		if input.report.attemptReport.attemptReport != nil {
+			return nil
+		}
 		switch input.report.attemptReport.kind {
 		case rejectedReport, overlapReport, unpairedProvisionReport, unpairedRetentionReport, retentionReport, provisionReport:
 		default:
@@ -210,6 +213,15 @@ func (input inventoryInput) decide() inventoryDecision {
 			// to store localTenant; keep the restriction across silence so a
 			// transient omission cannot erase it (siblings still progress).
 			return inventoryFenced{dispute: denial}
+		}
+		if change != nil && owner.firstDiscovery(report.name) && change.lifecycle != nil &&
+			change.lifecycle.backend == "" && !change.lifecycle.localStorage.Valid() {
+			// An unanchored quarantined capability cannot persist localTenant;
+			// keep the unowned hold and durable restriction instead of promoting.
+			return &inventoryChange{
+				placement: projectUntrustedPositive(record, owner.exists, report.reporters, input.now),
+				dispute:   denial,
+			}
 		}
 		if change != nil && !owner.hasCapability && change.lifecycle == nil {
 			if change.placement.isUnownedHold() {
