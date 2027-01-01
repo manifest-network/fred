@@ -93,6 +93,12 @@ func (batch *inventoryBatch) stage(input inventoryInput) error {
 	case inventoryFenced:
 		batch.result.markFenced(lease)
 		dispute = d.dispute
+		if d.retained && d.dispute.Revision == 0 {
+			if batch.retained == nil {
+				batch.retained = make(map[string]string)
+			}
+			batch.retained[lease] = input.owner.record.Backend
+		}
 	case inventoryUnresolved:
 		batch.withhold(lease, d.barrier)
 		dispute = d.dispute

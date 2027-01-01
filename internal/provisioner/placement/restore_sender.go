@@ -182,7 +182,7 @@ func admitRestoreCall[I restoreIntent](sender restoreSender, done <-chan struct{
 		if err != nil {
 			return noCall, err
 		}
-		if current != before {
+		if !current.sameSource(before) {
 			return noCall, ErrRestoreSourceUnavailable
 		}
 		if !coordinator.operations.HoldsLeaseClaim(issued.target, target.leaseUUID) ||

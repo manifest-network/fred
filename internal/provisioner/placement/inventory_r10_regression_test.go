@@ -1166,3 +1166,130 @@ func TestSoleIncumbentContradictionOnPeerConflictPreservesUnknownOwners(t *testi
 		}
 	})
 }
+
+func TestPinnedRetentionSurvivesConcurrentCompleteSweep(t *testing.T) {
+	const source, target = reconciliationSweepLease, "81638ef8-1401-4f14-a355-1ae02afeb35b"
+
+	setupPinnedRetention := func(t *testing.T) quarantineReaffirmationFixture {
+		t.Helper()
+		f := newReaffirmationFixture(t, true)
+		f = f.reopen(t)
+		// Complete sole retention transitions the live confirmed owner to pinnedRetention.
+		sweep, err := f.reconciliation.BeginSweep()
+		require.NoError(t, err)
+		require.NoError(t, sweep.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
+		require.NoError(t, sweep.RecordRetention("backend-a", testBackendStorageID("backend-a"), []string{source}))
+		require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+		require.True(t, f.store.lifecycleCache[source].pinnedRetention(
+			f.store.Lookup(source), f.store.providerUUID, testBackendStorageID("backend-a"),
+		))
+		return f
+	}
+
+	projectCompleteRetention := func(t *testing.T, f quarantineReaffirmationFixture, includeSource bool) {
+		t.Helper()
+		var retA []string
+		if includeSource {
+			retA = []string{source}
+		}
+		sweep, err := f.reconciliation.BeginSweep()
+		require.NoError(t, err)
+		require.NoError(t, sweep.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
+		require.NoError(t, sweep.RecordRetention("backend-a", testBackendStorageID("backend-a"), retA))
+		require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+	}
+
+	t.Run("claimed reservation and preparing restore dispatch survive complete matching retention sweep", func(t *testing.T) {
+		f := setupPinnedRetention(t)
+		res, err := f.store.reserveRestoreSource(source)
+		require.NoError(t, err)
+		require.NotNil(t, res.retention)
+		firstMarker := res.retention
+
+		// Concurrent complete sweep confirms the same clean retention while source is claimed.
+		projectCompleteRetention(t, f, true)
+		require.NotSame(t, firstMarker, f.store.currentInventoryProjection)
+
+		f.store.mu.RLock()
+		_, err = f.store.reservedSourceLocked(res)
+		f.store.mu.RUnlock()
+		require.NoError(t, err, "reserved pinnedRetention source must survive a clean complete retention sweep")
+
+		// Admit target restore, then run another complete retention sweep before dispatch check.
+		opID := requireOperationID(t, "9851")
+		claim, err := f.store.beginReservedRestore(
+			f.store.CurrentAdmissionBaseline(), res, target, opID,
+			testBackendRequestSnapshot(t), testCallbackPair(opID),
+		)
+		require.NoError(t, err)
+		projectCompleteRetention(t, f, true)
+
+		f.store.mu.RLock()
+		err = f.store.checkRestoreDispatchLocked(claim)
+		f.store.mu.RUnlock()
+		require.NoError(t, err, "preparing RestoreDispatch for pinnedRetention source must survive a clean complete retention sweep")
+
+		// Control: if a subsequent complete sweep omits source retention, check fails closed.
+		projectCompleteRetention(t, f, false)
+		f.store.mu.RLock()
+		err = f.store.checkRestoreDispatchLocked(claim)
+		f.store.mu.RUnlock()
+		require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+
+		consumed, err := f.store.abandonRestore(claim)
+		require.NoError(t, err)
+		require.True(t, consumed)
+	})
+
+	t.Run("operation active preserves pinned retention proof across complete sweep", func(t *testing.T) {
+		f := setupPinnedRetention(t)
+		lc := f.coordinator.operations.TryClaimLeaseNow(source)
+		require.True(t, lc.Acquired())
+		init := f.coordinator.operations.TryInitiateProvisionClaimed(
+			lc.Claim(), testProvisionInitiation(t, source, "tenant-test", "backend-a"),
+		)
+		require.True(t, init.Started())
+		defer func() {
+			f.coordinator.operations.AbortInitiation(init.Capability())
+			f.coordinator.operations.ReleaseLease(lc.Claim())
+		}()
+
+		projectCompleteRetention(t, f, true)
+		res, err := f.store.reserveRestoreSource(source)
+		require.NoError(t, err, "pinnedRetention proof must not be evicted when protected by an active operation")
+		require.NotNil(t, res.retention)
+		require.True(t, f.store.releaseRestoreSource(res))
+	})
+
+	t.Run("superseded sweep does not grant pinned retention proof", func(t *testing.T) {
+		f := setupPinnedRetention(t)
+		sweep, err := f.reconciliation.BeginSweep()
+		require.NoError(t, err)
+		// Bump mutation revision for source so this sweep hits inventorySuperseded.
+		f.store.mu.Lock()
+		f.store.recordInventoryRevisionLocked(source, f.store.cache[source].revision+1)
+		f.store.mu.Unlock()
+
+		require.NoError(t, sweep.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
+		require.NoError(t, sweep.RecordRetention("backend-a", testBackendStorageID("backend-a"), []string{source}))
+		require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+
+		_, err = f.store.reserveRestoreSource(source)
+		require.ErrorIs(t, err, ErrRestoreSourceUnavailable, "superseded sweep must not grant pinnedRetention proof")
+	})
+}

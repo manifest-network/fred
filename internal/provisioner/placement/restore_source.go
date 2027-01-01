@@ -34,8 +34,16 @@ type restoreSourceIdentity struct {
 	storageID   backendidentity.ID
 	generation  lifecycleCapability
 	// Only a local restore of quarantined, retained bytes depends on
-	// a specific projection. A fresh sweep invalidates its reservation.
+	// a fresh complete projection proof.
 	retention *inventoryProjectionMarker
+}
+
+func (source restoreSourceIdentity) sameSource(other restoreSourceIdentity) bool {
+	return source.revision == other.revision &&
+		source.backendName == other.backendName &&
+		source.storageID == other.storageID &&
+		source.generation == other.generation &&
+		(source.retention == nil) == (other.retention == nil)
 }
 
 func (*restoreSourceReservation) isRestoreSourceReservationStage() {}
@@ -265,7 +273,7 @@ func (s *Store) reservedSourceLocked(reserved *restoreSourceReservation) (Placem
 	if err != nil {
 		return Placement{}, err
 	}
-	if reserved.restoreSourceIdentity != current {
+	if !reserved.sameSource(current) {
 		return Placement{}, fmt.Errorf("%w: lease %q changed after authorization", ErrRestoreSourceUnavailable, sourceLeaseUUID)
 	}
 	if err := s.validateConfiguredBackendLocked(current.backendName); err != nil {
@@ -341,7 +349,7 @@ func (s *Store) checkRestoreDispatchLocked(claim RestoreClaim) error {
 	if err != nil {
 		return err
 	}
-	if current != claim.source || !current.allows(s.cache[lease], target.requestSnapshot, s.providerUUID) {
+	if !current.sameSource(claim.source) || !current.allows(s.cache[lease], target.requestSnapshot, s.providerUUID) {
 		return ErrRestoreSourceUnavailable
 	}
 	return nil

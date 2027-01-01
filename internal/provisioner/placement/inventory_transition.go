@@ -10,7 +10,10 @@ import (
 // denial pending. Unknown results abort the transaction.
 type inventoryDecision interface{ inventoryDecision() }
 type inventoryPreserved struct{}
-type inventoryFenced struct{ dispute inventoryDispute }
+type inventoryFenced struct {
+	dispute  inventoryDispute
+	retained bool
+}
 type inventoryUnresolved struct {
 	dispute inventoryDispute
 	barrier inventoryBarrier
@@ -167,7 +170,7 @@ func (input inventoryInput) decide() inventoryDecision {
 // cover a new tenant limit or a physical ownership dispute.
 func (input inventoryInput) deferObservation(report assessedReport, denial inventoryDispute) inventoryDecision {
 	if input.prior.Revision == 0 && !denial.stronger() && input.represented(report) {
-		return inventoryFenced{}
+		return inventoryFenced{retained: input.complete && input.preservesRetention(report)}
 	}
 	return inventoryUnresolved{dispute: input.deferDispute(denial, report), barrier: input.attemptBarrier(report, denial)}
 }
