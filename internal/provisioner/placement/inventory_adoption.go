@@ -27,15 +27,19 @@ func (owner inventoryOwner) firstDiscovery(name string) bool {
 // A competing backend can later be retired. Keep any narrower rights
 // established by the incumbent in the same sweep or a later one.
 func (owner inventoryOwner) preserveSurvivor(report assessedReport, conflict Placement, complete bool) *inventoryChange {
+	ambiguous := report.survivor == survivorRetained && owner.record.Attempt != "" &&
+		(owner.capability.retired || owner.capability.localStorage.Valid()) && !owner.incumbentRetentionBound(report)
 	needHold := report.survivor == survivorHeld ||
 		(report.survivor == survivorRetained && !owner.capability.quarantined &&
 			(!complete || (owner.capability.backend == report.name && !owner.capability.retired)))
 	if report.survivor == survivorRetained && complete && owner.record.Backend == report.name &&
-		owner.capability.backend == report.name && !owner.capability.retired {
-		if owner.record.Attempt == "" || owner.capability.quarantined ||
+		((owner.capability.backend == report.name && !owner.capability.retired) || ambiguous) {
+		if ambiguous || owner.record.Attempt == "" || owner.capability.quarantined ||
 			owner.canPinRetention(report, conflict, complete) {
 			return owner.retain(report, complete, conflict)
 		}
+		needHold = true
+	} else if ambiguous {
 		needHold = true
 	}
 	if needHold && !conflict.ConflictOwnersUnknown {
@@ -102,9 +106,18 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 		report.generation.Kind == LifecycleObservationTyped) && report.principal.valid() &&
 		report.principal.providerUUID == owner.providerUUID && c.principal == (runtimePrincipal{}) {
 		c.principal = report.principal
+		c.localTenant = ""
 	}
 	report.narrow(&c)
 	return change
+}
+
+func (owner inventoryOwner) incumbentRetentionBound(report assessedReport) bool {
+	prior, record := owner.capability, owner.record
+	tenantMatch := (report.principal.tenant == "" && prior.acceptsTenant(record.attemptRequestSnapshot.Tenant())) ||
+		(report.principal.tenant != "" && prior.acceptsTenant(report.principal.tenant))
+	return report.incumbentTenant != "" ||
+		((prior.principal.valid() || prior.localTenant != "") && tenantMatch)
 }
 
 func (report assessedReport) narrow(c *lifecycleCapability) {
@@ -122,10 +135,12 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 	}
 	change.lifecycle = &c
 	if record.Attempt != "" && owner.attemptMarker(report.name) == markerUsable &&
-		(c.backend == "" || (c.retired && c.backend == report.name &&
-			(report.principal.tenant == "" || c.acceptsTenant(report.principal.tenant)))) {
+		(c.backend == "" || (c.retired && c.backend == report.name && owner.incumbentRetentionBound(report))) {
 		report.narrow(&c)
-		return change // Preserve an intact attempt marker, storage pin, or retired owner.
+		return change
+	}
+	if record.Attempt != "" && c.localStorage.Valid() && !owner.incumbentRetentionBound(report) {
+		c = c.withoutRestoreLineage()
 	}
 	if owner.canPinRetention(report, candidate, complete) {
 		c.localStorage = report.storageID
@@ -151,14 +166,7 @@ func (owner inventoryOwner) canPinRetention(report assessedReport, candidate Pla
 		return false
 	}
 	if record.Attempt != "" {
-		tenantMatch := (report.principal.tenant == "" && prior.acceptsTenant(record.attemptRequestSnapshot.Tenant())) ||
-			(report.principal.tenant != "" && prior.acceptsTenant(report.principal.tenant))
-		incumbentBound := report.incumbentTenant != "" ||
-			((prior.principal.valid() || prior.localTenant != "") && tenantMatch)
-		// report.sole proves every other configured backend is OwnerAbsent
-		// across both endpoints, so a partial-sweep overlap on an unrelated
-		// lease must not quarantine this incumbent without pinning storage.
-		return report.sole && record.Backend == report.name && incumbentBound &&
+		return report.sole && record.Backend == report.name && owner.incumbentRetentionBound(report) &&
 			owner.attemptMarker(report.name) == markerUsable
 	}
 	return record.Backend == report.name || (record.Backend == "" && complete && report.sole)

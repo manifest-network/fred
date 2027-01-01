@@ -720,21 +720,28 @@ func (s *Store) lifecycleWithAttemptLocked(
 	} else if capabilityExists && !capability.usable() {
 		capability.quarantined = true
 	}
-	// Older rows can have an original request but no runtime principal.
-	// Its tenant remains a restriction after the single operation slot
-	// is reused. Never turn that request into callback authority.
-	if placement.attemptOperationID.Valid() && capability.backend != "" &&
-		!capability.principal.valid() && capability.localTenant == "" {
+	capability = preserveLegacyRequestTenant(capability, placement, s.providerUUID)
+	capability.attemptBackend = backendName
+	capability.attemptID = id
+	return capability, nil
+}
+
+// preserveLegacyRequestTenant copies an upgraded confirmed row's original
+// request tenant into localTenant before its operation slot is reused or
+// deleted. Never turn that request into callback authority.
+func preserveLegacyRequestTenant(
+	capability lifecycleCapability, placement Placement, providerUUID string,
+) lifecycleCapability {
+	if placement.Backend != "" && placement.Attempt == "" && placement.attemptOperationID.Valid() &&
+		capability.backend != "" && !capability.principal.valid() && capability.localTenant == "" {
 		request := placement.attemptRequestSnapshot
-		if request.Valid() && request.ProviderUUID() == s.providerUUID {
+		if request.Valid() && request.ProviderUUID() == providerUUID {
 			capability.localTenant = request.Tenant()
 		} else {
 			capability = capability.withoutRestoreLineage()
 		}
 	}
-	capability.attemptBackend = backendName
-	capability.attemptID = id
-	return capability, nil
+	return capability
 }
 
 func promoteAttemptLifecycle(

@@ -276,7 +276,7 @@ func (owner inventoryOwner) compareRetention(name string, observed runtimePrinci
 		return ownerRejected, ""
 	}
 	if record.Attempt != "" {
-		if (c.localStorage.Valid() || c.retired) && record.Backend == name && !c.acceptsTenant(tenant) {
+		if (c.localStorage.Valid() || c.retired) && (record.Backend == name || c.backend == name) && !c.acceptsTenant(tenant) {
 			return ownerContradiction, ""
 		}
 		if record.mayNameAttempt(name, tenant) {

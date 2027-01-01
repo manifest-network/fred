@@ -3584,8 +3584,12 @@ func (s *Store) pruneInventoryRevisionsLocked() {
 // cache delete after this succeeds.
 func (s *Store) deleteDurable(leaseUUID, operation string) error {
 	capability, capabilityExists := s.lifecycleCache[leaseUUID]
+	placement := s.cache[leaseUUID]
+	if capabilityExists {
+		capability = preserveLegacyRequestTenant(capability, placement, s.providerUUID)
+	}
 	capability, retainCapability := lifecycleAfterPlacementDelete(
-		capability, s.cache[leaseUUID],
+		capability, placement,
 	)
 	var capabilityEncoded []byte
 	var err error

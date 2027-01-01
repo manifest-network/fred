@@ -2513,3 +2513,130 @@ func TestAbsentDetachedRestrictTenantPersistsLifecycleOnlyOnSilence(t *testing.T
 	require.Equal(t, "tenant-a", reopened.lifecycleCache[lease].localTenant)
 	requireLifecycleVerdict(t, reopened, lease, id, LifecycleVerdictTeardownOnly)
 }
+
+func TestAmbiguousRetentionDuringAttemptWithdrawsRetiredAndStoragePinnedRoutes(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-4466554406a5"
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op2 := requireOperationID(t, "10012")
+	id1, id2 := requireLifecycleID(t, "10013"), lifecycleIDFromOperation(t, op2)
+	pinA := testBackendStorageID("backend-a")
+	baseRec := Placement{
+		Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2,
+		attemptOperationKind: 1, attemptRequestSnapshot: req,
+		attemptCallbackPair: testCallbackPair(op2), revision: 9,
+	}
+
+	for _, tc := range []struct {
+		name      string
+		rec       Placement
+		cap       lifecycleCapability
+		tenant    string
+		reporters []string
+		complete  bool
+		wantQuar  bool
+		wantPin   bool
+		wantHold  bool
+		wantUnk   bool
+		wantTen   string
+	}{
+		{
+			name: "retired-cross-tenant-anon", rec: baseRec,
+			cap:      lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			complete: true, wantQuar: true, wantTen: "tenant-old",
+		},
+		{
+			name: "retired-unattributed-attempt-tenant", rec: baseRec,
+			cap:    lifecycleCapability{backend: "backend-a", id: id1, retired: true, attemptBackend: "backend-a", attemptID: id2},
+			tenant: req.Tenant(), complete: true, wantQuar: true,
+		},
+		{
+			name: "retired-unattributed-other-tenant-narrows", rec: baseRec,
+			cap:    lifecycleCapability{backend: "backend-a", id: id1, retired: true, attemptBackend: "backend-a", attemptID: id2},
+			tenant: "tenant-old", complete: true, wantQuar: false, wantTen: "tenant-old",
+		},
+		{
+			name: "pinned-cross-tenant-anon-clears-pin", rec: baseRec,
+			cap:      lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, localStorage: pinA, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			complete: true, wantQuar: true, wantPin: false, wantTen: "tenant-old",
+		},
+		{
+			name: "storage-only-unattributed-clears-pin", rec: baseRec,
+			cap:    lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2},
+			tenant: req.Tenant(), complete: true, wantQuar: true, wantPin: false,
+		},
+		{
+			name: "peer-complete-retired-quarantines", rec: baseRec,
+			cap:       lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			reporters: []string{"backend-a", "backend-b"}, complete: true, wantQuar: true, wantTen: "tenant-old",
+		},
+		{
+			name: "peer-complete-storage-only-clears-pin", rec: baseRec,
+			cap:    lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2},
+			tenant: req.Tenant(), reporters: []string{"backend-a", "backend-b"}, complete: true, wantQuar: true, wantPin: false,
+		},
+		{
+			name: "peer-partial-retired-holds", rec: baseRec,
+			cap:       lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			reporters: []string{"backend-a", "backend-b"}, complete: false, wantHold: true,
+		},
+		{
+			name: "detached-retired-cross-tenant-contradicts",
+			rec: Placement{
+				Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1,
+				attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 9,
+			},
+			cap:    lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			tenant: req.Tenant(), complete: true, wantUnk: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reps := tc.reporters
+			if len(reps) == 0 {
+				reps = []string{"backend-a"}
+			}
+			in := inventoryInput{
+				owner: inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: tc.rec, capability: tc.cap, exists: true, hasCapability: true},
+				report: inventoryReport{
+					kind: retentionReport, name: "backend-a", reporters: reps,
+					sole: len(reps) == 1 && tc.complete, storageID: pinA,
+					principal: runtimePrincipal{tenant: tc.tenant},
+				},
+				observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+				protection: inventoryWritable, complete: tc.complete, now: time.Unix(1700000000, 0),
+			}
+			change, ok := in.decide().(*inventoryChange)
+			require.True(t, ok, "expected *inventoryChange, got %T", in.decide())
+			require.Equal(t, tc.wantHold, change.placement.untrustedPositive)
+			require.Equal(t, tc.wantUnk, change.placement.ConflictOwnersUnknown)
+			if tc.wantHold || tc.wantUnk {
+				return
+			}
+			require.NotNil(t, change.lifecycle)
+			require.NoError(t, validateLifecycleCapability(*change.lifecycle))
+			require.Equal(t, tc.wantQuar, change.lifecycle.quarantined)
+			require.Equal(t, tc.wantPin, change.lifecycle.localStorage.Valid())
+			require.Equal(t, tc.wantTen, change.lifecycle.localTenant)
+		})
+	}
+
+	t.Run("deleteDurable-preserves-legacy-request-tenant", func(t *testing.T) {
+		f := newR5SweepFixture(t)
+		s := f.store
+		op := requireOperationID(t, "10014")
+		id := lifecycleIDFromOperation(t, op)
+		attempt := requireTypedAttempt(t, s, lease, "backend-a", op)
+		applied, err := confirmAttemptForTest(s, attempt)
+		require.NoError(t, err)
+		require.True(t, applied)
+		// Simulate upgraded row lacking persisted runtime principal.
+		s.mu.Lock()
+		c := s.lifecycleCache[lease]
+		c.principal = runtimePrincipal{}
+		require.NoError(t, s.putPlacementWithLifecycleLocked(lease, s.cache[lease], c, "legacy row"))
+		require.NoError(t, s.deleteLocked(lease, "delete legacy row"))
+		s.mu.Unlock()
+		require.Equal(t, StateAbsent, s.Lookup(lease).State())
+		require.Equal(t, id, s.lifecycleCache[lease].id)
+		require.Equal(t, req.Tenant(), s.lifecycleCache[lease].localTenant)
+	})
+}

@@ -473,6 +473,16 @@ func TestRetentionFirstNamesIncumbentDuringAttempt(t *testing.T) {
 			projectRetentionOnlyInventoryForTest(t, reopened, lease, "backend-a")
 			require.False(t, reopened.CurrentLifecycle(lease).Authorized())
 			held, err := reopened.reserveRestoreSource(lease)
+			if tenant != "older-tenant" {
+				// Without a distinct incumbent tenant, retention during a pending
+				// attempt over an unattributed storage-only owner must withdraw
+				// localStorage rather than letting any tenant restore from
+				// potentially replaced bytes after refusal.
+				require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+				require.False(t, reopened.lifecycleCache[lease].localStorage.Valid())
+				require.Empty(t, reopened.lifecycleCache[lease].localTenant)
+				return
+			}
 			require.NoError(t, err)
 			defer reopened.releaseRestoreSource(held)
 			request := testBackendRequestSnapshot(t)
@@ -480,16 +490,9 @@ func TestRetentionFirstNamesIncumbentDuringAttempt(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, held.allows(reopened.Lookup(lease), incumbent, reopened.providerUUID))
 			claim, err := reopened.beginReservedRestore(reopened.CurrentAdmissionBaseline(), held, "target", id, request, testCallbackPair(id))
-			if tenant == "older-tenant" {
-				require.ErrorIs(t, err, ErrRestoreSourceUnavailable, "the named tenant belongs only to the incumbent")
-				require.False(t, claim.Valid())
-				require.Equal(t, StateAbsent, reopened.Lookup("target").State())
-			} else {
-				require.NoError(t, err)
-				require.True(t, claim.Valid())
-				_, err = reopened.refuseRestore(claim)
-				require.NoError(t, err)
-			}
+			require.ErrorIs(t, err, ErrRestoreSourceUnavailable, "the named tenant belongs only to the incumbent")
+			require.False(t, claim.Valid())
+			require.Equal(t, StateAbsent, reopened.Lookup("target").State())
 		})
 	}
 }
