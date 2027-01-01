@@ -234,6 +234,9 @@ func (owner inventoryOwner) compareRetention(name string, observed runtimePrinci
 		return ownerRejected, ""
 	}
 	if record.Attempt != "" {
+		if (c.localStorage.Valid() || c.retired) && record.Backend == name && !c.acceptsTenant(tenant) {
+			return ownerContradiction, ""
+		}
 		if record.mayNameAttempt(name, tenant) {
 			if !record.attemptRequestSnapshot.Valid() {
 				return ownerRejected, ""
@@ -366,6 +369,10 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		return ownerContradiction
 	case !generation.validKind():
 		return ownerRejected
+	case c.localStorage.Valid():
+		return ownerContradiction
+	case record.Conflict && (marker == markerQuarantined || generation.Kind == LifecycleObservationLegacy):
+		return ownerContradiction
 	case marker != markerUsable:
 		// Preserve the original request, never reconstruct its marker.
 		return ownerUnbound

@@ -539,14 +539,16 @@ func (s *Store) CurrentLifecycle(leaseUUID string) LifecycleAuthorization {
 	return result
 }
 
-// lifecyclePlacementUnusableLocked reports whether the placement record has
-// deliberately withdrawn single-backend authority. An absent placement is not
-// unusable here: lifecycle capability retention across placement deletion is
-// what lets a delayed terminal teardown observation retire itself safely.
+// lifecyclePlacementUnusableLocked reports whether the placement record or an
+// active inventory dispute (including an absent-row dispute on a detached
+// capability) has deliberately withdrawn single-backend authority. An
+// undisputed absent placement is not unusable here: lifecycle capability
+// retention across placement deletion is what lets a delayed terminal teardown
+// observation retire itself safely.
 // Caller holds at least s.mu.RLock.
 func (s *Store) lifecyclePlacementUnusableLocked(leaseUUID string) bool {
 	current, exists := s.cache[leaseUUID]
-	return exists && (current.State() == StateUnusable || s.inventoryDisputedLocked(leaseUUID))
+	return (exists && current.State() == StateUnusable) || s.inventoryDisputedLocked(leaseUUID)
 }
 
 // lifecycleHasRuntimeOwnerLocked reports whether the placement still names

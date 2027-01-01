@@ -178,7 +178,8 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 	priorRefuted := pending && prior.kind() == disputeIncumbent
 	if d.kind() == disputePeers &&
 		(priorRefuted || report.survivor == survivorRefuted ||
-			(!report.foreignBackend && report.identity == ownerContradiction)) {
+			(!report.foreignBackend && report.identity == ownerContradiction) ||
+			(!owner.hasCapability && prior.RestrictTenant != "")) {
 		d.RequireConflict = true
 	}
 	return d
@@ -206,15 +207,20 @@ func (input inventoryInput) preservesRetention(report assessedReport) bool {
 	return c.pinnedRetention(p, input.owner.providerUUID, report.storageID)
 }
 
+// An observation that would quarantine retention or create a hold on
+// the incumbent carries independent state beyond narrowing its tenant.
+func (input inventoryInput) independentSurvivor(report assessedReport) bool {
+	return report.survivor != survivorUnchanged &&
+		(report.survivor != survivorRetained || !input.preservesRetention(report))
+}
+
 // If a claim prevents recording an independent restriction, retiring a
 // peer alone cannot prove the survivor's rights.
 func (input inventoryInput) deferDispute(d inventoryDispute, report assessedReport) inventoryDispute {
 	if d.kind() != disputePeers {
 		return d
 	}
-	independent := report.survivor != survivorUnchanged &&
-		(report.survivor != survivorRetained || !input.preservesRetention(report))
-	if independent || input.prior.RestrictTenant != "" ||
+	if input.independentSurvivor(report) || input.prior.RestrictTenant != "" ||
 		report.newTenant(input.owner.record, input.owner.capability) != "" {
 		d.RequireConflict = true
 	}
@@ -242,7 +248,7 @@ func (input inventoryInput) disputeInventory(report assessedReport, dispute inve
 		record.ConflictOwnersUnknown, record.untrustedPositive = true, false
 	}
 	result := &inventoryChange{placement: record}
-	if len(dispute.Backends) == 1 && !c.rawCorrupt && !c.retired && c.attemptBackend == "" && c != (lifecycleCapability{}) {
+	if !c.rawCorrupt && !c.retired && c.attemptBackend == "" && c != (lifecycleCapability{}) {
 		withdrawn := c.withoutRestoreLineage()
 		result.lifecycle = &withdrawn
 	}

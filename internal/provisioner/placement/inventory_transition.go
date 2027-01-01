@@ -98,8 +98,10 @@ func (input inventoryInput) decide() inventoryDecision {
 		return inventoryUnresolved{dispute: input.prior, barrier: unaccountedPositive}
 	case inventoryMaintenancePending:
 		// Preserve the exact command rows. Its durable denial fences
-		// only this lease, leaving other leases free to make progress.
-		if denial.active() {
+		// only this lease, leaving other leases free to make progress,
+		// unless a tenant restriction accompanies an unprojected hold or
+		// retention transition on this owner.
+		if denial.active() && (denial.kind() != disputeTenant || !input.independentSurvivor(report)) {
 			return inventoryFenced{dispute: input.deferDispute(denial, report)}
 		}
 		return input.deferObservation(report, denial)
@@ -142,9 +144,12 @@ func (input inventoryInput) decide() inventoryDecision {
 			(report.kind == retentionReport && (input.complete || record.CanResolveUntrustedPositive(report.name))))
 	if deferAdoption && record.Attempt != "" && denial.RestrictTenant != "" &&
 		(active || report.kind == noReport) {
-		// A pending restriction denies the very callback which can end
-		// this operation. With no Store claim, commit only the narrowing.
-		// Never let that consume evidence of an unsettled target.
+		// A pending restriction denies claimAttempt for the callback that
+		// ends an unsettled attempt; confirmed owners with an active
+		// operation either already carry a principal (attemptOperationID
+		// valid) or hold a synchronous lease claim that finishes without a
+		// callback. With no Store claim, commit only the narrowing and
+		// never let that consume evidence of an unsettled target.
 		change := &inventoryChange{placement: record}
 		if active && !input.represented(report) {
 			change.keepPositive = input.attemptBarrier(report, denial)
@@ -404,8 +409,7 @@ func (input inventoryInput) represented(report assessedReport) bool {
 		if record.Attempt != "" {
 			return false
 		}
-		if !record.ConflictOwnersUnknown && report.survivor != survivorUnchanged &&
-			(report.survivor != survivorRetained || !input.preservesRetention(report)) {
+		if !record.ConflictOwnersUnknown && input.independentSurvivor(report) {
 			return false
 		}
 		candidates := placementCandidateBackends(record)

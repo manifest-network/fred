@@ -119,8 +119,11 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 		return change
 	}
 	change.lifecycle = &c
-	if record.Attempt != "" && c.backend == "" && owner.attemptMarker(report.name) == markerUsable {
-		return change // Preserve the attempt marker and any existing storage pin.
+	if record.Attempt != "" && owner.attemptMarker(report.name) == markerUsable &&
+		(c.backend == "" || (c.retired && c.backend == report.name &&
+			(report.principal.tenant == "" || c.acceptsTenant(report.principal.tenant)))) {
+		report.narrow(&c)
+		return change // Preserve an intact attempt marker, storage pin, or retired owner.
 	}
 	if owner.canPinRetention(report, candidate, complete) {
 		c.localStorage = report.storageID

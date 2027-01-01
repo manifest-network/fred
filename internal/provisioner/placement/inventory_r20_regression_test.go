@@ -1,0 +1,543 @@
+package placement
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/manifest-network/fred/internal/backend"
+)
+
+func TestDetachedAbsentDisputeBlocksLifecycleAuthorization(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440680"
+	f := newR5SweepFixture(t)
+	s := f.store
+
+	id := requireLifecycleID(t, "9901")
+	f.projectFull(t, []backend.ProvisionInfo{{
+		LeaseUUID:           lease,
+		BackendName:         "backend-a",
+		Tenant:              "tenant-a",
+		ProviderUUID:        freshTestProviderUUID,
+		LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id.String()},
+	}}, nil, nil, nil)
+	require.True(t, s.CurrentLifecycle(lease).Authorized())
+
+	// Delete placement so only the detached lifecycle capability survives.
+	requireDeleteRecord(t, s, lease)
+	undisputed, err := s.authorizeLifecycle(lease, id)
+	require.NoError(t, err)
+	require.Equal(t, LifecycleVerdictTeardownOnly, undisputed.Verdict())
+
+	// Persist an Absent=true dispute on the detached capability via topology
+	// metadata (e.g., from a maintenance-protected sweep or reopen) and verify
+	// OpenStore accepts it and blocks detached teardown authority.
+	s.mu.Lock()
+	nextMeta := s.topologyMetadataLocked()
+	nextMeta.InventoryDisputes = map[string]inventoryDispute{
+		lease: {Revision: 0, Absent: true, Backends: []string{"backend-a"}},
+	}
+	require.NoError(t, s.updateRuntimeAuthority(func(tx *bolt.Tx) error {
+		return putTopologyMetadata(tx, nextMeta)
+	}))
+	s.inventoryDisputes = nextMeta.InventoryDisputes
+	s.mu.Unlock()
+	dispute, hasDispute := s.inventoryDisputes[lease]
+	require.True(t, hasDispute)
+	require.True(t, dispute.Absent)
+	require.Zero(t, dispute.Revision)
+
+	// Absent dispute must withdraw detached teardown authority across
+	// authorizeLifecycle, CurrentLifecycle, and retireLifecycle, including after reopen.
+	checkBlocked := func(store *Store) {
+		t.Helper()
+		auth, authErr := store.authorizeLifecycle(lease, id)
+		require.NoError(t, authErr)
+		require.Equal(t, LifecycleVerdictUnusable, auth.Verdict())
+		require.Equal(t, LifecycleVerdictUnusable, store.CurrentLifecycle(lease).Verdict())
+		retired, retireErr := store.retireLifecycle(lease, id)
+		require.NoError(t, retireErr)
+		require.Equal(t, LifecycleVerdictUnusable, retired.Verdict())
+	}
+	checkBlocked(s)
+
+	path := s.db.Path()
+	require.NoError(t, s.Close())
+	reopened, err := newStoreForTest(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	require.NoError(t, configureBackendTopologyForTest(reopened, []string{"backend-a", "backend-b"}))
+	require.True(t, reopened.inventoryDisputes[lease].Absent)
+	checkBlocked(reopened)
+}
+
+func TestRetiredOwnerWithPendingAttemptSurvivesMatchingRetentionAndRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		retentionOwner string
+		confirmAttempt bool
+	}{
+		{name: "matching-tenant-then-refuse", retentionOwner: "tenant-test"},
+		{name: "anonymous-then-refuse", retentionOwner: ""},
+		{name: "matching-tenant-then-confirm", retentionOwner: "tenant-test", confirmAttempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const lease = "550e8400-e29b-41d4-a716-446655440681"
+			f := newR5SweepFixture(t)
+			s := f.store
+
+			op1 := requireOperationID(t, "9910")
+			id1 := lifecycleIDFromOperation(t, op1)
+			attempt1 := requireTypedAttempt(t, s, lease, "backend-a", op1)
+			applied, err := confirmAttemptForTest(s, attempt1)
+			require.NoError(t, err)
+			require.True(t, applied)
+
+			retired, err := s.retireLifecycle(lease, id1)
+			require.NoError(t, err)
+			require.True(t, retired.RetiredNow())
+			require.True(t, s.lifecycleCache[lease].retired)
+			require.False(t, s.lifecycleCache[lease].quarantined)
+
+			// Start a new attempt on the same backend over the retired owner.
+			op2 := requireOperationID(t, "9911")
+			id2 := lifecycleIDFromOperation(t, op2)
+			requireTypedAttempt(t, s, lease, "backend-a", op2)
+			require.True(t, s.lifecycleCache[lease].retired)
+			require.False(t, s.lifecycleCache[lease].quarantined)
+
+			// Complete sweep observing normal retention for the retired owner
+			// must NOT quarantine the retired owner or downgrade attemptMarker.
+			f.projectFull(t, nil, []backend.RetainedLease{{
+				LeaseUUID: lease,
+				Tenant:    tc.retentionOwner,
+			}}, nil, nil)
+			c := s.lifecycleCache[lease]
+			require.True(t, c.retired)
+			require.False(t, c.quarantined, "matching retention during pending attempt must not quarantine healthy retired owner")
+			require.Equal(t, StateConfirmed, s.Lookup(lease).State())
+			require.Equal(t, "backend-a", s.Lookup(lease).Attempt)
+
+			if tc.confirmAttempt {
+				// Because attemptMarker stayed markerUsable, exact inventory for op2 still promotes cleanly.
+				f.projectFull(t, []backend.ProvisionInfo{{
+					LeaseUUID:           lease,
+					BackendName:         "backend-a",
+					Tenant:              "tenant-test",
+					ProviderUUID:        freshTestProviderUUID,
+					LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id2.String()},
+				}}, nil, nil, nil)
+				require.Empty(t, s.Lookup(lease).Attempt)
+				require.Equal(t, id2, s.CurrentLifecycle(lease).ID())
+				return
+			}
+
+			// Refusing op2 must leave the retired owner intact and restorable across subsequent sweeps.
+			refused, err := refuseOperationForTest(s, lease, "backend-a", op2)
+			require.NoError(t, err)
+			require.True(t, refused)
+			require.True(t, s.lifecycleCache[lease].retired)
+			require.False(t, s.lifecycleCache[lease].quarantined)
+			res, err := s.reserveRestoreSource(lease)
+			require.NoError(t, err)
+			s.releaseRestoreSource(res)
+
+			// Follow-up retention sweep must NOT escalate to StateUnusable / ConflictOwnersUnknown.
+			f.projectFull(t, nil, []backend.RetainedLease{{
+				LeaseUUID: lease,
+				Tenant:    tc.retentionOwner,
+			}}, nil, nil)
+			require.Equal(t, StateConfirmed, s.Lookup(lease).State())
+			require.False(t, s.Lookup(lease).ConflictOwnersUnknown)
+			res2, err := s.reserveRestoreSource(lease)
+			require.NoError(t, err)
+			s.releaseRestoreSource(res2)
+		})
+	}
+}
+
+func TestCompareAttemptOwnerRejectsForeignAndLegacyGenerationsOnHeldAndStorageLocalOwners(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440682"
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op2 := requireOperationID(t, "9920")
+	id2 := lifecycleIDFromOperation(t, op2)
+	gen0 := requireLifecycleID(t, "9921")
+
+	for _, tc := range []struct {
+		name string
+		cap  lifecycleCapability
+		gen  LifecycleObservation
+	}{
+		{
+			name: "held-quarantined-typed-foreign",
+			cap:  lifecycleCapability{quarantined: true, attemptBackend: "backend-a", attemptID: id2},
+			gen:  LifecycleObservation{Kind: LifecycleObservationTyped, ID: gen0},
+		},
+		{
+			name: "held-quarantined-legacy",
+			cap:  lifecycleCapability{quarantined: true, attemptBackend: "backend-a", attemptID: id2},
+			gen:  LifecycleObservation{Kind: LifecycleObservationLegacy},
+		},
+		{
+			name: "held-invalid-marker-legacy",
+			cap:  lifecycleCapability{quarantined: true},
+			gen:  LifecycleObservation{Kind: LifecycleObservationLegacy},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := inventoryInput{
+				owner: inventoryOwner{
+					lease:        lease,
+					providerUUID: freshTestProviderUUID,
+					record: Placement{
+						Attempt:                "backend-a",
+						attemptOperationID:     op2,
+						attemptRequestSnapshot: req,
+						Conflict:               true,
+						untrustedPositive:      true,
+						ConflictBackends:       []string{"backend-a"},
+						revision:               5,
+					},
+					capability:    tc.cap,
+					exists:        true,
+					hasCapability: true,
+				},
+				report: inventoryReport{
+					kind:       provisionReport,
+					name:       "backend-a",
+					reporters:  []string{"backend-a"},
+					sole:       true,
+					generation: tc.gen,
+					principal:  runtimePrincipal{tenant: req.Tenant(), providerUUID: freshTestProviderUUID},
+				},
+				observed:   true,
+				only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+				protection: inventoryWritable,
+				complete:   true,
+				now:        time.Unix(1700000000, 0),
+			}
+			change, ok := in.decide().(*inventoryChange)
+			require.True(t, ok, "expected *inventoryChange, got %T", in.decide())
+			require.True(t, change.placement.ConflictOwnersUnknown, "foreign/legacy generation on held attempt must set ConflictOwnersUnknown")
+			require.False(t, change.placement.CanResolveUntrustedPositive("backend-a"))
+		})
+	}
+
+	// Unheld storage-local retained owner (c.backend == "", c.localStorage valid, c.localTenant == "tenant-a")
+	// with cross-tenant attempt op2 ("tenant-test") observing live non-attempt generation gen0 or Legacy.
+	for _, genKind := range []string{"typed-foreign", "legacy"} {
+		t.Run("storage-local-unheld/"+genKind, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			s := f.store
+			f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease, Tenant: "tenant-a"}}, nil, nil)
+			before := s.lifecycleCache[lease]
+			require.Empty(t, before.backend)
+			require.True(t, before.localStorage.Valid())
+			require.Equal(t, "tenant-a", before.localTenant)
+
+			requireTypedAttempt(t, s, lease, "backend-a", op2)
+			gen := &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy}
+			if genKind == "typed-foreign" {
+				gen = &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: gen0.String()}
+			}
+			f.projectFull(t, []backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-a",
+				Tenant:              req.Tenant(),
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: gen,
+			}}, nil, nil, nil)
+
+			got := s.Lookup(lease)
+			require.Equal(t, StateUnusable, got.State())
+			require.True(t, got.ConflictOwnersUnknown, "non-attempt live generation over storage-local retained owner must contradict")
+			_, err := s.reserveRestoreSource(lease)
+			require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+		})
+	}
+}
+
+func TestCrossTenantRetentionDuringAttemptRefutesPinnedAndRetiredIncumbent(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440683"
+	op2 := requireOperationID(t, "9930")
+
+	for _, mode := range []string{"pinned-storage-only", "pinned-with-backend", "retired-owner"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			s := f.store
+			switch mode {
+			case "pinned-storage-only":
+				f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease, Tenant: "tenant-a"}}, nil, nil)
+			case "pinned-with-backend":
+				id1 := requireLifecycleID(t, "9931")
+				f.projectFull(t, []backend.ProvisionInfo{{
+					LeaseUUID:           lease,
+					BackendName:         "backend-a",
+					Tenant:              "tenant-a",
+					ProviderUUID:        freshTestProviderUUID,
+					LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id1.String()},
+				}}, nil, nil, nil)
+				f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease, Tenant: "tenant-a"}}, nil, nil)
+				require.True(t, s.lifecycleCache[lease].localStorage.Valid())
+			case "retired-owner":
+				id1 := requireLifecycleID(t, "9932")
+				f.projectFull(t, []backend.ProvisionInfo{{
+					LeaseUUID:           lease,
+					BackendName:         "backend-a",
+					Tenant:              "tenant-a",
+					ProviderUUID:        freshTestProviderUUID,
+					LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id1.String()},
+				}}, nil, nil, nil)
+				retired, err := s.retireLifecycle(lease, id1)
+				require.NoError(t, err)
+				require.True(t, retired.RetiredNow())
+			}
+
+			// Start cross-tenant attempt op2 ("tenant-test" != "tenant-a") on backend-a.
+			requireTypedAttempt(t, s, lease, "backend-a", op2)
+
+			// Observe retentionReport carrying op2's tenant ("tenant-test") — contradicts tenant-a's retained/retired owner.
+			f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease, Tenant: "tenant-test"}}, nil, nil)
+			got := s.Lookup(lease)
+			require.Equal(t, StateUnusable, got.State())
+			require.True(t, got.ConflictOwnersUnknown, "cross-tenant retention during attempt must refute %s", mode)
+			require.False(t, got.CanResolveUntrustedPositive("backend-a"))
+			_, err := s.reserveRestoreSource(lease)
+			require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+		})
+	}
+}
+
+func TestUnownedHoldRestrictTenantEscalatesToUnknownOwnersOnPeerConflict(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440684"
+	owner := inventoryOwner{
+		lease:        lease,
+		providerUUID: freshTestProviderUUID,
+		record: Placement{
+			SetAt:             time.Unix(1700000000, 0),
+			Conflict:          true,
+			untrustedPositive: true,
+			ConflictBackends:  []string{"backend-a"},
+			revision:          3,
+		},
+		exists:        true,
+		hasCapability: false,
+	}
+	prior := inventoryDispute{
+		Revision:       3,
+		Backends:       []string{"backend-a"},
+		RestrictTenant: "tenant-a",
+	}
+	in := inventoryInput{
+		owner: owner,
+		report: inventoryReport{
+			kind:       provisionReport,
+			name:       "backend-b",
+			reporters:  []string{"backend-b"},
+			sole:       true,
+			generation: LifecycleObservation{Kind: LifecycleObservationLegacy},
+		},
+		prior:      prior,
+		observed:   true,
+		only:       inventoryPositiveObservation{backendName: "backend-b", class: inventoryPositiveProvision},
+		protection: inventoryWritable,
+		complete:   true,
+		now:        time.Unix(1700000010, 0),
+	}
+	change, ok := in.decide().(*inventoryChange)
+	require.True(t, ok, "expected *inventoryChange, got %T", in.decide())
+	require.True(t, change.placement.ConflictOwnersUnknown, "peer conflict over unowned hold with RestrictTenant must escalate to ConflictOwnersUnknown")
+	require.Equal(t, []string{"backend-a", "backend-b"}, change.placement.ConflictBackends)
+}
+
+func TestMaintenancePendingNewTenantPreservesHoldAndRetentionBarrier(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440685"
+	owner := inventoryOwner{
+		lease:         lease,
+		providerUUID:  freshTestProviderUUID,
+		record:        Placement{Backend: "backend-a", revision: 9},
+		capability:    lifecycleCapability{backend: "backend-a"},
+		exists:        true,
+		hasCapability: true,
+	}
+	pin := testBackendStorageID("backend-a")
+
+	for _, tc := range []struct {
+		name         string
+		report       inventoryReport
+		only         inventoryPositiveObservation
+		wantFenced   bool
+		wantRecovery bool
+	}{
+		{
+			name: "complete-retention-with-new-tenant",
+			report: inventoryReport{
+				kind:      retentionReport,
+				name:      "backend-a",
+				reporters: []string{"backend-a"},
+				sole:      true,
+				principal: runtimePrincipal{tenant: "tenant-a"},
+				storageID: pin,
+			},
+			only:         inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+			wantRecovery: true,
+		},
+		{
+			name: "overlap-with-new-tenant",
+			report: inventoryReport{
+				kind:       overlapReport,
+				name:       "backend-a",
+				reporters:  []string{"backend-a"},
+				generation: LifecycleObservation{Kind: LifecycleObservationLegacy},
+				principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+				retention:  runtimePrincipal{tenant: "tenant-a"},
+				storageID:  pin,
+			},
+			only:         inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+			wantRecovery: true,
+		},
+		{
+			name: "unpaired-provision-with-new-tenant",
+			report: inventoryReport{
+				kind:       unpairedProvisionReport,
+				name:       "backend-a",
+				reporters:  []string{"backend-a"},
+				generation: LifecycleObservation{Kind: LifecycleObservationLegacy},
+				principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+				storageID:  pin,
+			},
+			only:         inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+			wantRecovery: true,
+		},
+		{
+			name: "untrusted-unpaired-retention-with-new-tenant",
+			report: inventoryReport{
+				kind:      unpairedRetentionReport,
+				name:      "backend-a",
+				reporters: []string{"backend-a"},
+				untrusted: true,
+				principal: runtimePrincipal{tenant: "tenant-a"},
+				storageID: pin,
+			},
+			only:         inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+			wantRecovery: true,
+		},
+		{
+			name: "clean-live-provision-with-new-tenant-stays-fenced",
+			report: inventoryReport{
+				kind:       provisionReport,
+				name:       "backend-a",
+				reporters:  []string{"backend-a"},
+				sole:       true,
+				generation: LifecycleObservation{Kind: LifecycleObservationLegacy},
+				principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+				storageID:  pin,
+			},
+			only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+			wantFenced: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := inventoryInput{
+				owner:      owner,
+				report:     tc.report,
+				observed:   true,
+				only:       tc.only,
+				protection: inventoryMaintenancePending,
+				complete:   true,
+				now:        time.Unix(1700000000, 0),
+			}
+			batch := inventoryBatch{
+				result: projectionResult{
+					Fenced:              make(map[string]struct{}),
+					unresolvedPositives: make(map[string]struct{}),
+				},
+			}
+			require.NoError(t, batch.stage(in))
+			d, hasDispute := batch.disputes[lease]
+			require.True(t, hasDispute)
+			require.Equal(t, "tenant-a", d.RestrictTenant)
+			if tc.wantFenced {
+				require.False(t, batch.requiresRecovery)
+				require.Empty(t, batch.result.unresolvedPositives)
+				return
+			}
+			require.True(t, batch.requiresRecovery, "hold/retention with new tenant under pending maintenance must keep unaccountedPositive")
+			require.Contains(t, batch.result.unresolvedPositives, lease)
+		})
+	}
+}
+
+func TestMultiBackendOwnershipDisputeWithdrawsLifecycleAndStoragePin(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-446655440686"
+	for _, mode := range []string{"live", "pinned"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newR5SweepFixture(t)
+			s := f.store
+			id := requireLifecycleID(t, "9940")
+			f.projectFull(t, []backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-a",
+				Tenant:              "tenant-a",
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id.String()},
+			}}, nil, nil, nil)
+			if mode == "pinned" {
+				f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease, Tenant: "tenant-a"}}, nil, nil)
+				require.True(t, s.lifecycleCache[lease].localStorage.Valid())
+			} else {
+				require.True(t, s.CurrentLifecycle(lease).Authorized())
+			}
+
+			// Simultaneous contradiction from backend-a (wrong tenant) and competing report from backend-b.
+			f.projectFull(t, []backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-a",
+				Tenant:              "tenant-b",
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id.String()},
+			}}, nil, []backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-b",
+				Tenant:              "tenant-a",
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationLegacy},
+			}}, nil)
+
+			got := s.Lookup(lease)
+			require.Equal(t, StateUnusable, got.State())
+			require.True(t, got.ConflictOwnersUnknown)
+			require.Equal(t, []string{"backend-a", "backend-b"}, got.ConflictBackends)
+			c := s.lifecycleCache[lease]
+			require.True(t, c.quarantined, "2-backend disputeOwnership must quarantine lifecycle capability")
+			require.False(t, c.localStorage.Valid(), "2-backend disputeOwnership must strip localStorage pin")
+
+			// Reopen and verify the withdrawn capability and stripped storage pin persist,
+			// and a subsequent clean sweep on backend-a cannot resurrect authority or restore access.
+			path := s.db.Path()
+			require.NoError(t, s.Close())
+			reopened, err := newStoreForTest(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+			require.NoError(t, configureBackendTopologyForTest(reopened, []string{"backend-a", "backend-b"}))
+			require.True(t, reopened.lifecycleCache[lease].quarantined)
+			require.False(t, reopened.lifecycleCache[lease].localStorage.Valid())
+
+			rf := bindR5SweepFixture(t, reopened)
+			rf.projectFull(t, []backend.ProvisionInfo{{
+				LeaseUUID:           lease,
+				BackendName:         "backend-a",
+				Tenant:              "tenant-a",
+				ProviderUUID:        freshTestProviderUUID,
+				LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id.String()},
+			}}, nil, nil, nil)
+			require.False(t, reopened.CurrentLifecycle(lease).Authorized(), "quarantined capability must stay unusable after 2-backend disputeOwnership")
+			require.True(t, reopened.lifecycleCache[lease].quarantined)
+			require.False(t, reopened.lifecycleCache[lease].localStorage.Valid())
+			_, err = reopened.reserveRestoreSource(lease)
+			require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+		})
+	}
+}
