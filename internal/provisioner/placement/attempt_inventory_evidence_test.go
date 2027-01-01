@@ -264,9 +264,14 @@ func TestQuarantinedAttemptSeparatesIncumbentTenant(t *testing.T) {
 	require.True(t, saved.localStorage.Valid())
 	row.Tenant, row.LifecycleGeneration = "tenant-test", nil
 	f.projectFull(t, []backend.ProvisionInfo{row}, nil, nil, nil)
-	require.Equal(t, op, f.store.Lookup(lease).AttemptOperationID())
+	// An Unknown live generation naming the cross-tenant attempt places a
+	// reversible hold (blocking premature refusal or incumbent restore) without
+	// destroying the attempt; exact Typed(op) lifts the hold cleanly.
+	require.True(t, f.store.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
+	require.Equal(t, "backend-a", f.store.Lookup(lease).Attempt)
 	row.LifecycleGeneration = &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: op.String()}
 	f.projectFull(t, []backend.ProvisionInfo{row}, nil, nil, nil)
+	require.Equal(t, op, f.store.Lookup(lease).AttemptOperationID())
 	require.Equal(t, saved, f.store.lifecycleCache[lease])
 	requireRetiredSource(t, f.store, false)
 	a := f.coordinator.tryClaimRecoveryCallback(lease, op)

@@ -126,6 +126,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 	if limit == "" && owner.firstDiscovery(report.name) && report.incumbentTenant != "" {
 		limit = report.incumbentTenant
 	}
+	hadLimit := limit != ""
 	refuted := report.refutes(record)
 	pending := prior.active()
 	if !pending && !refuted && limit == "" {
@@ -179,7 +180,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 	if d.kind() == disputePeers &&
 		(priorRefuted || report.survivor == survivorRefuted ||
 			(!report.foreignBackend && report.identity == ownerContradiction) ||
-			(!owner.hasCapability && prior.RestrictTenant != "")) {
+			(!owner.hasCapability && (prior.RestrictTenant != "" || hadLimit))) {
 		d.RequireConflict = true
 	}
 	return d

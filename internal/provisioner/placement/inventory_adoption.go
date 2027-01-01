@@ -75,7 +75,8 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 			// An earlier generation discovered alongside an unowned attempt
 			// must agree with that attempt's tenant even when the first read
 			// omits its legacy principal, matching a direct cross-tenant read.
-			if !c.principal.valid() && c.localTenant == "" && record.attemptRequestSnapshot.Valid() {
+			if !c.principal.valid() && c.localTenant == "" && record.attemptRequestSnapshot.Valid() &&
+				record.attemptRequestSnapshot.ProviderUUID() == owner.providerUUID {
 				c.localTenant = record.attemptRequestSnapshot.Tenant()
 			}
 		case ownerNeutral:
@@ -114,6 +115,9 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 
 func (owner inventoryOwner) incumbentRetentionBound(report assessedReport) bool {
 	prior, record := owner.capability, owner.record
+	if prior.localTenant == "" && !prior.principal.valid() && report.priorTenant != "" && report.namesOwner(prior) {
+		prior.localTenant = report.priorTenant
+	}
 	tenantMatch := (report.principal.tenant == "" && prior.acceptsTenant(record.attemptRequestSnapshot.Tenant())) ||
 		(report.principal.tenant != "" && prior.acceptsTenant(report.principal.tenant))
 	return report.incumbentTenant != "" ||
@@ -147,7 +151,8 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 	}
 	c.quarantined = true
 	report.narrow(&c)
-	change.retained = !record.unusable && !candidate.Conflict && record.Attempt == "" && c.backend != "" && c.localStorage.Valid()
+	change.retained = !record.unusable && !candidate.Conflict && record.Attempt == "" &&
+		c.backend != "" && c.localStorage.Valid() && c.localStorage == report.storageID
 	return change
 }
 

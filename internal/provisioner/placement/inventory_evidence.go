@@ -60,6 +60,7 @@ type assessedReport struct {
 	inventoryReport
 	identity        ownerEvidence
 	incumbentTenant string
+	priorTenant     string
 	foreignBackend  bool
 	requireConflict bool
 	survivor        survivorEvidence
@@ -93,10 +94,12 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 	if report.kind == noReport {
 		return assessedReport{inventoryReport: report}
 	}
-	if owner.capability.localTenant == "" && priorTenant != "" {
+	inheritedTenant := ""
+	if owner.capability.localTenant == "" && !owner.capability.principal.valid() && priorTenant != "" {
 		owner.capability.localTenant = priorTenant
+		inheritedTenant = priorTenant
 	}
-	result := assessedReport{inventoryReport: report}
+	result := assessedReport{inventoryReport: report, priorTenant: inheritedTenant}
 	p, c := owner.record, owner.capability
 	if report.name != "" {
 		if p.Backend != "" || p.Attempt != "" {
@@ -398,6 +401,16 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 			return ownerContradiction
 		}
 		attempt = attempt && request.Tenant() == observed.tenant
+	}
+	if unknown && (c.backend == name || (c.backend == "" && record.Backend == name && c.localStorage.Valid())) {
+		if c.backend == "" && c.localStorage != report.storageID {
+			return ownerContradiction
+		}
+		// Place a durable hold blocking refusal and incumbent restore while
+		// still letting exact Typed(attemptID) settle the pending attempt.
+		if !current || (strings.TrimSpace(observed.tenant) == "" && request.Valid() && !c.acceptsTenant(request.Tenant())) {
+			return ownerRejected
+		}
 	}
 	switch {
 	case attempt && !unknown:

@@ -177,9 +177,13 @@ func (input inventoryInput) decide() inventoryDecision {
 	if !active && report.kind != noReport {
 		change = owner.project(report, input.complete, input.now)
 		if change != nil && record.Attempt != "" && record.Conflict && !record.CanResolveUntrustedPositive(report.name) &&
-			input.complete && input.observed && !input.prior.active() && !denial.active() &&
-			!report.refutes(record) && candidatesCover(record, report.reporters) {
-			change.keepPositive = identifiedAttempt
+			input.observed {
+			if input.complete && !input.prior.active() && !denial.active() &&
+				!report.refutes(record) && candidatesCover(record, report.reporters) {
+				change.keepPositive = identifiedAttempt
+			} else {
+				change.keepPositive = unaccountedPositive
+			}
 		}
 	}
 	if deferAdoption && change == nil && denial.RestrictTenant != "" {
@@ -444,7 +448,7 @@ func (p Placement) permanentConflict() bool {
 
 func (report assessedReport) refutes(record Placement) bool {
 	if record.permanentConflict() {
-		if report.kind == multipleReporters && !candidatesCover(record, report.reporters) {
+		if len(report.reporters) > 0 && !candidatesCover(record, report.reporters) {
 			return true
 		}
 		return !record.ConflictOwnersUnknown &&
