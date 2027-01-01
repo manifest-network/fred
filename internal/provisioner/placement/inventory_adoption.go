@@ -131,7 +131,7 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 	}
 	c.quarantined = true
 	report.narrow(&c)
-	change.retained = !candidate.Conflict && record.Attempt == "" && c.backend != "" && c.localStorage.Valid()
+	change.retained = !record.unusable && !candidate.Conflict && record.Attempt == "" && c.backend != "" && c.localStorage.Valid()
 	return change
 }
 

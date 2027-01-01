@@ -202,7 +202,15 @@ func (input inventoryInput) deferObservation(report assessedReport, denial inven
 func (input inventoryInput) attemptBarrier(report assessedReport, denial inventoryDispute) inventoryBarrier {
 	p, c := input.owner.record, input.owner.capability
 	if !input.complete || !input.observed || input.prior.active() || denial.active() ||
-		!input.owner.exists || p.unusable || p.revision == 0 || !report.sole {
+		!input.owner.exists || p.unusable || p.revision == 0 {
+		return unaccountedPositive
+	}
+	if input.protection == inventoryOperationActive && p.Attempt != "" &&
+		p.Conflict && p.ConflictOwnersUnknown && !report.refutes(p) &&
+		candidatesCover(p, report.reporters) {
+		return identifiedAttempt
+	}
+	if !report.sole {
 		return unaccountedPositive
 	}
 	if input.protection == inventoryClaimed && p.Attempt == "" &&
@@ -214,7 +222,7 @@ func (input inventoryInput) attemptBarrier(report assessedReport, denial invento
 	protected := input.protection == inventoryClaimed || input.protection == inventoryOperationActive ||
 		(input.protection == inventoryWritable && report.identity == ownerPending)
 	if !protected || p.Attempt == "" || p.Attempt != report.name ||
-		(p.Backend != "" && p.Backend != report.name) || (p.Conflict && !p.CanResolveUntrustedPositive(report.name)) ||
+		(p.Backend != "" && p.Backend != report.name) ||
 		report.kind != provisionReport || !report.principal.valid() ||
 		(report.identity != ownerMatching && report.identity != ownerPending) ||
 		input.only != (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveProvision}) {
@@ -274,9 +282,14 @@ func (report assessedReport) newTenant(record Placement, c lifecycleCapability) 
 
 func (owner inventoryOwner) project(report assessedReport, complete bool, now time.Time) *inventoryChange {
 	record, exists, c := owner.record, owner.exists, owner.capability
-	if record.unusable && !record.Conflict && (c.backend == "" || c.backend != report.name) {
-		// A damaged placement needs a surviving independent owner before
-		// a single reporter can repair it.
+	if record.unusable && !record.Conflict &&
+		(c.backend == "" || c.backend != report.name || report.kind != provisionReport ||
+			c.rawCorrupt || c.retired || c.localStorage.Valid() ||
+			(!c.usable() && !c.needsPersistence) ||
+			(c.usable() && report.generation.Kind == LifecycleObservationUnknown)) {
+		// A damaged placement cannot be repaired by retention, a retired or
+		// storage-pinned capability, an already-persisted quarantine, or an
+		// unknown generation on a usable owner.
 		return &inventoryChange{placement: projectConflict(record, true, report.reporters, now)}
 	}
 	if report.kind == multipleReporters || (record.Conflict && !record.CanResolveUntrustedPositive(report.name)) {
@@ -355,7 +368,7 @@ func (report assessedReport) reaffirmsOwner() bool {
 func (report assessedReport) coversHold(record Placement, c lifecycleCapability) bool {
 	// A quarantined marker alone does not identify an owner. The
 	// retained incumbent must still be named in both durable records.
-	incumbent := report.identity == ownerPending && record.Backend == report.name && c.backend == report.name
+	incumbent := report.identity == ownerPending && record.Backend == report.name && report.namesOwner(c)
 	return report.sole && !record.unusable && record.CanResolveUntrustedPositive(report.name) &&
 		(c.usable() || incumbent) && lifecycleBindingProblem(record, c) == ""
 }
@@ -377,15 +390,29 @@ func (report assessedReport) canReaffirm(lease string, record Placement, c lifec
 		(report.generation.Kind == LifecycleObservationTyped && report.principal == c.principal))
 }
 
+func candidatesCover(record Placement, reporters []string) bool {
+	if len(reporters) == 0 {
+		return false
+	}
+	candidates := placementCandidateBackends(record)
+	for _, name := range reporters {
+		if _, covered := candidates[name]; !covered {
+			return false
+		}
+	}
+	return true
+}
+
 func (report assessedReport) refutes(record Placement) bool {
-	if report.kind == multipleReporters {
-		return true
-	}
 	if record.Conflict && !record.untrustedPositive {
-		return !record.ConflictOwnersUnknown && report.name != "" &&
-			(report.survivor == survivorRefuted || (!report.foreignBackend && report.identity == ownerContradiction))
+		if report.kind == multipleReporters && !candidatesCover(record, report.reporters) {
+			return true
+		}
+		return !record.ConflictOwnersUnknown &&
+			(report.requireConflict || report.survivor == survivorRefuted ||
+				(report.name != "" && !report.foreignBackend && report.identity == ownerContradiction))
 	}
-	return report.identity == ownerContradiction
+	return report.kind == multipleReporters || report.identity == ownerContradiction
 }
 
 // Only an already known retention owner may be reaffirmed on a partial
@@ -431,13 +458,7 @@ func (input inventoryInput) represented(report assessedReport) bool {
 		if !record.ConflictOwnersUnknown && input.independentSurvivor(report) {
 			return false
 		}
-		candidates := placementCandidateBackends(record)
-		for _, name := range report.reporters {
-			if _, covered := candidates[name]; !covered {
-				return false
-			}
-		}
-		return true
+		return candidatesCover(record, report.reporters)
 	}
 	if report.kind == overlapReport {
 		return report.repeatsOwner(record)

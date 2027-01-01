@@ -40,16 +40,17 @@ const (
 )
 
 type inventoryReport struct {
-	kind         inventoryReportKind
-	reporters    []string
-	name         string
-	generation   LifecycleObservation
-	principal    runtimePrincipal
-	retention    runtimePrincipal
-	storageID    backendidentity.ID
-	sole         bool
-	untrusted    bool
-	hasRetention bool
+	kind          inventoryReportKind
+	reporters     []string
+	name          string
+	generation    LifecycleObservation
+	principal     runtimePrincipal
+	retention     runtimePrincipal
+	storageID     backendidentity.ID
+	sole          bool
+	untrusted     bool
+	hasRetention  bool
+	attemptReport *inventoryReport
 }
 
 // An assessedReport carries both the authority verdict and the one
@@ -149,9 +150,9 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		}
 		// An overlap at a competing backend says nothing about the incumbent's
 		// own generation. Keep the ordinary peer dispute until that peer retires.
-		peer := result.foreignBackend && (p.Backend != "" || p.Attempt != "")
+		peer := result.foreignBackend
 		result.requireConflict = report.overlaps() && result.identity == ownerContradiction && !peer
-		if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name) {
+		if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name || p.unownedHoldReporter() == report.name) {
 			switch {
 			case result.identity == ownerContradiction:
 				result.survivor = survivorRefuted
@@ -160,6 +161,20 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 				result.survivor = survivorHeld
 			case report.kind == retentionReport:
 				result.survivor = survivorRetained
+			}
+		}
+	}
+	if report.attemptReport != nil {
+		attempt := owner.assess(*report.attemptReport, priorTenant)
+		if attempt.requireConflict {
+			result.requireConflict = true
+		}
+		switch attempt.survivor {
+		case survivorRefuted:
+			result.survivor = survivorRefuted
+		case survivorHeld, survivorRetained:
+			if result.survivor != survivorRefuted {
+				result.survivor = survivorHeld
 			}
 		}
 	}

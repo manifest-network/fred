@@ -119,6 +119,7 @@ func (projector *inventoryProjector) matchesStore(store *Store) bool {
 func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease string) inventoryReport {
 	rows := projection.AbsenceEvidence.Lease(s.inventoryEvidence, lease)
 	report := inventoryReport{reporters: rows.Reporters()}
+	p := s.cache[lease]
 	switch len(report.reporters) {
 	case 0:
 		return report
@@ -127,8 +128,7 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 	default:
 		// A competing reporter cannot erase independent evidence from
 		// the incumbent. Keep all candidates, never elect a winner.
-		p := s.cache[lease]
-		for _, name := range [...]string{p.Backend, s.lifecycleCache[lease].backend, p.Attempt} {
+		for _, name := range [...]string{p.Backend, s.lifecycleCache[lease].backend, p.Attempt, p.unownedHoldReporter()} {
 			if name != "" && slices.Contains(report.reporters, name) {
 				report.name = name
 				break
@@ -139,6 +139,21 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 			return report
 		}
 	}
+	s.populateReportLocked(projection, rows, lease, &report)
+	if len(report.reporters) > 1 && p.Attempt != "" && p.Attempt != report.name && slices.Contains(report.reporters, p.Attempt) {
+		attempt := inventoryReport{reporters: report.reporters, name: p.Attempt}
+		s.populateReportLocked(projection, rows, lease, &attempt)
+		report.attemptReport = &attempt
+	}
+	return report
+}
+
+func (s *Store) populateReportLocked(
+	projection inventoryProjection,
+	rows inventory.LeaseObservation,
+	lease string,
+	report *inventoryReport,
+) {
 	name := report.name
 	report.sole = projection.coverage.SingleReporter(lease).Matches(s.inventoryEvidence, lease, name)
 	provision, live := rows.Provision(name)
@@ -159,7 +174,8 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 			// The peer still forces a conflict. Compare both halves before
 			// deciding what independent evidence survives its retirement.
 			report.kind, report.storageID = overlapReport, pin
-			return report.withHalves(prov, ret)
+			*report = report.withHalves(prov, ret)
+			return
 		}
 		report.untrusted = projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease)
 		unpairedProv, hasProv := rows.UnpairedProvision(name, pin)
@@ -171,10 +187,11 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 			report.kind = unpairedRetentionReport
 		default:
 			report.kind = rejectedReport
-			return report
+			return
 		}
 		report.storageID = pin
-		return report.withHalves(unpairedProv, unpairedRet)
+		*report = report.withHalves(unpairedProv, unpairedRet)
+		return
 	}
 	report.storageID = projection.backendStorageIdentities[name]
 	report.retention = runtimePrincipal{tenant: retention.Tenant(), providerUUID: retention.ProviderUUID()}
@@ -184,7 +201,6 @@ func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease str
 		report.generation = sealedLifecycleObservation(provision.LifecycleGeneration())
 		report.principal = runtimePrincipal{tenant: provision.Tenant(), providerUUID: provision.ProviderUUID()}
 	}
-	return report
 }
 
 func (report inventoryReport) withHalves(prov inventory.UnpairedProvision, ret inventory.UnpairedRetention) inventoryReport {
