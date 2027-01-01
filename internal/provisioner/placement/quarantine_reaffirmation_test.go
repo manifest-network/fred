@@ -189,8 +189,15 @@ func (fixture quarantineReaffirmationFixture) observeWithSibling(t *testing.T, s
 // Other leases must still be able to complete work on every such sweep.
 func TestInventoryDisputeBusyHoldDoesNotStallSibling(t *testing.T) {
 	const lease, sibling = reconciliationSweepLease, fencedAvailabilitySibling
-	for _, state := range []string{"live", "retired"} {
-		for _, scenario := range []string{"retention only", "missing principal", "unknown generation"} {
+	for _, tc := range []struct {
+		state     string
+		scenarios []string
+	}{
+		{"live", []string{"missing principal", "unknown generation"}},
+		{"retired", []string{"retention only", "missing principal", "unknown generation"}},
+	} {
+		state := tc.state
+		for _, scenario := range tc.scenarios {
 			t.Run(state+"/"+scenario, func(t *testing.T) {
 				f := newReaffirmationFixture(t, true)
 				setProviderControlPlaneForTest(t, f.coordinator.execution, nil)

@@ -148,7 +148,7 @@ func (s *Store) checkAttemptRefusalLocked(token AttemptToken, maySupersede bool)
 	if !matches {
 		return Placement{}, false, nil
 	}
-	if p.State() == StateUnusable {
+	if p.State() == StateUnusable || p.Conflict {
 		return Placement{}, false, fmt.Errorf("%w: lease %q", ErrUnusablePlacement, token.leaseUUID)
 	}
 	// Refusal is destructive. A target seen in inventory may already

@@ -31,6 +31,7 @@ const (
 	noBarrier inventoryBarrier = iota // only a row change can release a barrier
 	unaccountedPositive
 	identifiedAttempt
+	identifiedRetention
 	claimedAttempt
 )
 
@@ -172,16 +173,26 @@ func (input inventoryInput) deferObservation(report assessedReport, denial inven
 }
 
 // A fresh, complete report from the only endpoint can identify the
-// attempt without settling it. A disputed revision, an incomplete pair
-// or a different incumbent still requires store-wide recovery.
+// attempt or a claimed live owner's retention without stalling unrelated
+// leases. A disputed revision, an incomplete pair or a different incumbent
+// still requires store-wide recovery.
 func (input inventoryInput) attemptBarrier(report assessedReport, denial inventoryDispute) inventoryBarrier {
-	p := input.owner.record
+	p, c := input.owner.record, input.owner.capability
+	if !input.complete || !input.observed || input.prior.Revision != 0 || denial.Revision != 0 ||
+		!input.owner.exists || p.unusable || p.revision == 0 || !report.sole {
+		return unaccountedPositive
+	}
+	if input.protection == inventoryClaimed && p.Attempt == "" &&
+		p.representsRetentionFrom(report.name) && report.kind == retentionReport &&
+		report.identity == ownerNeutral && !c.retired && !c.quarantined && c.backend == report.name &&
+		input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveRetention}) {
+		return identifiedRetention
+	}
 	protected := input.protection == inventoryClaimed || input.protection == inventoryOperationActive ||
 		(input.protection == inventoryWritable && report.identity == ownerPending)
-	if !input.complete || !input.observed || input.prior.Revision != 0 || denial.Revision != 0 ||
-		!protected || !input.owner.exists || p.unusable || p.revision == 0 || p.Attempt == "" || p.Attempt != report.name ||
+	if !protected || p.Attempt == "" || p.Attempt != report.name ||
 		(p.Backend != "" && p.Backend != report.name) || (p.Conflict && !p.CanResolveUntrustedPositive(report.name)) ||
-		report.kind != provisionReport || !report.sole || !report.principal.valid() ||
+		report.kind != provisionReport || !report.principal.valid() ||
 		(report.identity != ownerMatching && report.identity != ownerPending) ||
 		input.only != (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveProvision}) {
 		return unaccountedPositive
@@ -368,6 +379,13 @@ func (input inventoryInput) represented(report assessedReport) bool {
 		return false
 	}
 	if record.Conflict && !record.untrustedPositive && !report.refutes(record) {
+		if record.Attempt != "" {
+			return false
+		}
+		if !record.ConflictOwnersUnknown && report.survivor != survivorUnchanged &&
+			(report.survivor != survivorRetained || !input.preservesRetention(report)) {
+			return false
+		}
 		candidates := placementCandidateBackends(record)
 		for _, name := range report.reporters {
 			if _, covered := candidates[name]; !covered {
@@ -410,7 +428,16 @@ func (input inventoryInput) represented(report assessedReport) bool {
 		return seen && report.repeatsOwner(record)
 	case retentionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveRetention})
-		return seen && (held || record.representsRetentionFrom(report.name))
+		if !seen {
+			return false
+		}
+		if !input.complete {
+			return held || record.representsRetentionFrom(report.name)
+		}
+		return (held && c.retired) || input.preservesRetention(report) ||
+			(record.representsRetentionFrom(report.name) &&
+				c.backend == report.name && c.quarantined && !c.retired &&
+				!c.localStorage.Valid() && !c.needsPersistence)
 	case provisionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveProvision})
 		if !seen || !present {

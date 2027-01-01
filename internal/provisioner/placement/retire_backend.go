@@ -128,7 +128,8 @@ func retirePlacementWithDispute(
 	if _, lost := p.LostBackend(); lost || (p.unusable && !p.Conflict) || p.ConflictOwnersUnknown {
 		return p, retirementUnchanged, false
 	}
-	if d.Revision == p.revision && (p.Backend == retired || p.Attempt == retired) {
+	if d.Revision == p.revision &&
+		(p.Backend == retired || p.Attempt == retired || slices.Contains(p.ConflictBackends, retired)) {
 		switch {
 		case d.unknownOwners(p, c):
 			next := projectConflict(p, true, d.Backends, p.SetAt)
@@ -553,6 +554,20 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			return nil
 		}); err != nil {
 			return err
+		}
+		for _, row := range plan.rows {
+			if !row.materializedDispute || !row.placement.Conflict || row.placement.untrustedPositive ||
+				capabilities.Get([]byte(row.leaseUUID)) != nil {
+				continue
+			}
+			encoded, encodeErr := encodeLifecycleCapability(quarantinedLifecycle())
+			if encodeErr != nil {
+				return fmt.Errorf("encode sentinel lifecycle capability %q: %w", row.leaseUUID, encodeErr)
+			}
+			plan.capabilities = append(plan.capabilities, retirementCapabilityWrite{
+				leaseUUID: row.leaseUUID, after: encoded,
+			})
+			plan.facts.LifecycleScrubbed = append(plan.facts.LifecycleScrubbed, row.leaseUUID)
 		}
 		return pending.ForEach(func(key, value []byte) error {
 			leaseUUID := string(key)

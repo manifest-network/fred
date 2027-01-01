@@ -9,6 +9,7 @@ import (
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/hmacauth"
@@ -835,4 +836,97 @@ func TestRetirementAttemptAbsenceWaitScopedToAffectedAttempt(t *testing.T) {
 		require.Equal(t, StateAttempting, s.Lookup(target).State())
 		require.Equal(t, targetOp, s.Lookup(target).AttemptOperationID())
 	})
+}
+
+// Offline retirement must also materialize active deferred disputes when the
+// retiring backend appears only in ConflictBackends (unowned holds/conflicts),
+// rather than converting surviving peers or unknown owners into lostPlacement.
+func TestRetirementOfDisputedUnownedConflict(t *testing.T) {
+	const lease, a, b, c = reconciliationSweepLease, "backend-a", "backend-b", "backend-c"
+	for _, tc := range []struct {
+		name      string
+		unowned   []string
+		hold      bool
+		dispute   inventoryDispute
+		wantState string
+		wantPeers []string
+	}{
+		{
+			name: "unowned hold with peer dispute", unowned: []string{a}, hold: true,
+			dispute:   inventoryDispute{Backends: []string{b, c}},
+			wantState: "stripped", wantPeers: []string{b, c},
+		},
+		{
+			name: "unowned hold with unknown owner dispute", unowned: []string{a}, hold: true,
+			dispute:   inventoryDispute{Backends: []string{b}},
+			wantState: "unknown",
+		},
+		{
+			name: "unowned peer conflict with third peer dispute", unowned: []string{a, b}, hold: false,
+			dispute:   inventoryDispute{Backends: []string{b, c}},
+			wantState: "stripped", wantPeers: []string{b, c},
+		},
+		{
+			name: "unowned peer conflict with ownership dispute", unowned: []string{a, b}, hold: false,
+			dispute:   inventoryDispute{Backends: []string{b}, RequireConflict: true},
+			wantState: "unknown",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			requireAdmissionBaseline(t, s, a, b, c)
+			now := time.Now().UTC()
+			p := Placement{
+				SetAt:             now,
+				Conflict:          true,
+				ConflictBackends:  tc.unowned,
+				untrustedPositive: tc.hold,
+				revision:          1,
+			}
+			s.mu.Lock()
+			s.revision++
+			p.revision = s.revision
+			encoded, err := encodePlacement(p)
+			require.NoError(t, err)
+			d := tc.dispute
+			d.Revision = p.revision
+			nextMeta := s.topologyMetadataLocked()
+			nextMeta.InventoryDisputes = map[string]inventoryDispute{lease: d}
+			err = s.updateRuntimeAuthority(func(tx *bolt.Tx) error {
+				if putErr := tx.Bucket(bucketName).Put([]byte(lease), encoded); putErr != nil {
+					return putErr
+				}
+				return putTopologyMetadata(tx, nextMeta)
+			})
+			require.NoError(t, err)
+			s.cache[lease] = p
+			s.inventoryDisputes = nextMeta.InventoryDisputes
+			s.mu.Unlock()
+
+			reopened, facts := retireBackendWithFacts(t, s, a)
+			after := reopened.Lookup(lease)
+			_, lost := after.LostBackend()
+			require.False(t, lost, "disputed unowned conflict must not become lostPlacement")
+			require.NotContains(t, facts.LostLeases, lease)
+			require.NotContains(t, reopened.inventoryDisputes, lease)
+			switch tc.wantState {
+			case "stripped":
+				require.True(t, after.Conflict)
+				require.False(t, after.ConflictOwnersUnknown)
+				require.Equal(t, tc.wantPeers, after.ConflictBackends)
+				require.Contains(t, facts.StrippedLeases, lease)
+			case "unknown":
+				require.True(t, after.Conflict)
+				require.True(t, after.ConflictOwnersUnknown)
+				require.Contains(t, facts.UnknownOwnerConflicts, lease)
+				path := reopened.db.Path()
+				require.NoError(t, reopened.Close())
+				expectation, err := NewAuthorityExpectation(freshTestProviderUUID, []string{b, c})
+				require.NoError(t, err)
+				inspection, err := InspectAuthorityFile(path, expectation)
+				require.NoError(t, err)
+				require.NotContains(t, authorityDiagnosticCodes(inspection), "placement_lifecycle_missing")
+			}
+		})
+	}
 }

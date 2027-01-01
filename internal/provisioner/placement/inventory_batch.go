@@ -65,6 +65,7 @@ type inventoryBatch struct {
 	disputes         map[string]inventoryDispute
 	retained         map[string]string
 	exactAttempts    []string
+	scopedRetentions []string
 	requiresRecovery bool
 }
 
@@ -76,6 +77,8 @@ func (batch *inventoryBatch) withhold(lease string, barrier inventoryBarrier) {
 		batch.exactAttempts = append(batch.exactAttempts, lease)
 	case identifiedAttempt:
 		// Keep the lease barrier and the durable restart marker.
+	case identifiedRetention:
+		batch.scopedRetentions = append(batch.scopedRetentions, lease)
 	default:
 		batch.requiresRecovery = true
 	}
@@ -278,7 +281,7 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 	s.clearInventoryPositiveBarriersLocked(
 		fence.sweepID, recoveryCovered, unresolvedPositives,
 	)
-	s.currentInventoryProjection = s.committedProjectionLocked(projection, batch.retained)
+	s.currentInventoryProjection = s.committedProjectionLocked(fence.sweepID, projection, batch.retained, batch.scopedRetentions)
 	for _, lease := range batch.exactAttempts {
 		claim := s.attemptClaims[lease].claim
 		if earlier := s.earlierProvisionLocked(claim); earlier != nil && earlier.nonce == claim.nonce {

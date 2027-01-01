@@ -180,11 +180,18 @@ type inventoryPositiveObservation struct {
 	class       inventoryPositiveClass
 }
 
+type deferredSourceRetention struct {
+	reservation *restoreSourceReservation
+	source      restoreSourceIdentity
+}
+
 // The marker identifies one committed projection, including the local
 // retention routes it proved. No inventory rows survive in these routes.
 type inventoryProjectionMarker struct {
-	epoch    uint64
-	retained map[string]restoreSourceIdentity
+	epoch              uint64
+	sweepID            uint64
+	retained           map[string]restoreSourceIdentity
+	deferredRetentions map[string]deferredSourceRetention
 }
 
 // Valid reports whether the fence was explicitly issued by a placement store.
@@ -791,9 +798,10 @@ func (claim AttemptClaim) HasSameBackendOwner() bool {
 // returns an ambiguous outcome. The target attempt remains durable across
 // process restarts and is the authority after dispatch returns.
 type RestoreClaim struct {
-	source restoreSourceIdentity
-	target AttemptToken
-	nonce  uint64
+	reservation *restoreSourceReservation
+	source      restoreSourceIdentity
+	target      AttemptToken
+	nonce       uint64
 }
 
 // Valid checks the join, not its freshness. Only the Store knows whether
@@ -2608,7 +2616,8 @@ func (s *Store) beginReservedRestore(
 	if s.restoreSourceClaimedLocked(targetLeaseUUID) {
 		return RestoreClaim{}, fmt.Errorf("%w: lease %q", ErrRestoreTargetClaimed, targetLeaseUUID)
 	}
-	if err := s.unprojectedPositiveErrorLocked(sourceLeaseUUID); err != nil {
+	if err := s.unprojectedPositiveErrorLocked(sourceLeaseUUID); err != nil &&
+		!s.reservedSourceRetentionOnlyLocked(reserved, reserved.restoreSourceIdentity) {
 		return RestoreClaim{}, err
 	}
 	if err := s.unprojectedPositiveErrorLocked(targetLeaseUUID); err != nil {
@@ -2642,7 +2651,8 @@ func (s *Store) beginReservedRestore(
 	}
 
 	claim := RestoreClaim{
-		source: reserved.restoreSourceIdentity,
+		reservation: reserved,
+		source:      reserved.restoreSourceIdentity,
 		target: AttemptToken{
 			issuer: s, leaseUUID: targetLeaseUUID, backendName: source.Backend,
 			operationID: operationID, operationKind: operation.KindRestore,

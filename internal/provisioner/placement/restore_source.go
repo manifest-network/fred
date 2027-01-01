@@ -173,8 +173,13 @@ func (c lifecycleCapability) pinnedRetention(record Placement, provider string, 
 // quarantined. Only the sole, storage-pinned retention reporter may serve
 // those bytes. Bind the post-commit owner here, while the projection still
 // holds s.mu. Do not revive the generation or keep the fleet snapshot alive.
-func (s *Store) committedProjectionLocked(projection inventoryProjection, retained map[string]string) *inventoryProjectionMarker {
-	marker := &inventoryProjectionMarker{epoch: s.authorityEpoch}
+func (s *Store) committedProjectionLocked(
+	sweepID uint64,
+	projection inventoryProjection,
+	retained map[string]string,
+	scopedRetentions []string,
+) *inventoryProjectionMarker {
+	marker := &inventoryProjectionMarker{epoch: s.authorityEpoch, sweepID: sweepID}
 	if !projection.complete || s.inventoryRecoveryRequired {
 		return marker
 	}
@@ -189,6 +194,28 @@ func (s *Store) committedProjectionLocked(projection inventoryProjection, retain
 			marker.retained = make(map[string]restoreSourceIdentity)
 		}
 		marker.retained[lease] = current
+	}
+	for _, lease := range scopedRetentions {
+		var res *restoreSourceReservation
+		switch active := s.restoreClaims[lease].(type) {
+		case *restoreSourceReservation:
+			res = active
+		case RestoreClaim:
+			res = active.reservation
+		}
+		if res == nil {
+			continue
+		}
+		record := s.cache[lease]
+		current := s.sourceIdentityLocked(lease, record)
+		if record.State() != StateConfirmed || record.Attempt != "" ||
+			!current.revision.Valid() || !current.storageID.Valid() {
+			continue
+		}
+		if marker.deferredRetentions == nil {
+			marker.deferredRetentions = make(map[string]deferredSourceRetention)
+		}
+		marker.deferredRetentions[lease] = deferredSourceRetention{reservation: res, source: current}
 	}
 	return marker
 }
@@ -268,6 +295,33 @@ func (source restoreSourceIdentity) allows(record Placement, request BackendRequ
 	})
 }
 
+// Caller holds s.mu. An already-reserved live source may finish its
+// in-flight dispatch when its only unresolved barrier is a projected,
+// complete sole retention read on that exact backend and storage identity.
+// The barrier stays armed until an unclaimed sweep commits the withdrawal.
+func (s *Store) reservedSourceRetentionOnlyLocked(
+	reservation *restoreSourceReservation,
+	source restoreSourceIdentity,
+) bool {
+	lease := source.revision.leaseUUID
+	proof := s.currentInventoryProjection
+	if reservation == nil || !source.revision.Valid() || s.inventoryRecoveryRequired || proof == nil ||
+		proof.epoch != s.authorityEpoch || proof.sweepID != s.pendingInventorySweepID ||
+		proof.deferredRetentions[lease] != (deferredSourceRetention{reservation: reservation, source: source}) ||
+		s.inventoryDisputedLocked(lease) || s.leaseAwaitsAttemptAbsenceLocked(lease) {
+		return false
+	}
+	boundaries := s.unprojectedPositives[lease]
+	reporters := boundaries[s.pendingInventorySweepID]
+	if len(boundaries) != 1 || len(reporters) != 1 {
+		return false
+	}
+	_, exact := reporters[inventoryPositiveObservation{
+		backendName: source.backendName, class: inventoryPositiveRetention,
+	}]
+	return exact
+}
+
 // A journal entry is not permission to send. In particular, a source
 // can retire or lose its retention proof without changing its revision.
 func (s *Store) checkRestoreDispatchLocked(claim RestoreClaim) error {
@@ -279,7 +333,8 @@ func (s *Store) checkRestoreDispatchLocked(claim RestoreClaim) error {
 	if _, current := s.matchAttemptTokenLocked(target); !current || s.attemptClaimedLocked(target.leaseUUID) {
 		return ErrInvalidAttemptToken
 	}
-	if err := s.unprojectedPositiveErrorLocked(lease); err != nil {
+	if err := s.unprojectedPositiveErrorLocked(lease); err != nil &&
+		!s.reservedSourceRetentionOnlyLocked(claim.reservation, claim.source) {
 		return err
 	}
 	current, err := s.restoreSourceLocked(lease)
