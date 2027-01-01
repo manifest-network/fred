@@ -153,7 +153,10 @@ func (owner inventoryOwner) canPinRetention(report assessedReport, candidate Pla
 		incumbentBound := report.incumbentTenant != "" ||
 			((prior.principal.valid() || prior.localTenant != "") &&
 				(report.principal.tenant == "" || prior.acceptsTenant(report.principal.tenant)))
-		return complete && report.sole && record.Backend == report.name && incumbentBound &&
+		// report.sole proves every other configured backend is OwnerAbsent
+		// across both endpoints, so a partial-sweep overlap on an unrelated
+		// lease must not quarantine this incumbent without pinning storage.
+		return report.sole && record.Backend == report.name && incumbentBound &&
 			owner.attemptMarker(report.name) == markerUsable
 	}
 	return record.Backend == report.name || (record.Backend == "" && complete && report.sole)

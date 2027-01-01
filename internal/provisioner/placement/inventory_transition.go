@@ -446,12 +446,14 @@ func (input inventoryInput) represented(report assessedReport) bool {
 		return false
 	}
 	// A committed lifecycle withdrawal cannot be undone by this or a
-	// later positive. A repeated contradiction adds no new authority.
+	// later positive. A repeated contradiction, hold, or retention adds
+	// no new authority and must not stall unrelated sibling leases.
 	c, present := input.owner.capability, input.owner.hasCapability
-	if (!record.Conflict || record.CanResolveUntrustedPositive(report.name)) &&
-		report.identity == ownerContradiction && record.Backend == report.name && record.Attempt == "" &&
+	withdrawn := (!record.Conflict || record.CanResolveUntrustedPositive(report.name)) &&
+		record.Backend == report.name && record.Attempt == "" &&
 		c.backend == report.name && c.quarantined && !c.retired && c.attemptBackend == "" &&
-		!c.localStorage.Valid() && !c.needsPersistence {
+		!c.localStorage.Valid() && !c.needsPersistence
+	if withdrawn && report.identity == ownerContradiction {
 		return true
 	}
 	// A busy confirmed owner may keep the same durable hold across
@@ -462,7 +464,7 @@ func (input inventoryInput) represented(report assessedReport) bool {
 	switch report.identity {
 	case ownerMatching, ownerNeutral:
 	case ownerRejected:
-		if !held {
+		if !held && (!withdrawn || !record.CanResolveUntrustedPositive(report.name)) {
 			return false
 		}
 	default:
@@ -478,12 +480,9 @@ func (input inventoryInput) represented(report assessedReport) bool {
 			return false
 		}
 		if !input.complete {
-			return held || record.representsRetentionFrom(report.name)
+			return held || withdrawn || record.representsRetentionFrom(report.name)
 		}
-		return (held && c.retired) || input.preservesRetention(report) ||
-			(record.representsRetentionFrom(report.name) &&
-				c.backend == report.name && c.quarantined && !c.retired &&
-				!c.localStorage.Valid() && !c.needsPersistence)
+		return (held && c.retired) || withdrawn || input.preservesRetention(report)
 	case provisionReport:
 		seen := input.only == (inventoryPositiveObservation{backendName: report.name, class: inventoryPositiveProvision})
 		if !seen || !present {

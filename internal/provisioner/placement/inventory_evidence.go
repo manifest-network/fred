@@ -398,7 +398,7 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		return ownerRejected
 	case c.localStorage.Valid():
 		return ownerContradiction
-	case record.Conflict && (marker == markerQuarantined || generation.Kind == LifecycleObservationLegacy):
+	case marker == markerQuarantined || (record.Conflict && generation.Kind == LifecycleObservationLegacy):
 		return ownerContradiction
 	case marker != markerUsable:
 		// Preserve the original request, never reconstruct its marker.
