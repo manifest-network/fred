@@ -64,7 +64,7 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 	valid.RestrictTenant = "tenant"
 	m.InventoryDisputes["lease"] = valid
 	_, err = encodeTopologyMetadata(m)
-	require.Error(t, err, "an unprojected restriction still needs a sweep")
+	require.NoError(t, err, "an unowned hold tenant restriction can outlive its sweep")
 }
 
 func TestAttemptAbsenceWaitMetadata(t *testing.T) {

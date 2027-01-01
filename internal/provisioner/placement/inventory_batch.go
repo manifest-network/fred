@@ -132,9 +132,7 @@ func (batch *inventoryBatch) stageChange(owner inventoryOwner, change *inventory
 	}
 	current := owner.capability
 	if !owner.hasCapability && change.lifecycle == nil &&
-		change.placement.Conflict && (!change.placement.untrustedPositive ||
-		change.placement.Backend != "" || change.placement.Attempt != "" ||
-		len(change.placement.ConflictBackends) != 1) {
+		change.placement.Conflict && !change.placement.isUnownedHold() {
 		sentinel := quarantinedLifecycle()
 		change.lifecycle = &sentinel
 	}
@@ -151,8 +149,20 @@ func (batch *inventoryBatch) stageChange(owner inventoryOwner, change *inventory
 		}
 		write.lifecycle = encoded
 	}
+	recordHoldTenant := func(p Placement) {
+		if change.dispute.RestrictTenant == "" || p.unownedHoldReporter() == "" {
+			return
+		}
+		d := change.dispute
+		d.Revision = p.revision
+		if batch.disputes == nil {
+			batch.disputes = make(map[string]inventoryDispute)
+		}
+		batch.disputes[owner.lease] = d
+	}
 	if owner.exists && owner.record.revision != 0 && write.lifecycle == nil &&
 		equalPlacementIgnoringRevision(write.placement, owner.record) {
+		recordHoldTenant(owner.record)
 		return nil
 	}
 	if batch.revision == math.MaxUint64 {
@@ -166,6 +176,7 @@ func (batch *inventoryBatch) stageChange(owner inventoryOwner, change *inventory
 	}
 	write.encoded = encoded
 	batch.writes = append(batch.writes, write)
+	recordHoldTenant(write.placement)
 	return nil
 }
 

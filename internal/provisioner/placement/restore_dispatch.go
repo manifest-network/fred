@@ -296,7 +296,7 @@ func (coordinator *OperationCoordinator) completeRestoreRefused(
 	dispatch RestoreDispatch,
 ) DispatchResult {
 	result := coordinator.settleRestoreRefusal(dispatch.restore)
-	if !result.Applied() {
+	if !result.Applied() && !result.Superseded() {
 		completion := coordinator.operations.ActivateDispatch(dispatch.operation)
 		if completion != operation.InitiationActivated {
 			return DispatchResult{disposition: DispatchInvalid, err: errors.Join(
@@ -308,7 +308,7 @@ func (coordinator *OperationCoordinator) completeRestoreRefused(
 	completion := coordinator.operations.AbortDispatch(dispatch.operation)
 	if completion != operation.InitiationAborted {
 		return DispatchResult{disposition: DispatchInvalid, err: fmt.Errorf(
-			"abort durably refused restore: Registry outcome %d", completion,
+			"abort settled restore: Registry outcome %d", completion,
 		)}
 	}
 	return result

@@ -23,6 +23,7 @@ type inventoryChange struct {
 	lifecycle    *lifecycleCapability // nil preserves the existing lifecycle
 	retained     bool
 	keepPositive inventoryBarrier // same attempt survives a non-settling update
+	dispute      inventoryDispute // carried on an unowned hold before any lifecycle row exists
 }
 
 // Every unresolved observation keeps its lease fenced. An exact attempt
@@ -114,7 +115,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	default:
 		return nil
 	}
-	if deferAdoption && !owner.exists && denial.RestrictTenant != "" {
+	if deferAdoption && !owner.exists && owner.hasCapability && denial.RestrictTenant != "" {
 		// A detached generation has no placement revision to fence. Bind
 		// its restriction to a hold without reattaching a busy owner.
 		hold := projectUntrustedPositive(record, false, report.reporters, input.now)
@@ -133,7 +134,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	// A different backend, a partial retention, or a contradiction on an
 	// absent placement row (which has no revision to defer a dispute on)
 	// is denial-only evidence.
-	active := deferAdoption && !report.foreignBackend && (record.revision != 0 || len(denial.Backends) == 0) &&
+	active := deferAdoption && !report.foreignBackend && (record.revision != 0 || len(denial.Backends) == 0 || denial.RestrictTenant != "") &&
 		(report.kind == provisionReport ||
 			(report.kind == retentionReport && (input.complete || record.CanResolveUntrustedPositive(report.name))))
 	if deferAdoption && record.Attempt != "" && denial.RestrictTenant != "" &&
@@ -163,6 +164,17 @@ func (input inventoryInput) decide() inventoryDecision {
 	if deferAdoption && change == nil && denial.RestrictTenant != "" {
 		return input.deferObservation(report, denial)
 	}
+	if denial.RestrictTenant != "" && !owner.hasCapability {
+		if change == nil && owner.record.unownedHoldReporter() != "" {
+			return inventoryFenced{dispute: denial}
+		}
+		if change != nil && change.lifecycle == nil {
+			if change.placement.isUnownedHold() {
+				change.dispute = denial
+			}
+			return change
+		}
+	}
 	return owner.restrictTenant(change, denial.RestrictTenant)
 }
 
@@ -170,7 +182,7 @@ func (input inventoryInput) decide() inventoryDecision {
 // cover a new tenant limit or a physical ownership dispute.
 func (input inventoryInput) deferObservation(report assessedReport, denial inventoryDispute) inventoryDecision {
 	if input.prior.Revision == 0 && !denial.stronger() && input.represented(report) {
-		return inventoryFenced{retained: input.complete && input.preservesRetention(report)}
+		return inventoryFenced{retained: input.complete && report.kind == retentionReport && input.preservesRetention(report)}
 	}
 	return inventoryUnresolved{dispute: input.deferDispute(denial, report), barrier: input.attemptBarrier(report, denial)}
 }
@@ -216,9 +228,13 @@ func (owner inventoryOwner) restrictTenant(change *inventoryChange, tenant strin
 		if change == nil {
 			change = &inventoryChange{placement: owner.record}
 		}
+		if !owner.hasCapability && change.lifecycle == nil {
+			return change
+		}
 		c := change.lifecycle
 		if c == nil {
-			c = &owner.capability
+			copied := owner.capability
+			c = &copied
 		}
 		if !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" {
 			c.localTenant = tenant

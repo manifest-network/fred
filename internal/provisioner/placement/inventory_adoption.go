@@ -5,10 +5,14 @@ import "time"
 // A first rejected read can create a placement before any owner exists.
 // This is the only such row that may lack a lifecycle on disk. A known
 // owner, an attempt, lost storage and an ordinary conflict cannot be one.
+func (p Placement) isUnownedHold() bool {
+	return !p.unusable && !p.SetAt.IsZero() && p.lostBackend == "" &&
+		p.Backend == "" && p.Attempt == "" && !p.attemptOperationID.Valid() &&
+		len(p.ConflictBackends) == 1 && p.CanResolveUntrustedPositive(p.ConflictBackends[0])
+}
+
 func (p Placement) unownedHoldReporter() string {
-	if p.unusable || p.revision == 0 || p.SetAt.IsZero() || p.lostBackend != "" ||
-		p.Backend != "" || p.Attempt != "" || p.attemptOperationID.Valid() ||
-		len(p.ConflictBackends) != 1 || !p.CanResolveUntrustedPositive(p.ConflictBackends[0]) {
+	if p.revision == 0 || !p.isUnownedHold() {
 		return ""
 	}
 	return p.ConflictBackends[0]
@@ -23,13 +27,17 @@ func (owner inventoryOwner) firstDiscovery(name string) bool {
 // A competing backend can later be retired. Keep any narrower rights
 // established by the incumbent in the same sweep or a later one.
 func (owner inventoryOwner) preserveSurvivor(report assessedReport, conflict Placement, complete bool) *inventoryChange {
-	if (report.survivor == survivorHeld || (report.survivor == survivorRetained && !complete)) &&
-		!conflict.ConflictOwnersUnknown {
-		conflict.untrustedPositive = true
-	}
+	needHold := report.survivor == survivorHeld || (report.survivor == survivorRetained && !complete)
 	if report.survivor == survivorRetained && complete && owner.record.Backend == report.name &&
 		owner.capability.backend == report.name && !owner.capability.retired {
-		return owner.retain(report, complete, conflict)
+		if owner.record.Attempt == "" || owner.capability.quarantined ||
+			owner.canPinRetention(report, conflict, complete) {
+			return owner.retain(report, complete, conflict)
+		}
+		needHold = true
+	}
+	if needHold && !conflict.ConflictOwnersUnknown {
+		conflict.untrustedPositive = true
 	}
 	return &inventoryChange{placement: conflict}
 }
@@ -58,6 +66,12 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 			return change
 		case ownerEarlier:
 			c.backend, c.id = name, report.generation.ID
+			// An earlier generation discovered alongside an unowned attempt
+			// must agree with that attempt's tenant even when the first read
+			// omits its legacy principal, matching a direct cross-tenant read.
+			if !c.principal.valid() && c.localTenant == "" && record.attemptRequestSnapshot.Valid() {
+				c.localTenant = record.attemptRequestSnapshot.Tenant()
+			}
 		case ownerNeutral:
 			if owner.attemptMarker(name) != markerUsable {
 				c.quarantined = true

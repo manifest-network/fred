@@ -118,6 +118,8 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 					require.NoError(t, result.Err())
 					require.True(t, result.Superseded())
 					require.False(t, result.Applied())
+					_, stillActive := c.operations.Lookup(target)
+					require.False(t, stillActive, "superseded restore must retire Registry initiation rather than leave stale PhaseActive")
 				case "hold and peer", "disputed", "quarantined", "only physical", "rediscovered", "replaced":
 					require.ErrorIs(t, result.Err(), ErrOperationSettlementGenerationUnavailable)
 					require.Equal(t, DispatchPreserved, result.Disposition())

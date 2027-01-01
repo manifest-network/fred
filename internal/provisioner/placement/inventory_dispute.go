@@ -90,7 +90,7 @@ func validateInventoryDisputes(metadata topologyMetadata) error {
 			validateCanonicalBackendNames(dispute.Backends, false) != nil {
 			return errors.New("invalid inventory dispute")
 		}
-		if dispute.RestrictTenant != "" && (metadata.PendingInventorySweepID == 0 || dispute.RequireConflict || len(dispute.Backends) != 1 ||
+		if dispute.RestrictTenant != "" && (dispute.RequireConflict || len(dispute.Backends) != 1 ||
 			strings.TrimSpace(dispute.RestrictTenant) == "" || !utf8.ValidString(dispute.RestrictTenant)) {
 			return errors.New("invalid deferred inventory tenant restriction")
 		}
@@ -108,6 +108,9 @@ func validateInventoryDisputes(metadata topologyMetadata) error {
 func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report assessedReport) inventoryDispute {
 	record, c := owner.record, owner.capability
 	limit := report.newTenant(record, c)
+	if limit == "" && owner.firstDiscovery(report.name) && report.incumbentTenant != "" {
+		limit = report.incumbentTenant
+	}
 	refuted := report.refutes(record)
 	pending := prior.Revision != 0
 	if !pending && !refuted && limit == "" {
@@ -125,6 +128,12 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		incumbent := record.Backend
 		if incumbent == "" {
 			incumbent = c.backend
+		}
+		if incumbent == "" {
+			incumbent = record.unownedHoldReporter()
+		}
+		if incumbent == "" && owner.firstDiscovery(report.name) {
+			incumbent = report.name
 		}
 		return inventoryDispute{
 			Revision: record.revision, Backends: []string{incumbent}, RestrictTenant: limit,
@@ -161,8 +170,9 @@ func (p Placement) representsRetentionFrom(name string) bool {
 }
 
 // Repeated retention can leave a retired, storage-local or previously
-// pinned owner unchanged. It must never withdraw a live generation here,
-// establish a new pin or renew the proof needed for a restore.
+// pinned owner unchanged. It must never withdraw a live generation or
+// establish a new pin; a clean complete sole retention read can still
+// renew the current projection's retention proof for an already-pinned owner.
 func (input inventoryInput) preservesRetention(report assessedReport) bool {
 	p, c := input.owner.record, input.owner.capability
 	if !input.complete || report.identity != ownerNeutral || !report.storageID.Valid() ||
