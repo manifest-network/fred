@@ -2,6 +2,7 @@ package placement
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -225,4 +226,46 @@ func TestRestartRecoversHealthySiblingsWhileQuarantinedAttemptStaysPending(t *te
 	t.Cleanup(func() { require.NoError(t, reopened2.Close()) })
 	require.True(t, reopened2.inventoryRecoveryRequired)
 	require.False(t, reopened2.CurrentAdmissionBaseline().Valid())
+}
+
+func TestCorruptAndQuarantinedSentinelDoNotLiftHoldOrDiscover(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	for _, tc := range []struct {
+		name string
+		cap  lifecycleCapability
+	}{
+		{"raw-corrupt", lifecycleCapability{quarantined: true, rawCorrupt: true}},
+		{"raw-corrupt-pinned", lifecycleCapability{quarantined: true, rawCorrupt: true, localStorage: pinA}},
+		{"sentinel", quarantinedLifecycle()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Attached reversible hold must not lift on omitted-principal provision or retention.
+			held := inventoryOwner{
+				lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true,
+				record:     Placement{Backend: "backend-a", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 5},
+				capability: tc.cap,
+			}
+			for _, rep := range []inventoryReport{
+				{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}},
+				{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}},
+				{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			} {
+				dec := (inventoryInput{owner: held, report: rep, observed: true, protection: inventoryWritable, complete: true, now: now}).decide()
+				require.Equal(t, inventoryPreserved{}, dec, "omitted principal must not lift hold")
+			}
+			// Detached unpinned sentinel/corrupt row must hold rather than confirm Backend.
+			det := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, hasCapability: true, capability: tc.cap}
+			for _, rep := range []inventoryReport{
+				{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}},
+				{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}, principal: runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID}},
+				{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			} {
+				ch := (inventoryInput{owner: det, report: rep, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+				require.True(t, ch.placement.untrustedPositive)
+				require.Empty(t, ch.placement.Backend)
+			}
+		})
+	}
 }

@@ -384,6 +384,7 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 		return nil
 	}
 	if record.Backend == "" && (c.retired || c.rawCorrupt ||
+		(record.Attempt == "" && !record.unusable && c.quarantined && !c.localStorage.Valid()) ||
 		(c.backend != "" && c.backend != report.name) ||
 		(c.backend == "" && c.localStorage.Valid() && (!report.storageID.Valid() || c.localStorage != report.storageID))) &&
 		(record.Attempt == "" || report.identity != ownerMatching) {
@@ -500,7 +501,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 		if record.Attempt != "" {
 			return owner.boundAttemptRetention(report)
 		}
-		return (record.Backend == report.name || complete) &&
+		return (record.Backend == report.name || complete) && !c.rawCorrupt &&
 			(!owner.hasCapability || c.usable() || c.retired || c.localStorage.Valid())
 	}
 	if report.reaffirmsOwner() {
@@ -516,7 +517,9 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 		report.identity == ownerNeutral {
 		return true
 	}
-	return c.backend == "" && record.Attempt == "" && !record.attemptOperationID.Valid() && report.identity == ownerNeutral
+	return (!owner.hasCapability || c.localStorage.Valid()) && !c.rawCorrupt &&
+		c.backend == "" && record.Attempt == "" && !record.attemptOperationID.Valid() &&
+		report.identity == ownerNeutral
 }
 
 // Look only at the issued barriers for this sweep and the same comparison
