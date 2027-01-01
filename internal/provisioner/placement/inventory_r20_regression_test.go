@@ -2855,3 +2855,79 @@ func TestR28PolicyDeferredTenantUnknownAttemptUncoveredRefuteAndConflictBarrier(
 		require.Equal(t, unaccountedPositive, partial.keepPositive)
 	})
 }
+
+func TestR34DesignCommittedPeerConflictDeferralAndMaintenanceUnattachedTenant(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-4466554406a8"
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op2 := requireOperationID(t, "10019")
+	id1, id2 := requireLifecycleID(t, "10020"), lifecycleIDFromOperation(t, op2)
+	pinA := testBackendStorageID("backend-a")
+	now := time.Unix(1700000000, 0)
+
+	peerRec := Placement{Backend: "backend-a", Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 9}
+	peerOwner := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: peerRec, capability: lifecycleCapability{backend: "backend-a", id: id1}}
+
+	t.Run("committed-peer-conflict-deferred-independent-survivor-survives-retirement", func(t *testing.T) {
+		for _, rep := range []inventoryReport{
+			{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			{kind: rejectedReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true},
+		} {
+			unres, ok := (inventoryInput{
+				owner: peerOwner, report: rep, observed: true,
+				only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+				protection: inventoryMaintenancePending, complete: true, now: now,
+			}).decide().(inventoryUnresolved)
+			require.True(t, ok)
+			require.True(t, unres.dispute.RequireConflict)
+			retired, disp, materialized := retirePlacementWithDispute(peerRec, peerOwner.capability, unres.dispute, "backend-b")
+			require.True(t, materialized)
+			require.Equal(t, retirementUnknown, disp)
+			require.True(t, retired.ConflictOwnersUnknown)
+		}
+		attRec := peerRec
+		attRec.Attempt, attRec.attemptOperationID, attRec.attemptOperationKind = "backend-a", op2, 1
+		attRec.attemptRequestSnapshot, attRec.attemptCallbackPair = req, testCallbackPair(op2)
+		attOwner := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: attRec, capability: lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-a", attemptID: id2}}
+		unres, ok := (inventoryInput{
+			owner: attOwner, observed: true, protection: inventoryOperationActive, complete: true, now: now,
+			only:   inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+			report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}},
+		}).decide().(inventoryUnresolved)
+		require.True(t, ok)
+		require.True(t, unres.dispute.RequireConflict)
+
+		for _, tc := range []struct {
+			name  string
+			owner inventoryOwner
+			ten   string
+		}{
+			{"confirmed", peerOwner, "tenant-a"},
+			{"with-attempt", attOwner, "tenant-old"},
+		} {
+			ch, ok := (inventoryInput{
+				owner: tc.owner, observed: true, protection: inventoryOperationActive, complete: true, now: now,
+				only:   inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+				report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: tc.ten}},
+			}).decide().(*inventoryChange)
+			require.True(t, ok, tc.name)
+			require.NotNil(t, ch.lifecycle)
+			require.True(t, ch.lifecycle.quarantined)
+			require.Equal(t, tc.ten, ch.lifecycle.localTenant)
+		}
+	})
+
+	t.Run("maintenance-pending-unattached-attempt-live-tenant-keeps-barrier", func(t *testing.T) {
+		attOnly := inventoryOwner{
+			lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true,
+			record:     Placement{Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 4},
+			capability: lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-a", attemptID: id2},
+		}
+		unres, ok := (inventoryInput{
+			owner: attOnly, observed: true, protection: inventoryMaintenancePending, complete: true, now: now,
+			only:   inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+			report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: runtimePrincipal{tenant: "tenant-old", providerUUID: freshTestProviderUUID}},
+		}).decide().(inventoryUnresolved)
+		require.True(t, ok)
+		require.Equal(t, "tenant-old", unres.dispute.RestrictTenant)
+	})
+}

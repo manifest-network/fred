@@ -1970,17 +1970,24 @@ func TestAbsentRowDisputesAndRestrictionsSurviveProtectedSweeps(t *testing.T) {
 		require.NotNil(t, change.lifecycle)
 		require.True(t, change.lifecycle.quarantined)
 
-		// Tenant restriction on absent detached owner under pending maintenance fences with Absent=true, RestrictTenant.
+		// Tenant restriction on absent detached owner under pending maintenance keeps
+		// the positive barrier for a live sighting while recording Absent=true, RestrictTenant.
 		tenantInput := badInput
 		tenantInput.report.generation = LifecycleObservation{Kind: LifecycleObservationTyped, ID: oldID}
 		tenantInput.report.principal = runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID}
 		tenantBatch := inventoryBatch{result: projectionResult{Fenced: make(map[string]struct{}), unresolvedPositives: make(map[string]struct{})}}
 		require.NoError(t, tenantBatch.stage(tenantInput))
-		require.Empty(t, tenantBatch.result.unresolvedPositives)
+		require.Contains(t, tenantBatch.result.unresolvedPositives, lease)
 		td, ok := tenantBatch.disputes[lease]
 		require.True(t, ok)
 		require.True(t, td.Absent)
 		require.Equal(t, "tenant-a", td.RestrictTenant)
+
+		// A silent sweep under pending maintenance keeps td fenced without stalling siblings.
+		maintSilent := inventoryBatch{result: projectionResult{Fenced: make(map[string]struct{}), unresolvedPositives: make(map[string]struct{})}}
+		require.NoError(t, maintSilent.stage(inventoryInput{owner: owner, prior: td, protection: inventoryMaintenancePending, complete: true, now: time.Unix(1700000005, 0)}))
+		require.Empty(t, maintSilent.result.unresolvedPositives)
+		require.Equal(t, td, maintSilent.disputes[lease])
 
 		// Silent writable sweep persists localTenant directly on the detached
 		// capability without writing a zero placement row and clears the Absent dispute.

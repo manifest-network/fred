@@ -112,7 +112,8 @@ func (input inventoryInput) decide() inventoryDecision {
 		// only this lease, leaving other leases free to make progress,
 		// unless a tenant restriction accompanies an unprojected hold or
 		// retention transition on this owner.
-		if denial.active() && (denial.kind() != disputeTenant || !input.independentSurvivor(report)) {
+		if denial.active() && (denial.kind() != disputeTenant ||
+			(!input.independentSurvivor(report) && (report.kind == noReport || input.represented(report)))) {
 			return inventoryFenced{dispute: input.deferDispute(denial, report)}
 		}
 		return input.deferObservation(report, denial)
@@ -156,7 +157,7 @@ func (input inventoryInput) decide() inventoryDecision {
 		c.quarantined && !c.retired && !denial.active()
 	active := deferAdoption && !report.foreignBackend &&
 		(report.identity != ownerRejected || (!nonResolvableConflict && !quarantinedUnconflicted)) &&
-		(!nonResolvableConflict || denial.active() || report.kind != retentionReport) &&
+		(!nonResolvableConflict || (denial.active() && denial.RestrictTenant == "") || report.kind != retentionReport) &&
 		(record.revision != 0 || len(denial.Backends) == 0 || denial.RestrictTenant != "") &&
 		(report.kind == provisionReport ||
 			(report.kind == retentionReport && (input.complete || record.CanResolveUntrustedPositive(report.name))))

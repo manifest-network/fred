@@ -245,6 +245,17 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 // If a claim prevents recording an independent restriction, retiring a
 // peer alone cannot prove the survivor's rights.
 func (input inventoryInput) deferDispute(d inventoryDispute, report assessedReport) inventoryDispute {
+	p := input.owner.record
+	if p.Conflict && !p.ConflictOwnersUnknown && len(p.ConflictBackends) > 1 && input.independentSurvivor(report) {
+		names := append(slices.Clone(p.ConflictBackends), report.reporters...)
+		names = append(names, d.Backends...)
+		d.Revision = p.revision
+		d.Absent = p.revision == 0
+		d.RestrictTenant = ""
+		d.Backends = normalizeBackendNames(names)
+		d.RequireConflict = true
+		return d
+	}
 	if d.kind() != disputePeers {
 		return d
 	}
