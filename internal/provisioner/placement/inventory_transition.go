@@ -103,7 +103,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	var deferAdoption bool
 	switch input.protection {
 	case inventorySuperseded:
-		if !pending && !denial.stronger() && input.represented(report) {
+		if !pending && !denial.active() && input.represented(report) {
 			return inventoryFenced{}
 		}
 		return inventoryUnresolved{dispute: input.prior, barrier: unaccountedPositive}
@@ -215,14 +215,6 @@ func (input inventoryInput) decide() inventoryDecision {
 			// transient omission cannot erase it (siblings still progress).
 			return inventoryFenced{dispute: denial}
 		}
-		if change != nil && owner.firstDiscovery(report.name) && change.lifecycle != nil &&
-			change.lifecycle.backend == "" && !change.lifecycle.localStorage.Valid() {
-			// Anchor the quarantined row to the reporter so localTenant persists
-			// without clearing quarantine or leaving firstDiscovery open.
-			anchored := *change.lifecycle
-			anchored.backend = report.name
-			change.lifecycle = &anchored
-		}
 		if change != nil && !owner.hasCapability && change.lifecycle == nil {
 			if change.placement.isUnownedHold() {
 				change.dispute = denial
@@ -237,7 +229,10 @@ func (input inventoryInput) decide() inventoryDecision {
 // cover a new tenant limit or a physical ownership dispute.
 func (input inventoryInput) deferObservation(report assessedReport, denial inventoryDispute) inventoryDecision {
 	if !input.prior.active() && !denial.stronger() && input.represented(report) {
-		return inventoryFenced{retained: input.complete && report.kind == retentionReport && input.preservesRetention(report)}
+		return inventoryFenced{
+			dispute:  input.deferDispute(denial, report),
+			retained: !denial.active() && input.complete && report.kind == retentionReport && input.preservesRetention(report),
+		}
 	}
 	return inventoryUnresolved{dispute: input.deferDispute(denial, report), barrier: input.attemptBarrier(report, denial)}
 }
@@ -505,7 +500,8 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 		if record.Attempt != "" {
 			return owner.boundAttemptRetention(report)
 		}
-		return record.Backend == report.name || complete
+		return (record.Backend == report.name || complete) &&
+			(!owner.hasCapability || c.usable() || c.retired || c.localStorage.Valid())
 	}
 	if report.reaffirmsOwner() {
 		return true

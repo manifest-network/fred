@@ -2331,5 +2331,42 @@ func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T
 			report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: runtimePrincipal{tenant: "tenant-third", providerUUID: freshTestProviderUUID}},
 		}).decide().(*inventoryChange)
 		require.True(t, contra.placement.ConflictOwnersUnknown)
+
+		// Withdrawn lease contradiction preserves dispute in deferObservation and stays unresolved in inventorySuperseded;
+		// held withdrawn lease does not lift hold on retentionReport.
+		for _, held := range []bool{false, true} {
+			rec := Placement{Backend: "backend-a", revision: 9}
+			if held {
+				rec.Conflict, rec.untrustedPositive, rec.ConflictBackends = true, true, []string{"backend-a"}
+			}
+			wo := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: rec, capability: lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, localTenant: "tenant-a"}}
+			badRep := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: runtimePrincipal{tenant: "tenant-b", providerUUID: freshTestProviderUUID}}
+			fenced, ok := (inventoryInput{owner: wo, report: badRep, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision}, protection: inventoryOperationActive, complete: true, now: now}).decide().(inventoryFenced)
+			require.True(t, ok)
+			require.True(t, fenced.dispute.active())
+			require.Equal(t, []string{"backend-a"}, fenced.dispute.Backends)
+			_, ok = (inventoryInput{owner: wo, report: badRep, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision}, protection: inventorySuperseded, complete: true, now: now}).decide().(inventoryUnresolved)
+			require.True(t, ok)
+			if held {
+				_, ok = (inventoryInput{owner: wo, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now, report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}}).decide().(inventoryPreserved)
+				require.True(t, ok)
+			}
+		}
+
+		// Anonymous quarantined first discovery without storageID anchors backend so Sweep 2 learns tenant and Sweep 3 contradicts.
+		for _, rep := range []inventoryReport{
+			{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}},
+			{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true},
+		} {
+			s1 := (inventoryInput{owner: inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID}, report: rep, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+			require.Equal(t, "backend-a", s1.lifecycle.backend)
+			require.True(t, s1.lifecycle.quarantined)
+			o2 := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: Placement{Backend: "backend-a", revision: 2}, capability: *s1.lifecycle}
+			s2 := (inventoryInput{owner: o2, observed: true, protection: inventoryWritable, complete: true, now: now, report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, principal: runtimePrincipal{tenant: "tenant-a"}}}).decide().(*inventoryChange)
+			require.Equal(t, "tenant-a", s2.lifecycle.localTenant)
+			o3 := o2
+			o3.capability = *s2.lifecycle
+			require.Equal(t, ownerContradiction, o3.assess(inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, principal: runtimePrincipal{tenant: "tenant-b"}}, "").identity)
+		}
 	})
 }

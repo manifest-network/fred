@@ -103,6 +103,9 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 			c = lifecycleCapability{backend: name, id: report.generation.ID}
 		case LifecycleObservationUnknown:
 			c = lifecycleCapability{quarantined: true, localStorage: report.storageID}
+			if !report.storageID.Valid() {
+				c.backend = name
+			}
 		default:
 			c = quarantinedLifecycle()
 		}
@@ -183,6 +186,8 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 	}
 	if owner.canPinRetention(report, candidate, complete) {
 		c.localStorage = report.storageID
+	} else if owner.firstDiscovery(report.name) && c.backend == "" && !c.localStorage.Valid() {
+		c.backend = report.name
 	}
 	c.quarantined = true
 	report.narrow(&c)
