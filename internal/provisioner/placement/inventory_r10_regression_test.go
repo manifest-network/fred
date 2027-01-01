@@ -1980,6 +1980,14 @@ func TestAbsentRowDisputesAndRestrictionsSurviveProtectedSweeps(t *testing.T) {
 		require.True(t, ok, "silent sweep on absent detached RestrictTenant must keep fenced dispute, got %T", silentTenant.decide())
 		require.Equal(t, td, fenced.dispute)
 
+		// Silent active-operation sweep on absent detached RestrictTenant must also stay fenced
+		// rather than fabricating an empty-ConflictBackends hold.
+		silentActive := silentTenant
+		silentActive.protection = inventoryOperationActive
+		fencedActive, ok := silentActive.decide().(inventoryFenced)
+		require.True(t, ok, "silent active-op sweep on absent detached RestrictTenant must keep fenced dispute, got %T", silentActive.decide())
+		require.Equal(t, td, fencedActive.dispute)
+
 		// Omitted-principal reattachment applies localTenant="tenant-a".
 		reattach := silentTenant
 		reattach.report = inventoryReport{

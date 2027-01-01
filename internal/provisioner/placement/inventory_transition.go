@@ -116,9 +116,12 @@ func (input inventoryInput) decide() inventoryDecision {
 		return nil
 	}
 	if deferAdoption && !owner.exists && owner.hasCapability && denial.RestrictTenant != "" {
+		if report.kind == noReport {
+			return inventoryFenced{dispute: denial}
+		}
 		// A detached generation has no placement revision to fence. Bind
 		// its restriction to a hold without reattaching a busy owner.
-		hold := projectUntrustedPositive(record, false, report.reporters, input.now)
+		hold := projectUntrustedPositive(record, false, denial.Backends, input.now)
 		return owner.restrictTenant(&inventoryChange{placement: hold}, denial.RestrictTenant)
 	}
 	if deferAdoption && (!pending || denial.RestrictTenant != "") && report.canReaffirm(owner.lease, record, c) {
