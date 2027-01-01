@@ -2124,3 +2124,83 @@ func TestR29PolicyPeerConflictRetentionAndUnboundUnknownAttempt(t *testing.T) {
 		require.True(t, heldIn.independentSurvivor(heldIn.owner.assess(heldIn.report, "")))
 	})
 }
+
+func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-4466554406a7"
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op2 := requireOperationID(t, "10017")
+	id1, id2 := requireLifecycleID(t, "10018"), lifecycleIDFromOperation(t, op2)
+	pinA, pinB := testBackendStorageID("backend-a"), testBackendStorageID("backend-b")
+	now := time.Unix(1700000000, 0)
+	run := func(o inventoryOwner, r inventoryReport) *inventoryChange {
+		ch, ok := (inventoryInput{owner: o, report: r, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+		require.True(t, ok)
+		return ch
+	}
+
+	t.Run("detached-storage-pinned-guards", func(t *testing.T) {
+		det := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, hasCapability: true, capability: lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: "tenant-a"}}
+		for _, k := range []inventoryReportKind{provisionReport, retentionReport} {
+			ch := run(det, inventoryReport{kind: k, name: "backend-b", reporters: []string{"backend-b"}, sole: true, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}})
+			require.True(t, ch.placement.ConflictOwnersUnknown)
+			require.False(t, ch.lifecycle.localStorage.Valid())
+		}
+		held := run(det, inventoryReport{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}})
+		require.True(t, held.placement.untrustedPositive)
+		require.Empty(t, held.placement.Backend)
+
+		same := run(det, inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}})
+		require.Equal(t, "backend-a", same.placement.Backend)
+		require.Equal(t, pinA, same.lifecycle.localStorage)
+
+		att := inventoryOwner{
+			lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true,
+			record:     Placement{Attempt: "backend-b", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 4},
+			capability: lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-b", attemptID: id2},
+		}
+		for _, r := range []inventoryReport{
+			{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}},
+			{kind: retentionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true, storageID: pinB, principal: runtimePrincipal{tenant: req.Tenant()}},
+		} {
+			ch := run(att, r)
+			require.True(t, ch.placement.untrustedPositive)
+			require.Empty(t, ch.placement.Backend)
+		}
+	})
+
+	t.Run("multi-reporter-detached-storage-pinned", func(t *testing.T) {
+		f := newR5SweepFixture(t)
+		s := f.store
+		s.mu.Lock()
+		c := lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: "tenant-a"}
+		require.NoError(t, s.updateRuntimeAuthority(func(tx *bolt.Tx) error {
+			enc, err := encodeLifecycleCapability(c)
+			require.NoError(t, err)
+			return tx.Bucket(lifecycleCapabilityBucketName).Put([]byte(lease), enc)
+		}))
+		s.cacheWrittenLifecycleLocked(lease, c)
+		s.mu.Unlock()
+		f.projectFull(t,
+			[]backend.ProvisionInfo{{LeaseUUID: lease, BackendName: "backend-a", Tenant: "tenant-other", ProviderUUID: freshTestProviderUUID}}, nil,
+			[]backend.ProvisionInfo{{LeaseUUID: lease, BackendName: "backend-b", Tenant: "tenant-b", ProviderUUID: freshTestProviderUUID}}, nil,
+		)
+		require.True(t, s.Lookup(lease).ConflictOwnersUnknown)
+		require.False(t, s.lifecycleCache[lease].localStorage.Valid())
+	})
+
+	t.Run("attempt-report-kind-and-binding-guards", func(t *testing.T) {
+		require.Nil(t, (inventoryInput{
+			owner:      inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID},
+			report:     inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, attemptReport: &inventoryReport{kind: noReport}},
+			protection: inventoryWritable, complete: true, now: now,
+		}).decide())
+
+		badBind := Placement{Backend: "backend-a", Attempt: "backend-a", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 7}
+		_, ok := (inventoryInput{
+			owner:    inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: badBind, capability: lifecycleCapability{backend: "backend-a", id: id1, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id1}},
+			report:   inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now,
+		}).decide().(inventoryPreserved)
+		require.True(t, ok)
+	})
+}

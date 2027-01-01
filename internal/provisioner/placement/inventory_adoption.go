@@ -139,6 +139,7 @@ func (owner inventoryOwner) incumbentRetentionBound(report assessedReport) bool 
 func (owner inventoryOwner) boundAttemptRetention(report assessedReport) bool {
 	record, c := owner.record, owner.capability
 	return record.Backend == report.name && c.backend == report.name && !c.retired &&
+		lifecycleBindingProblem(record, c) == "" &&
 		(c.usable() || c.localStorage.Valid()) && owner.incumbentRetentionBound(report)
 }
 

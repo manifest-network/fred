@@ -238,7 +238,6 @@ func (coordinator *OperationCoordinator) completeCallbackOwnedRestore(
 	accepted bool,
 ) DispatchResult {
 	successAuthenticated := coordinator.operations.CallbackSuccessAuthenticated(dispatch.operation)
-	registry := coordinator.completeCallbackOwnedDispatch(dispatch.operation, accepted)
 	settlement := restoreSettlementCallbackOwned
 	if accepted || successAuthenticated {
 		settlement = restoreSettlementAbandon
@@ -247,6 +246,7 @@ func (coordinator *OperationCoordinator) completeCallbackOwnedRestore(
 	if !outcome.consumed() && err == nil {
 		err = errors.New("inline callback won but restore source reservation was already consumed")
 	}
+	registry := coordinator.completeCallbackOwnedDispatch(dispatch.operation, accepted)
 	if !registry.Superseded() {
 		return DispatchResult{
 			disposition: registry.disposition,

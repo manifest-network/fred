@@ -109,6 +109,8 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 			result.foreignBackend = report.name != p.Backend && report.name != p.Attempt
 		case c.backend != "":
 			result.foreignBackend = c.backend != report.name
+		case c.localStorage.Valid():
+			result.foreignBackend = report.storageID.Valid() && c.localStorage != report.storageID
 		case p.Conflict && len(p.ConflictBackends) > 0:
 			result.foreignBackend = !slices.Contains(p.ConflictBackends, report.name)
 		}
@@ -123,7 +125,7 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		}
 	}
 	provision := report.kind == provisionReport || report.kind == unpairedProvisionReport || report.kind == overlapReport
-	detachedIncumbent := p.Backend == "" && p.Attempt != "" && c.backend != "" && c.backend != p.Attempt && report.name == c.backend
+	detachedIncumbent := p.Backend == "" && p.Attempt != "" && report.name != p.Attempt && report.namesOwner(c)
 	wrongGeneration := provision && p.Attempt == "" && c.backend != "" &&
 		(c.backend != report.name || !lifecycleObservationConsistent(report.generation, true, c))
 	if detachedIncumbent {
@@ -134,7 +136,7 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		detachedOwner.capability.attemptBackend = ""
 		detachedOwner.capability.attemptID = lifecycleCapability{}.attemptID
 		detachedIdentity := ownerContradiction
-		if !foreignProvider && (!provision || lifecycleObservationConsistent(report.generation, owner.hasCapability, c)) {
+		if !foreignProvider && (!provision || c.backend == "" || lifecycleObservationConsistent(report.generation, owner.hasCapability, c)) {
 			detachedIdentity, result.incumbentTenant = detachedOwner.compare(report)
 		}
 		result.identity = ownerContradiction
@@ -160,7 +162,7 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		// own generation. Keep the ordinary peer dispute until that peer retires.
 		peer := result.foreignBackend
 		result.requireConflict = report.overlaps() && result.identity == ownerContradiction && !peer
-		if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name || p.unownedHoldReporter() == report.name) {
+		if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || report.namesOwner(c) || p.unownedHoldReporter() == report.name) {
 			ambiguousUnknown := report.kind == provisionReport && p.Attempt != "" && p.Attempt == report.name &&
 				report.generation.Kind == LifecycleObservationUnknown && result.identity == ownerNeutral &&
 				result.incumbentTenant == "" && !c.principal.valid() && c.localTenant == "" &&

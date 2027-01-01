@@ -56,8 +56,8 @@ type inventoryWrite struct {
 	lifecycle  []byte
 }
 
-// A batch is assembled in lease order. A lifecycle change always has
-// its own new placement revision, including on a placement conflict.
+// A batch is assembled in lease order. Attached lifecycle changes share
+// a new placement revision; detached absent narrowing uses lifecycleOnly.
 type inventoryBatch struct {
 	revision         uint64
 	result           projectionResult

@@ -63,7 +63,7 @@ type earlierProvision struct {
 	projection *inventoryProjectionMarker
 }
 
-// Caller holds s.mu. Any other reporter or unresolved boundary rules out
+// Caller holds at least s.mu.RLock. Any other reporter or unresolved boundary rules out
 // the exception. Repeated reads of the same endpoint invalidate it too.
 func (s *Store) earlierProvisionLocked(claim AttemptClaim) *earlierProvision {
 	boundaries := s.unprojectedPositives[claim.leaseUUID]

@@ -77,6 +77,13 @@ func (input inventoryInput) decide() inventoryDecision {
 	default:
 		return nil // Unknown evidence must abort the whole batch.
 	}
+	if input.report.attemptReport != nil {
+		switch input.report.attemptReport.kind {
+		case rejectedReport, overlapReport, unpairedProvisionReport, unpairedRetentionReport, retentionReport, provisionReport:
+		default:
+			return nil
+		}
+	}
 	switch input.protection {
 	case inventoryWritable, inventoryOperationActive, inventoryMaintenancePending,
 		inventoryClaimed, inventorySuperseded:
@@ -295,7 +302,7 @@ func (owner inventoryOwner) restrictTenant(change *inventoryChange, tenant strin
 
 // A detached generation can outlive an attempt on another backend.
 // Only the generation's own reporter can restrict it.
-func (report assessedReport) namesOwner(c lifecycleCapability) bool {
+func (report inventoryReport) namesOwner(c lifecycleCapability) bool {
 	if c.backend != "" {
 		return c.backend == report.name
 	}
@@ -369,7 +376,9 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 	default:
 		return nil
 	}
-	if record.Backend == "" && (c.retired || c.rawCorrupt || (c.backend != "" && c.backend != report.name)) &&
+	if record.Backend == "" && (c.retired || c.rawCorrupt ||
+		(c.backend != "" && c.backend != report.name) ||
+		(c.backend == "" && c.localStorage.Valid() && (!report.storageID.Valid() || c.localStorage != report.storageID))) &&
 		(record.Attempt == "" || report.identity != ownerMatching) {
 		// Preserve terminal absence proof for a detached spent owner, and never
 		// bind Backend to a different endpoint than a surviving detached owner.
