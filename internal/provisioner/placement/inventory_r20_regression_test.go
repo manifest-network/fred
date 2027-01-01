@@ -2219,3 +2219,297 @@ func TestActiveOpHeldAndQuarantinedOwnersDoNotStallSiblings(t *testing.T) {
 		require.Equal(t, ownerRejected, assessed.identity)
 	})
 }
+
+func TestMultiBackendUntrustedPositiveConflictHandledAsPermanent(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-4466554406a1"
+	id1 := requireLifecycleID(t, "10006")
+	op2 := requireOperationID(t, "10007")
+	id2 := lifecycleIDFromOperation(t, op2)
+	req := testBackendRequestSnapshot(t)
+	pinA := testBackendStorageID("backend-a")
+
+	heldPeerOwner := inventoryOwner{
+		lease:        lease,
+		providerUUID: freshTestProviderUUID,
+		record: Placement{
+			Backend:           "backend-a",
+			Conflict:          true,
+			untrustedPositive: true,
+			ConflictBackends:  []string{"backend-a", "backend-b"},
+			revision:          12,
+		},
+		capability: lifecycleCapability{
+			backend:   "backend-a",
+			id:        id1,
+			principal: runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+		},
+		exists:        true,
+		hasCapability: true,
+	}
+
+	// Trigger A: repeating multi-reporter survivorHeld under inventoryClaimed/MaintenancePending
+	// must NOT escalate to RequireConflict/ConflictOwnersUnknown.
+	for _, prot := range []inventoryProtection{inventoryClaimed, inventoryMaintenancePending} {
+		in := inventoryInput{
+			owner: heldPeerOwner,
+			report: inventoryReport{
+				kind:       provisionReport,
+				name:       "backend-a",
+				reporters:  []string{"backend-a", "backend-b"},
+				generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1},
+				principal:  runtimePrincipal{tenant: "tenant-a"},
+				storageID:  pinA,
+			},
+			observed:   true,
+			protection: prot,
+			complete:   true,
+			now:        time.Unix(1700000000, 0),
+		}
+		fenced, ok := in.decide().(inventoryFenced)
+		require.True(t, ok, "repeated held 2-backend conflict under prot=%v must stay inventoryFenced, got %T", prot, in.decide())
+		require.False(t, fenced.dispute.active())
+	}
+
+	// Trigger B: clean multi-reporter or competing peer under inventorySuperseded must not stall siblings.
+	for _, rep := range []inventoryReport{
+		{
+			kind:       provisionReport,
+			name:       "backend-a",
+			reporters:  []string{"backend-a", "backend-b"},
+			generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1},
+			principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+			storageID:  pinA,
+		},
+		{
+			kind:      provisionReport,
+			name:      "backend-b",
+			reporters: []string{"backend-b"},
+			sole:      true,
+			principal: runtimePrincipal{tenant: "tenant-b", providerUUID: freshTestProviderUUID},
+		},
+	} {
+		fenced, ok := (inventoryInput{
+			owner:      heldPeerOwner,
+			report:     rep,
+			observed:   true,
+			protection: inventorySuperseded,
+			complete:   true,
+			now:        time.Unix(1700000000, 0),
+		}).decide().(inventoryFenced)
+		require.True(t, ok, "covered multi-backend untrustedPositive conflict must stay inventoryFenced")
+		require.False(t, fenced.dispute.active())
+	}
+
+	// Trigger C: multi-backend untrustedPositive conflict with Attempt keeps identifiedAttempt on retention.
+	attemptOwner := heldPeerOwner
+	attemptOwner.record.Attempt = "backend-a"
+	attemptOwner.record.attemptOperationID = op2
+	attemptOwner.record.attemptOperationKind = 1
+	attemptOwner.record.attemptRequestSnapshot = req
+	attemptOwner.record.attemptCallbackPair = testCallbackPair(op2)
+	attemptOwner.capability.principal = runtimePrincipal{tenant: req.Tenant(), providerUUID: freshTestProviderUUID}
+	attemptOwner.capability.attemptBackend = "backend-a"
+	attemptOwner.capability.attemptID = id2
+	change, ok := (inventoryInput{
+		owner: attemptOwner,
+		report: inventoryReport{
+			kind:      retentionReport,
+			name:      "backend-a",
+			reporters: []string{"backend-a"},
+			sole:      true,
+			principal: runtimePrincipal{tenant: req.Tenant()},
+			storageID: pinA,
+		},
+		observed:   true,
+		only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+		protection: inventoryWritable,
+		complete:   true,
+		now:        time.Unix(1700000000, 0),
+	}).decide().(*inventoryChange)
+	require.True(t, ok)
+	require.Equal(t, identifiedAttempt, change.keepPositive)
+}
+
+func TestAnonymousRetentionDuringCrossTenantAttemptDoesNotPinOlderTenant(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-4466554406a2"
+	id1 := requireLifecycleID(t, "10008")
+	op2 := requireOperationID(t, "10009")
+	id2 := lifecycleIDFromOperation(t, op2)
+	req := testBackendRequestSnapshot(t) // tenant-test
+	pinA := testBackendStorageID("backend-a")
+
+	runCase := func(oldTenant string) *inventoryChange {
+		in := inventoryInput{
+			owner: inventoryOwner{
+				lease:        lease,
+				providerUUID: freshTestProviderUUID,
+				record: Placement{
+					Backend:                "backend-a",
+					Attempt:                "backend-a",
+					attemptOperationID:     op2,
+					attemptOperationKind:   1,
+					attemptRequestSnapshot: req,
+					attemptCallbackPair:    testCallbackPair(op2),
+					revision:               8,
+				},
+				capability: lifecycleCapability{
+					backend:        "backend-a",
+					id:             id1,
+					localTenant:    oldTenant,
+					attemptBackend: "backend-a",
+					attemptID:      id2,
+				},
+				exists:        true,
+				hasCapability: true,
+			},
+			report: inventoryReport{
+				kind:      retentionReport,
+				name:      "backend-a",
+				reporters: []string{"backend-a"},
+				sole:      true,
+				storageID: pinA,
+			},
+			observed:   true,
+			only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+			protection: inventoryWritable,
+			complete:   true,
+			now:        time.Unix(1700000000, 0),
+		}
+		change, ok := in.decide().(*inventoryChange)
+		require.True(t, ok)
+		require.NotNil(t, change.lifecycle)
+		return change
+	}
+
+	cross := runCase("tenant-old")
+	require.True(t, cross.lifecycle.quarantined)
+	require.False(t, cross.lifecycle.localStorage.Valid(), "anonymous retention during cross-tenant attempt must not pin storage onto older tenant")
+
+	same := runCase(req.Tenant())
+	require.True(t, same.lifecycle.quarantined)
+	require.Equal(t, pinA, same.lifecycle.localStorage, "same-tenant attempt may still pin storage on sole anonymous retention")
+}
+
+func TestDamagedPlacementRepairRequiresSoleReporterAndPrincipalReaffirmation(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-4466554406a3"
+	id := requireLifecycleID(t, "10010")
+	pinA := testBackendStorageID("backend-a")
+	owner := inventoryOwner{
+		lease:        lease,
+		providerUUID: freshTestProviderUUID,
+		record:       Placement{unusable: true, revision: 6},
+		capability: lifecycleCapability{
+			backend:   "backend-a",
+			id:        id,
+			principal: runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+		},
+		exists:        true,
+		hasCapability: true,
+	}
+
+	// Partial sweep (!sole) must preserve unusable without repairing.
+	_, ok := (inventoryInput{
+		owner: owner,
+		report: inventoryReport{
+			kind:       provisionReport,
+			name:       "backend-a",
+			reporters:  []string{"backend-a"},
+			sole:       false,
+			generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id},
+			principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+			storageID:  pinA,
+		},
+		observed:   true,
+		protection: inventoryWritable,
+		complete:   false,
+		now:        time.Unix(1700000000, 0),
+	}).decide().(inventoryPreserved)
+	require.True(t, ok, "non-sole sweep must not repair damaged placement")
+
+	// Sole sweep with omitted principal must preserve unusable when c.principal is valid.
+	_, ok = (inventoryInput{
+		owner: owner,
+		report: inventoryReport{
+			kind:       provisionReport,
+			name:       "backend-a",
+			reporters:  []string{"backend-a"},
+			sole:       true,
+			generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id},
+			storageID:  pinA,
+		},
+		observed:   true,
+		protection: inventoryWritable,
+		complete:   true,
+		now:        time.Unix(1700000000, 0),
+	}).decide().(inventoryPreserved)
+	require.True(t, ok, "omitted principal must not repair principal-bound damaged placement")
+
+	// Sole sweep with exact generation + matching principal repairs cleanly.
+	change, ok := (inventoryInput{
+		owner: owner,
+		report: inventoryReport{
+			kind:       provisionReport,
+			name:       "backend-a",
+			reporters:  []string{"backend-a"},
+			sole:       true,
+			generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id},
+			principal:  runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID},
+			storageID:  pinA,
+		},
+		observed:   true,
+		protection: inventoryWritable,
+		complete:   true,
+		now:        time.Unix(1700000000, 0),
+	}).decide().(*inventoryChange)
+	require.True(t, ok)
+	require.Equal(t, StateConfirmed, change.placement.State())
+	require.Equal(t, "backend-a", change.placement.Backend)
+}
+
+func TestAbsentDetachedRestrictTenantPersistsLifecycleOnlyOnSilence(t *testing.T) {
+	const lease = "550e8400-e29b-41d4-a716-4466554406a4"
+	id := requireLifecycleID(t, "10011")
+	f := newR5SweepFixture(t)
+	s := f.store
+
+	// Establish detached anonymous typed owner on backend-a.
+	f.projectFull(t, []backend.ProvisionInfo{{
+		LeaseUUID:           lease,
+		BackendName:         "backend-a",
+		LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationTyped, ID: id.String()},
+	}}, nil, nil, nil)
+	requireDeleteRecord(t, s, lease)
+	require.Equal(t, StateAbsent, s.Lookup(lease).State())
+	require.Empty(t, s.lifecycleCache[lease].localTenant)
+
+	// Install durable Absent RestrictTenant dispute (as persisted under inventoryMaintenancePending).
+	s.mu.Lock()
+	meta := s.topologyMetadataLocked()
+	meta.InventoryDisputes = map[string]inventoryDispute{
+		lease: {Absent: true, Backends: []string{"backend-a"}, RestrictTenant: "tenant-a"},
+	}
+	require.NoError(t, s.updateRuntimeAuthority(func(tx *bolt.Tx) error {
+		return putTopologyMetadata(tx, meta)
+	}))
+	s.inventoryDisputes = meta.InventoryDisputes
+	s.mu.Unlock()
+	requireLifecycleVerdict(t, s, lease, id, LifecycleVerdictUnusable)
+
+	// Idle silent sweep must persist localTenant on lifecycle without creating a Placement row and clear Absent dispute.
+	f.projectFull(t, nil, nil, nil, nil)
+	require.Equal(t, StateAbsent, s.Lookup(lease).State())
+	require.NotContains(t, s.inventoryDisputes, lease)
+	require.Equal(t, "tenant-a", s.lifecycleCache[lease].localTenant)
+	requireLifecycleVerdict(t, s, lease, id, LifecycleVerdictTeardownOnly)
+
+	// Reopen confirms durability of lifecycleOnly write and cleared dispute.
+	path := s.db.Path()
+	require.NoError(t, s.Close())
+	reopened, err := newStoreForTest(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	require.Equal(t, StateAbsent, reopened.Lookup(lease).State())
+	require.NotContains(t, reopened.inventoryDisputes, lease)
+	require.Equal(t, "tenant-a", reopened.lifecycleCache[lease].localTenant)
+	requireLifecycleVerdict(t, reopened, lease, id, LifecycleVerdictTeardownOnly)
+}

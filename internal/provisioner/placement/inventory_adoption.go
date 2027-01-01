@@ -28,7 +28,8 @@ func (owner inventoryOwner) firstDiscovery(name string) bool {
 // established by the incumbent in the same sweep or a later one.
 func (owner inventoryOwner) preserveSurvivor(report assessedReport, conflict Placement, complete bool) *inventoryChange {
 	needHold := report.survivor == survivorHeld ||
-		(report.survivor == survivorRetained && (!complete || (owner.capability.backend == report.name && !owner.capability.retired)))
+		(report.survivor == survivorRetained && !owner.capability.quarantined &&
+			(!complete || (owner.capability.backend == report.name && !owner.capability.retired)))
 	if report.survivor == survivorRetained && complete && owner.record.Backend == report.name &&
 		owner.capability.backend == report.name && !owner.capability.retired {
 		if owner.record.Attempt == "" || owner.capability.quarantined ||
@@ -140,7 +141,7 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 // An attempt blocks use even if the older owner's tenant can be identified.
 func (owner inventoryOwner) canPinRetention(report assessedReport, candidate Placement, complete bool) bool {
 	prior, record := owner.capability, owner.record
-	if record.unusable || prior.localStorage.Valid() || !report.storageID.Valid() {
+	if record.unusable || candidate.ConflictOwnersUnknown || prior.localStorage.Valid() || !report.storageID.Valid() {
 		return false
 	}
 	if prior.backend == "" {
@@ -150,9 +151,10 @@ func (owner inventoryOwner) canPinRetention(report assessedReport, candidate Pla
 		return false
 	}
 	if record.Attempt != "" {
+		tenantMatch := (report.principal.tenant == "" && prior.acceptsTenant(record.attemptRequestSnapshot.Tenant())) ||
+			(report.principal.tenant != "" && prior.acceptsTenant(report.principal.tenant))
 		incumbentBound := report.incumbentTenant != "" ||
-			((prior.principal.valid() || prior.localTenant != "") &&
-				(report.principal.tenant == "" || prior.acceptsTenant(report.principal.tenant)))
+			((prior.principal.valid() || prior.localTenant != "") && tenantMatch)
 		// report.sole proves every other configured backend is OwnerAbsent
 		// across both endpoints, so a partial-sweep overlap on an unrelated
 		// lease must not quarantine this incumbent without pinning storage.

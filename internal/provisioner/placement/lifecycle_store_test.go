@@ -1299,6 +1299,9 @@ func TestStore_MatchingInventoryRepairsUnusablePlacementWithoutLosingTypedLifecy
 				lifecycles: map[string]LifecycleObservation{
 					"lease": {Kind: LifecycleObservationTyped, ID: id},
 				},
+				runtimePrincipals: map[string]runtimePrincipal{
+					"lease": {tenant: "tenant-test", providerUUID: freshTestProviderUUID},
+				},
 			})
 			requireLifecycleVerdict(t, reopened, "lease", id, LifecycleVerdictAuthorized)
 			require.NoError(t, reopened.Close())

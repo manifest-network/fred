@@ -1981,12 +1981,15 @@ func TestAbsentRowDisputesAndRestrictionsSurviveProtectedSweeps(t *testing.T) {
 		require.True(t, td.Absent)
 		require.Equal(t, "tenant-a", td.RestrictTenant)
 
-		// Silent writable sweep preserves Absent RestrictTenant without writing a zero placement row.
+		// Silent writable sweep persists localTenant directly on the detached
+		// capability without writing a zero placement row and clears the Absent dispute.
 		silentTenant := silent
 		silentTenant.prior = td
-		fenced, ok := silentTenant.decide().(inventoryFenced)
-		require.True(t, ok, "silent sweep on absent detached RestrictTenant must keep fenced dispute, got %T", silentTenant.decide())
-		require.Equal(t, td, fenced.dispute)
+		lcChange, ok := silentTenant.decide().(*inventoryChange)
+		require.True(t, ok, "silent writable sweep on absent detached RestrictTenant must persist lifecycleOnly localTenant, got %T", silentTenant.decide())
+		require.True(t, lcChange.lifecycleOnly)
+		require.NotNil(t, lcChange.lifecycle)
+		require.Equal(t, "tenant-a", lcChange.lifecycle.localTenant)
 
 		// Silent active-operation sweep on absent detached RestrictTenant must also stay fenced
 		// rather than fabricating an empty-ConflictBackends hold.

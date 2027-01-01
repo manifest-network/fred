@@ -161,6 +161,13 @@ func (batch *inventoryBatch) stageChange(owner inventoryOwner, change *inventory
 		}
 		batch.disputes[owner.lease] = d
 	}
+	if change.lifecycleOnly {
+		if owner.exists || write.lifecycle == nil {
+			return nil
+		}
+		batch.writes = append(batch.writes, write)
+		return nil
+	}
 	if owner.exists && owner.record.revision != 0 && write.lifecycle == nil &&
 		equalPlacementIgnoringRevision(write.placement, owner.record) {
 		recordHoldTenant(owner.record)
@@ -188,8 +195,10 @@ func (batch *inventoryBatch) persist(tx *bolt.Tx, next topologyMetadata) error {
 	}
 	for _, write := range batch.writes {
 		key := []byte(write.lease)
-		if err := placements.Put(key, write.encoded); err != nil {
-			return err
+		if write.encoded != nil {
+			if err := placements.Put(key, write.encoded); err != nil {
+				return err
+			}
 		}
 		if write.lifecycle != nil {
 			if err := capabilities.Put(key, write.lifecycle); err != nil {
@@ -252,7 +261,9 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 	}
 
 	for _, write := range batch.writes {
-		s.cache[write.lease] = write.placement
+		if write.encoded != nil {
+			s.cache[write.lease] = write.placement
+		}
 		if write.lifecycle != nil {
 			s.cacheWrittenLifecycleLocked(write.lease, write.capability)
 		}
@@ -324,6 +335,9 @@ func (s *Store) reconcileAttemptWaitsLocked(
 	// Projection may settle an existing attempt. It cannot create a new
 	// one. Filter the private metadata copy without indexing every write.
 	for _, write := range batch.writes {
+		if write.encoded == nil {
+			continue
+		}
 		if wait, ok := waits[write.lease]; ok && !wait.matches(write.placement) {
 			delete(waits, write.lease)
 		}

@@ -19,11 +19,12 @@ type inventoryUnresolved struct {
 	barrier inventoryBarrier
 }
 type inventoryChange struct {
-	placement    Placement
-	lifecycle    *lifecycleCapability // nil preserves the existing lifecycle
-	retained     bool
-	keepPositive inventoryBarrier // same attempt survives a non-settling update
-	dispute      inventoryDispute // carried on an unowned hold before any lifecycle row exists
+	placement     Placement
+	lifecycle     *lifecycleCapability // nil preserves the existing lifecycle
+	lifecycleOnly bool                 // persist lifecycle only without creating a placement row
+	retained      bool
+	keepPositive  inventoryBarrier // same attempt survives a non-settling update
+	dispute       inventoryDispute // carried on an unowned hold before any lifecycle row exists
 }
 
 // Every unresolved observation keeps its lease fenced. An exact attempt
@@ -185,7 +186,18 @@ func (input inventoryInput) decide() inventoryDecision {
 		return input.deferObservation(report, denial)
 	}
 	if denial.RestrictTenant != "" {
+		if change == nil && !owner.exists && owner.hasCapability && report.kind == noReport {
+			if !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" && (c.backend != "" || c.localStorage.Valid()) {
+				return owner.restrictTenant(&inventoryChange{lifecycleOnly: true}, denial.RestrictTenant)
+			}
+			if (c.principal.valid() && c.principal.tenant == denial.RestrictTenant) || c.localTenant == denial.RestrictTenant {
+				return inventoryPreserved{}
+			}
+		}
 		if change == nil && (!owner.exists || (!owner.hasCapability && owner.record.unownedHoldReporter() != "")) {
+			// An unowned absent lease or unowned hold has no lifecycle row
+			// to store localTenant; keep the restriction across silence so a
+			// transient omission cannot erase it (siblings still progress).
 			return inventoryFenced{dispute: denial}
 		}
 		if change != nil && !owner.hasCapability && change.lifecycle == nil {
@@ -299,15 +311,19 @@ func (report assessedReport) newTenant(record Placement, c lifecycleCapability) 
 
 func (owner inventoryOwner) project(report assessedReport, complete bool, now time.Time) *inventoryChange {
 	record, exists, c := owner.record, owner.exists, owner.capability
-	if record.unusable && !record.Conflict &&
-		(c.backend == "" || c.backend != report.name || report.kind != provisionReport ||
+	if record.unusable && !record.Conflict {
+		if c.backend == "" || c.backend != report.name || report.kind != provisionReport ||
 			c.rawCorrupt || c.retired || c.localStorage.Valid() ||
 			(!c.usable() && !c.needsPersistence) ||
-			(c.usable() && report.generation.Kind == LifecycleObservationUnknown)) {
-		// A damaged placement cannot be repaired by retention, a retired or
-		// storage-pinned capability, an already-persisted quarantine, or an
-		// unknown generation on a usable owner.
-		return &inventoryChange{placement: projectConflict(record, true, report.reporters, now)}
+			(c.usable() && report.generation.Kind == LifecycleObservationUnknown) {
+			// A damaged placement cannot be repaired by retention, a retired or
+			// storage-pinned capability, an already-persisted quarantine, or an
+			// unknown generation on a usable owner.
+			return &inventoryChange{placement: projectConflict(record, true, report.reporters, now)}
+		}
+		if !report.sole || (c.usable() && c.principal.valid() && !report.reaffirmsOwner()) {
+			return nil
+		}
 	}
 	if report.kind == multipleReporters || (record.Conflict && !record.CanResolveUntrustedPositive(report.name)) {
 		conflict := projectConflict(record, exists, report.reporters, now)
@@ -420,8 +436,14 @@ func candidatesCover(record Placement, reporters []string) bool {
 	return true
 }
 
+// permanentConflict reports a committed conflict that no single endpoint
+// observation can lift (multi-backend conflict or unknown historical owners).
+func (p Placement) permanentConflict() bool {
+	return p.Conflict && (len(p.ConflictBackends) != 1 || !p.CanResolveUntrustedPositive(p.ConflictBackends[0]))
+}
+
 func (report assessedReport) refutes(record Placement) bool {
-	if record.Conflict && !record.untrustedPositive {
+	if record.permanentConflict() {
 		if report.kind == multipleReporters && !candidatesCover(record, report.reporters) {
 			return true
 		}
@@ -468,7 +490,7 @@ func (input inventoryInput) represented(report assessedReport) bool {
 	if !input.observed || len(report.reporters) == 0 {
 		return false
 	}
-	if record.Conflict && !record.untrustedPositive && !report.refutes(record) {
+	if record.permanentConflict() && !report.refutes(record) {
 		if record.Attempt != "" {
 			return false
 		}

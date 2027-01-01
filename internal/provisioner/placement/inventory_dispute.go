@@ -215,8 +215,15 @@ func (input inventoryInput) preservesRetention(report assessedReport) bool {
 // An observation that would quarantine retention or create a hold on
 // the incumbent carries independent state beyond narrowing its tenant.
 func (input inventoryInput) independentSurvivor(report assessedReport) bool {
-	return report.survivor != survivorUnchanged &&
-		(report.survivor != survivorRetained || !input.preservesRetention(report))
+	if report.survivor == survivorUnchanged {
+		return false
+	}
+	p := input.owner.record
+	if report.survivor == survivorHeld && p.Conflict && p.untrustedPositive &&
+		!p.ConflictOwnersUnknown && len(p.ConflictBackends) > 1 {
+		return false
+	}
+	return report.survivor != survivorRetained || !input.preservesRetention(report)
 }
 
 // If a claim prevents recording an independent restriction, retiring a
