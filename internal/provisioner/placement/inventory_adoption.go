@@ -133,6 +133,15 @@ func (owner inventoryOwner) incumbentRetentionBound(report assessedReport) bool 
 		((prior.principal.valid() || prior.localTenant != "") && tenantMatch)
 }
 
+// boundAttemptRetention reports whether a retention report on report.name
+// belongs to an unretired attached incumbent with an intact restore route
+// whose tenant binds safely to the pending attempt.
+func (owner inventoryOwner) boundAttemptRetention(report assessedReport) bool {
+	record, c := owner.record, owner.capability
+	return record.Backend == report.name && c.backend == report.name && !c.retired &&
+		(c.usable() || c.localStorage.Valid()) && owner.incumbentRetentionBound(report)
+}
+
 // withdrawsAmbiguousAttemptLineage reports whether a trusted retention or
 // Unknown provision observation on the attempted backend cannot be separated
 // from a pending attempt, requiring immediate restore-lineage withdrawal.

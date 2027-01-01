@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -103,10 +104,13 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 	result := assessedReport{inventoryReport: report, priorTenant: inheritedTenant}
 	p, c := owner.record, owner.capability
 	if report.name != "" {
-		if p.Backend != "" || p.Attempt != "" {
+		switch {
+		case p.Backend != "" || p.Attempt != "":
 			result.foreignBackend = report.name != p.Backend && report.name != p.Attempt
-		} else {
-			result.foreignBackend = c.backend != "" && c.backend != report.name
+		case c.backend != "":
+			result.foreignBackend = c.backend != report.name
+		case p.Conflict && len(p.ConflictBackends) > 0:
+			result.foreignBackend = !slices.Contains(p.ConflictBackends, report.name)
 		}
 	}
 	// Compare independent facts before choosing the strength of a denial.

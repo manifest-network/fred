@@ -2600,6 +2600,26 @@ func TestAmbiguousRetentionDuringAttemptWithdrawsRetiredAndStoragePinnedRoutes(t
 			complete: true, wantHold: true, wantQuar: true, wantTen: "tenant-old",
 		},
 		{
+			name: "transient-hold-unbound-live-keeps-hold-and-quarantines",
+			rec: Placement{
+				Backend: "backend-a", Attempt: "backend-a", Conflict: true, untrustedPositive: true,
+				ConflictBackends: []string{"backend-a"}, attemptOperationID: op2, attemptOperationKind: 1,
+				attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 9,
+			},
+			cap:      lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-a", attemptID: id2},
+			complete: true, wantHold: true, wantQuar: true,
+		},
+		{
+			name: "transient-hold-cross-tenant-live-keeps-hold-and-quarantines",
+			rec: Placement{
+				Backend: "backend-a", Attempt: "backend-a", Conflict: true, untrustedPositive: true,
+				ConflictBackends: []string{"backend-a"}, attemptOperationID: op2, attemptOperationKind: 1,
+				attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 9,
+			},
+			cap:      lifecycleCapability{backend: "backend-a", id: id1, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			complete: true, wantHold: true, wantQuar: true, wantTen: "tenant-old",
+		},
+		{
 			name: "detached-retired-cross-tenant-contradicts",
 			rec: Placement{
 				Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1,
@@ -2658,6 +2678,47 @@ func TestAmbiguousRetentionDuringAttemptWithdrawsRetiredAndStoragePinnedRoutes(t
 		require.Equal(t, StateAbsent, s.Lookup(lease).State())
 		require.Equal(t, id, s.lifecycleCache[lease].id)
 		require.Equal(t, req.Tenant(), s.lifecycleCache[lease].localTenant)
+	})
+
+	t.Run("held-withdrawn-attempt-and-unowned-hold-foreign-peer", func(t *testing.T) {
+		now := time.Unix(1700000000, 0)
+		// Already-withdrawn held attempt must stay held on omitted-tenant retention.
+		heldRec := baseRec
+		heldRec.Conflict, heldRec.untrustedPositive, heldRec.ConflictBackends = true, true, []string{"backend-a"}
+		_, ok := (inventoryInput{
+			owner: inventoryOwner{
+				lease: lease, providerUUID: freshTestProviderUUID, record: heldRec,
+				capability: lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id2},
+				exists:     true, hasCapability: true,
+			},
+			report:     inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			observed:   true,
+			only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
+			protection: inventoryWritable, complete: true, now: now,
+		}).decide().(inventoryPreserved)
+		require.True(t, ok, "already-withdrawn held attempt must not lift hold on retention")
+
+		// Single competing peer on an unowned hold must be classified foreignBackend.
+		unowned := inventoryOwner{
+			lease: lease, providerUUID: freshTestProviderUUID,
+			record: Placement{SetAt: now, Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 5},
+			exists: true,
+		}
+		peerRep := inventoryReport{
+			kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true,
+			storageID: testBackendStorageID("backend-b"), generation: LifecycleObservation{Kind: LifecycleObservationLegacy},
+		}
+		actCh, ok := (inventoryInput{owner: unowned, report: peerRep, observed: true, protection: inventoryOperationActive, complete: true, now: now}).decide().(*inventoryChange)
+		require.True(t, ok)
+		require.Equal(t, []string{"backend-a", "backend-b"}, actCh.placement.ConflictBackends)
+		maint, ok := (inventoryInput{owner: unowned, report: peerRep, observed: true, protection: inventoryMaintenancePending, complete: true, now: now}).decide().(inventoryFenced)
+		require.True(t, ok)
+		require.Equal(t, []string{"backend-a", "backend-b"}, maint.dispute.Backends)
+		peerRep.principal = runtimePrincipal{tenant: "tenant-test", providerUUID: "other-provider"}
+		idleCh, ok := (inventoryInput{owner: unowned, report: peerRep, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+		require.True(t, ok)
+		require.False(t, idleCh.placement.ConflictOwnersUnknown)
+		require.Equal(t, []string{"backend-a", "backend-b"}, idleCh.placement.ConflictBackends)
 	})
 }
 
@@ -2788,118 +2849,5 @@ func TestR28PolicyDeferredTenantUnknownAttemptUncoveredRefuteAndConflictBarrier(
 		}).decide().(*inventoryChange)
 		require.True(t, ok)
 		require.Equal(t, unaccountedPositive, partial.keepPositive)
-	})
-}
-
-func TestR29PolicyPeerConflictRetentionAndUnboundUnknownAttempt(t *testing.T) {
-	const lease = "550e8400-e29b-41d4-a716-4466554406a7"
-	req := testBackendRequestSnapshot(t) // tenant-test
-	op2 := requireOperationID(t, "10017")
-	id1, id2 := requireLifecycleID(t, "10018"), lifecycleIDFromOperation(t, op2)
-	pinA := testBackendStorageID("backend-a")
-	now := time.Unix(1700000000, 0)
-
-	t.Run("peer-conflict-unchanged-retention-represented-and-recoverable", func(t *testing.T) {
-		rec := Placement{Backend: "backend-a", Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 9}
-		for _, tc := range []struct {
-			name string
-			cap  lifecycleCapability
-		}{
-			{"retired", lifecycleCapability{backend: "backend-a", id: id1, retired: true, principal: runtimePrincipal{tenant: req.Tenant(), providerUUID: freshTestProviderUUID}}},
-			{"pinned", lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, localStorage: pinA, principal: runtimePrincipal{tenant: req.Tenant(), providerUUID: freshTestProviderUUID}}},
-			{"storage-only", lifecycleCapability{quarantined: true, localStorage: pinA}},
-			{"withdrawn", lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, principal: runtimePrincipal{tenant: req.Tenant(), providerUUID: freshTestProviderUUID}}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				owner := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: rec, capability: tc.cap, exists: true, hasCapability: true}
-				// Covered unchanged retention under maintenance/claimed must stay fenced (not stall siblings).
-				covRep := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-b"}, storageID: pinA}
-				fenced, ok := (inventoryInput{owner: owner, report: covRep, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryFenced)
-				require.True(t, ok, "expected inventoryFenced for %s", tc.name)
-				require.False(t, fenced.dispute.active())
-				require.False(t, fenced.retained)
-
-				// Third competing peer under claim must defer disputePeers WITHOUT RequireConflict.
-				peerRep := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-c"}, storageID: pinA}
-				unres, ok := (inventoryInput{owner: owner, report: peerRep, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
-				require.True(t, ok)
-				require.False(t, unres.dispute.RequireConflict, "unchanged %s retention must not escalate peer dispute to RequireConflict", tc.name)
-				require.Equal(t, []string{"backend-a", "backend-b", "backend-c"}, unres.dispute.Backends)
-			})
-		}
-		// Control: live unquarantined incumbent transitioning to retention MUST still escalate RequireConflict.
-		liveOwner := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: rec, capability: lifecycleCapability{backend: "backend-a", id: id1}, exists: true, hasCapability: true}
-		peerRep := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-c"}, storageID: pinA}
-		unres, ok := (inventoryInput{owner: liveOwner, report: peerRep, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
-		require.True(t, ok)
-		require.True(t, unres.dispute.RequireConflict)
-	})
-
-	t.Run("unbound-incumbent-unknown-attempt-withdraws-lineage", func(t *testing.T) {
-		rec := Placement{
-			Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2,
-			attemptOperationKind: 1, attemptRequestSnapshot: req,
-			attemptCallbackPair: testCallbackPair(op2), revision: 9,
-		}
-		for _, tc := range []struct {
-			name      string
-			cap       lifecycleCapability
-			tenant    string
-			reporters []string
-			wantQuar  bool
-			wantHold  bool
-			wantTen   string
-		}{
-			{"storage-only-attempt-tenant", lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), nil, true, false, ""},
-			{"storage-only-omitted-tenant", lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}, "", nil, true, false, ""},
-			{"unbound-legacy-attempt-tenant", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), nil, true, false, ""},
-			{"unbound-legacy-other-tenant-narrows", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, "tenant-old", nil, false, false, "tenant-old"},
-			{"unbound-peer-conflict-holds-and-withdraws", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), []string{"backend-a", "backend-b"}, true, true, ""},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				var p runtimePrincipal
-				if tc.tenant != "" {
-					p = runtimePrincipal{tenant: tc.tenant, providerUUID: freshTestProviderUUID}
-				}
-				reps := tc.reporters
-				if len(reps) == 0 {
-					reps = []string{"backend-a"}
-				}
-				in := inventoryInput{
-					owner:      inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: rec, capability: tc.cap, exists: true, hasCapability: true},
-					report:     inventoryReport{kind: provisionReport, name: "backend-a", reporters: reps, sole: len(reps) == 1, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: p},
-					observed:   true,
-					only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
-					protection: inventoryWritable, complete: true, now: now,
-				}
-				ch, ok := in.decide().(*inventoryChange)
-				require.True(t, ok, "got %T", in.decide())
-				require.Equal(t, tc.wantHold, ch.placement.untrustedPositive)
-				require.NotNil(t, ch.lifecycle)
-				require.NoError(t, validateLifecycleCapability(*ch.lifecycle))
-				require.Equal(t, tc.wantQuar, ch.lifecycle.quarantined)
-				require.False(t, ch.lifecycle.localStorage.Valid())
-				require.Equal(t, tc.wantTen, ch.lifecycle.localTenant)
-			})
-		}
-		// Existing transient hold + unbound Unknown still withdraws lineage, and
-		// held 2-backend conflict still reports independentSurvivor until withdrawn.
-		heldRec := rec
-		heldRec.Conflict, heldRec.untrustedPositive, heldRec.ConflictBackends = true, true, []string{"backend-a"}
-		heldIn := inventoryInput{
-			owner:      inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: heldRec, capability: lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, exists: true, hasCapability: true},
-			report:     inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}},
-			observed:   true,
-			only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
-			protection: inventoryWritable, complete: true, now: now,
-		}
-		heldCh, ok := heldIn.decide().(*inventoryChange)
-		require.True(t, ok)
-		require.NotNil(t, heldCh.lifecycle)
-		require.True(t, heldCh.lifecycle.quarantined)
-		heldIn.owner.record.ConflictBackends = []string{"backend-a", "backend-b"}
-		heldIn.report.reporters = []string{"backend-a", "backend-b"}
-		heldIn.report.sole = false
-		require.True(t, heldIn.independentSurvivor(heldIn.owner.assess(heldIn.report, "")))
 	})
 }

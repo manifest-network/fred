@@ -347,11 +347,12 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 	case rejectedReport, unpairedProvisionReport:
 		return hold()
 	case retentionReport:
-		// A known unretired incumbent (live or pinned) may settle retention
-		// while an attempt shares its backend; attempt-only, storage-only,
-		// and retired owners cannot lift a hold on retention.
+		// Only a bound unretired incumbent with an intact route may settle
+		// retention while an attempt shares its backend; attempt-only,
+		// storage-only, retired, unbound, cross-tenant, or withdrawn owners
+		// cannot lift a hold on retention.
 		known := record.Backend == report.name && record.CanResolveUntrustedPositive(report.name) && report.sole &&
-			(record.Attempt == "" || (c.backend == report.name && !c.retired))
+			(record.Attempt == "" || owner.boundAttemptRetention(report))
 		if !complete && !known {
 			if report.identity == ownerNeutral && record.representsRetentionFrom(report.name) {
 				return nil
@@ -393,14 +394,14 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 			}
 			return &inventoryChange{placement: conflict}
 		}
-		if record.Conflict && report.sole && report.releasesHold(record, c, complete) {
+		if record.Conflict && report.sole && owner.releasesHold(report, complete) {
 			record.Conflict, record.ConflictOwnersUnknown, record.untrustedPositive = false, false, false
 			record.ConflictBackends = nil
 			return &inventoryChange{placement: record}
 		}
 		return nil
 	}
-	if record.Conflict && !report.releasesHold(record, c, complete) {
+	if record.Conflict && !owner.releasesHold(report, complete) {
 		if owner.withdrawsAmbiguousAttemptLineage(report) {
 			withdrawn := c.withoutRestoreLineage()
 			return &inventoryChange{placement: record, lifecycle: &withdrawn}
@@ -474,13 +475,14 @@ func (report assessedReport) refutes(record Placement) bool {
 
 // Only an already known retention owner may be reaffirmed on a partial
 // sweep. A retained row cannot settle or establish an attempt.
-func (report assessedReport) releasesHold(record Placement, c lifecycleCapability, complete bool) bool {
+func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) bool {
+	record, c := owner.record, owner.capability
 	if !record.CanResolveUntrustedPositive(report.name) || (!complete && !report.sole) {
 		return false
 	}
 	if report.kind == retentionReport {
 		if record.Attempt != "" {
-			return record.Backend == report.name && c.backend == report.name && !c.retired
+			return owner.boundAttemptRetention(report)
 		}
 		return record.Backend == report.name || complete
 	}
