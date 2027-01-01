@@ -356,7 +356,12 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 			if report.identity == ownerNeutral && record.representsRetentionFrom(report.name) {
 				return nil
 			}
-			return hold()
+			ch := hold()
+			if owner.withdrawsAmbiguousAttemptLineage(report) {
+				withdrawn := c.withoutRestoreLineage()
+				ch.lifecycle = &withdrawn
+			}
+			return ch
 		}
 	case provisionReport:
 		// Only a live row can supply a generation.
@@ -367,7 +372,12 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 		(record.Attempt == "" || report.identity != ownerMatching) {
 		// Preserve terminal absence proof for a detached spent owner, and never
 		// bind Backend to a different endpoint than a surviving detached owner.
-		return hold()
+		ch := hold()
+		if owner.withdrawsAmbiguousAttemptLineage(report) {
+			withdrawn := c.withoutRestoreLineage()
+			ch.lifecycle = &withdrawn
+		}
+		return ch
 	}
 	switch report.identity {
 	case ownerNeutral, ownerMatching, ownerEarlier, ownerUnbound:
@@ -391,6 +401,10 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 		return nil
 	}
 	if record.Conflict && !report.releasesHold(record, c, complete) {
+		if owner.withdrawsAmbiguousAttemptLineage(report) {
+			withdrawn := c.withoutRestoreLineage()
+			return &inventoryChange{placement: record, lifecycle: &withdrawn}
+		}
 		return nil
 	}
 	return owner.adopt(report, complete, now)

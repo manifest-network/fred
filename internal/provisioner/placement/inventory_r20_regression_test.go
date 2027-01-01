@@ -2567,17 +2567,37 @@ func TestAmbiguousRetentionDuringAttemptWithdrawsRetiredAndStoragePinnedRoutes(t
 		{
 			name: "peer-complete-retired-quarantines", rec: baseRec,
 			cap:       lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
-			reporters: []string{"backend-a", "backend-b"}, complete: true, wantQuar: true, wantTen: "tenant-old",
+			reporters: []string{"backend-a", "backend-b"}, complete: true, wantHold: true, wantQuar: true, wantTen: "tenant-old",
+		},
+		{
+			name: "peer-complete-live-quarantines", rec: baseRec,
+			cap:       lifecycleCapability{backend: "backend-a", id: id1, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			reporters: []string{"backend-a", "backend-b"}, complete: true, wantHold: true, wantQuar: true, wantTen: "tenant-old",
 		},
 		{
 			name: "peer-complete-storage-only-clears-pin", rec: baseRec,
 			cap:    lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2},
-			tenant: req.Tenant(), reporters: []string{"backend-a", "backend-b"}, complete: true, wantQuar: true, wantPin: false,
+			tenant: req.Tenant(), reporters: []string{"backend-a", "backend-b"}, complete: true, wantHold: true, wantQuar: true, wantPin: false,
 		},
 		{
-			name: "peer-partial-retired-holds", rec: baseRec,
+			name: "peer-partial-retired-holds-and-quarantines", rec: baseRec,
 			cap:       lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
-			reporters: []string{"backend-a", "backend-b"}, complete: false, wantHold: true,
+			reporters: []string{"backend-a", "backend-b"}, complete: false, wantHold: true, wantQuar: true, wantTen: "tenant-old",
+		},
+		{
+			name: "partial-single-live-quarantines", rec: baseRec,
+			cap:      lifecycleCapability{backend: "backend-a", id: id1, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			complete: false, wantHold: true, wantQuar: true, wantTen: "tenant-old",
+		},
+		{
+			name: "transient-hold-retired-quarantines",
+			rec: Placement{
+				Backend: "backend-a", Attempt: "backend-a", Conflict: true, untrustedPositive: true,
+				ConflictBackends: []string{"backend-a"}, attemptOperationID: op2, attemptOperationKind: 1,
+				attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 9,
+			},
+			cap:      lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+			complete: true, wantHold: true, wantQuar: true, wantTen: "tenant-old",
 		},
 		{
 			name: "detached-retired-cross-tenant-contradicts",
@@ -2608,7 +2628,7 @@ func TestAmbiguousRetentionDuringAttemptWithdrawsRetiredAndStoragePinnedRoutes(t
 			require.True(t, ok, "expected *inventoryChange, got %T", in.decide())
 			require.Equal(t, tc.wantHold, change.placement.untrustedPositive)
 			require.Equal(t, tc.wantUnk, change.placement.ConflictOwnersUnknown)
-			if tc.wantHold || tc.wantUnk {
+			if tc.wantUnk {
 				return
 			}
 			require.NotNil(t, change.lifecycle)
@@ -2834,7 +2854,7 @@ func TestR29PolicyPeerConflictRetentionAndUnboundUnknownAttempt(t *testing.T) {
 			{"storage-only-omitted-tenant", lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}, "", nil, true, false, ""},
 			{"unbound-legacy-attempt-tenant", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), nil, true, false, ""},
 			{"unbound-legacy-other-tenant-narrows", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, "tenant-old", nil, false, false, "tenant-old"},
-			{"unbound-peer-conflict-holds", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), []string{"backend-a", "backend-b"}, false, true, ""},
+			{"unbound-peer-conflict-holds-and-withdraws", lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, req.Tenant(), []string{"backend-a", "backend-b"}, true, true, ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var p runtimePrincipal
@@ -2855,9 +2875,6 @@ func TestR29PolicyPeerConflictRetentionAndUnboundUnknownAttempt(t *testing.T) {
 				ch, ok := in.decide().(*inventoryChange)
 				require.True(t, ok, "got %T", in.decide())
 				require.Equal(t, tc.wantHold, ch.placement.untrustedPositive)
-				if tc.wantHold {
-					return
-				}
 				require.NotNil(t, ch.lifecycle)
 				require.NoError(t, validateLifecycleCapability(*ch.lifecycle))
 				require.Equal(t, tc.wantQuar, ch.lifecycle.quarantined)
@@ -2865,5 +2882,24 @@ func TestR29PolicyPeerConflictRetentionAndUnboundUnknownAttempt(t *testing.T) {
 				require.Equal(t, tc.wantTen, ch.lifecycle.localTenant)
 			})
 		}
+		// Existing transient hold + unbound Unknown still withdraws lineage, and
+		// held 2-backend conflict still reports independentSurvivor until withdrawn.
+		heldRec := rec
+		heldRec.Conflict, heldRec.untrustedPositive, heldRec.ConflictBackends = true, true, []string{"backend-a"}
+		heldIn := inventoryInput{
+			owner:      inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, record: heldRec, capability: lifecycleCapability{backend: "backend-a", attemptBackend: "backend-a", attemptID: id2}, exists: true, hasCapability: true},
+			report:     inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}},
+			observed:   true,
+			only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+			protection: inventoryWritable, complete: true, now: now,
+		}
+		heldCh, ok := heldIn.decide().(*inventoryChange)
+		require.True(t, ok)
+		require.NotNil(t, heldCh.lifecycle)
+		require.True(t, heldCh.lifecycle.quarantined)
+		heldIn.owner.record.ConflictBackends = []string{"backend-a", "backend-b"}
+		heldIn.report.reporters = []string{"backend-a", "backend-b"}
+		heldIn.report.sole = false
+		require.True(t, heldIn.independentSurvivor(heldIn.owner.assess(heldIn.report, "")))
 	})
 }

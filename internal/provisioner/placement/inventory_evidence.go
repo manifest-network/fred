@@ -58,12 +58,13 @@ type inventoryReport struct {
 // failed attempt even when the observation grants no new authority.
 type assessedReport struct {
 	inventoryReport
-	identity        ownerEvidence
-	incumbentTenant string
-	priorTenant     string
-	foreignBackend  bool
-	requireConflict bool
-	survivor        survivorEvidence
+	identity         ownerEvidence
+	incumbentTenant  string
+	priorTenant      string
+	foreignBackend   bool
+	requireConflict  bool
+	ambiguousUnknown bool
+	survivor         survivorEvidence
 }
 
 // A peer may later be retired. Its presence cannot erase independent
@@ -156,11 +157,12 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		peer := result.foreignBackend
 		result.requireConflict = report.overlaps() && result.identity == ownerContradiction && !peer
 		if report.name != "" && !result.foreignBackend && (p.Backend == report.name || p.Attempt == report.name || c.backend == report.name || p.unownedHoldReporter() == report.name) {
-			ambiguousUnknown := report.kind == provisionReport && p.Attempt != "" &&
+			ambiguousUnknown := report.kind == provisionReport && p.Attempt != "" && p.Attempt == report.name &&
 				report.generation.Kind == LifecycleObservationUnknown && result.identity == ownerNeutral &&
 				result.incumbentTenant == "" && !c.principal.valid() && c.localTenant == "" &&
 				(c.usable() || c.localStorage.Valid()) &&
 				(c.backend == report.name || (c.backend == "" && p.Backend == report.name && c.localStorage.Valid()))
+			result.ambiguousUnknown = ambiguousUnknown
 			switch {
 			case result.identity == ownerContradiction:
 				result.survivor = survivorRefuted

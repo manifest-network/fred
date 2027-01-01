@@ -27,19 +27,22 @@ func (owner inventoryOwner) firstDiscovery(name string) bool {
 // A competing backend can later be retired. Keep any narrower rights
 // established by the incumbent in the same sweep or a later one.
 func (owner inventoryOwner) preserveSurvivor(report assessedReport, conflict Placement, complete bool) *inventoryChange {
-	ambiguous := report.survivor == survivorRetained && owner.record.Attempt != "" &&
-		(owner.capability.retired || owner.capability.localStorage.Valid()) && !owner.incumbentRetentionBound(report)
+	if owner.withdrawsAmbiguousAttemptLineage(report) {
+		if !conflict.ConflictOwnersUnknown {
+			conflict.untrustedPositive = true
+		}
+		withdrawn := owner.capability.withoutRestoreLineage()
+		return &inventoryChange{placement: conflict, lifecycle: &withdrawn}
+	}
 	needHold := report.survivor == survivorHeld ||
 		(report.survivor == survivorRetained && !owner.capability.quarantined &&
 			(!complete || (owner.capability.backend == report.name && !owner.capability.retired)))
 	if report.survivor == survivorRetained && complete && owner.record.Backend == report.name &&
-		((owner.capability.backend == report.name && !owner.capability.retired) || ambiguous) {
-		if ambiguous || owner.record.Attempt == "" || owner.capability.quarantined ||
+		owner.capability.backend == report.name && !owner.capability.retired {
+		if owner.record.Attempt == "" || owner.capability.quarantined ||
 			owner.canPinRetention(report, conflict, complete) {
 			return owner.retain(report, complete, conflict)
 		}
-		needHold = true
-	} else if ambiguous {
 		needHold = true
 	}
 	if needHold && !conflict.ConflictOwnersUnknown {
@@ -86,9 +89,7 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 			// An Unknown live report over an unbound incumbent during an attempt
 			// cannot separate the attempt from the incumbent; withdraw restore
 			// lineage (matching retain) without blocking legacy attempt redelivery.
-			if report.generation.Kind == LifecycleObservationUnknown &&
-				(c.backend == name || (c.backend == "" && record.Backend == name && c.localStorage.Valid())) &&
-				!owner.incumbentRetentionBound(report) {
+			if owner.withdrawsAmbiguousAttemptLineage(report) {
 				c = c.withoutRestoreLineage()
 			}
 		default:
@@ -130,6 +131,22 @@ func (owner inventoryOwner) incumbentRetentionBound(report assessedReport) bool 
 		(report.principal.tenant != "" && prior.acceptsTenant(report.principal.tenant))
 	return report.incumbentTenant != "" ||
 		((prior.principal.valid() || prior.localTenant != "") && tenantMatch)
+}
+
+// withdrawsAmbiguousAttemptLineage reports whether a trusted retention or
+// Unknown provision observation on the attempted backend cannot be separated
+// from a pending attempt, requiring immediate restore-lineage withdrawal.
+func (owner inventoryOwner) withdrawsAmbiguousAttemptLineage(report assessedReport) bool {
+	record, c := owner.record, owner.capability
+	if record.Attempt == "" || record.Attempt != report.name || c.rawCorrupt ||
+		(!c.usable() && !c.localStorage.Valid()) {
+		return false
+	}
+	if c.backend != report.name && (c.backend != "" || record.Backend != report.name || !c.localStorage.Valid()) {
+		return false
+	}
+	return (report.survivor == survivorRetained || report.ambiguousUnknown) &&
+		!owner.incumbentRetentionBound(report)
 }
 
 func (report assessedReport) narrow(c *lifecycleCapability) {

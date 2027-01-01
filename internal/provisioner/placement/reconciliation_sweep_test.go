@@ -1601,8 +1601,12 @@ func TestIncompleteRetentionCannotReaffirmUncertainOwnership(t *testing.T) {
 						"retention alone must never settle an unresolved operation")
 					lifecycleAfter, hasLifecycle := store.lifecycleCache[fencedAvailabilityOwner]
 					assert.Equal(t, hadLifecycle, hasLifecycle)
-					assert.Equal(t, lifecycleBefore, lifecycleAfter,
-						"retention cannot rewrite durable lifecycle authority")
+					wantLifecycle := lifecycleBefore
+					if state == "confirmed with attempt" {
+						wantLifecycle = lifecycleBefore.withoutRestoreLineage()
+					}
+					assert.Equal(t, wantLifecycle, lifecycleAfter,
+						"retention cannot grant lifecycle authority and withdraws ambiguous attempt lineage")
 					assert.False(t, store.CurrentLifecycle(fencedAvailabilityOwner).Authorized(),
 						"quarantine may withdraw, but never grant, current authority")
 				})

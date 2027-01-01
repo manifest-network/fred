@@ -226,7 +226,8 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 	}
 	p, c := input.owner.record, input.owner.capability
 	if p.Conflict && !p.ConflictOwnersUnknown && len(p.ConflictBackends) > 1 {
-		if report.survivor == survivorHeld && p.untrustedPositive {
+		if report.survivor == survivorHeld && p.untrustedPositive &&
+			!input.owner.withdrawsAmbiguousAttemptLineage(report) {
 			return false
 		}
 		if report.survivor == survivorRetained && p.Attempt == "" && p.Backend == report.name &&
