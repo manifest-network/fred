@@ -2,6 +2,7 @@ package placement
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -226,4 +227,57 @@ func TestPartialAttemptProviderChecksBothDurableIdentities(t *testing.T) {
 	// request must not hide a contradiction behind an omitted tenant.
 	owner.providerUUID = report.principal.providerUUID
 	require.Equal(t, ownerContradiction, owner.assess(report, "").identity)
+}
+
+func TestDetachedQuarantinedOwnerLearnsTenantRestriction(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	pA := runtimePrincipal{tenant: "tenant-a", providerUUID: freshTestProviderUUID}
+	for _, tc := range []struct {
+		name string
+		cap  lifecycleCapability
+	}{
+		{"storage-only", lifecycleCapability{quarantined: true, localStorage: pinA}},
+		{"pinned-backend", lifecycleCapability{backend: "backend-a", quarantined: true, localStorage: pinA}},
+		{"anchored-quarantined", lifecycleCapability{backend: "backend-a", quarantined: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, hasCapability: true, capability: tc.cap}
+			// Sweep 1a: unpaired retention or provision hold learns tenant-a without dropping it.
+			for _, rep := range []inventoryReport{
+				{kind: unpairedRetentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: "tenant-a"}},
+				{kind: unpairedProvisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: pA},
+			} {
+				ch := (inventoryInput{owner: o, report: rep, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+				require.True(t, ch.placement.untrustedPositive)
+				require.NotNil(t, ch.lifecycle)
+				require.Equal(t, "tenant-a", ch.lifecycle.localTenant)
+				// Sweep 2: contradictory tenant raises hard conflict; omitted tenant preserves tenant-a.
+				o2 := inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: ch.placement, capability: *ch.lifecycle}
+				o2.record.revision = 2
+				bad := (inventoryInput{owner: o2, observed: true, protection: inventoryWritable, complete: true, now: now,
+					report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: "tenant-b"}}}).decide().(*inventoryChange)
+				require.True(t, bad.placement.ConflictOwnersUnknown)
+				if tc.cap.localStorage.Valid() {
+					same := (inventoryInput{owner: o2, observed: true, protection: inventoryWritable, complete: true, now: now,
+						report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}}).decide().(*inventoryChange)
+					require.Equal(t, "tenant-a", same.lifecycle.localTenant)
+				}
+			}
+			// Sweep 1b: maintenance-pending retention records valid RestrictTenant dispute with non-empty backend.
+			unres, ok := (inventoryInput{owner: o, observed: true, protection: inventoryMaintenancePending, complete: true, now: now,
+				report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: "tenant-a"}}}).decide().(inventoryUnresolved)
+			require.True(t, ok)
+			require.Equal(t, inventoryDispute{Absent: true, Backends: []string{"backend-a"}, RestrictTenant: "tenant-a"}, unres.dispute)
+			require.NoError(t, validateInventoryDisputes(topologyMetadata{Topology: []string{"backend-a"}, InventoryDisputes: map[string]inventoryDispute{lease: unres.dispute}}))
+			// Sweep 2 from deferred dispute: contradictory tenant conflicts, omitted tenant preserves tenant-a.
+			bad := (inventoryInput{owner: o, prior: unres.dispute, observed: true, protection: inventoryWritable, complete: true, now: now,
+				report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: "tenant-b"}}}).decide().(*inventoryChange)
+			require.True(t, bad.placement.ConflictOwnersUnknown)
+			same := (inventoryInput{owner: o, prior: unres.dispute, observed: true, protection: inventoryWritable, complete: true, now: now,
+				report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}}).decide().(*inventoryChange)
+			require.Equal(t, "tenant-a", same.lifecycle.localTenant)
+		})
+	}
 }

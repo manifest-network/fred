@@ -151,7 +151,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		if incumbent == "" {
 			incumbent = record.unownedHoldReporter()
 		}
-		if incumbent == "" && owner.firstDiscovery(report.name) {
+		if incumbent == "" && (owner.firstDiscovery(report.name) || report.namesOwner(c)) {
 			incumbent = report.name
 		}
 		if incumbent == "" && pending && len(prior.Backends) == 1 {

@@ -313,13 +313,13 @@ func (report inventoryReport) namesOwner(c lifecycleCapability) bool {
 	if c.backend != "" {
 		return c.backend == report.name
 	}
-	return c.localStorage.Valid() && c.localStorage == report.storageID
+	return report.name != "" && c.localStorage.Valid() && c.localStorage == report.storageID
 }
 
 // Deletion can leave a durable generation behind. A reversible hold
 // must preserve a tenant restriction on that generation through recovery.
 func (report assessedReport) newTenant(record Placement, c lifecycleCapability) string {
-	known := record.Backend == report.name || (record.Backend == "" && c.backend == report.name && c.usable())
+	known := record.Backend == "" || record.Backend == report.name
 	if !known || (record.Attempt == "" && record.attemptOperationID.Valid()) ||
 		c.localTenant != "" || c.principal.valid() || c.rawCorrupt || !report.namesOwner(c) {
 		return ""
