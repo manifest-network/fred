@@ -1052,8 +1052,9 @@ type Store struct {
 	// inventoryReporters is the durable write-ahead journal of backends whose
 	// positives the pending sweep chain may not have projected. It narrows
 	// what an inherited marker must re-observe to exactly those reporters.
-	inventoryReporters sweepReporterJournal
-	inventoryDisputes  map[string]inventoryDispute
+	inventoryReporters  sweepReporterJournal
+	inventoryDisputes   map[string]inventoryDispute
+	attemptAbsenceWaits map[string]attemptAbsenceWait
 	// retiredBackends are the operator-attested retirements carried by every
 	// metadata write.
 	retiredBackends map[string]retiredBackend
@@ -1402,6 +1403,7 @@ func loadStoreWithExpectedAuthority(
 		inventoryRecoveryRequired: metadata.PendingInventorySweepID != 0,
 		inventoryReporters:        sweepReporterJournalFromMetadata(metadata),
 		inventoryDisputes:         maps.Clone(metadata.InventoryDisputes),
+		attemptAbsenceWaits:       maps.Clone(metadata.AttemptAbsenceWaits),
 		retiredBackends:           cloneRetiredBackends(metadata.RetiredBackends),
 		unprojectedFencedReporters: func() map[string]struct{} {
 			set := make(map[string]struct{}, len(metadata.UnprojectedFencedReporters))
@@ -2083,6 +2085,9 @@ func (s *Store) unprojectedPositiveErrorLocked(leaseUUID string) error {
 	boundaries := s.unprojectedPositives[leaseUUID]
 	if s.inventoryDisputedLocked(leaseUUID) {
 		return fmt.Errorf("%w: disputed lease %q", ErrUnprojectedInventoryPositive, leaseUUID)
+	}
+	if s.leaseAwaitsAttemptAbsenceLocked(leaseUUID) {
+		return fmt.Errorf("%w: lease %q awaits post-retirement inventory", ErrUnprojectedInventoryPositive, leaseUUID)
 	}
 	if !s.inventoryRecoveryRequired && len(boundaries) == 0 {
 		return nil

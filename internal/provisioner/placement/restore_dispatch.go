@@ -159,8 +159,8 @@ func (coordinator *OperationCoordinator) joinRestoreDispatch(
 }
 
 func (coordinator *OperationCoordinator) refuseUnjoinedRestore(claim RestoreClaim) error {
-	settled, err := coordinator.store.refuseRestore(claim)
-	if err == nil && !settled {
+	settled, err := coordinator.store.settleRestore(claim, restoreSettlementRefuse)
+	if err == nil && settled != restoreSourceConsumed {
 		return ErrOperationSettlementGenerationUnavailable
 	}
 	return err
@@ -273,7 +273,7 @@ func (coordinator *OperationCoordinator) completeRestoreRefused(
 	dispatch RestoreDispatch,
 ) DispatchResult {
 	settled, err := coordinator.store.settleRestore(dispatch.restore, restoreSettlementRefuse)
-	if err != nil || !settled.consumed() {
+	if err != nil || !settled.consumed() || settled == restoreTargetPreserved {
 		if err == nil {
 			err = ErrOperationSettlementGenerationUnavailable
 		}
@@ -385,7 +385,7 @@ func (coordinator *OperationCoordinator) abortRestoreDispatch(
 		)}
 	}
 	settled, err := coordinator.store.settleRestore(dispatch.restore, restoreSettlementRefuse)
-	if err == nil && !settled.consumed() {
+	if err == nil && (!settled.consumed() || settled == restoreTargetPreserved) {
 		err = ErrOperationSettlementGenerationUnavailable
 	}
 	disposition := DispatchApplied

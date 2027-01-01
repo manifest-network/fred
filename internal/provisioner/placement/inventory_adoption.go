@@ -126,14 +126,16 @@ func (owner inventoryOwner) canPinRetention(report assessedReport, candidate Pla
 		return false
 	}
 	if prior.backend == "" {
-		return complete && record.Attempt == "" && !record.attemptOperationID.Valid() && prior.attemptBackend == "" &&
-			(!owner.exists || record.Backend == report.name || record.CanResolveUntrustedPositive(report.name))
+		return complete && owner.firstDiscovery(report.name) && prior.attemptBackend == ""
 	}
 	if !prior.usable() || prior.backend != report.name || !prior.matchesRetentionIdentity(candidate, owner.providerUUID) {
 		return false
 	}
 	if record.Attempt != "" {
-		return complete && report.sole && record.Backend == report.name && report.incumbentTenant != "" &&
+		incumbentBound := report.incumbentTenant != "" ||
+			((prior.principal.valid() || prior.localTenant != "") &&
+				(report.principal.tenant == "" || prior.acceptsTenant(report.principal.tenant)))
+		return complete && report.sole && record.Backend == report.name && incumbentBound &&
 			owner.attemptMarker(report.name) == markerUsable
 	}
 	return record.Backend == report.name || (record.Backend == "" && complete && report.sole)

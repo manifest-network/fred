@@ -26,12 +26,16 @@ func (r *restoreLookupRuntime) GetBackendByName(name string) backend.Backend {
 	return r.executionTestRuntime.GetBackendByName(name)
 }
 
-// A physical owner is insufficient. Only the exact still-authorized
-// operation can override a refusal, both before and after a physical call.
+// A physical owner is insufficient. Only the exact promoted operation can
+// supersede a refusal, both before and after a physical call; transient holds
+// or retirement cannot turn promotion into a refusal, and a still-live attempt
+// or disputed/quarantined target must stay preserved rather than aborted.
 func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 	const source, target = "restore-source", "restore-target"
 	for _, phase := range []string{"abort", "refusal"} {
-		for _, state := range []string{"exact", "only physical", "retired", "rediscovered"} {
+		for _, state := range []string{
+			"exact", "retired", "transient hold", "disputed", "quarantined", "only physical", "rediscovered",
+		} {
 			t.Run(phase+"/"+state, func(t *testing.T) {
 				f := newRestoreDispatchFixture(t, source, target)
 				c, s := f.coordinator, f.store
@@ -55,6 +59,27 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 						result, err := s.retireLifecycle(target, id)
 						require.NoError(t, err)
 						require.True(t, result.RetiredNow())
+					case "transient hold":
+						projectInventoryForTest(t, s, InventoryProjection{
+							UntrustedPositives: map[string][]string{target: {"backend-a"}},
+						})
+						require.True(t, s.Lookup(target).CanResolveUntrustedPositive("backend-a"))
+					case "disputed":
+						s.mu.Lock()
+						if s.inventoryDisputes == nil {
+							s.inventoryDisputes = make(map[string]inventoryDispute)
+						}
+						s.inventoryDisputes[target] = inventoryDispute{
+							Revision: s.cache[target].revision,
+							Backends: []string{"backend-a"},
+						}
+						s.mu.Unlock()
+					case "quarantined":
+						s.mu.Lock()
+						cap := s.lifecycleCache[target]
+						cap.quarantined = true
+						s.lifecycleCache[target] = cap
+						s.mu.Unlock()
 					case "rediscovered":
 						requireDeleteRecord(t, s, target)
 						projectInventoryForTest(t, s, InventoryProjection{
@@ -66,15 +91,30 @@ func TestRestoreRefusalUsesSettledTarget(t *testing.T) {
 					}
 				}
 				before := s.Lookup(target)
-				require.Equal(t, StateConfirmed, before.State())
 				var result DispatchResult
 				if phase == "refusal" {
 					result = c.completeRestore(call, refusedRestoreOutcomeForTest(t))
 				} else {
 					result = c.abortRestoreDispatch(f.dispatch)
 				}
-				require.NoError(t, result.Err())
-				require.Equal(t, state == "exact", result.Superseded())
+				switch state {
+				case "exact", "retired", "transient hold":
+					require.NoError(t, result.Err())
+					require.True(t, result.Superseded())
+					require.False(t, result.Applied())
+				case "disputed", "quarantined", "only physical":
+					require.ErrorIs(t, result.Err(), ErrOperationSettlementGenerationUnavailable)
+					require.False(t, result.Superseded())
+					require.False(t, result.Applied())
+					if phase == "refusal" {
+						_, stillActive := c.operations.Lookup(target)
+						require.True(t, stillActive, "preserved target must remain tracked in Registry")
+					}
+				case "rediscovered":
+					require.NoError(t, result.Err())
+					require.False(t, result.Superseded())
+					require.True(t, result.Applied())
+				}
 				require.Equal(t, before, s.Lookup(target))
 				require.NotContains(t, s.restoreClaims, source)
 			})

@@ -1,6 +1,50 @@
 package placement
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/manifest-network/fred/internal/backendname"
+	"github.com/manifest-network/fred/internal/provisioner/operation"
+)
+
+// attemptAbsenceWait guards one unresolved attempt whose competing conflict
+// backend was removed by stopped-store retirement. Until the attempt settles
+// or its backend proves the lease absent across both endpoints with its pinned
+// storage identity, destructive refusal and chain rejection stay withheld for
+// this exact lease, backend, and operation.
+type attemptAbsenceWait struct {
+	Backend     string `json:"backend"`
+	OperationID string `json:"operation_id"`
+}
+
+func validateAttemptAbsenceWaits(metadata topologyMetadata) error {
+	waits := metadata.AttemptAbsenceWaits
+	if waits == nil {
+		return nil
+	}
+	if len(waits) == 0 {
+		return errors.New("attempt absence waits require at least one lease")
+	}
+	for lease, wait := range waits {
+		if strings.TrimSpace(lease) == "" || !utf8.ValidString(lease) {
+			return errors.New("invalid attempt absence wait lease")
+		}
+		if err := backendname.Validate(wait.Backend); err != nil {
+			return fmt.Errorf("invalid attempt absence wait backend: %w", err)
+		}
+		if !slices.Contains(metadata.Topology, wait.Backend) {
+			return fmt.Errorf("attempt absence wait names inactive backend %q", wait.Backend)
+		}
+		if _, err := operation.ParseID(wait.OperationID); err != nil {
+			return fmt.Errorf("invalid attempt absence wait operation ID: %w", err)
+		}
+	}
+	return nil
+}
 
 // Every key is a barrier, including a nil value. Only a provision received
 // before a claim can be superseded by that claim's terminal callback. The
@@ -42,6 +86,42 @@ func (s *Store) refuseClaimedAttempt(claim AttemptClaim) (bool, error) {
 	return s.refuseUnderClaim(claim, nil)
 }
 
+// Caller holds at least s.mu.RLock. Stopped-store retirement can strip a
+// competing conflict backend without observing the surviving attempt. Keep
+// refusal and chain rejection withheld for that exact attempt until it
+// settles or its backend proves absence with its pinned storage identity.
+func (s *Store) attemptAwaitsBackendInventoryLocked(
+	leaseUUID, backendName string, operationID operation.OperationID,
+) bool {
+	wait, exists := s.attemptAbsenceWaits[leaseUUID]
+	return exists && backendName != "" && operationID.Valid() &&
+		wait.Backend == backendName && wait.OperationID == operationID.String()
+}
+
+// Caller holds at least s.mu.RLock.
+func (s *Store) leaseAwaitsAttemptAbsenceLocked(leaseUUID string) bool {
+	wait, exists := s.attemptAbsenceWaits[leaseUUID]
+	if !exists {
+		return false
+	}
+	p := s.cache[leaseUUID]
+	return p.Attempt == wait.Backend && p.attemptOperationID.Valid() &&
+		p.attemptOperationID.String() == wait.OperationID
+}
+
+func (s *Store) checkAttemptRejection(claim AttemptClaim) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.matchAttemptClaimLocked(claim) {
+		return ErrOperationSettlementGenerationUnavailable
+	}
+	if claim.kind == attemptClaimUnresolved &&
+		s.attemptAwaitsBackendInventoryLocked(claim.leaseUUID, claim.backendName, claim.operationID) {
+		return ErrUnprojectedInventoryPositive
+	}
+	return nil
+}
+
 // refuseUnderClaim clears only the exact unresolved attempt reserved by
 // claim. An already-confirmed generation is verified without demoting it. The
 // live claim is consumed for every valid settlement attempt; a failed durable
@@ -78,6 +158,9 @@ func (s *Store) refuseAttemptLocked(token AttemptToken, terminal *terminalRecove
 	// Refusal is destructive. A target seen in inventory may already
 	// be live, even when the sender or an exact callback says otherwise.
 	// Unrelated positives (including a source dispute) do not block it.
+	if s.attemptAwaitsBackendInventoryLocked(token.leaseUUID, token.backendName, token.operationID) {
+		return false, ErrUnprojectedInventoryPositive
+	}
 	if len(s.unprojectedPositives[token.leaseUUID]) != 0 && !s.supersedesProvisionLocked(token, terminal) {
 		return false, ErrUnprojectedInventoryPositive
 	}

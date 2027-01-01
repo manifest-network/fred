@@ -44,10 +44,11 @@ const (
 	restoreClaimMissing restoreSettlementResult = iota
 	restoreSourceConsumed
 	restoreTargetConfirmed
+	restoreTargetPreserved
 )
 
 func (r restoreSettlementResult) consumed() bool {
-	return r == restoreSourceConsumed || r == restoreTargetConfirmed
+	return r == restoreSourceConsumed || r == restoreTargetConfirmed || r == restoreTargetPreserved
 }
 
 // Caller holds s.mu after runtime authority has been attested.
@@ -64,7 +65,32 @@ func (s *Store) confirmedRestoreLocked(target Placement, token AttemptToken) boo
 	return auth.Authorized() && auth.Backend() == token.backendName
 }
 
+// Classify an already-promoted exact restore target independently of later
+// transient holds, terminal retirement, disputes, or quarantine so a late
+// synchronous refusal can never misreport a live workload as rolled back.
+// Caller holds s.mu after runtime authority has been attested.
+func (s *Store) settledPromotedRestoreLocked(
+	target Placement, token AttemptToken,
+) (restoreSettlementResult, error) {
+	if s.confirmedRestoreLocked(target, token) {
+		return restoreTargetConfirmed, nil
+	}
+	id, err := lifecycleIDForOperation(token.operationID)
+	c, hasCap := s.lifecycleCache[token.leaseUUID]
+	if err == nil && hasCap && !c.rawCorrupt && c.backend == token.backendName && c.id == id &&
+		!c.quarantined && !s.inventoryDisputedLocked(token.leaseUUID) &&
+		(!target.Conflict || target.untrustedPositive) {
+		return restoreTargetConfirmed, nil
+	}
+	return restoreSourceConsumed, ErrOperationSettlementGenerationUnavailable
+}
+
 func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) (restoreSettlementResult, error) {
+	switch settlement {
+	case restoreSettlementConfirm, restoreSettlementRefuse, restoreSettlementAbandon:
+	default:
+		return restoreClaimMissing, ErrInvalidRestoreClaim
+	}
 	if !claim.Valid() || claim.target.issuer != s {
 		return restoreClaimMissing, ErrInvalidRestoreClaim
 	}
@@ -96,18 +122,23 @@ func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) 
 		// target. A disputed or revised attempt that is still present
 		// needs recovery. Never report a successful rollback for it.
 		target := s.cache[claim.target.leaseUUID]
-		if settlement == restoreSettlementRefuse && s.confirmedRestoreLocked(target, claim.target) {
-			return restoreTargetConfirmed, nil
+		if settlement == restoreSettlementRefuse &&
+			target.Backend == claim.target.backendName && target.Attempt == "" &&
+			target.matchesOperation(claim.target) {
+			return s.settledPromotedRestoreLocked(target, claim.target)
 		}
 		if target.Attempt == claim.target.backendName && target.attemptOperationID == claim.target.operationID {
-			if s.inventoryDisputedLocked(claim.target.leaseUUID) || len(s.unprojectedPositives[claim.target.leaseUUID]) != 0 {
+			if s.inventoryDisputedLocked(claim.target.leaseUUID) ||
+				len(s.unprojectedPositives[claim.target.leaseUUID]) != 0 ||
+				s.attemptAwaitsBackendInventoryLocked(claim.target.leaseUUID, claim.target.backendName, claim.target.operationID) {
 				return restoreSourceConsumed, ErrUnprojectedInventoryPositive
 			}
 			if settlement == restoreSettlementRefuse && target.State() == StateConfirmed &&
 				target.Backend == claim.target.backendName {
-				// Inventory established a physical owner at a newer revision.
-				// Release the source without rolling back that owner.
-				return restoreSourceConsumed, nil
+				// Inventory established a physical owner at a newer revision
+				// while the attempt stays live; release the source without
+				// rolling back that owner or reporting rollback applied.
+				return restoreTargetPreserved, nil
 			}
 			return restoreSourceConsumed, ErrOperationSettlementGenerationUnavailable
 		}

@@ -158,8 +158,10 @@ func TestRestoreSourceCannotUseAnEmptyQuarantine(t *testing.T) {
 		requireRetiredSource(t, f.store, false)
 		f = f.reopen(t)
 		requireRetiredSource(t, f.store, false)
+		// An empty quarantine sentinel is neither a first discovery nor a usable
+		// live owner, so a later retention sweep must not upgrade it to routeLocal.
 		projectIdleOwner(t, f, "retention only")
-		requireRetiredSource(t, f.store, true)
+		requireRetiredSource(t, f.store, false)
 	}
 }
 

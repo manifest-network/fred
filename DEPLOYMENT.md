@@ -915,6 +915,13 @@ authority immediately. A pending maintenance command can keep its original
 rows and denial beyond the sweep. See [the operations guide](OPERATIONS.md)
 for recovery. A later matching report alone cannot clear a contradiction.
 
+The optional topology entry `attempt_absence_waits` records unresolved attempts
+whose competing conflict backend was stripped by stopped-store retirement. Fred
+withholds destructive refusal and chain rejection only for each listed
+lease/backend/operation until the attempt settles or its backend proves absence
+across both endpoints with its pinned storage identity, without blocking
+unrelated leases or offline-peer recovery.
+
 A lease re-provisioned after the restored copy was taken is quarantined
 `unusable` on the first sweep: its backend reports a lifecycle generation the
 copy has never seen. Its callbacks are dropped and restart and update are

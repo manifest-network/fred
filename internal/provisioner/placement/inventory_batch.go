@@ -184,6 +184,7 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 	unresolvedPositive := len(unresolvedPositives) != 0
 	nextMetadata := s.topologyMetadataLocked()
 	nextMetadata.InventoryDisputes = batch.disputes
+	nextMetadata.AttemptAbsenceWaits = s.nextAttemptAbsenceWaitsLocked(projection, batch)
 	if projection.complete {
 		if nextMetadata.KnownBackendStorageIDs == nil {
 			nextMetadata.KnownBackendStorageIDs = make(map[string]string, len(projection.backendStorageIdentities))
@@ -237,6 +238,7 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 	s.revision = batch.revision
 	s.pendingInventorySweepID = nextMetadata.PendingInventorySweepID
 	s.inventoryDisputes = nextMetadata.InventoryDisputes
+	s.attemptAbsenceWaits = nextMetadata.AttemptAbsenceWaits
 	if s.pendingInventorySweepID == 0 {
 		s.inventoryReporters = sweepReporterJournal{}
 	}
@@ -284,4 +286,41 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 		}
 	}
 	return nil
+}
+
+// Clear a post-retirement attempt wait only when the attempt has settled or
+// its backend proved the lease absent across both endpoints with its pinned
+// storage identity without leaving an unresolved positive. Caller holds s.mu.
+func (s *Store) nextAttemptAbsenceWaitsLocked(
+	projection inventoryProjection, batch *inventoryBatch,
+) map[string]attemptAbsenceWait {
+	if len(s.attemptAbsenceWaits) == 0 {
+		return nil
+	}
+	written := make(map[string]Placement, len(batch.writes))
+	for _, write := range batch.writes {
+		written[write.lease] = write.placement
+	}
+	var remaining map[string]attemptAbsenceWait
+	for lease, wait := range s.attemptAbsenceWaits {
+		after, changed := written[lease]
+		if !changed {
+			after = s.cache[lease]
+		}
+		if _, lost := after.LostBackend(); lost || after.Attempt != wait.Backend ||
+			!after.attemptOperationID.Valid() || after.attemptOperationID.String() != wait.OperationID {
+			continue
+		}
+		_, unresolved := batch.result.unresolvedPositives[lease]
+		if !unresolved && projection.AbsenceEvidence.OwnerAbsent(
+			s.inventoryEvidence, wait.Backend, s.backendStorageIDs[wait.Backend], lease,
+		) {
+			continue
+		}
+		if remaining == nil {
+			remaining = make(map[string]attemptAbsenceWait)
+		}
+		remaining[lease] = wait
+	}
+	return remaining
 }

@@ -89,6 +89,9 @@ type inventoryOwner struct {
 }
 
 func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) assessedReport {
+	if report.kind == noReport {
+		return assessedReport{inventoryReport: report}
+	}
 	if owner.capability.localTenant == "" && priorTenant != "" {
 		owner.capability.localTenant = priorTenant
 	}

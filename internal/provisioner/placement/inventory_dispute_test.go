@@ -67,6 +67,60 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 	require.Error(t, err, "an unprojected restriction still needs a sweep")
 }
 
+func TestAttemptAbsenceWaitMetadata(t *testing.T) {
+	s := newTestStore(t)
+	requireAdmissionBaseline(t, s, "backend-a", "backend-b")
+	op := requireOperationID(t, "10")
+	m := s.topologyMetadataLocked()
+	valid := attemptAbsenceWait{Backend: "backend-a", OperationID: op.String()}
+	m.AttemptAbsenceWaits = map[string]attemptAbsenceWait{"lease": valid}
+	data, err := encodeTopologyMetadata(m)
+	require.NoError(t, err)
+	actual, err := decodeTopologyMetadata(data)
+	require.NoError(t, err)
+	require.Equal(t, m.AttemptAbsenceWaits, actual.AttemptAbsenceWaits)
+	for _, raw := range []string{
+		`null`, `{"a":null}`,
+		`{"a":{"backend":"backend-a","operation_id":"` + op.String() + `"},"a":{"backend":"backend-b","operation_id":"` + op.String() + `"}}`,
+		`{"a":{"backend":"backend-a","backend":"backend-b","operation_id":"` + op.String() + `"}}`,
+		`{"a":{"Backend":"backend-a","operation_id":"` + op.String() + `"}}`,
+		`{"a":{"backend":"backend-a","Operation_ID":"` + op.String() + `"}}`,
+		`{"a":{"backend":"backend-a","operation_id":"` + op.String() + `","extra":true}}`,
+	} {
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &fields))
+		fields["attempt_absence_waits"] = json.RawMessage(raw)
+		invalid, err := json.Marshal(fields)
+		require.NoError(t, err)
+		_, err = decodeTopologyMetadata(invalid)
+		require.Error(t, err, raw)
+	}
+	for name, invalid := range map[string]map[string]attemptAbsenceWait{
+		"empty":            {},
+		"blank lease":      {" ": valid},
+		"invalid utf8":     {"\xff": valid},
+		"blank backend":    {"lease": {Backend: " ", OperationID: op.String()}},
+		"inactive backend": {"lease": {Backend: "missing", OperationID: op.String()}},
+		"missing op":       {"lease": {Backend: "backend-a"}},
+		"bad op":           {"lease": {Backend: "backend-a", OperationID: "not-a-uuid"}},
+		"uppercase op":     {"lease": {Backend: "backend-a", OperationID: strings.ToUpper(op.String())}},
+		"oversized":        {strings.Repeat("x", maxAuthorityMetadataValueBytes): valid},
+	} {
+		copy := m
+		copy.AttemptAbsenceWaits = invalid
+		_, err = encodeTopologyMetadata(copy)
+		require.Error(t, err, name)
+	}
+	unconfigured := emptyTopologyMetadata()
+	unconfigured.AttemptAbsenceWaits = map[string]attemptAbsenceWait{"lease": valid}
+	_, err = encodeTopologyMetadata(unconfigured)
+	require.Error(t, err)
+
+	// Ordinary backend drain/removal refuses to drop a backend named in a wait.
+	s.attemptAbsenceWaits = map[string]attemptAbsenceWait{"lease": valid}
+	require.ErrorIs(t, configureBackendTopologyForTest(s, []string{"backend-b"}), ErrBackendTopologyInUse)
+}
+
 func disputeMaintenanceOwner(t *testing.T, authority *MaintenanceCoordinator) {
 	t.Helper()
 	rec, err := authority.coordinator.execution.ReconciliationCoordinator(nil, nil)

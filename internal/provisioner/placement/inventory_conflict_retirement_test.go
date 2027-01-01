@@ -1,23 +1,28 @@
 package placement
 
 import (
+	"fmt"
+	"net/http"
 	"testing"
+	"time"
 
+	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/hmacauth"
+	"github.com/manifest-network/fred/internal/provisioner/operation"
 )
 
-// Retire the peer using the same stopped-store procedure as placement-repair.
-// A silent survivor sweep cannot contradict or replace its earlier evidence.
-func retireInventoryPeer(t *testing.T, s *Store) *Store {
+// Retire one backend using the same stopped-store procedure as placement-repair.
+func retireBackendBeforeInventory(t *testing.T, s *Store, backendName string) *Store {
 	t.Helper()
 	path := s.db.Path()
 	require.NoError(t, s.Close())
 	repair, err := OpenAttemptRepair(path, freshTestProviderUUID)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = repair.Close() })
-	plan, err := repair.PlanBackendRetirement("backend-b", testBackendStorageID("backend-b"))
+	plan, err := repair.PlanBackendRetirement(backendName, testBackendStorageID(backendName))
 	require.NoError(t, err)
 	publishRetirementBackup(t, repair)
 	result, err := repair.RetireBackend(plan, LostBackendAttestationText)
@@ -31,8 +36,103 @@ func retireInventoryPeer(t *testing.T, s *Store) *Store {
 	reopened, err := OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
+	require.False(t, reopened.CurrentAdmissionBaseline().Valid())
+	return reopened
+}
+
+func retirePeerBeforeInventory(t *testing.T, s *Store) *Store {
+	t.Helper()
+	return retireBackendBeforeInventory(t, s, "backend-b")
+}
+
+func retireInventoryPeer(t *testing.T, s *Store) *Store {
+	t.Helper()
+	reopened := retirePeerBeforeInventory(t, s)
 	requireAdmissionBaseline(t, reopened, "backend-a")
 	return reopened
+}
+
+// Callback delivery can precede the first inventory after stopped-store
+// repair. Removing a peer says nothing about the surviving attempt.
+func TestRetirementBeforeFirstInventoryCallback(t *testing.T) {
+	const lease = reconciliationSweepLease
+	for _, order := range []string{"together", "peer first"} {
+		for _, scenario := range []string{"success", "active", "pending", "terminal", "after absence"} {
+			t.Run(order+"/"+scenario, func(t *testing.T) {
+				f := newReaffirmationFixture(t, false)
+				initiation := f.initiation
+				f = f.reopen(t)
+				project := func(owner, peer bool) {
+					t.Helper()
+					sweep, err := f.reconciliation.BeginSweep()
+					require.NoError(t, err)
+					defer sweep.End()
+					for _, name := range []string{"backend-a", "backend-b"} {
+						pin := testBackendStorageID(name)
+						var rows []backend.ProvisionInfo
+						var retained []string
+						if name == "backend-a" && owner {
+							rows = []backend.ProvisionInfo{f.row}
+						}
+						if name == "backend-b" && peer {
+							retained = []string{lease}
+						}
+						require.NoError(t, sweep.RecordProvision(name, pin, rows))
+						require.NoError(t, sweep.RecordRetention(name, pin, retained))
+					}
+					require.NoError(t, sweep.SealInventory())
+					_, err = sweep.Project()
+					require.NoError(t, err)
+					require.True(t, f.store.Lookup(lease).Conflict)
+				}
+				if order == "peer first" {
+					project(false, true)
+				}
+				project(true, order == "together")
+				s := retirePeerBeforeInventory(t, f.store)
+				before := s.Lookup(lease)
+				require.Equal(t, initiation.ID(), before.AttemptOperationID())
+				require.Equal(t, map[string]attemptAbsenceWait{
+					lease: {Backend: "backend-a", OperationID: initiation.ID().String()},
+				}, s.attemptAbsenceWaits)
+				if scenario == "after absence" {
+					requireAdmissionBaseline(t, s, "backend-a")
+					require.Empty(t, s.attemptAbsenceWaits)
+				}
+				status := backend.CallbackStatusFailed
+				state := billingtypes.LEASE_STATE_ACTIVE
+				switch scenario {
+				case "pending":
+					state = billingtypes.LEASE_STATE_PENDING
+				case "terminal":
+					state = billingtypes.LEASE_STATE_REJECTED
+				case "success":
+					status = backend.CallbackStatusSuccess
+				}
+				control := &callbackMutationControlPlane{leases: []billingtypes.Lease{callbackLeaseForTest(lease, state)}}
+				c, err := NewOperationCoordinator(s, operation.NewRegistryWithCountObserver(nil))
+				require.NoError(t, err)
+				result, err := applyOperationCallbackForTest(t, coordinatorFixture{
+					store: s, coordinator: c, initiation: initiation,
+				}, lease, control, status)
+				require.NotContains(t, s.attemptClaims, lease)
+				switch scenario {
+				case "success":
+					require.NoError(t, err)
+					require.Equal(t, StateConfirmed, s.Lookup(lease).State())
+					require.Empty(t, s.Lookup(lease).Attempt)
+				case "after absence":
+					require.NoError(t, err)
+					require.Equal(t, StateAbsent, s.Lookup(lease).State())
+				default:
+					require.Zero(t, control.rejects)
+					require.ErrorIs(t, err, ErrUnprojectedInventoryPositive)
+					require.False(t, result.DeletePayload())
+					require.Equal(t, before, s.Lookup(lease))
+				}
+			})
+		}
+	}
 }
 
 // Retiring a competing backend must honor the owner's independent evidence,
@@ -290,4 +390,255 @@ func TestDetachedRefusedOtherBackendCannotBindTenant(t *testing.T) {
 	require.Empty(t, f.store.Lookup(lease).Attempt)
 	f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease, Tenant: "other-tenant"}}, nil, nil)
 	require.Empty(t, f.store.lifecycleCache[lease].localTenant)
+}
+
+// Post-retirement attempt waits guard only each affected lease/backend/operation
+// without blocking unrelated attempts or requiring offline peers to answer.
+func TestRetirementAttemptAbsenceWaitScopedToAffectedAttempt(t *testing.T) {
+	const (
+		affected   = reconciliationSweepLease
+		unrelatedA = "018f47a2-8b1c-7def-8123-456789abc001"
+		unrelatedC = "018f47a2-8b1c-7def-8123-456789abc002"
+	)
+	type postRetirementHarness struct {
+		store     *Store
+		coord     *OperationCoordinator
+		execution *ExecutionCoordinator
+		rec       *ReconciliationCoordinator
+	}
+	bindHarness := func(t *testing.T, s *Store, backends ...string) postRetirementHarness {
+		t.Helper()
+		c, err := NewOperationCoordinator(s, operation.NewRegistryWithCountObserver(nil))
+		require.NoError(t, err)
+		execution := bindExecutionForTest(t, c, executionRuntime(backends...))
+		rec, err := reconciliationCoordinatorWithReaderForTest(t, execution, &reconciliationSweepReader{})
+		require.NoError(t, err)
+		return postRetirementHarness{store: s, coord: c, execution: execution, rec: rec}
+	}
+	setup := func(t *testing.T) (*Store, operation.Initiation, operation.Initiation, operation.Initiation, backend.ProvisionInfo) {
+		t.Helper()
+		s := newTestStore(t)
+		requireAdmissionBaseline(t, s, "backend-a", "backend-b", "backend-c")
+		h := bindHarness(t, s, "backend-a", "backend-b", "backend-c")
+		c := h.coord
+		begin := func(lease, backendName string) operation.Initiation {
+			t.Helper()
+			leaseClaim := c.operations.TryClaimLeaseNow(lease)
+			require.True(t, leaseClaim.Acquired())
+			started := c.operations.TryInitiateProvisionClaimed(
+				leaseClaim.Claim(), testProvisionInitiation(t, lease, "tenant-test", backendName),
+			)
+			require.True(t, started.Started())
+			init := started.Capability()
+			attempt := requireTypedAttempt(t, s, lease, backendName, init.ID())
+			dispatch, dispatchErr := c.joinProvisionDispatch(init, attempt)
+			require.NoError(t, dispatchErr)
+			call := requireProvisionCall(t, c, dispatch)
+			contended := c.tryClaimCallback(lease, init.ID())
+			require.True(t, contended.Claimed())
+			require.True(t, c.completeProvision(call, backend.ConservativeProvisionCallOutcome(nil)).Superseded())
+			require.True(t, c.releaseCallback(contended.Claim()))
+			require.True(t, c.operations.ReleaseLease(leaseClaim.Claim()))
+			return init
+		}
+		initAffected := begin(affected, "backend-a")
+		initUnrelatedA := begin(unrelatedA, "backend-a")
+		initUnrelatedC := begin(unrelatedC, "backend-c")
+		row := backend.ProvisionInfo{
+			LeaseUUID: affected, BackendName: "backend-a",
+			Tenant: "tenant-test", ProviderUUID: freshTestProviderUUID,
+			Status: backend.ProvisionStatusReady,
+			LifecycleGeneration: &backend.LifecycleGenerationObservation{
+				Kind: backend.LifecycleGenerationTyped, ID: initAffected.ID().String(),
+			},
+		}
+		// Conflict only on affected (backend-a attempt + backend-b retention).
+		sweep, err := h.rec.BeginSweep()
+		require.NoError(t, err)
+		defer sweep.End()
+		for _, name := range []string{"backend-a", "backend-b", "backend-c"} {
+			pin := testBackendStorageID(name)
+			var rows []backend.ProvisionInfo
+			var retained []string
+			if name == "backend-a" {
+				rows = []backend.ProvisionInfo{row}
+			}
+			if name == "backend-b" {
+				retained = []string{affected}
+			}
+			require.NoError(t, sweep.RecordProvision(name, pin, rows))
+			require.NoError(t, sweep.RecordRetention(name, pin, retained))
+		}
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		require.True(t, s.Lookup(affected).Conflict)
+		require.False(t, s.Lookup(unrelatedA).Conflict)
+		require.False(t, s.Lookup(unrelatedC).Conflict)
+
+		s = retireBackendBeforeInventory(t, s, "backend-b")
+		require.Equal(t, map[string]attemptAbsenceWait{
+			affected: {Backend: "backend-a", OperationID: initAffected.ID().String()},
+		}, s.attemptAbsenceWaits)
+		return s, initAffected, initUnrelatedA, initUnrelatedC, row
+	}
+
+	failCallback := func(t *testing.T, h postRetirementHarness, lease, backendName string, init operation.Initiation) (CallbackResult, *callbackMutationControlPlane, error) {
+		t.Helper()
+		control := &callbackMutationControlPlane{leases: []billingtypes.Lease{callbackLeaseForTest(lease, billingtypes.LEASE_STATE_PENDING)}}
+		setProviderControlPlaneForTest(t, h.execution, control)
+		verifier, consumer := hmacauth.NewCallbackProofBoundary()
+		callbacks, err := h.execution.AuthenticatedCallbackCoordinator(consumer)
+		require.NoError(t, err)
+		storageID, ok := h.coord.ExpectedBackendStorageIdentity(backendName)
+		require.True(t, ok)
+		body := []byte(fmt.Sprintf(
+			`{"lease_uuid":%q,"status":%q,"error":"backend failed","backend_storage_id":%q}`,
+			lease, backend.CallbackStatusFailed, storageID.String(),
+		))
+		uri := "/callbacks/provision?operation_id=" + init.ID().String()
+		now := time.Unix(1700000000, 0)
+		secret := "callback-apply-test-secret-0123456789"
+		proof, err := verifier.VerifyRoutedWithTime(
+			secret, http.MethodPost, uri, body,
+			hmacauth.SignWithTime(secret, http.MethodPost, uri, body, now),
+			storageID.String(), "/callbacks/provision", 5*time.Minute, time.Minute, now,
+		)
+		require.NoError(t, err)
+		res, err := callbacks.Apply(t.Context(), proof)
+		return res, control, err
+	}
+
+	t.Run("unrelated attempts progress and offline peer does not block absence clear", func(t *testing.T) {
+		s, initAffected, initUnrelatedA, initUnrelatedC, _ := setup(t)
+		h := bindHarness(t, s, "backend-a", "backend-c")
+		require.ErrorIs(t, s.leaseSideEffectError(affected), ErrUnprojectedInventoryPositive)
+		require.NoError(t, s.leaseSideEffectError(unrelatedA))
+		require.NoError(t, s.leaseSideEffectError(unrelatedC))
+
+		// Unrelated attempts on both surviving backends can be refused before any inventory.
+		_, controlA, err := failCallback(t, h, unrelatedA, "backend-a", initUnrelatedA)
+		require.NoError(t, err)
+		require.Equal(t, 1, controlA.rejects)
+		require.Equal(t, StateAbsent, s.Lookup(unrelatedA).State())
+
+		_, controlC, err := failCallback(t, h, unrelatedC, "backend-c", initUnrelatedC)
+		require.NoError(t, err)
+		require.Equal(t, 1, controlC.rejects)
+		require.Equal(t, StateAbsent, s.Lookup(unrelatedC).State())
+
+		// Affected attempt stays blocked across reopen until backend-a answers both endpoints.
+		path := s.db.Path()
+		require.NoError(t, s.Close())
+		s, err = OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Close() })
+		require.Contains(t, s.attemptAbsenceWaits, affected)
+		h = bindHarness(t, s, "backend-a", "backend-c")
+
+		res, controlAff, err := failCallback(t, h, affected, "backend-a", initAffected)
+		require.ErrorIs(t, err, ErrUnprojectedInventoryPositive)
+		require.Zero(t, controlAff.rejects)
+		require.False(t, res.DeletePayload())
+		require.Equal(t, StateAttempting, s.Lookup(affected).State())
+
+		// Single endpoint from backend-a is insufficient.
+		partial, err := h.rec.BeginSweep()
+		require.NoError(t, err)
+		require.NoError(t, partial.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
+		require.NoError(t, partial.SealInventory())
+		_, err = partial.Project()
+		require.NoError(t, err)
+		partial.End()
+		require.Contains(t, s.attemptAbsenceWaits, affected)
+
+		// Paired pinned absence from backend-a alone clears the wait even while backend-c is offline.
+		sweep, err := h.rec.BeginSweep()
+		require.NoError(t, err)
+		pinA := testBackendStorageID("backend-a")
+		require.NoError(t, sweep.RecordProvision("backend-a", pinA, nil))
+		require.NoError(t, sweep.RecordRetention("backend-a", pinA, nil))
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+		require.False(t, s.CurrentAdmissionBaseline().Valid())
+		require.Empty(t, s.attemptAbsenceWaits)
+		require.NoError(t, s.leaseSideEffectError(affected))
+
+		_, controlAff, err = failCallback(t, h, affected, "backend-a", initAffected)
+		require.NoError(t, err)
+		require.Equal(t, 1, controlAff.rejects)
+		require.Equal(t, StateAbsent, s.Lookup(affected).State())
+	})
+
+	t.Run("present attempt keeps wait while claimed and clears on promotion", func(t *testing.T) {
+		s, initAffected, _, _, row := setup(t)
+		claim, ok, err := s.claimAttempt(affected, initAffected.ID())
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		h := bindHarness(t, s, "backend-a", "backend-c")
+		sweep, err := h.rec.BeginSweep()
+		require.NoError(t, err)
+		pinA := testBackendStorageID("backend-a")
+		require.NoError(t, sweep.RecordProvision("backend-a", pinA, []backend.ProvisionInfo{row}))
+		require.NoError(t, sweep.RecordRetention("backend-a", pinA, nil))
+		require.NoError(t, sweep.SealInventory())
+		_, err = sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+		require.Contains(t, s.attemptAbsenceWaits, affected)
+		require.True(t, s.releaseAttemptClaim(claim))
+
+		// Reopen confirms durability while still unsettled.
+		path := s.db.Path()
+		require.NoError(t, s.Close())
+		s, err = OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Close() })
+		require.Contains(t, s.attemptAbsenceWaits, affected)
+
+		// Unclaimed paired observation promotes affected and clears the wait atomically.
+		h = bindHarness(t, s, "backend-a", "backend-c")
+		sweep2, err := h.rec.BeginSweep()
+		require.NoError(t, err)
+		require.NoError(t, sweep2.RecordProvision("backend-a", pinA, []backend.ProvisionInfo{row}))
+		require.NoError(t, sweep2.RecordRetention("backend-a", pinA, nil))
+		require.NoError(t, sweep2.SealInventory())
+		_, err = sweep2.Project()
+		require.NoError(t, err)
+		sweep2.End()
+		require.Equal(t, StateConfirmed, s.Lookup(affected).State())
+		require.Empty(t, s.Lookup(affected).Attempt)
+		require.Empty(t, s.attemptAbsenceWaits)
+	})
+
+	t.Run("retiring waiting backend clears wait", func(t *testing.T) {
+		s, _, _, _, _ := setup(t)
+		s = retireBackendBeforeInventory(t, s, "backend-a")
+		_, lost := s.Lookup(affected).LostBackend()
+		require.True(t, lost)
+		require.Empty(t, s.attemptAbsenceWaits)
+	})
+
+	t.Run("restore refusal blocked until absence", func(t *testing.T) {
+		const source, target = "restore-wait-source", "restore-wait-target"
+		f := newRestoreDispatchFixture(t, source, target)
+		s := f.store
+		targetOp := f.initiation.ID()
+
+		// Inject the exact wait for target before synchronous refusal.
+		s.mu.Lock()
+		s.attemptAbsenceWaits = map[string]attemptAbsenceWait{
+			target: {Backend: "backend-a", OperationID: targetOp.String()},
+		}
+		s.mu.Unlock()
+
+		outcome, err := s.settleRestore(f.dispatch.restore, restoreSettlementRefuse)
+		require.Equal(t, restoreSourceConsumed, outcome)
+		require.ErrorIs(t, err, ErrUnprojectedInventoryPositive)
+		require.Equal(t, StateAttempting, s.Lookup(target).State())
+		require.Equal(t, targetOp, s.Lookup(target).AttemptOperationID())
+	})
 }

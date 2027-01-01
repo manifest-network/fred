@@ -449,6 +449,9 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleClaimed(
 		if endErr != nil {
 			return result, endErr
 		}
+		if err := coordinator.coordinator.store.checkAttemptRejection(claim.placement); err != nil {
+			return result, err
+		}
 		_, _, rejectErr := coordinator.controlPlane.rejectLease(
 			ctx, endable, callbackRejectReason(reason),
 		)
@@ -607,6 +610,9 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleDurable(
 		}
 		if endErr != nil {
 			return true, result, endErr
+		}
+		if err := coordinator.coordinator.store.checkAttemptRejection(claim.placement); err != nil {
+			return true, result, err
 		}
 		_, _, rejectErr := coordinator.controlPlane.rejectLease(
 			ctx, endable, callbackRejectReason(reason),

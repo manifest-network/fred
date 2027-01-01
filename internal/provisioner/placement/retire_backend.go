@@ -587,6 +587,52 @@ func (plan BackendRetirementPlan) survivingDisputes(before, updated map[string]P
 	return surviving
 }
 
+// When a retirement strips a competing conflict backend and returns a
+// surviving unresolved attempt to an uncontested shape, keep refusal withheld
+// for that exact attempt until it settles or its backend proves absence.
+func (plan BackendRetirementPlan) nextAttemptAbsenceWaits(
+	before, updated map[string]Placement,
+) map[string]attemptAbsenceWait {
+	var waits map[string]attemptAbsenceWait
+	put := func(lease string, wait attemptAbsenceWait) {
+		if waits == nil {
+			waits = make(map[string]attemptAbsenceWait)
+		}
+		waits[lease] = wait
+	}
+	for lease, wait := range plan.current.AttemptAbsenceWaits {
+		if wait.Backend == plan.backendName {
+			continue
+		}
+		after, changed := updated[lease]
+		if !changed {
+			after = before[lease]
+		}
+		if _, lost := after.LostBackend(); lost {
+			continue
+		}
+		if after.Attempt == wait.Backend && after.attemptOperationID.Valid() &&
+			after.attemptOperationID.String() == wait.OperationID {
+			put(lease, wait)
+		}
+	}
+	for _, row := range plan.rows {
+		if row.disposition != retirementStripped {
+			continue
+		}
+		prior := before[row.leaseUUID]
+		after := updated[row.leaseUUID]
+		if prior.Conflict && !after.Conflict &&
+			after.Attempt != "" && after.attemptOperationID.Valid() {
+			put(row.leaseUUID, attemptAbsenceWait{
+				Backend:     after.Attempt,
+				OperationID: after.attemptOperationID.String(),
+			})
+		}
+	}
+	return waits
+}
+
 // validateRetirementTarget refuses anything but one active, pinned, still
 // unretired backend that leaves at least one survivor.
 func validateRetirementTarget(metadata topologyMetadata, backendName string, storageID backendidentity.ID) error {
@@ -750,6 +796,7 @@ func (repair *AttemptRepair) RetireBackend(
 		dispositions[row.leaseUUID] = row.disposition
 	}
 	next.InventoryDisputes = plan.survivingDisputes(store.cache, placementsAfter)
+	next.AttemptAbsenceWaits = plan.nextAttemptAbsenceWaits(store.cache, placementsAfter)
 	if err := validateTopologyMetadata(next); err != nil {
 		return BackendRetirementResult{}, fmt.Errorf("%w: retired metadata is invalid: %w", ErrBackendRetirementTarget, err)
 	}

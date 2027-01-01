@@ -191,6 +191,10 @@ type topologyMetadata struct {
 	// A contradictory identity on an exclusively held record cannot be
 	// written to that record yet. A receipt-only denial outlives its sweep.
 	InventoryDisputes map[string]inventoryDispute `json:"inventory_disputes,omitempty"`
+	// AttemptAbsenceWaits guards unresolved attempts whose competing conflict
+	// backend was removed by stopped-store retirement until the surviving
+	// attempt settles or its backend proves absence with its storage pin.
+	AttemptAbsenceWaits map[string]attemptAbsenceWait `json:"attempt_absence_waits,omitempty"`
 	// RetiredBackends names every backend an operator retired as lost. Its
 	// presence makes the database unreadable by a binary that predates
 	// retirement, which could otherwise resurrect or re-admit those names.
@@ -364,6 +368,12 @@ func decodeTopologyMetadata(encoded []byte) (topologyMetadata, error) {
 			return topologyMetadata{}, fmt.Errorf("decode pending inventory disputes: %w", err)
 		}
 	}
+	if raw, present := fields["attempt_absence_waits"]; present {
+		var waits map[string]attemptAbsenceWait
+		if err := strictjson.DecodeObject(raw, maxAuthorityMetadataValueBytes, &waits); err != nil {
+			return topologyMetadata{}, fmt.Errorf("decode attempt absence waits: %w", err)
+		}
+	}
 	if rawReporters, present := fields["inventory_sweep_reporters"]; present {
 		var reporters inventorySweepReporters
 		if err := strictjson.DecodeObject(rawReporters, maxAuthorityRowValueBytes, &reporters); err != nil {
@@ -439,7 +449,8 @@ func topologyMetadataFieldAllowed(name string) bool {
 		"baseline_fingerprint", "baseline_topology_id", "provider_uuid",
 		"known_backend_storage_ids", "inventory_topology_id", "empty_inventory_backends",
 		"inventory_sweep_sequence", "pending_inventory_sweep_id", "inventory_sweep_reporters",
-		"retired_backends", "unprojected_fenced_reporters", "inventory_disputes":
+		"retired_backends", "unprojected_fenced_reporters", "inventory_disputes",
+		"attempt_absence_waits":
 		return true
 	default:
 		return false
@@ -465,6 +476,9 @@ func validateTopologyMetadata(metadata topologyMetadata) error {
 	if err := validateInventoryDisputes(metadata); err != nil {
 		return err
 	}
+	if err := validateAttemptAbsenceWaits(metadata); err != nil {
+		return err
+	}
 	if metadata.TopologyID == 0 {
 		if metadata.ProviderUUID != "" && !canonicalLeaseUUID(metadata.ProviderUUID) {
 			return fmt.Errorf("malformed placement provider UUID %q", metadata.ProviderUUID)
@@ -475,6 +489,7 @@ func validateTopologyMetadata(metadata topologyMetadata) error {
 			metadata.BaselineTopologyID != 0 || metadata.InventoryTopologyID != 0 ||
 			len(metadata.EmptyInventoryBackends) != 0 || metadata.InventorySweepSequence != 0 ||
 			metadata.PendingInventorySweepID != 0 || metadata.InventorySweepReporters != nil ||
+			metadata.AttemptAbsenceWaits != nil ||
 			metadata.RetiredBackends != nil || metadata.UnprojectedFencedReporters != nil {
 			return errors.New("malformed unconfigured placement metadata")
 		}
@@ -946,6 +961,12 @@ func (s *Store) rejectUnsafeBackendRemovalLocked(tx *bolt.Tx, proposed map[strin
 				}
 			}
 		}
+		for lease, wait := range s.attemptAbsenceWaits {
+			if _, removing := removed[wait.Backend]; removing {
+				return fmt.Errorf("%w: lease %q awaits post-retirement inventory from backend %q",
+					ErrBackendTopologyInUse, lease, wait.Backend)
+			}
+		}
 		for backendName := range removed {
 			if _, unaccounted := s.unprojectedFencedReporters[backendName]; unaccounted {
 				return fmt.Errorf(
@@ -1078,6 +1099,7 @@ func (s *Store) topologyMetadataLocked() topologyMetadata {
 		PendingInventorySweepID: s.pendingInventorySweepID,
 		InventorySweepReporters: s.inventoryReporters.persisted(s.pendingInventorySweepID),
 		InventoryDisputes:       maps.Clone(s.inventoryDisputes),
+		AttemptAbsenceWaits:     maps.Clone(s.attemptAbsenceWaits),
 		RetiredBackends:         cloneRetiredBackends(s.retiredBackends),
 		UnprojectedFencedReporters: nextUnprojectedFencedReporters(
 			slices.Collect(maps.Keys(s.unprojectedFencedReporters)), nil, nil,
