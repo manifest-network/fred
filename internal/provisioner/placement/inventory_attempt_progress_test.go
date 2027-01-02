@@ -240,6 +240,7 @@ func TestCorruptAndQuarantinedSentinelDoNotLiftHoldOrDiscover(t *testing.T) {
 		{"raw-corrupt", lifecycleCapability{quarantined: true, rawCorrupt: true}},
 		{"raw-corrupt-pinned", lifecycleCapability{quarantined: true, rawCorrupt: true, localStorage: pinA}},
 		{"sentinel", quarantinedLifecycle()},
+		{"withdrawn-storage-only", lifecycleCapability{quarantined: true, localStorage: pinA, restoreWithdrawn: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Attached reversible hold must not lift on omitted-principal provision or retention.
@@ -774,4 +775,50 @@ func TestR50PolicyContradictionPreservesRestrictTenantAndHeldAttemptHoldBarriers
 			}
 		}
 	}
+}
+
+func TestR51PolicyDeferredWithdrawRestoreHoldAndRepresentation(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op1, op2 := requireOperationID(t, "19990"), requireOperationID(t, "19991")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	pOld := runtimePrincipal{tenant: "tenant-old", providerUUID: req.ProviderUUID()}
+	pNew := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+	heldRec := Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 7}
+	priorW := inventoryDispute{Revision: 7, Backends: []string{"backend-a"}, WithdrawRestore: true}
+	oldRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: pOld}
+	oldProv := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: pOld}
+	newProv := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: pNew}
+
+	// Live and pinned incumbents with prior WithdrawRestore must keep the reversible hold and unaccountedPositive barrier
+	// on bound retention (complete or partial) and incumbent provision, while exact Typed(op2) promotion still lifts cleanly.
+	for _, cap := range []lifecycleCapability{
+		{backend: "backend-a", id: id1, principal: pOld, attemptBackend: "backend-a", attemptID: id2},
+		{backend: "backend-a", id: id1, principal: pOld, quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2},
+	} {
+		o := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: heldRec, capability: cap}
+		for _, complete := range []bool{true, false} {
+			ch, ok := (inventoryInput{owner: o, report: oldRet, prior: priorW, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: complete, now: now}).decide().(*inventoryChange)
+			require.True(t, ok && ch.placement.Conflict && ch.keepPositive == unaccountedPositive && ch.lifecycle != nil && ch.lifecycle.quarantined && !ch.lifecycle.hasRestorePin())
+		}
+		if cap.usable() {
+			ch, ok := (inventoryInput{owner: o, report: oldProv, prior: priorW, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision}, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+			require.True(t, ok && ch.placement.Conflict && ch.keepPositive == unaccountedPositive && ch.lifecycle != nil && ch.lifecycle.quarantined)
+			// Under inventoryOperationActive, represented() must be false when prior.WithdrawRestore is set, preserving keepPositive.
+			actCh, ok := (inventoryInput{owner: o, report: oldProv, prior: priorW, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision}, protection: inventoryOperationActive, complete: true, now: now}).decide().(*inventoryChange)
+			require.True(t, ok && actCh.keepPositive == unaccountedPositive && actCh.lifecycle != nil && actCh.lifecycle.quarantined)
+			// Exact Typed(op2) promotion still lifts hold and promotes usable id2.
+			promo, ok := (inventoryInput{owner: o, report: newProv, prior: priorW, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision}, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+			require.True(t, ok && !promo.placement.Conflict && promo.placement.Attempt == "" && promo.lifecycle != nil && promo.lifecycle.usable() && promo.lifecycle.id == id2)
+		}
+	}
+	// Cross-backend pending attempt on held unbound incumbent must not lift hold via boundAttemptRetention on anonymous retention.
+	crossHeld := heldRec
+	crossHeld.Attempt = "backend-b"
+	crossO := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: crossHeld, capability: lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-b", attemptID: id2}}
+	anonRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}
+	uCross, ok := (inventoryInput{owner: crossO, report: anonRet, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && uCross.barrier == identifiedAttempt)
 }

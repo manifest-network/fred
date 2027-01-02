@@ -196,17 +196,14 @@ func (input inventoryInput) decide() inventoryDecision {
 	}
 	var change *inventoryChange
 	if !active && report.kind != noReport {
-		change = owner.project(report, input.complete, input.now)
-		if change != nil && record.Attempt != "" {
-			if (record.Conflict || deferAdoption) && change.placement.Conflict && input.observed && !input.represented(report) {
-				if !record.CanResolveUntrustedPositive(report.name) &&
-					input.complete && !input.prior.active() && !denial.active() &&
-					!report.refutes(record) && candidatesCover(record, report.reporters) {
-					change.keepPositive = identifiedAttempt
-				} else {
-					change.keepPositive = unaccountedPositive
-				}
-			} else if deferAdoption && owner.withdrawsAmbiguousAttemptLineage(report) {
+		change = owner.project(report, input.complete, denial.WithdrawRestore, input.now)
+		if change != nil && record.Attempt != "" &&
+			(record.Conflict || deferAdoption) && change.placement.Conflict && input.observed && !input.represented(report) {
+			if !record.CanResolveUntrustedPositive(report.name) &&
+				input.complete && !input.prior.active() && !denial.active() &&
+				!report.refutes(record) && candidatesCover(record, report.reporters) {
+				change.keepPositive = identifiedAttempt
+			} else {
 				change.keepPositive = unaccountedPositive
 			}
 		}
@@ -383,7 +380,7 @@ func (report assessedReport) newTenant(record Placement, c lifecycleCapability) 
 	return report.incumbentTenant
 }
 
-func (owner inventoryOwner) project(report assessedReport, complete bool, now time.Time) *inventoryChange {
+func (owner inventoryOwner) project(report assessedReport, complete, withdraw bool, now time.Time) *inventoryChange {
 	record, exists, c := owner.record, owner.exists, owner.capability
 	if record.unusable && !record.Conflict {
 		if c.backend == "" || c.backend != report.name || report.kind != provisionReport ||
@@ -457,14 +454,14 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 			}
 			return &inventoryChange{placement: conflict}
 		}
-		if record.Conflict && report.sole && owner.releasesHold(report, complete) {
+		if record.Conflict && report.sole && owner.releasesHold(report, complete, withdraw) {
 			record.Conflict, record.ConflictOwnersUnknown, record.untrustedPositive = false, false, false
 			record.ConflictBackends = nil
 			return &inventoryChange{placement: record}
 		}
 		return nil
 	}
-	if record.Conflict && !owner.releasesHold(report, complete) {
+	if record.Conflict && !owner.releasesHold(report, complete, withdraw) {
 		return nil
 	}
 	return owner.adopt(report, complete, now)
@@ -536,20 +533,23 @@ func (report assessedReport) refutes(record Placement) bool {
 
 // Only an already known retention owner may be reaffirmed on a partial
 // sweep. A retained row cannot settle or establish an attempt.
-func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) bool {
+func (owner inventoryOwner) releasesHold(report assessedReport, complete, withdraw bool) bool {
 	record, c := owner.record, owner.capability
 	if !record.CanResolveUntrustedPositive(report.name) || (!complete && !report.sole) {
 		return false
 	}
 	if report.kind == retentionReport {
 		if record.Attempt != "" {
-			return owner.boundAttemptRetention(report)
+			return !withdraw && owner.boundAttemptRetention(report)
 		}
-		return (record.Backend == report.name || complete) && !c.rawCorrupt &&
+		return !withdraw && (record.Backend == report.name || complete) && !c.rawCorrupt &&
 			(!owner.hasCapability || c.usable() || c.retired || c.hasRestorePin())
 	}
 	if report.reaffirmsOwner() && lifecycleBindingProblem(record, c) == "" {
 		return true
+	}
+	if withdraw {
+		return false
 	}
 	// A live confirmed incumbent with a pending attempt may lift an
 	// observation-only hold on its exact generation and matching principal
@@ -573,6 +573,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 		return true
 	}
 	return (!owner.hasCapability || c.hasRestorePin()) && !c.rawCorrupt &&
+		lifecycleBindingProblem(record, c) == "" &&
 		c.backend == "" && record.Attempt == "" && !record.attemptOperationID.Valid() &&
 		report.identity == ownerNeutral
 }
@@ -582,7 +583,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 // contradictory identity, even if the reporter name is unchanged.
 func (input inventoryInput) represented(report assessedReport) bool {
 	record := input.owner.record
-	if !input.observed || len(report.reporters) == 0 {
+	if !input.observed || len(report.reporters) == 0 || (record.unusable && !record.Conflict) {
 		return false
 	}
 	if record.permanentConflict() && !report.refutes(record) {
@@ -657,11 +658,12 @@ func (input inventoryInput) represented(report assessedReport) bool {
 			// an explicit observation of the already-confirmed incumbent
 			// generation on the same backend is already represented.
 			return record.Backend == report.name && report.identity == ownerNeutral &&
+				!input.prior.WithdrawRestore &&
 				report.generation.Kind != LifecycleObservationUnknown &&
-				c.usable() && !c.retired && c.backend == report.name &&
+				c.usable() && !c.retired && !c.needsPersistence && c.backend == report.name &&
 				lifecycleObservationConsistent(report.generation, true, c)
 		}
-		return (!c.retired || c.usable() || record.Conflict) &&
+		return !c.needsPersistence && (!c.retired || c.usable() || record.Conflict) &&
 			(record.Backend == report.name || slices.Contains(record.ConflictBackends, report.name))
 	}
 	return false
