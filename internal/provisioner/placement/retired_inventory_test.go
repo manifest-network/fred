@@ -253,4 +253,38 @@ func TestR39PolicyStorageIDPrincipalPartialAttemptAndPeerRetention(t *testing.T)
 		}).decide().(inventoryUnresolved)
 		require.False(t, unres.dispute.RequireConflict)
 	}
+
+	// 4. Partial-outage attempt retention with a tenant restriction commits localTenant while keeping positive barrier.
+	for _, cap := range []lifecycleCapability{
+		{backend: "backend-a", id: id1, retired: true, attemptBackend: "backend-a", attemptID: id2},
+		{backend: "backend-a", id: id1, quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2},
+		{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2},
+	} {
+		o := inventoryOwner{
+			lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true,
+			record: Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 8}, capability: cap,
+		}
+		rep := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, storageID: pinA, principal: runtimePrincipal{tenant: "tenant-old"}}
+		committed, ok := (inventoryInput{owner: o, report: rep, observed: true, protection: inventoryWritable, complete: false, now: now}).decide().(*inventoryChange)
+		require.True(t, ok)
+		require.False(t, committed.placement.Conflict)
+		require.Equal(t, unaccountedPositive, committed.keepPositive)
+		require.NotNil(t, committed.lifecycle)
+		require.Equal(t, "tenant-old", committed.lifecycle.localTenant)
+	}
+
+	// 5. Unconflicted retired owner (unquarantined or quarantined) under inventoryOperationActive holds on ownerRejected so siblings progress.
+	for _, quar := range []bool{false, true} {
+		o := inventoryOwner{
+			lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true,
+			record: Placement{Backend: "backend-a", revision: 6}, capability: lifecycleCapability{backend: "backend-a", id: id1, retired: true, quarantined: quar, principal: p},
+		}
+		badRep := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: runtimePrincipal{tenant: req.Tenant()}}
+		held, ok := (inventoryInput{owner: o, report: badRep, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision}, protection: inventoryOperationActive, complete: true, now: now}).decide().(*inventoryChange)
+		require.True(t, ok)
+		require.True(t, held.placement.untrustedPositive)
+		o.record = held.placement
+		o.record.revision = 7
+		require.Equal(t, inventoryFenced{}, (inventoryInput{owner: o, report: badRep, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision}, protection: inventoryOperationActive, complete: true, now: now}).decide())
+	}
 }

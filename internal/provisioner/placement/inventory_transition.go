@@ -154,7 +154,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	// is denial-only or survivor-preservation evidence.
 	nonResolvableConflict := record.Conflict && !record.CanResolveUntrustedPositive(report.name)
 	quarantinedUnconflicted := !record.Conflict && record.Attempt == "" && owner.hasCapability &&
-		c.quarantined && !c.retired && !denial.active()
+		(c.quarantined || c.retired) && !denial.active()
 	active := deferAdoption && !report.foreignBackend &&
 		(report.identity != ownerRejected || (!nonResolvableConflict && !quarantinedUnconflicted)) &&
 		(!nonResolvableConflict || (denial.active() && denial.RestrictTenant == "") || report.kind != retentionReport) &&
@@ -185,6 +185,12 @@ func (input inventoryInput) decide() inventoryDecision {
 		return input.disputeInventory(report, denial)
 	}
 	if !active && !input.complete && owner.defersPartialAttemptRetention(report) {
+		if denial.RestrictTenant != "" {
+			return owner.restrictTenant(&inventoryChange{
+				placement:    record,
+				keepPositive: unaccountedPositive,
+			}, denial.RestrictTenant)
+		}
 		return input.deferObservation(report, denial)
 	}
 	var change *inventoryChange
@@ -573,7 +579,7 @@ func (input inventoryInput) represented(report assessedReport) bool {
 	c, present := input.owner.capability, input.owner.hasCapability
 	withdrawn := (!record.Conflict || record.CanResolveUntrustedPositive(report.name)) &&
 		record.Backend == report.name && record.Attempt == "" &&
-		c.backend == report.name && c.quarantined && !c.retired && c.attemptBackend == "" &&
+		c.backend == report.name && c.quarantined && c.attemptBackend == "" &&
 		!c.localStorage.Valid() && !c.needsPersistence
 	if withdrawn && report.identity == ownerContradiction {
 		return true
