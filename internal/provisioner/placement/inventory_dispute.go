@@ -22,6 +22,7 @@ type inventoryDispute struct {
 	// Any contradictory evidence supersedes the restriction.
 	RestrictTenant  string   `json:"restrict_tenant,omitempty"`
 	WithdrawRestore bool     `json:"withdraw_restore,omitempty"`
+	Refuted         bool     `json:"refuted,omitempty"`
 	RequireConflict bool     `json:"require_conflict,omitempty"`
 	Backends        []string `json:"backends"`
 }
@@ -54,6 +55,8 @@ func (d inventoryDispute) kind() disputeKind {
 	switch {
 	case d.RequireConflict:
 		return disputeOwnership
+	case d.Refuted:
+		return disputeIncumbent
 	case d.RestrictTenant != "" || d.WithdrawRestore:
 		return disputeTenant
 	case len(d.Backends) == 0:
@@ -110,11 +113,14 @@ func validateInventoryDisputes(metadata topologyMetadata) error {
 			validateCanonicalBackendNames(dispute.Backends, false) != nil {
 			return errors.New("invalid inventory dispute")
 		}
-		if dispute.RestrictTenant != "" && (dispute.RequireConflict || len(dispute.Backends) != 1 ||
-			strings.TrimSpace(dispute.RestrictTenant) == "" || !utf8.ValidString(dispute.RestrictTenant)) {
+		if dispute.RestrictTenant != "" && (strings.TrimSpace(dispute.RestrictTenant) == "" ||
+			!utf8.ValidString(dispute.RestrictTenant) || (!dispute.RequireConflict && len(dispute.Backends) != 1)) {
 			return errors.New("invalid deferred inventory tenant restriction")
 		}
-		if dispute.WithdrawRestore && (dispute.RequireConflict || len(dispute.Backends) != 1) {
+		if dispute.Refuted && (dispute.RequireConflict || dispute.WithdrawRestore || len(dispute.Backends) != 1) {
+			return errors.New("invalid deferred inventory refutation")
+		}
+		if dispute.WithdrawRestore && (dispute.RequireConflict || dispute.Refuted || len(dispute.Backends) != 1) {
 			return errors.New("invalid deferred inventory restore withdrawal")
 		}
 		for _, name := range dispute.Backends {
@@ -197,6 +203,15 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 			(!owner.hasCapability && (prior.RestrictTenant != "" || hadLimit))) {
 		d.RequireConflict = true
 	}
+	if limit != "" {
+		switch d.kind() {
+		case disputeOwnership:
+			d.RestrictTenant = limit
+		case disputeIncumbent:
+			d.Refuted = true
+			d.RestrictTenant = limit
+		}
+	}
 	return d
 }
 
@@ -278,14 +293,22 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 // If a claim prevents recording an independent restriction, retiring a
 // peer alone cannot prove the survivor's rights.
 func (input inventoryInput) deferDispute(d inventoryDispute, report assessedReport) inventoryDispute {
-	p := input.owner.record
+	p, c := input.owner.record, input.owner.capability
+	limit := d.RestrictTenant
+	if limit == "" {
+		limit = input.prior.RestrictTenant
+	}
+	if limit == "" {
+		limit = report.newTenant(p, c)
+	}
 	if p.Conflict && !p.ConflictOwnersUnknown && len(p.ConflictBackends) > 1 && input.independentSurvivor(report) {
 		names := append(slices.Clone(p.ConflictBackends), report.reporters...)
 		names = append(names, d.Backends...)
 		d.Revision = p.revision
 		d.Absent = p.revision == 0
-		d.RestrictTenant = ""
+		d.RestrictTenant = limit
 		d.WithdrawRestore = false
+		d.Refuted = false
 		d.Backends = normalizeBackendNames(names)
 		d.RequireConflict = true
 		return d
@@ -294,7 +317,10 @@ func (input inventoryInput) deferDispute(d inventoryDispute, report assessedRepo
 		return d
 	}
 	if input.independentSurvivor(report) || input.prior.RestrictTenant != "" || input.prior.WithdrawRestore ||
-		report.newTenant(input.owner.record, input.owner.capability) != "" {
+		report.newTenant(p, c) != "" {
+		d.RestrictTenant = limit
+		d.WithdrawRestore = false
+		d.Refuted = false
 		d.RequireConflict = true
 	}
 	return d
@@ -325,6 +351,17 @@ func (input inventoryInput) disputeInventory(report assessedReport, dispute inve
 	// (already quarantined by lifecycleBindingProblem on open).
 	if !c.rawCorrupt && (c.attemptBackend == "" || record.Attempt != "") && c != (lifecycleCapability{}) {
 		withdrawn := c.withoutRestoreLineage()
+		limit := dispute.RestrictTenant
+		if limit == "" {
+			limit = input.prior.RestrictTenant
+		}
+		if limit == "" {
+			limit = report.newTenant(record, c)
+		}
+		if limit != "" && !withdrawn.principal.valid() && withdrawn.localTenant == "" &&
+			(withdrawn.backend != "" || withdrawn.localStorage.Valid()) {
+			withdrawn.localTenant = limit
+		}
 		result.lifecycle = &withdrawn
 	}
 	return result

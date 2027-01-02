@@ -42,8 +42,10 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 	}
 	for name, invalid := range map[string]map[string]inventoryDispute{
 		"blank tenant":       {"lease": {Revision: 1, Backends: valid.Backends, RestrictTenant: " "}},
-		"ambiguous tenant":   {"lease": {Revision: 1, Backends: valid.Backends, RestrictTenant: "tenant", RequireConflict: true}},
 		"multiple owners":    {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-b"}, RestrictTenant: "tenant"}},
+		"refuted conflict":   {"lease": {Revision: 1, Backends: valid.Backends, Refuted: true, RequireConflict: true}},
+		"refuted withdraw":   {"lease": {Revision: 1, Backends: valid.Backends, Refuted: true, WithdrawRestore: true}},
+		"multi refuted":      {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-b"}, Refuted: true}},
 		"ambiguous withdraw": {"lease": {Revision: 1, Backends: valid.Backends, WithdrawRestore: true, RequireConflict: true}},
 		"multi withdraw":     {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-b"}, WithdrawRestore: true}},
 		"empty":              {},
@@ -68,13 +70,18 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 	m.InventoryDisputes["lease"] = valid
 	_, err = encodeTopologyMetadata(m)
 	require.NoError(t, err, "an unowned hold tenant restriction can outlive its sweep")
-	absent := inventoryDispute{Absent: true, Backends: []string{"backend-a"}, RestrictTenant: "tenant", WithdrawRestore: true}
-	m.InventoryDisputes["lease"] = absent
-	data, err = encodeTopologyMetadata(m)
-	require.NoError(t, err)
-	actual, err = decodeTopologyMetadata(data)
-	require.NoError(t, err)
-	require.Equal(t, m.InventoryDisputes, actual.InventoryDisputes)
+	for _, rt := range []inventoryDispute{
+		{Absent: true, Backends: []string{"backend-a"}, RestrictTenant: "tenant", WithdrawRestore: true},
+		{Revision: 1, Backends: []string{"backend-a"}, RestrictTenant: "tenant", Refuted: true},
+		{Revision: 1, Backends: []string{"backend-a", "backend-b"}, RestrictTenant: "tenant", RequireConflict: true},
+	} {
+		m.InventoryDisputes["lease"] = rt
+		data, err = encodeTopologyMetadata(m)
+		require.NoError(t, err)
+		actual, err = decodeTopologyMetadata(data)
+		require.NoError(t, err)
+		require.Equal(t, m.InventoryDisputes, actual.InventoryDisputes)
+	}
 }
 
 func TestAttemptAbsenceWaitMetadata(t *testing.T) {

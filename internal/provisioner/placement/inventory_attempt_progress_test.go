@@ -716,3 +716,62 @@ func TestR49PolicyStorageOnlyBindingAndHeldAttemptWritableBarriers(t *testing.T)
 	_, route := reopened.restoreRouteLocked(lease)
 	require.Equal(t, routeLocal, route)
 }
+
+func TestR50PolicyContradictionPreservesRestrictTenantAndHeldAttemptHoldBarriers(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op1, op2 := requireOperationID(t, "9998"), requireOperationID(t, "9999")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	pNew := runtimePrincipal{tenant: "tenant-new", providerUUID: req.ProviderUUID()}
+
+	// 1. Deferred RestrictTenant survives cross-tenant contradiction on writable, protected, and RequireConflict-escalated sweeps.
+	rec := Placement{Backend: "backend-a", revision: 4}
+	o := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: rec, capability: lifecycleCapability{backend: "backend-a", id: id1}}
+	prior := inventoryDispute{Revision: 4, Backends: []string{"backend-a"}, RestrictTenant: "tenant-old"}
+	badProv := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: pNew}
+	// Variant A: writable sweep commits quarantine while preserving tenant-old so Sweep 3 cannot stamp tenant-new.
+	wrCh, ok := (inventoryInput{owner: o, report: badProv, prior: prior, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && wrCh.lifecycle != nil && wrCh.lifecycle.quarantined && wrCh.lifecycle.localTenant == "tenant-old")
+	oAfter := o
+	oAfter.capability = *wrCh.lifecycle
+	sweep3, ok := (inventoryInput{owner: oAfter, report: badProv, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && sweep3.lifecycle != nil && sweep3.lifecycle.localTenant == "tenant-old")
+	// Variant B: protected sweep preserves Refuted + RestrictTenant: tenant-old, then silence commits tenant-old.
+	protU, ok := (inventoryInput{owner: o, report: badProv, prior: prior, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && protU.dispute.Refuted && protU.dispute.RestrictTenant == "tenant-old" && !protU.dispute.narrowsOnly())
+	silCh, ok := (inventoryInput{owner: o, report: inventoryReport{kind: noReport}, prior: protU.dispute, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && silCh.lifecycle != nil && silCh.lifecycle.quarantined && silCh.lifecycle.localTenant == "tenant-old")
+	// RequireConflict escalation in deferDispute (peer conflict) also preserves RestrictTenant: tenant-old.
+	peerProv := badProv
+	peerProv.reporters, peerProv.sole, peerProv.principal = []string{"backend-a", "backend-b"}, false, runtimePrincipal{tenant: "tenant-old", providerUUID: req.ProviderUUID()}
+	escU, ok := (inventoryInput{owner: o, report: peerProv, prior: prior, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && escU.dispute.RequireConflict && escU.dispute.RestrictTenant == "tenant-old")
+	escCh, ok := (inventoryInput{owner: o, report: inventoryReport{kind: noReport}, prior: escU.dispute, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && escCh.placement.ConflictOwnersUnknown && escCh.lifecycle != nil && escCh.lifecycle.localTenant == "tenant-old")
+
+	// 2. Resolvable hold on an unsettled attempt keeps unaccountedPositive barrier on repeated hold() no-ops (and stage marks unresolved + requiresRecovery).
+	for _, be := range []string{"backend-a", ""} {
+		heldAtt := Placement{Backend: be, Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 5}
+		attO := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: heldAtt, capability: lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}}
+		for _, rep := range []inventoryReport{
+			{kind: unpairedProvisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			{kind: overlapReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			{kind: unpairedRetentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			{kind: rejectedReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+			{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, storageID: pinA},
+		} {
+			for _, prot := range []inventoryProtection{inventoryWritable, inventoryOperationActive} {
+				if prot == inventoryOperationActive && rep.kind == rejectedReport {
+					continue
+				}
+				in := inventoryInput{owner: attO, report: rep, observed: true, protection: prot, complete: rep.kind != retentionReport, now: now}
+				batch := inventoryBatch{result: projectionResult{Fenced: make(map[string]struct{}), unresolvedPositives: make(map[string]struct{})}}
+				require.NoError(t, batch.stage(in))
+				require.Contains(t, batch.result.unresolvedPositives, lease)
+				require.True(t, batch.requiresRecovery)
+			}
+		}
+	}
+}

@@ -530,6 +530,14 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			next, changed, deleteCapability := retireLifecycle(
 				capability, backendName, disposition, placementExists,
 			)
+			if !deleteCapability && disposition == retirementUnknown {
+				if d := metadata.InventoryDisputes[leaseUUID]; d.RestrictTenant != "" &&
+					!next.principal.valid() && next.localTenant == "" &&
+					(next.backend != "" || next.localStorage.Valid()) {
+					next.localTenant = d.RestrictTenant
+					changed = true
+				}
+			}
 			if !changed {
 				return nil
 			}

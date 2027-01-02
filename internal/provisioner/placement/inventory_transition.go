@@ -198,8 +198,9 @@ func (input inventoryInput) decide() inventoryDecision {
 	if !active && report.kind != noReport {
 		change = owner.project(report, input.complete, input.now)
 		if change != nil && record.Attempt != "" {
-			if record.Conflict && !record.CanResolveUntrustedPositive(report.name) && input.observed {
-				if input.complete && !input.prior.active() && !denial.active() &&
+			if (record.Conflict || deferAdoption) && change.placement.Conflict && input.observed && !input.represented(report) {
+				if !record.CanResolveUntrustedPositive(report.name) &&
+					input.complete && !input.prior.active() && !denial.active() &&
 					!report.refutes(record) && candidatesCover(record, report.reporters) {
 					change.keepPositive = identifiedAttempt
 				} else {
@@ -211,7 +212,7 @@ func (input inventoryInput) decide() inventoryDecision {
 		}
 		if change == nil && record.Attempt != "" && (record.Conflict || record.unusable) && input.observed && !input.represented(report) {
 			barrier := unaccountedPositive
-			if input.complete && !input.prior.active() && !denial.active() &&
+			if !record.unusable && input.complete && !input.prior.active() && !denial.active() &&
 				!report.refutes(record) && candidatesCover(record, report.reporters) {
 				barrier = identifiedAttempt
 			}
@@ -547,7 +548,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 		return (record.Backend == report.name || complete) && !c.rawCorrupt &&
 			(!owner.hasCapability || c.usable() || c.retired || c.hasRestorePin())
 	}
-	if report.reaffirmsOwner() {
+	if report.reaffirmsOwner() && lifecycleBindingProblem(record, c) == "" {
 		return true
 	}
 	// A live confirmed incumbent with a pending attempt may lift an
