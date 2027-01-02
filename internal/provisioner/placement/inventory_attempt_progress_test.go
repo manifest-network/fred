@@ -269,3 +269,40 @@ func TestCorruptAndQuarantinedSentinelDoNotLiftHoldOrDiscover(t *testing.T) {
 		})
 	}
 }
+
+func TestR41PolicyDisputeWithdrawsRetiredAndAttemptLineage(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA, pinB := testBackendStorageID("backend-a"), testBackendStorageID("backend-b")
+	req := testBackendRequestSnapshot(t)
+	op1, op2 := requireOperationID(t, "9970"), requireOperationID(t, "9971")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+
+	// 1. Committed contradiction withdraws retired (attached & detached) and active-attempt owners.
+	for _, tc := range []struct {
+		name string
+		rec  Placement
+		cap  lifecycleCapability
+		rep  inventoryReport
+	}{
+		{"retired-attached", Placement{Backend: "backend-a", revision: 4}, lifecycleCapability{backend: "backend-a", id: id1, retired: true, principal: p},
+			inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: "other-tenant"}}},
+		{"retired-detached", Placement{}, lifecycleCapability{backend: "backend-a", id: id1, retired: true, principal: p},
+			inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: "other-tenant"}}},
+		{"attempt-live", Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 5},
+			lifecycleCapability{backend: "backend-a", id: id1, principal: p, attemptBackend: "backend-a", attemptID: id2},
+			inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}, principal: runtimePrincipal{tenant: "other-tenant", providerUUID: req.ProviderUUID()}}},
+		{"attempt-pinned-wrong-storage", Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 5},
+			lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, localStorage: pinA, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id2},
+			inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinB, principal: runtimePrincipal{tenant: req.Tenant()}}},
+	} {
+		o := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: tc.rec.revision != 0, hasCapability: true, record: tc.rec, capability: tc.cap}
+		ch := (inventoryInput{owner: o, report: tc.rep, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+		require.True(t, ch.placement.ConflictOwnersUnknown, tc.name)
+		require.NotNil(t, ch.lifecycle, tc.name)
+		require.True(t, ch.lifecycle.quarantined, tc.name)
+		require.False(t, ch.lifecycle.localStorage.Valid(), tc.name)
+		require.Equal(t, tc.cap.retired, ch.lifecycle.retired, tc.name)
+	}
+}

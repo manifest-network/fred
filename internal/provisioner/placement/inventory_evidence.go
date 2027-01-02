@@ -437,7 +437,7 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		// omitted-tenant Unknown reads (while letting exact Typed(attemptID) settle).
 		// Unbound incumbents stay ownerNeutral so legacy Unknown-only backends can
 		// redeliver ambiguous attempts while adopt withdraws their restore lineage.
-		if !current || (strings.TrimSpace(observed.tenant) == "" && request.Valid() && !c.acceptsTenant(request.Tenant())) {
+		if !current || (strings.TrimSpace(observed.tenant) == "" && !c.acceptsTenant(request.Tenant())) {
 			return ownerRejected
 		}
 	}

@@ -94,7 +94,11 @@ func TestIdleRetiredOverlapCannotMasqueradeAsRetention(t *testing.T) {
 			require.NoError(t, err)
 			sweep.End()
 			f = f.reopen(t)
-			require.Equal(t, saved, f.store.lifecycleCache[lease])
+			want := saved
+			if !tc.exact {
+				want = saved.withoutRestoreLineage()
+			}
+			require.Equal(t, want, f.store.lifecycleCache[lease])
 			requireRetiredSource(t, f.store, tc.exact)
 			if !tc.exact {
 				// A later report from this same node cannot resolve the

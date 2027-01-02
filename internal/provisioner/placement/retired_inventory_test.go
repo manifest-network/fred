@@ -136,7 +136,7 @@ func TestIdleRetiredContradictionBlocksRestore(t *testing.T) {
 				requireRetiredSource(t, f.store, false)
 				projectIdleOwner(t, f, "exact")
 				requireRetiredSource(t, f.store, false)
-				require.Equal(t, saved, f.store.lifecycleCache[lease])
+				require.Equal(t, saved.withoutRestoreLineage(), f.store.lifecycleCache[lease])
 				require.False(t, f.store.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
 			})
 		}

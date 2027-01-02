@@ -244,7 +244,7 @@ func TestRetiredReaffirmationRejectsInexactObservation(t *testing.T) {
 				after := f.store.Lookup(reconciliationSweepLease)
 				require.True(t, after.ConflictOwnersUnknown)
 				require.False(t, after.CanResolveUntrustedPositive("backend-a"))
-				require.Equal(t, saved, f.store.lifecycleCache[reconciliationSweepLease])
+				require.Equal(t, saved.withoutRestoreLineage(), f.store.lifecycleCache[reconciliationSweepLease])
 				requireRetiredSource(t, f.store, false)
 				require.True(t, f.store.CurrentAdmissionBaseline().Valid())
 			}

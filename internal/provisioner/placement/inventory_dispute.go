@@ -287,7 +287,7 @@ func (input inventoryInput) disputeInventory(report assessedReport, dispute inve
 		record.ConflictOwnersUnknown, record.untrustedPositive = true, false
 	}
 	result := &inventoryChange{placement: record}
-	if !c.rawCorrupt && !c.retired && c.attemptBackend == "" && c != (lifecycleCapability{}) {
+	if !c.rawCorrupt && (c.attemptBackend == "" || record.Attempt != "") && c != (lifecycleCapability{}) {
 		withdrawn := c.withoutRestoreLineage()
 		result.lifecycle = &withdrawn
 	}
