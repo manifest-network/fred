@@ -173,7 +173,7 @@ func (c lifecycleCapability) matchesRetentionIdentity(record Placement, provider
 }
 
 func (c lifecycleCapability) pinnedRetention(record Placement, provider string, storageID backendidentity.ID) bool {
-	return record.Attempt == "" && c.quarantined && c.hasRestorePin() && c.localStorage == storageID &&
+	return record.Attempt == "" && c.backend != "" && c.quarantined && c.hasRestorePin() && c.localStorage == storageID &&
 		c.matchesRetentionIdentity(record, provider)
 }
 

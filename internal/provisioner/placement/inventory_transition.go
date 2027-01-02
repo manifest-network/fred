@@ -209,6 +209,20 @@ func (input inventoryInput) decide() inventoryDecision {
 				change.keepPositive = unaccountedPositive
 			}
 		}
+		if change == nil && record.Attempt != "" && (record.Conflict || record.unusable) && input.observed && !input.represented(report) {
+			barrier := unaccountedPositive
+			if input.complete && !input.prior.active() && !denial.active() &&
+				!report.refutes(record) && candidatesCover(record, report.reporters) {
+				barrier = identifiedAttempt
+			}
+			if denial.narrowsOnly() {
+				return owner.applyNarrowing(&inventoryChange{
+					placement:    record,
+					keepPositive: barrier,
+				}, denial.RestrictTenant, denial.WithdrawRestore)
+			}
+			return inventoryUnresolved{dispute: denial, barrier: barrier}
+		}
 	}
 	if deferAdoption && change == nil && denial.narrowsOnly() {
 		return input.deferObservation(report, denial)
@@ -340,7 +354,7 @@ func (owner inventoryOwner) applyNarrowing(change *inventoryChange, tenant strin
 			*c = c.withoutRestoreLineage()
 			change.lifecycle = c
 		}
-		if tenant != "" && !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" && (c.backend != "" || c.localStorage.Valid()) {
+		if tenant != "" && !promoted && !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" && (c.backend != "" || c.localStorage.Valid()) {
 			c.localTenant = tenant
 			change.lifecycle = c
 		}

@@ -661,8 +661,8 @@ func TestAnonymousRetentionCannotLiftHoldOnPendingAttempt(t *testing.T) {
 					return
 				}
 				switch d := decision.(type) {
-				case inventoryPreserved:
-					// Hold remained intact without lifting Conflict.
+				case inventoryUnresolved:
+					require.Equal(t, identifiedAttempt, d.barrier)
 				case *inventoryChange:
 					require.True(t, d.placement.Conflict, "anonymous retention must not lift hold on pending attempt (%s/%s)", mode, sweepKind)
 					require.True(t, d.placement.CanResolveUntrustedPositive("backend-a"))
@@ -2689,7 +2689,7 @@ func TestAmbiguousRetentionDuringAttemptWithdrawsRetiredAndStoragePinnedRoutes(t
 		// Already-withdrawn held attempt must stay held on omitted-tenant retention.
 		heldRec := baseRec
 		heldRec.Conflict, heldRec.untrustedPositive, heldRec.ConflictBackends = true, true, []string{"backend-a"}
-		_, ok := (inventoryInput{
+		unres, ok := (inventoryInput{
 			owner: inventoryOwner{
 				lease: lease, providerUUID: freshTestProviderUUID, record: heldRec,
 				capability: lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id2},
@@ -2699,8 +2699,8 @@ func TestAmbiguousRetentionDuringAttemptWithdrawsRetiredAndStoragePinnedRoutes(t
 			observed:   true,
 			only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention},
 			protection: inventoryWritable, complete: true, now: now,
-		}).decide().(inventoryPreserved)
-		require.True(t, ok, "already-withdrawn held attempt must not lift hold on retention")
+		}).decide().(inventoryUnresolved)
+		require.True(t, ok && unres.barrier == identifiedAttempt, "already-withdrawn held attempt must keep hold and barrier on retention")
 
 		// Single competing peer on an unowned hold must be classified foreignBackend.
 		unowned := inventoryOwner{

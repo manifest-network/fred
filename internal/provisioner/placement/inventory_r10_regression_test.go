@@ -2204,12 +2204,12 @@ func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T
 		}).decide())
 
 		badBind := Placement{Backend: "backend-a", Attempt: "backend-a", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 7}
-		_, ok := (inventoryInput{
+		unres, ok := (inventoryInput{
 			owner:    inventoryOwner{lease: lease, providerUUID: freshTestProviderUUID, exists: true, hasCapability: true, record: badBind, capability: lifecycleCapability{backend: "backend-a", id: id1, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id1}},
 			report:   inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
 			observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now,
-		}).decide().(inventoryPreserved)
-		require.True(t, ok)
+		}).decide().(inventoryUnresolved)
+		require.True(t, ok && unres.barrier == identifiedAttempt)
 
 		// Nested attemptReport is rejected as invalid input.
 		require.Nil(t, (inventoryInput{

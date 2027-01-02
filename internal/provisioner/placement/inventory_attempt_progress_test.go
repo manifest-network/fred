@@ -657,3 +657,62 @@ func TestR48PolicyRetiredWithdrawnPeerRetentionAndConflictPeerSilence(t *testing
 	fencedThird, ok := (inventoryInput{owner: confO, report: thirdPeer, prior: priorTen, observed: true, protection: inventoryMaintenancePending, complete: false, now: now}).decide().(inventoryFenced)
 	require.True(t, ok && fencedThird.dispute.RequireConflict)
 }
+
+func TestR49PolicyStorageOnlyBindingAndHeldAttemptWritableBarriers(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op1, op2 := requireOperationID(t, "9996"), requireOperationID(t, "9997")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+
+	// 1. Storage-only owners pass lifecycleBindingProblem (idle, cross-backend attempt, withdrawn) without qualifying for pinnedRetention.
+	storIdle := lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: "tenant-old"}
+	require.Empty(t, lifecycleBindingProblem(Placement{Backend: "backend-a", revision: 3}, storIdle))
+	require.False(t, storIdle.pinnedRetention(Placement{Backend: "backend-a", revision: 3}, p.providerUUID, pinA))
+	storWithdrawn := lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: "tenant-old", restoreWithdrawn: true}
+	require.Empty(t, lifecycleBindingProblem(Placement{Backend: "backend-a", revision: 3}, storWithdrawn))
+	storCross := lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: "tenant-old", attemptBackend: "backend-b", attemptID: id2}
+	crossRec := Placement{Backend: "backend-a", Attempt: "backend-b", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 4}
+	require.Empty(t, lifecycleBindingProblem(crossRec, storCross))
+	crossO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: crossRec, capability: storCross}
+	peerRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-b"}, storageID: pinA}
+	unresCross, ok := (inventoryInput{owner: crossO, report: peerRet, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && !unresCross.dispute.RequireConflict)
+
+	// 2. inventoryWritable on a reversibly held unsettled attempt keeps barriers when !releasesHold (partial outage, omitted principal, retention).
+	heldAtt := Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 5}
+	attOnlyO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: heldAtt, capability: lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}}
+	partialTyped := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: p}
+	uPartial, ok := (inventoryInput{owner: attOnlyO, report: partialTyped, observed: true, protection: inventoryWritable, complete: false, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && uPartial.barrier == unaccountedPositive)
+	omitPrin := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}}
+	uOmit, ok := (inventoryInput{owner: attOnlyO, report: omitPrin, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && uOmit.barrier == identifiedAttempt)
+	soleRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}
+	uRet, ok := (inventoryInput{owner: attOnlyO, report: soleRet, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && uRet.barrier == identifiedAttempt)
+	unboundO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: heldAtt, capability: lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-a", attemptID: id2}}
+	wRet, ok := (inventoryInput{owner: unboundO, report: soleRet, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && wRet.keepPositive == unaccountedPositive && wRet.lifecycle != nil && wRet.lifecycle.quarantined)
+
+	// 3. Attempt-only multi-peer retention under inventoryWritable sets untrustedPositive hold (matching independentSurvivor).
+	peerAttRec := Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 6}
+	peerAttO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: peerAttRec, capability: lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}}
+	chPeerAtt, ok := (inventoryInput{owner: peerAttO, report: peerRet, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && chPeerAtt.placement.untrustedPositive && !chPeerAtt.placement.ConflictOwnersUnknown)
+
+	// 4. First-discovery storage-only owner preserves localStorage, localTenant, and localRoute across Store reopen and follow-up sweep.
+	f := newR5SweepFixture(t)
+	f.projectFull(t, nil, []backend.RetainedLease{{LeaseUUID: lease, Tenant: "tenant-old", ProviderUUID: freshTestProviderUUID}}, nil, nil)
+	dbPath := f.store.db.Path()
+	require.NoError(t, f.store.Close())
+	reopened, err := OpenStore(dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+	cReopen := reopened.lifecycleCache[lease]
+	require.True(t, cReopen.quarantined && cReopen.localStorage == pinA && cReopen.localTenant == "tenant-old" && !cReopen.needsPersistence)
+	_, route := reopened.restoreRouteLocked(lease)
+	require.Equal(t, routeLocal, route)
+}

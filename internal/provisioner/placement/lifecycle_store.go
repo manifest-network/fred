@@ -263,10 +263,14 @@ func loadLifecycleCapabilities(tx *bolt.Tx) (map[string]lifecycleCapability, err
 // offline classification, and lifecycle generation adoption all use it, so
 // none of them can accept a pair another refuses.
 func lifecycleBindingProblem(placement Placement, capability lifecycleCapability) string {
-	// A first attempt may have observed its backend without observing any
-	// generation. The exact marker below still has to match on reopen.
+	// A first attempt or storage-only owner may name the backend on Placement
+	// without carrying capability.backend. The exact attempt marker below still
+	// has to match on reopen.
 	attemptOnly := placement.Attempt != "" && placement.Attempt == placement.Backend && capability.backend == ""
-	if placement.Backend != "" && capability.backend != placement.Backend && !attemptOnly {
+	storageOnly := capability.backend == "" && capability.localStorage.Valid() && capability.quarantined && !capability.retired &&
+		!capability.id.Valid() && !capability.principal.valid() &&
+		(!placement.attemptOperationID.Valid() || placement.Attempt != "")
+	if placement.Backend != "" && capability.backend != placement.Backend && !attemptOnly && !storageOnly {
 		return fmt.Sprintf("capability backend %q does not match placement backend %q",
 			capability.backend, placement.Backend)
 	}
