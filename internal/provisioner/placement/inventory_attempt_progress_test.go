@@ -822,3 +822,30 @@ func TestR51PolicyDeferredWithdrawRestoreHoldAndRepresentation(t *testing.T) {
 	uCross, ok := (inventoryInput{owner: crossO, report: anonRet, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryUnresolved)
 	require.True(t, ok && uCross.barrier == identifiedAttempt)
 }
+
+func TestR55PolicyDetachedBoundIncumbentAttemptRetentionPinAndHold(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t)
+	op1, op2 := requireOperationID(t, "19998"), requireOperationID(t, "19999")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	pOld := runtimePrincipal{tenant: "tenant-old", providerUUID: req.ProviderUUID()}
+	retSole := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: pOld}
+	retPart := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, storageID: pinA, principal: pOld}
+	rec := Placement{Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 19}
+	o := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: rec, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: pOld, attemptBackend: "backend-a", attemptID: id2}}
+	// Direct complete sole retention pins localStorage on detached live bound incumbent with same-backend attempt.
+	pinCh, ok := (inventoryInput{owner: o, report: retSole, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && !pinCh.placement.Conflict && pinCh.placement.Backend == "backend-a" && pinCh.placement.Attempt == "backend-a" && pinCh.lifecycle.matchesRestorePin(pinA))
+	// Partial sweep places hold; partial sole sweep keeps detached hold; complete sole sweep lifts hold and pins localStorage.
+	hCh, ok := (inventoryInput{owner: o, report: retPart, observed: true, protection: inventoryWritable, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && hCh.placement.CanResolveUntrustedPositive("backend-a") && hCh.placement.Backend == "")
+	heldO := o
+	heldO.record = hCh.placement
+	require.False(t, heldO.releasesHold(heldO.assess(retSole, ""), false, false))
+	pStay, ok := (inventoryInput{owner: heldO, report: retSole, observed: true, protection: inventoryWritable, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && pStay.placement.Conflict && pStay.placement.Backend == "")
+	liftCh, ok := (inventoryInput{owner: heldO, report: retSole, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && !liftCh.placement.Conflict && liftCh.placement.Backend == "backend-a" && liftCh.lifecycle.matchesRestorePin(pinA))
+}

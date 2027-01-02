@@ -151,7 +151,7 @@ func (capability lifecycleCapability) matchesRestorePin(storageID backendidentit
 // whose tenant binds safely to the pending attempt.
 func (owner inventoryOwner) boundAttemptRetention(report assessedReport) bool {
 	record, c := owner.record, owner.capability
-	return record.Backend == report.name && record.Attempt == report.name &&
+	return (record.Backend == report.name || record.Backend == "") && record.Attempt == report.name &&
 		c.backend == report.name && !c.retired &&
 		lifecycleBindingProblem(record, c) == "" &&
 		(c.usable() || c.matchesRestorePin(report.storageID)) &&
@@ -220,7 +220,8 @@ func (owner inventoryOwner) canPinRetention(report assessedReport, candidate Pla
 		return false
 	}
 	if record.Attempt != "" {
-		return report.sole && record.Backend == report.name && owner.incumbentRetentionBound(report) &&
+		return report.sole && (record.Backend == report.name || (record.Backend == "" && complete)) &&
+			owner.incumbentRetentionBound(report) &&
 			owner.attemptMarker(report.name) == markerUsable
 	}
 	return record.Backend == report.name || (record.Backend == "" && complete && report.sole)

@@ -203,7 +203,7 @@ func (input inventoryInput) decide() inventoryDecision {
 		change = owner.project(report, input.complete, denial.WithdrawRestore, input.now)
 		if change != nil && record.Attempt != "" &&
 			(record.Conflict || deferAdoption) && change.placement.Conflict && input.observed && !input.represented(report) {
-			if !record.CanResolveUntrustedPositive(report.name) &&
+			if record.Conflict && !record.CanResolveUntrustedPositive(report.name) &&
 				input.complete && !input.prior.active() && !denial.active() &&
 				!report.refutes(record) && candidatesCover(record, report.reporters) {
 				change.keepPositive = identifiedAttempt
@@ -545,7 +545,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete, withdr
 	}
 	if report.kind == retentionReport {
 		if record.Attempt != "" {
-			return !withdraw && owner.boundAttemptRetention(report)
+			return !withdraw && (record.Backend == report.name || complete) && owner.boundAttemptRetention(report)
 		}
 		return !withdraw && (record.Backend == report.name || complete) && !c.rawCorrupt &&
 			lifecycleBindingProblem(record, c) == "" &&
@@ -575,7 +575,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete, withdr
 	if (record.Backend == "" || record.Backend == report.name) && record.Attempt == "" &&
 		!record.attemptOperationID.Valid() && c.usable() && c.backend == report.name &&
 		!c.principal.valid() && report.generation.Kind != LifecycleObservationUnknown &&
-		report.identity == ownerNeutral {
+		report.identity == ownerNeutral && lifecycleBindingProblem(record, c) == "" {
 		return true
 	}
 	return (!owner.hasCapability || c.matchesRestorePin(report.storageID)) && !c.rawCorrupt &&
