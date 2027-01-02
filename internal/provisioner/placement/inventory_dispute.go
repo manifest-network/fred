@@ -232,8 +232,8 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 		}
 		if report.survivor == survivorRetained && p.Attempt == "" && p.Backend == report.name &&
 			!p.unusable && report.identity == ownerNeutral {
-			withdrawn := c.backend == report.name && c.quarantined && !c.retired &&
-				!c.localStorage.Valid() && !c.needsPersistence && !c.rawCorrupt
+			withdrawn := (c.backend == report.name || (c.backend == "" && c.restoreWithdrawn && report.namesOwner(c))) &&
+				c.quarantined && !c.retired && !c.hasRestorePin() && !c.needsPersistence && !c.rawCorrupt
 			if withdrawn || input.retentionRepresented(report) {
 				return false
 			}
@@ -298,8 +298,13 @@ func (input inventoryInput) disputeInventory(report assessedReport, dispute inve
 // The lifecycle quarantine cannot authorize a later transition to retention.
 func (c lifecycleCapability) withoutRestoreLineage() lifecycleCapability {
 	c.quarantined = true
-	c.localStorage = backendidentity.ID{}
-	if c.backend == "" {
+	switch {
+	case c.backend != "":
+		c.localStorage = backendidentity.ID{}
+		c.restoreWithdrawn = false
+	case c.localStorage.Valid():
+		c.restoreWithdrawn = true
+	default:
 		c.localTenant = ""
 	}
 	return c

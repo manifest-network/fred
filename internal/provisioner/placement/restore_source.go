@@ -173,7 +173,7 @@ func (c lifecycleCapability) matchesRetentionIdentity(record Placement, provider
 }
 
 func (c lifecycleCapability) pinnedRetention(record Placement, provider string, storageID backendidentity.ID) bool {
-	return record.Attempt == "" && c.quarantined && c.localStorage.Valid() && c.localStorage == storageID &&
+	return record.Attempt == "" && c.quarantined && c.hasRestorePin() && c.localStorage == storageID &&
 		c.matchesRetentionIdentity(record, provider)
 }
 
@@ -234,7 +234,7 @@ func (c lifecycleCapability) localRoute(record Placement, provider string, stora
 	if c.backend != "" {
 		return c.routesRestore(record) && (!c.principal.valid() || c.principal.providerUUID == provider)
 	}
-	return c.localStorage.Valid() && c.localStorage == storageID && c.quarantined &&
+	return c.hasRestorePin() && c.localStorage == storageID && c.quarantined &&
 		!c.rawCorrupt && !c.needsPersistence && !c.id.Valid() && !c.retired && !c.principal.valid() &&
 		c.attemptBackend == "" && !record.attemptOperationID.Valid()
 }
@@ -407,7 +407,7 @@ func (s *Store) absentRestoreRetrySourceLocked(lease string, claim AttemptClaim)
 		return none, errors.New("restore source placement no longer matches attempted backend")
 	}
 	usableOwner := c.usable() && c.backend == claim.backendName
-	pinnedLocal := !c.retired && c.localStorage.Valid() && c.localStorage == identity.storageID
+	pinnedLocal := !c.retired && c.hasRestorePin() && c.localStorage == identity.storageID
 	if (!usableOwner && !pinnedLocal) ||
 		!c.matchesRestorePrincipal(Placement{}, runtimePrincipal{tenant: request.Tenant(), providerUUID: request.ProviderUUID()}) {
 		return none, errors.New("restore source placement no longer matches attempted backend")

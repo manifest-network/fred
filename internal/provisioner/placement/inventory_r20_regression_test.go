@@ -2658,7 +2658,7 @@ func TestAmbiguousRetentionDuringAttemptWithdrawsRetiredAndStoragePinnedRoutes(t
 			require.NotNil(t, change.lifecycle)
 			require.NoError(t, validateLifecycleCapability(*change.lifecycle))
 			require.Equal(t, tc.wantQuar, change.lifecycle.quarantined)
-			require.Equal(t, tc.wantPin, change.lifecycle.localStorage.Valid())
+			require.Equal(t, tc.wantPin, change.lifecycle.hasRestorePin())
 			require.Equal(t, tc.wantTen, change.lifecycle.localTenant)
 		})
 	}

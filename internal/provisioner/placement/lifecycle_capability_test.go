@@ -40,7 +40,7 @@ func forEachLifecycleCapability(t *testing.T, backends []string, visit func(life
 	}
 	for _, backendName := range names {
 		for _, attemptBackend := range names {
-			for bits := range 1 << 9 {
+			for bits := range 1 << 10 {
 				set := func(bit int) bool { return bits&(1<<bit) != 0 }
 				var localStorage backendidentity.ID
 				if set(7) {
@@ -64,6 +64,7 @@ func forEachLifecycleCapability(t *testing.T, backends []string, visit func(life
 					quarantined:      set(4),
 					localStorage:     localStorage,
 					localTenant:      localTenant,
+					restoreWithdrawn: set(9),
 					rawCorrupt:       set(5),
 					needsPersistence: set(6),
 				})
@@ -99,6 +100,8 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 			(capability.attemptBackend == "") == !capability.attemptID.Valid() &&
 			(!capability.localStorage.Valid() || (capability.quarantined && !capability.retired &&
 				(capability.backend != "" || !principal.valid()))) &&
+			(!capability.restoreWithdrawn || (capability.backend == "" && capability.localStorage.Valid() &&
+				capability.quarantined && !capability.retired)) &&
 			(capability.localTenant == "" || capability.backend != "" || capability.localStorage.Valid())
 		if !capability.usable() {
 			authorization := authorizeLifecycleCapability(capability, capability.id)
@@ -134,6 +137,7 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 		assert.Equal(t, capability.attemptID, decoded.attemptID)
 		assert.Equal(t, capability.localStorage, decoded.localStorage)
 		assert.Equal(t, capability.localTenant, decoded.localTenant)
+		assert.Equal(t, capability.restoreWithdrawn, decoded.restoreWithdrawn)
 		if !evidence && capability.principal == (runtimePrincipal{}) && !capability.localStorage.Valid() {
 			assert.JSONEq(t, evidenceFreeSentinelRow, string(row), "%+v", capability)
 		}
@@ -141,7 +145,7 @@ func TestLifecycleCapabilityUsabilityIsDerivedFromEvidence(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, row, rewritten, "a decoded row re-encodes to the same bytes: %+v", capability)
 	})
-	require.Equal(t, 2*2*(1<<9), shapes, "owner and attempt each range over none and backend-a")
+	require.Equal(t, 2*2*(1<<10), shapes, "owner and attempt each range over none and backend-a")
 	require.NotZero(t, ownerless)
 	require.NotZero(t, ownerlessWritten, "ownerless capabilities with a complete shape were enumerated")
 	require.NotZero(t, written)

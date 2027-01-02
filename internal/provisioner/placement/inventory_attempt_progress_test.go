@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/backendidentity"
 )
 
 func TestInventoryAttemptBarrierDuringOperation(t *testing.T) {
@@ -304,5 +305,93 @@ func TestR41PolicyDisputeWithdrawsRetiredAndAttemptLineage(t *testing.T) {
 		require.True(t, ch.lifecycle.quarantined, tc.name)
 		require.False(t, ch.lifecycle.localStorage.Valid(), tc.name)
 		require.Equal(t, tc.cap.retired, ch.lifecycle.retired, tc.name)
+	}
+}
+
+func TestR43PolicyHoldRecoveryAndMissingStorageIDRetention(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA, pinB := testBackendStorageID("backend-a"), testBackendStorageID("backend-b")
+	req := testBackendRequestSnapshot(t)
+	op1, op2 := requireOperationID(t, "9980"), requireOperationID(t, "9981")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+	attRec := func(be string, held bool) Placement {
+		r := Placement{Backend: be, Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 6}
+		if held {
+			r.Conflict, r.untrustedPositive, r.ConflictBackends, r.revision = true, true, []string{"backend-a"}, 7
+		}
+		return r
+	}
+	exact := func(sid backendidentity.ID) inventoryReport {
+		return inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: sid, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: p}
+	}
+	run := func(rec Placement, c lifecycleCapability, rep inventoryReport, prot inventoryProtection, comp bool) inventoryDecision {
+		cls := inventoryPositiveProvision
+		if rep.kind == retentionReport {
+			cls = inventoryPositiveRetention
+		}
+		return (inventoryInput{owner: inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: rec, capability: c}, report: rep, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: cls}, protection: prot, complete: comp, now: now}).decide()
+	}
+
+	// 1. Detached incumbent withdraws + holds, then exact Typed(op2) lifts hold; bare sentinel stays blocked.
+	for _, tc := range []struct {
+		c    lifecycleCapability
+		comp bool
+	}{
+		{lifecycleCapability{backend: "backend-a", id: id1, retired: true, attemptBackend: "backend-a", attemptID: id2}, true},
+		{lifecycleCapability{backend: "backend-a", id: id1, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2}, false},
+	} {
+		held, ok := run(attRec("", false), tc.c, inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: tc.comp, storageID: pinA}, inventoryWritable, tc.comp).(*inventoryChange)
+		require.True(t, ok && held.placement.untrustedPositive && held.placement.Backend == "" && held.lifecycle != nil && held.lifecycle.quarantined)
+		held.placement.revision = 7
+		lifted, ok := run(held.placement, *held.lifecycle, exact(pinA), inventoryWritable, true).(*inventoryChange)
+		require.True(t, ok && !lifted.placement.Conflict && lifted.placement.Backend == "" && lifted.keepPositive == identifiedAttempt && lifted.lifecycle == nil)
+	}
+	_, ok := run(attRec("backend-a", true), lifecycleCapability{quarantined: true, attemptBackend: "backend-a", attemptID: id2}, exact(pinA), inventoryWritable, true).(inventoryUnresolved)
+	require.True(t, ok)
+
+	// 2. Storage-only incumbent keeps identity + localTenant across withoutRestoreLineage while denying restore and lifting hold on exact Typed(op2).
+	for _, ten := range []string{"", "tenant-old"} {
+		c := lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: ten, attemptBackend: "backend-a", attemptID: id2}
+		held, ok := run(attRec("backend-a", false), c, inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, storageID: pinA}, inventoryWritable, false).(*inventoryChange)
+		require.True(t, ok && held.placement.untrustedPositive && held.lifecycle != nil && held.lifecycle.restoreWithdrawn && !held.lifecycle.hasRestorePin() && held.lifecycle.localStorage == pinA && held.lifecycle.localTenant == ten)
+		enc, err := encodeLifecycleCapability(*held.lifecycle)
+		require.NoError(t, err)
+		dec, err := decodeLifecycleCapability(enc)
+		require.NoError(t, err)
+		require.Equal(t, *held.lifecycle, dec)
+		held.placement.revision = 7
+		lifted, ok := run(held.placement, dec, exact(pinA), inventoryWritable, true).(*inventoryChange)
+		require.True(t, ok && !lifted.placement.Conflict && lifted.keepPositive == identifiedAttempt)
+		_, ok = run(held.placement, dec, exact(backendidentity.ID{}), inventoryWritable, true).(inventoryUnresolved)
+		require.True(t, ok)
+		wrong, ok := run(held.placement, dec, exact(pinB), inventoryWritable, true).(*inventoryChange)
+		require.True(t, ok && wrong.placement.ConflictOwnersUnknown)
+		cleared := clearAttemptLifecycle(dec, "backend-a", op2)
+		require.False(t, cleared.localRoute(Placement{Backend: "backend-a", revision: 8}, p.providerUUID, pinA))
+		require.False(t, cleared.pinnedRetention(Placement{Backend: "backend-a", revision: 8}, p.providerUUID, pinA))
+		require.Equal(t, inventoryPreserved{}, run(Placement{Backend: "backend-a", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 8}, cleared, inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}, inventoryWritable, true))
+	}
+
+	// 3. Storage-only incumbent + attempt rejects retention/unpairedRetention without valid storageID and clears incumbentTenant.
+	attO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: attRec("backend-a", false), capability: lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}}
+	for _, kind := range []inventoryReportKind{retentionReport, unpairedRetentionReport} {
+		rep := inventoryReport{kind: kind, name: "backend-a", reporters: []string{"backend-a"}, sole: true, principal: runtimePrincipal{tenant: "tenant-old"}}
+		assessed := attO.assess(rep, "")
+		require.Equal(t, ownerRejected, assessed.identity)
+		require.Empty(t, assessed.incumbentTenant)
+		ch, ok := run(attO.record, attO.capability, rep, inventoryWritable, true).(*inventoryChange)
+		require.True(t, ok && ch.placement.untrustedPositive && ch.lifecycle == nil)
+	}
+
+	// 4. Unconflicted retired+quarantined owner stays unresolved under protected sweeps.
+	rq := lifecycleCapability{backend: "backend-a", id: id1, retired: true, quarantined: true, principal: p}
+	for _, rep := range []inventoryReport{
+		{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: p},
+		{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: p},
+	} {
+		_, ok := run(Placement{Backend: "backend-a", revision: 6}, rq, rep, inventorySuperseded, true).(inventoryUnresolved)
+		require.True(t, ok)
 	}
 }

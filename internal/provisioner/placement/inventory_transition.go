@@ -243,14 +243,14 @@ func (owner inventoryOwner) defersPartialAttemptRetention(report assessedReport)
 	}
 	if !c.rawCorrupt && lifecycleBindingProblem(record, c) == "" && owner.incumbentRetentionBound(report) &&
 		((record.Backend == report.name && c.retired && c.backend == report.name) ||
-			(c.localStorage.Valid() && c.localStorage == report.storageID &&
+			(c.hasRestorePin() && c.localStorage == report.storageID &&
 				((record.Backend == report.name && c.backend == report.name) ||
 					((record.Backend == "" || record.Backend == report.name) && c.backend == "")))) {
 		return true
 	}
 	return (record.Backend == "" || record.Backend == report.name) &&
 		((c.backend == "" && owner.attemptMarker(report.name) == markerUsable) ||
-			(!c.retired && c.quarantined && !c.localStorage.Valid() && owner.attemptMarker(report.name) == markerQuarantined))
+			(!c.retired && c.quarantined && !c.hasRestorePin() && owner.attemptMarker(report.name) == markerQuarantined))
 }
 
 // A prior withdrawal can cover a repeated contradiction. It cannot
@@ -412,7 +412,7 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 		return nil
 	}
 	if record.Backend == "" && (c.retired || c.rawCorrupt ||
-		(record.Attempt == "" && !record.unusable && c.quarantined && !c.localStorage.Valid()) ||
+		(record.Attempt == "" && !record.unusable && c.quarantined && !c.hasRestorePin()) ||
 		(c.backend != "" && c.backend != report.name) ||
 		(c.backend == "" && c.localStorage.Valid() && (!report.storageID.Valid() || c.localStorage != report.storageID))) &&
 		(record.Attempt == "" || report.identity != ownerMatching) {
@@ -464,8 +464,10 @@ func (report assessedReport) reaffirmsOwner() bool {
 // transient hold. Resolving that hold also needs evidence of the owner.
 func (report assessedReport) coversHold(record Placement, c lifecycleCapability) bool {
 	// A quarantined marker alone does not identify an owner. The
-	// retained incumbent must still be named in both durable records.
-	incumbent := report.identity == ownerPending && record.Backend == report.name && report.namesOwner(c)
+	// retained incumbent must still be named in c without contradicting
+	// the placement's backend binding.
+	incumbent := report.identity == ownerPending &&
+		(record.Backend == "" || record.Backend == report.name) && report.namesOwner(c)
 	return report.sole && !record.unusable && record.CanResolveUntrustedPositive(report.name) &&
 		(c.usable() || incumbent) && lifecycleBindingProblem(record, c) == ""
 }
@@ -530,7 +532,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 			return owner.boundAttemptRetention(report)
 		}
 		return (record.Backend == report.name || complete) && !c.rawCorrupt &&
-			(!owner.hasCapability || c.usable() || c.retired || c.localStorage.Valid())
+			(!owner.hasCapability || c.usable() || c.retired || c.hasRestorePin())
 	}
 	if report.reaffirmsOwner() {
 		return true
@@ -545,7 +547,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 		report.identity == ownerNeutral {
 		return true
 	}
-	return (!owner.hasCapability || c.localStorage.Valid()) && !c.rawCorrupt &&
+	return (!owner.hasCapability || c.hasRestorePin()) && !c.rawCorrupt &&
 		c.backend == "" && record.Attempt == "" && !record.attemptOperationID.Valid() &&
 		report.identity == ownerNeutral
 }
@@ -579,8 +581,9 @@ func (input inventoryInput) represented(report assessedReport) bool {
 	c, present := input.owner.capability, input.owner.hasCapability
 	withdrawn := (!record.Conflict || record.CanResolveUntrustedPositive(report.name)) &&
 		record.Backend == report.name && record.Attempt == "" &&
-		c.backend == report.name && c.quarantined && c.attemptBackend == "" &&
-		!c.localStorage.Valid() && !c.needsPersistence
+		(c.backend == report.name || (c.backend == "" && c.restoreWithdrawn && report.namesOwner(c))) &&
+		!c.retired && c.quarantined && c.attemptBackend == "" &&
+		!c.hasRestorePin() && !c.needsPersistence
 	if withdrawn && report.identity == ownerContradiction {
 		return true
 	}
@@ -593,10 +596,14 @@ func (input inventoryInput) represented(report assessedReport) bool {
 		record.Backend == report.name && record.Attempt == "" &&
 		((c.backend == "" && c.localRoute(record, input.owner.providerUUID, report.storageID)) ||
 			c.pinnedRetention(record, input.owner.providerUUID, report.storageID))
+	heldRetired := record.CanResolveUntrustedPositive(report.name) &&
+		record.Backend == report.name && record.Attempt == "" &&
+		c.backend == report.name && c.retired && c.quarantined &&
+		c.attemptBackend == "" && !c.hasRestorePin() && !c.needsPersistence
 	switch report.identity {
 	case ownerMatching, ownerNeutral:
 	case ownerRejected:
-		if !held && !heldPinned && (!withdrawn || !record.CanResolveUntrustedPositive(report.name)) {
+		if !held && !heldPinned && !heldRetired && (!withdrawn || !record.CanResolveUntrustedPositive(report.name)) {
 			return false
 		}
 	default:
@@ -629,7 +636,8 @@ func (input inventoryInput) represented(report assessedReport) bool {
 				c.usable() && !c.retired && c.backend == report.name &&
 				lifecycleObservationConsistent(report.generation, true, c)
 		}
-		return record.Backend == report.name || slices.Contains(record.ConflictBackends, report.name)
+		return (!c.retired || c.usable() || record.Conflict) &&
+			(record.Backend == report.name || slices.Contains(record.ConflictBackends, report.name))
 	}
 	return false
 }

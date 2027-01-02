@@ -2109,7 +2109,7 @@ func TestR29PolicyPeerConflictRetentionAndUnboundUnknownAttempt(t *testing.T) {
 				require.NotNil(t, ch.lifecycle)
 				require.NoError(t, validateLifecycleCapability(*ch.lifecycle))
 				require.Equal(t, tc.wantQuar, ch.lifecycle.quarantined)
-				require.False(t, ch.lifecycle.localStorage.Valid())
+				require.False(t, ch.lifecycle.hasRestorePin())
 				require.Equal(t, tc.wantTen, ch.lifecycle.localTenant)
 			})
 		}
@@ -2151,7 +2151,7 @@ func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T
 		for _, k := range []inventoryReportKind{provisionReport, retentionReport} {
 			ch := run(det, inventoryReport{kind: k, name: "backend-b", reporters: []string{"backend-b"}, sole: true, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}})
 			require.True(t, ch.placement.ConflictOwnersUnknown)
-			require.False(t, ch.lifecycle.localStorage.Valid())
+			require.False(t, ch.lifecycle.hasRestorePin())
 		}
 		held := run(det, inventoryReport{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true, generation: LifecycleObservation{Kind: LifecycleObservationLegacy}})
 		require.True(t, held.placement.untrustedPositive)
@@ -2193,7 +2193,7 @@ func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T
 			[]backend.ProvisionInfo{{LeaseUUID: lease, BackendName: "backend-b", Tenant: "tenant-b", ProviderUUID: freshTestProviderUUID}}, nil,
 		)
 		require.True(t, s.Lookup(lease).ConflictOwnersUnknown)
-		require.False(t, s.lifecycleCache[lease].localStorage.Valid())
+		require.False(t, s.lifecycleCache[lease].hasRestorePin())
 	})
 
 	t.Run("attempt-report-kind-and-binding-guards", func(t *testing.T) {
@@ -2236,7 +2236,7 @@ func TestR32DesignDetachedStoragePinnedOwnerAndSilentDeferredTenant(t *testing.T
 					require.True(t, ok)
 					require.True(t, ch.placement.ConflictOwnersUnknown)
 					require.NotNil(t, ch.lifecycle)
-					require.False(t, ch.lifecycle.localStorage.Valid())
+					require.False(t, ch.lifecycle.hasRestorePin())
 				}
 			}
 			// Under inventoryClaimed, wrongStorage is not represented and records RequireConflict dispute.

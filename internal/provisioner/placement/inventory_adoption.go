@@ -144,7 +144,7 @@ func (owner inventoryOwner) boundAttemptRetention(report assessedReport) bool {
 	record, c := owner.record, owner.capability
 	return record.Backend == report.name && c.backend == report.name && !c.retired &&
 		lifecycleBindingProblem(record, c) == "" &&
-		(c.usable() || c.localStorage.Valid()) && owner.incumbentRetentionBound(report)
+		(c.usable() || c.hasRestorePin()) && owner.incumbentRetentionBound(report)
 }
 
 // withdrawsAmbiguousAttemptLineage reports whether a trusted retention or
@@ -153,10 +153,10 @@ func (owner inventoryOwner) boundAttemptRetention(report assessedReport) bool {
 func (owner inventoryOwner) withdrawsAmbiguousAttemptLineage(report assessedReport) bool {
 	record, c := owner.record, owner.capability
 	if record.Attempt == "" || record.Attempt != report.name || c.rawCorrupt ||
-		(!c.usable() && !c.localStorage.Valid()) {
+		(!c.usable() && !c.hasRestorePin()) {
 		return false
 	}
-	if c.backend != report.name && (c.backend != "" || record.Backend != report.name || !c.localStorage.Valid()) {
+	if c.backend != report.name && (c.backend != "" || record.Backend != report.name || !c.hasRestorePin()) {
 		return false
 	}
 	return (report.survivor == survivorRetained || report.ambiguousUnknown) &&
@@ -182,7 +182,7 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 		report.narrow(&c)
 		return change
 	}
-	if record.Attempt != "" && c.localStorage.Valid() && !owner.incumbentRetentionBound(report) {
+	if record.Attempt != "" && c.hasRestorePin() && !owner.incumbentRetentionBound(report) {
 		c = c.withoutRestoreLineage()
 	}
 	if owner.canPinRetention(report, candidate, complete) {

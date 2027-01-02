@@ -201,6 +201,7 @@ func (s *Store) populateReportLocked(
 		report.untrusted = projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease)
 		unpairedProv, hasProv := rows.UnpairedProvision(name, pin)
 		unpairedRet, hasRet := rows.UnpairedRetention(name, pin)
+		report.storageID = pin
 		switch {
 		case hasProv:
 			report.kind, report.hasRetention = unpairedProvisionReport, hasRet
@@ -210,7 +211,6 @@ func (s *Store) populateReportLocked(
 			report.kind = rejectedReport
 			return
 		}
-		report.storageID = pin
 		*report = report.withHalves(unpairedProv, unpairedRet)
 		return
 	}

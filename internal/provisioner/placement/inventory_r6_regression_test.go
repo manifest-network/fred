@@ -275,6 +275,7 @@ func TestPendingAttemptRetentionDoesNotStampOrRefuteOlderOwnerTenant(t *testing.
 	// Without a prior restriction, retention matching the pending attempt must not stamp localTenant.
 	owner.capability.backend = ""
 	owner.capability.localStorage = testBackendStorageID("backend-a")
+	report.storageID = testBackendStorageID("backend-a")
 	decisionNoPrior := (inventoryInput{
 		owner:      owner,
 		report:     report,

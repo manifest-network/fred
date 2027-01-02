@@ -479,7 +479,8 @@ func TestRetentionFirstNamesIncumbentDuringAttempt(t *testing.T) {
 				// localStorage rather than letting any tenant restore from
 				// potentially replaced bytes after refusal.
 				require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
-				require.False(t, reopened.lifecycleCache[lease].localStorage.Valid())
+				require.False(t, reopened.lifecycleCache[lease].hasRestorePin())
+				require.True(t, reopened.lifecycleCache[lease].restoreWithdrawn)
 				require.Empty(t, reopened.lifecycleCache[lease].localTenant)
 				return
 			}

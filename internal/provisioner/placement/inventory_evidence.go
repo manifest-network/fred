@@ -161,9 +161,11 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		} else {
 			result.identity, result.incumbentTenant = owner.compare(report)
 			if c.backend == "" && c.localStorage.Valid() && !report.storageID.Valid() &&
-				p.Backend == report.name && p.Attempt == "" &&
+				p.Backend == report.name &&
+				(p.Attempt == "" || report.kind == retentionReport || report.kind == unpairedRetentionReport) &&
 				(result.identity == ownerNeutral || result.identity == ownerMatching) {
 				result.identity = ownerRejected
+				result.incumbentTenant = ""
 			}
 		}
 		// An overlap at a competing backend says nothing about the incumbent's
@@ -174,8 +176,8 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 			ambiguousUnknown := report.kind == provisionReport && p.Attempt != "" && p.Attempt == report.name &&
 				report.generation.Kind == LifecycleObservationUnknown && result.identity == ownerNeutral &&
 				result.incumbentTenant == "" && !c.principal.valid() && c.localTenant == "" &&
-				(c.usable() || c.localStorage.Valid()) &&
-				(c.backend == report.name || (c.backend == "" && p.Backend == report.name && c.localStorage.Valid()))
+				(c.usable() || c.hasRestorePin()) &&
+				(c.backend == report.name || (c.backend == "" && p.Backend == report.name && c.hasRestorePin()))
 			result.ambiguousUnknown = ambiguousUnknown
 			switch {
 			case result.identity == ownerContradiction:
@@ -300,7 +302,7 @@ func (owner inventoryOwner) compareRetention(name string, observed runtimePrinci
 		return ownerRejected, ""
 	}
 	if record.Attempt != "" {
-		if (c.localStorage.Valid() || c.retired) && (record.Backend == name || c.backend == name) && !c.acceptsTenant(tenant) {
+		if (c.hasRestorePin() || c.retired) && (record.Backend == name || c.backend == name) && !c.acceptsTenant(tenant) {
 			return ownerContradiction, ""
 		}
 		if record.mayNameAttempt(name, tenant) {

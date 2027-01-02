@@ -136,8 +136,11 @@ type lifecycleCapability struct {
 	// localStorage is evidence of a storage-bound route. With a saved
 	// generation a new restore also needs fresh retention evidence.
 	// localTenant can only restrict routing. It never supplies a principal.
-	localStorage backendidentity.ID
-	localTenant  string
+	// restoreWithdrawn disables restore routing on a storage-only owner while
+	// preserving localStorage and localTenant as durable incumbent identity.
+	localStorage     backendidentity.ID
+	localTenant      string
+	restoreWithdrawn bool
 	// rawCorrupt distinguishes an undecodable durable row from a missing or
 	// decodable-but-invalid binding. Inventory may durably replace the latter
 	// with an explicit unusable sentinel, but must preserve the former's bytes.
@@ -158,6 +161,12 @@ type lifecycleCapability struct {
 func (capability lifecycleCapability) usable() bool {
 	return !capability.quarantined && !capability.rawCorrupt &&
 		(capability.backend != "" || capability.attemptBackend != "")
+}
+
+// hasRestorePin reports whether capability carries an active (non-withdrawn)
+// storage-bound restore pin.
+func (capability lifecycleCapability) hasRestorePin() bool {
+	return capability.localStorage.Valid() && !capability.restoreWithdrawn
 }
 
 // quarantinedLifecycle is the evidence-free quarantine sentinel, in the form
@@ -191,17 +200,18 @@ func (s *Store) cacheWrittenLifecycleLocked(leaseUUID string, capability lifecyc
 }
 
 type persistedLifecycleCapability struct {
-	Schema         int    `json:"schema"`
-	Backend        string `json:"backend,omitempty"`
-	ID             string `json:"id,omitempty"`
-	Tenant         string `json:"tenant,omitempty"`
-	ProviderUUID   string `json:"provider_uuid,omitempty"`
-	Retired        bool   `json:"retired,omitempty"`
-	AttemptBackend string `json:"attempt_backend,omitempty"`
-	AttemptID      string `json:"attempt_id,omitempty"`
-	Unusable       bool   `json:"unusable,omitempty"`
-	LocalStorage   string `json:"local_restore_on,omitempty"`
-	LocalTenant    string `json:"local_restore_tenant,omitempty"`
+	Schema           int    `json:"schema"`
+	Backend          string `json:"backend,omitempty"`
+	ID               string `json:"id,omitempty"`
+	Tenant           string `json:"tenant,omitempty"`
+	ProviderUUID     string `json:"provider_uuid,omitempty"`
+	Retired          bool   `json:"retired,omitempty"`
+	AttemptBackend   string `json:"attempt_backend,omitempty"`
+	AttemptID        string `json:"attempt_id,omitempty"`
+	Unusable         bool   `json:"unusable,omitempty"`
+	LocalStorage     string `json:"local_restore_on,omitempty"`
+	LocalTenant      string `json:"local_restore_tenant,omitempty"`
+	RestoreWithdrawn bool   `json:"local_restore_withdrawn,omitempty"`
 }
 
 // initializeLifecycleCapabilities creates the lifecycle capability bucket of a
@@ -368,14 +378,15 @@ func decodeLifecycleCapability(value []byte) (lifecycleCapability, error) {
 		return lifecycleCapability{}, fmt.Errorf("attempt ID: %w", err)
 	}
 	capability := lifecycleCapability{
-		backend:        persisted.Backend,
-		id:             currentID,
-		principal:      runtimePrincipal{tenant: persisted.Tenant, providerUUID: persisted.ProviderUUID},
-		retired:        persisted.Retired,
-		attemptBackend: persisted.AttemptBackend,
-		attemptID:      attemptID,
-		quarantined:    persisted.Unusable,
-		localTenant:    persisted.LocalTenant,
+		backend:          persisted.Backend,
+		id:               currentID,
+		principal:        runtimePrincipal{tenant: persisted.Tenant, providerUUID: persisted.ProviderUUID},
+		retired:          persisted.Retired,
+		attemptBackend:   persisted.AttemptBackend,
+		attemptID:        attemptID,
+		quarantined:      persisted.Unusable,
+		localTenant:      persisted.LocalTenant,
+		restoreWithdrawn: persisted.RestoreWithdrawn,
 	}
 	if persisted.LocalStorage != "" {
 		capability.localStorage, err = backendidentity.Parse(persisted.LocalStorage)
@@ -412,14 +423,15 @@ func encodeLifecycleCapability(capability lifecycleCapability) ([]byte, error) {
 		return nil, err
 	}
 	persisted := persistedLifecycleCapability{
-		Schema:         lifecycleCapabilitySchema,
-		Backend:        capability.backend,
-		Retired:        capability.retired,
-		Tenant:         capability.principal.tenant,
-		ProviderUUID:   capability.principal.providerUUID,
-		AttemptBackend: capability.attemptBackend,
-		Unusable:       !capability.usable(),
-		LocalTenant:    capability.localTenant,
+		Schema:           lifecycleCapabilitySchema,
+		Backend:          capability.backend,
+		Retired:          capability.retired,
+		Tenant:           capability.principal.tenant,
+		ProviderUUID:     capability.principal.providerUUID,
+		AttemptBackend:   capability.attemptBackend,
+		Unusable:         !capability.usable(),
+		LocalTenant:      capability.localTenant,
+		RestoreWithdrawn: capability.restoreWithdrawn,
 	}
 	if capability.id.Valid() {
 		persisted.ID = capability.id.String()
@@ -455,6 +467,10 @@ func validateLifecycleCapability(capability lifecycleCapability) error {
 	if capability.localStorage.Valid() && (!capability.quarantined || capability.retired ||
 		(capability.backend == "" && capability.principal.valid())) {
 		return errors.New("local restore storage requires a quarantined, unretired owner")
+	}
+	if capability.restoreWithdrawn &&
+		(capability.backend != "" || !capability.localStorage.Valid() || !capability.quarantined || capability.retired) {
+		return errors.New("withdrawn local restore requires a storage-pinned quarantined owner")
 	}
 	if capability.localTenant != "" && (strings.TrimSpace(capability.localTenant) == "" ||
 		!utf8.ValidString(capability.localTenant) || (capability.backend == "" && !capability.localStorage.Valid()) ||
