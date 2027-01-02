@@ -200,7 +200,7 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 	}
 	c.quarantined = true
 	report.narrow(&c)
-	change.retained = !record.unusable && !candidate.Conflict &&
+	change.retained = complete && !record.unusable && !candidate.Conflict &&
 		c.pinnedRetention(candidate, owner.providerUUID, report.storageID)
 	return change
 }

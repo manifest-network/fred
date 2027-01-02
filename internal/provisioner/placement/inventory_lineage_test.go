@@ -2,6 +2,7 @@ package placement
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -399,4 +400,47 @@ func TestInventorySupersededDoesNotDropNewTenantRestriction(t *testing.T) {
 	require.True(t, projected.fenced(lease))
 	require.ErrorIs(t, f.store.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive,
 		"superseded sweep must not drop a newly learned tenant restriction as represented")
+}
+
+func TestR54PolicyDetachedIncumbentRetentionMultiBackendConflict(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t)
+	op1, op2 := requireOperationID(t, "19996"), requireOperationID(t, "19997")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	pOld := runtimePrincipal{tenant: "tenant-old", providerUUID: req.ProviderUUID()}
+	retA := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: pOld}
+
+	// 1. Detached live, retired, and storage-pinned incumbents on a committed multi-backend conflict
+	// must NOT escalate to RequireConflict/ConflictOwnersUnknown when repeating consistent retention
+	// under inventoryClaimed or inventoryMaintenancePending.
+	for _, tc := range []struct {
+		cap      lifecycleCapability
+		heldPeer bool
+	}{
+		{lifecycleCapability{backend: "backend-a", id: id1, principal: pOld, attemptBackend: "backend-b", attemptID: id2}, true},
+		{lifecycleCapability{backend: "backend-a", id: id1, principal: pOld, retired: true, attemptBackend: "backend-b", attemptID: id2}, true},
+		{lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: "tenant-old", attemptBackend: "backend-b", attemptID: id2}, false},
+	} {
+		rec := Placement{Backend: "", Attempt: "backend-b", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, untrustedPositive: tc.heldPeer, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 16}
+		o := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: rec, capability: tc.cap}
+		for _, prot := range []inventoryProtection{inventoryClaimed, inventoryMaintenancePending} {
+			u, ok := (inventoryInput{owner: o, report: retA, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: prot, complete: true, now: now}).decide().(inventoryUnresolved)
+			require.True(t, ok && !u.dispute.RequireConflict && !u.dispute.active())
+		}
+	}
+	// Unbound detached incumbent learning tenant-old under inventoryMaintenancePending preserves RestrictTenant without RequireConflict escalation (and fences without stalling siblings when Attempt is cleared).
+	unboundRec := Placement{Backend: "", Attempt: "backend-b", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 17}
+	unboundO := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: unboundRec, capability: lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-b", attemptID: id2}}
+	uMaint, ok := (inventoryInput{owner: unboundO, report: retA, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryMaintenancePending, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && uMaint.dispute.RestrictTenant == "tenant-old" && !uMaint.dispute.RequireConflict)
+	clearedO := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: Placement{Backend: "", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 17}, capability: lifecycleCapability{backend: "backend-a", id: id1}}
+	fenced, ok := (inventoryInput{owner: clearedO, report: retA, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryMaintenancePending, complete: true, now: now}).decide().(inventoryFenced)
+	require.True(t, ok && fenced.dispute.RestrictTenant == "tenant-old" && !fenced.dispute.RequireConflict)
+
+	// 2. Partial sole retention on a held pinned-retention owner does not set change.retained=true.
+	heldPin := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: Placement{Backend: "backend-a", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 18}, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: pOld, quarantined: true, localStorage: pinA}}
+	pCh, ok := (inventoryInput{owner: heldPin, report: retA, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: false, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && !pCh.placement.Conflict && !pCh.retained)
 }

@@ -259,7 +259,7 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 		!input.owner.withdrawsAmbiguousAttemptLineage(report) {
 		return false
 	}
-	if report.survivor == survivorRetained && !p.unusable && report.identity == ownerNeutral &&
+	if report.survivor == survivorRetained && !p.unusable &&
 		!input.owner.withdrawsAmbiguousAttemptLineage(report) {
 		if p.Attempt == "" && p.Backend == report.name {
 			withdrawn := (c.backend == report.name || (c.backend == "" && c.restoreWithdrawn && report.namesOwner(c))) &&
