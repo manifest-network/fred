@@ -21,6 +21,7 @@ type inventoryDispute struct {
 	// A newly observed tenant only narrows an already established route.
 	// Any contradictory evidence supersedes the restriction.
 	RestrictTenant  string   `json:"restrict_tenant,omitempty"`
+	WithdrawRestore bool     `json:"withdraw_restore,omitempty"`
 	RequireConflict bool     `json:"require_conflict,omitempty"`
 	Backends        []string `json:"backends"`
 }
@@ -53,7 +54,7 @@ func (d inventoryDispute) kind() disputeKind {
 	switch {
 	case d.RequireConflict:
 		return disputeOwnership
-	case d.RestrictTenant != "":
+	case d.RestrictTenant != "" || d.WithdrawRestore:
 		return disputeTenant
 	case len(d.Backends) == 0:
 		return disputeNone
@@ -62,6 +63,10 @@ func (d inventoryDispute) kind() disputeKind {
 	default:
 		return disputePeers
 	}
+}
+
+func (d inventoryDispute) narrowsOnly() bool {
+	return d.kind() == disputeTenant
 }
 
 func (d inventoryDispute) stronger() bool {
@@ -109,6 +114,9 @@ func validateInventoryDisputes(metadata topologyMetadata) error {
 			strings.TrimSpace(dispute.RestrictTenant) == "" || !utf8.ValidString(dispute.RestrictTenant)) {
 			return errors.New("invalid deferred inventory tenant restriction")
 		}
+		if dispute.WithdrawRestore && (dispute.RequireConflict || len(dispute.Backends) != 1) {
+			return errors.New("invalid deferred inventory restore withdrawal")
+		}
 		for _, name := range dispute.Backends {
 			if !slices.Contains(metadata.Topology, name) {
 				return errors.New("inventory dispute names an inactive backend")
@@ -127,23 +135,27 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		limit = report.incumbentTenant
 	}
 	hadLimit := limit != ""
+	withdraw := owner.withdrawsAmbiguousAttemptLineage(report)
 	refuted := report.refutes(record)
 	pending := prior.active()
-	if !pending && !refuted && limit == "" {
+	if !pending && !refuted && limit == "" && !withdraw {
 		return inventoryDispute{}
 	}
 	hard := report.requireConflict
 	if pending {
 		hard = hard || prior.RequireConflict
-		if prior.RestrictTenant == "" ||
-			(limit != "" && limit != prior.RestrictTenant) ||
+		withdraw = withdraw || prior.WithdrawRestore
+		if !prior.narrowsOnly() ||
+			(limit != "" && prior.RestrictTenant != "" && limit != prior.RestrictTenant) ||
 			(report.name != "" && !slices.Contains(prior.Backends, report.name)) {
 			refuted = true
 		}
-		limit = prior.RestrictTenant
+		if prior.RestrictTenant != "" {
+			limit = prior.RestrictTenant
+		}
 	}
 	absent := record.revision == 0
-	if !refuted && limit != "" {
+	if !refuted && (limit != "" || withdraw) {
 		incumbent := record.Backend
 		if incumbent == "" {
 			incumbent = c.backend
@@ -158,7 +170,8 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 			incumbent = prior.Backends[0]
 		}
 		return inventoryDispute{
-			Revision: record.revision, Absent: absent, Backends: []string{incumbent}, RestrictTenant: limit,
+			Revision: record.revision, Absent: absent, Backends: []string{incumbent},
+			RestrictTenant: limit, WithdrawRestore: withdraw,
 		}
 	}
 	names := append(slices.Clone(report.reporters), record.Backend, record.Attempt)
@@ -230,13 +243,22 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 			!input.owner.withdrawsAmbiguousAttemptLineage(report) {
 			return false
 		}
-		if report.survivor == survivorRetained && p.Attempt == "" && p.Backend == report.name &&
-			!p.unusable && report.identity == ownerNeutral {
-			withdrawn := (c.backend == report.name || (c.backend == "" && c.restoreWithdrawn && report.namesOwner(c))) &&
-				c.quarantined && !c.retired && !c.hasRestorePin() && !c.needsPersistence && !c.rawCorrupt
-			heldRetiredPartial := p.untrustedPositive && !input.complete && c.retired &&
-				c.localRoute(p, input.owner.providerUUID, report.storageID)
-			if withdrawn || input.retentionRepresented(report) || heldRetiredPartial {
+		if report.survivor == survivorRetained && !p.unusable && report.identity == ownerNeutral &&
+			!input.owner.withdrawsAmbiguousAttemptLineage(report) {
+			if p.Attempt == "" && p.Backend == report.name {
+				withdrawn := (c.backend == report.name || (c.backend == "" && c.restoreWithdrawn && report.namesOwner(c))) &&
+					c.quarantined && !c.retired && !c.hasRestorePin() && !c.needsPersistence && !c.rawCorrupt
+				heldPartial := p.untrustedPositive && !input.complete &&
+					c.localRoute(p, input.owner.providerUUID, report.storageID)
+				if withdrawn || input.retentionRepresented(report) || heldPartial {
+					return false
+				}
+			}
+			settledQuarantined := c.quarantined && !c.retired && !c.needsPersistence && !c.rawCorrupt &&
+				report.namesOwner(c) && (!c.hasRestorePin() || (report.storageID.Valid() && c.localStorage == report.storageID))
+			if (p.Backend == "" && report.namesOwner(c) && (p.untrustedPositive || settledQuarantined)) ||
+				(p.Attempt != "" && (!input.complete || !input.owner.canPinRetention(report, p, input.complete)) &&
+					(p.untrustedPositive || settledQuarantined)) {
 				return false
 			}
 		}
@@ -254,6 +276,7 @@ func (input inventoryInput) deferDispute(d inventoryDispute, report assessedRepo
 		d.Revision = p.revision
 		d.Absent = p.revision == 0
 		d.RestrictTenant = ""
+		d.WithdrawRestore = false
 		d.Backends = normalizeBackendNames(names)
 		d.RequireConflict = true
 		return d
@@ -261,7 +284,7 @@ func (input inventoryInput) deferDispute(d inventoryDispute, report assessedRepo
 	if d.kind() != disputePeers {
 		return d
 	}
-	if input.independentSurvivor(report) || input.prior.RestrictTenant != "" ||
+	if input.independentSurvivor(report) || input.prior.RestrictTenant != "" || input.prior.WithdrawRestore ||
 		report.newTenant(input.owner.record, input.owner.capability) != "" {
 		d.RequireConflict = true
 	}
@@ -281,7 +304,7 @@ func (input inventoryInput) disputeInventory(report assessedReport, dispute inve
 		if input.prior.RestrictTenant != "" {
 			limit = input.prior.RestrictTenant
 		}
-		return owner.restrictTenant(change, limit)
+		return owner.applyNarrowing(change, limit, input.prior.WithdrawRestore)
 	case dispute.unknownOwners(record, c):
 		record = projectConflict(record, owner.exists, dispute.Backends, input.now)
 		// This reporter's own identity is disputed independently of

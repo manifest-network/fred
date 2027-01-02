@@ -41,18 +41,20 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 		require.Error(t, err, raw)
 	}
 	for name, invalid := range map[string]map[string]inventoryDispute{
-		"blank tenant":     {"lease": {Revision: 1, Backends: valid.Backends, RestrictTenant: " "}},
-		"ambiguous tenant": {"lease": {Revision: 1, Backends: valid.Backends, RestrictTenant: "tenant", RequireConflict: true}},
-		"multiple owners":  {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-b"}, RestrictTenant: "tenant"}},
-		"empty":            {},
-		"blank":            {" ": valid},
-		"unversioned":      {"lease": {Backends: valid.Backends}},
-		"absent versioned": {"lease": {Revision: 1, Absent: true, Backends: valid.Backends}},
-		"no reporters":     {"lease": {Revision: 1}},
-		"unknown":          {"lease": {Revision: 1, Backends: []string{"missing"}}},
-		"repeat":           {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-a"}}},
-		"unordered":        {"lease": {Revision: 1, Backends: []string{"backend-b", "backend-a"}}},
-		"oversized":        {strings.Repeat("x", maxAuthorityMetadataValueBytes): valid},
+		"blank tenant":       {"lease": {Revision: 1, Backends: valid.Backends, RestrictTenant: " "}},
+		"ambiguous tenant":   {"lease": {Revision: 1, Backends: valid.Backends, RestrictTenant: "tenant", RequireConflict: true}},
+		"multiple owners":    {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-b"}, RestrictTenant: "tenant"}},
+		"ambiguous withdraw": {"lease": {Revision: 1, Backends: valid.Backends, WithdrawRestore: true, RequireConflict: true}},
+		"multi withdraw":     {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-b"}, WithdrawRestore: true}},
+		"empty":              {},
+		"blank":              {" ": valid},
+		"unversioned":        {"lease": {Backends: valid.Backends}},
+		"absent versioned":   {"lease": {Revision: 1, Absent: true, Backends: valid.Backends}},
+		"no reporters":       {"lease": {Revision: 1}},
+		"unknown":            {"lease": {Revision: 1, Backends: []string{"missing"}}},
+		"repeat":             {"lease": {Revision: 1, Backends: []string{"backend-a", "backend-a"}}},
+		"unordered":          {"lease": {Revision: 1, Backends: []string{"backend-b", "backend-a"}}},
+		"oversized":          {strings.Repeat("x", maxAuthorityMetadataValueBytes): valid},
 	} {
 		copy := m
 		copy.InventoryDisputes = invalid
@@ -66,7 +68,7 @@ func TestInventoryDisputeMetadata(t *testing.T) {
 	m.InventoryDisputes["lease"] = valid
 	_, err = encodeTopologyMetadata(m)
 	require.NoError(t, err, "an unowned hold tenant restriction can outlive its sweep")
-	absent := inventoryDispute{Absent: true, Backends: []string{"backend-a"}, RestrictTenant: "tenant"}
+	absent := inventoryDispute{Absent: true, Backends: []string{"backend-a"}, RestrictTenant: "tenant", WithdrawRestore: true}
 	m.InventoryDisputes["lease"] = absent
 	data, err = encodeTopologyMetadata(m)
 	require.NoError(t, err)

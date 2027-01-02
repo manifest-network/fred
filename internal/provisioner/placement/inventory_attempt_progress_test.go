@@ -522,3 +522,82 @@ func TestR46PolicyCrossTenantAttemptRetentionAndLiveIncumbentHoldRecovery(t *tes
 	lifted, ok := (inventoryInput{owner: liveO, report: exactInc, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
 	require.True(t, ok && !lifted.placement.Conflict && lifted.placement.Attempt == "backend-a" && lifted.lifecycle != nil && lifted.lifecycle.id == id1 && lifted.lifecycle.usable())
 }
+
+func TestR47PolicyDeferredAttemptWithdrawalAndHeldPeerRetention(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op1, op2 := requireOperationID(t, "9992"), requireOperationID(t, "9993")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+	attRec := Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 6}
+
+	// 1. Ambiguous attempt withdrawal commits immediately under inventoryOperationActive (keeping barrier and prior RestrictTenant,
+	// without attaching a detached Backend), and persists WithdrawRestore under inventoryClaimed/inventoryMaintenancePending until
+	// committed on silence (without quarantining promotion).
+	unboundC := lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-a", attemptID: id2}
+	ambigRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}
+	ambigUnk := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}}
+	o := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: attRec, capability: unboundC}
+	priorTen := inventoryDispute{Revision: 6, Backends: []string{"backend-a"}, RestrictTenant: "tenant-old"}
+	actCh, ok := (inventoryInput{owner: o, report: ambigRet, prior: priorTen, observed: true, protection: inventoryOperationActive, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && actCh.keepPositive == unaccountedPositive && actCh.lifecycle != nil && actCh.lifecycle.quarantined && actCh.lifecycle.localTenant == "tenant-old")
+	unkCh, ok := (inventoryInput{owner: o, report: ambigUnk, observed: true, protection: inventoryOperationActive, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && unkCh.keepPositive == unaccountedPositive && unkCh.lifecycle != nil && unkCh.lifecycle.quarantined)
+	boundO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: attRec, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: runtimePrincipal{tenant: "tenant-old", providerUUID: p.providerUUID}, attemptBackend: "backend-a", attemptID: id2}}
+	boundAct, ok := (inventoryInput{owner: boundO, report: ambigRet, observed: true, protection: inventoryOperationActive, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && boundAct.keepPositive == unaccountedPositive && boundAct.lifecycle != nil && boundAct.lifecycle.quarantined)
+	detAtt := attRec
+	detAtt.Backend = ""
+	detLiveO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: detAtt, capability: unboundC}
+	detAct, ok := (inventoryInput{owner: detLiveO, report: ambigRet, observed: true, protection: inventoryOperationActive, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && detAct.placement.Backend == "" && detAct.keepPositive == unaccountedPositive && detAct.lifecycle != nil && detAct.lifecycle.quarantined)
+	storO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: attRec, capability: lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}}
+	storAct, ok := (inventoryInput{owner: storO, report: ambigRet, observed: true, protection: inventoryOperationActive, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && storAct.keepPositive == unaccountedPositive && storAct.lifecycle != nil && storAct.lifecycle.restoreWithdrawn && !storAct.lifecycle.hasRestorePin())
+	for _, prot := range []inventoryProtection{inventoryClaimed, inventoryMaintenancePending} {
+		unres, ok := (inventoryInput{owner: o, report: ambigRet, observed: true, protection: prot, complete: true, now: now}).decide().(inventoryUnresolved)
+		require.True(t, ok && unres.dispute.WithdrawRestore && !unres.dispute.RequireConflict)
+		silent, ok := (inventoryInput{owner: o, report: inventoryReport{kind: noReport}, prior: unres.dispute, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+		require.True(t, ok && !silent.placement.Conflict && silent.lifecycle != nil && silent.lifecycle.quarantined)
+		exactOp2 := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: p}
+		promo, ok := (inventoryInput{owner: o, report: exactOp2, prior: unres.dispute, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+		require.True(t, ok && promo.placement.Attempt == "" && promo.lifecycle != nil && promo.lifecycle.usable() && promo.lifecycle.id == id2)
+	}
+
+	// 2. Held/quarantined multi-backend retention conflicts (live partial, detached, attempt-bearing) stay represented and do not synthesize RequireConflict.
+	peerRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-b"}, storageID: pinA}
+	heldLive := Placement{Backend: "backend-a", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 7}
+	liveO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: heldLive, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: p}}
+	for _, prot := range []inventoryProtection{inventoryClaimed, inventoryMaintenancePending, inventorySuperseded} {
+		fenced, ok := (inventoryInput{owner: liveO, report: peerRet, observed: true, protection: prot, complete: false, now: now}).decide().(inventoryFenced)
+		require.True(t, ok && !fenced.dispute.RequireConflict)
+	}
+	heldDet := Placement{Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 7}
+	detO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: heldDet, capability: lifecycleCapability{backend: "backend-a", id: id1, retired: true, principal: p}}
+	fencedDet, ok := (inventoryInput{owner: detO, report: peerRet, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryFenced)
+	require.True(t, ok && !fencedDet.dispute.RequireConflict)
+	// Detached storage-only quarantined peer conflict (without untrustedPositive) also stays represented.
+	unheldDet := Placement{Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 7}
+	storDetO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: unheldDet, capability: lifecycleCapability{quarantined: true, localStorage: pinA}}
+	fencedStorDet, ok := (inventoryInput{owner: storDetO, report: peerRet, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryFenced)
+	require.True(t, ok && !fencedStorDet.dispute.RequireConflict)
+	// First sweep preserveSurvivor on detached retired owner sets untrustedPositive hold.
+	firstDet := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: false, hasCapability: true, capability: lifecycleCapability{backend: "backend-a", id: id1, retired: true, principal: p}}
+	firstCh, ok := (inventoryInput{owner: firstDet, report: peerRet, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && firstCh.placement.untrustedPositive && !firstCh.placement.ConflictOwnersUnknown)
+	// Attempt-bearing held or already-pinned multi-backend retention conflicts do not synthesize RequireConflict.
+	heldAtt := attRec
+	heldAtt.Conflict, heldAtt.untrustedPositive, heldAtt.ConflictBackends = true, true, []string{"backend-a", "backend-b"}
+	attPeerO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: heldAtt, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: p, attemptBackend: "backend-a", attemptID: id2}}
+	pinnedAtt := attRec
+	pinnedAtt.Conflict, pinnedAtt.ConflictBackends = true, []string{"backend-a", "backend-b"}
+	pinnedAttO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: pinnedAtt, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: p, quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}}
+	for _, tc := range []inventoryOwner{attPeerO, pinnedAttO} {
+		for _, prot := range []inventoryProtection{inventoryClaimed, inventoryMaintenancePending} {
+			unres, ok := (inventoryInput{owner: tc, report: peerRet, observed: true, protection: prot, complete: true, now: now}).decide().(inventoryUnresolved)
+			require.True(t, ok && !unres.dispute.RequireConflict)
+		}
+	}
+}

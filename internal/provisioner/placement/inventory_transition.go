@@ -129,23 +129,23 @@ func (input inventoryInput) decide() inventoryDecision {
 	default:
 		return nil
 	}
-	if deferAdoption && !owner.exists && owner.hasCapability && denial.RestrictTenant != "" {
+	if deferAdoption && !owner.exists && owner.hasCapability && denial.narrowsOnly() {
 		if report.kind == noReport {
 			return inventoryFenced{dispute: denial}
 		}
 		// A detached generation has no placement revision to fence. Bind
 		// its restriction to a hold without reattaching a busy owner.
 		hold := projectUntrustedPositive(record, false, denial.Backends, input.now)
-		return owner.restrictTenant(&inventoryChange{placement: hold}, denial.RestrictTenant)
+		return owner.applyNarrowing(&inventoryChange{placement: hold}, denial.RestrictTenant, denial.WithdrawRestore)
 	}
-	if deferAdoption && (!pending || denial.RestrictTenant != "") && report.canReaffirm(owner.lease, record, c) {
+	if deferAdoption && (!pending || denial.narrowsOnly()) && report.canReaffirm(owner.lease, record, c) {
 		record.Conflict, record.ConflictOwnersUnknown, record.untrustedPositive = false, false, false
 		record.ConflictBackends = nil
 		change := &inventoryChange{placement: record}
 		if record.Attempt != "" {
 			change.keepPositive = input.attemptBarrier(report, denial)
 		}
-		return owner.restrictTenant(change, denial.RestrictTenant)
+		return owner.applyNarrowing(change, denial.RestrictTenant, denial.WithdrawRestore)
 	}
 	// An active operation can only delay a positive on the same owner.
 	// A different backend, a partial retention, a rejected read on a
@@ -157,12 +157,13 @@ func (input inventoryInput) decide() inventoryDecision {
 		(c.quarantined || c.retired) && !denial.active()
 	active := deferAdoption && !report.foreignBackend &&
 		(report.identity != ownerRejected || (!nonResolvableConflict && !quarantinedUnconflicted)) &&
-		(!nonResolvableConflict || (denial.active() && denial.RestrictTenant == "") || report.kind != retentionReport) &&
-		(record.revision != 0 || len(denial.Backends) == 0 || denial.RestrictTenant != "") &&
+		(!nonResolvableConflict || (denial.active() && !denial.narrowsOnly()) || report.kind != retentionReport) &&
+		(record.revision != 0 || len(denial.Backends) == 0 || denial.narrowsOnly()) &&
 		(report.kind == provisionReport ||
 			(report.kind == retentionReport && (input.complete || record.CanResolveUntrustedPositive(report.name))))
-	if deferAdoption && record.Attempt != "" && denial.RestrictTenant != "" &&
-		(active || report.kind == noReport) {
+	if deferAdoption && record.Attempt != "" && denial.narrowsOnly() &&
+		(active || report.kind == noReport) &&
+		(report.kind == noReport || !nonResolvableConflict || record.ConflictOwnersUnknown || !input.independentSurvivor(report)) {
 		// A pending restriction denies claimAttempt for the callback that
 		// ends an unsettled attempt; confirmed owners with an active
 		// operation either already carry a principal (attemptOperationID
@@ -176,45 +177,50 @@ func (input inventoryInput) decide() inventoryDecision {
 		if report.identity == ownerRejected && report.kind != noReport {
 			change.placement = projectUntrustedPositive(record, owner.exists, report.reporters, input.now)
 		}
-		return owner.restrictTenant(change, denial.RestrictTenant)
+		return owner.applyNarrowing(change, denial.RestrictTenant, denial.WithdrawRestore)
 	}
-	if active && (!pending || denial.RestrictTenant != "") {
+	if active && (!pending || denial.narrowsOnly()) {
 		return input.deferObservation(report, denial)
 	}
-	if len(denial.Backends) != 0 && denial.RestrictTenant == "" {
+	if len(denial.Backends) != 0 && !denial.narrowsOnly() {
 		return input.disputeInventory(report, denial)
 	}
 	if !active && !input.complete && owner.defersPartialAttemptRetention(report) {
-		if denial.RestrictTenant != "" {
-			return owner.restrictTenant(&inventoryChange{
+		if denial.narrowsOnly() {
+			return owner.applyNarrowing(&inventoryChange{
 				placement:    record,
 				keepPositive: unaccountedPositive,
-			}, denial.RestrictTenant)
+			}, denial.RestrictTenant, denial.WithdrawRestore)
 		}
 		return input.deferObservation(report, denial)
 	}
 	var change *inventoryChange
 	if !active && report.kind != noReport {
 		change = owner.project(report, input.complete, input.now)
-		if change != nil && record.Attempt != "" && record.Conflict && !record.CanResolveUntrustedPositive(report.name) &&
-			input.observed {
-			if input.complete && !input.prior.active() && !denial.active() &&
-				!report.refutes(record) && candidatesCover(record, report.reporters) {
-				change.keepPositive = identifiedAttempt
-			} else {
+		if change != nil && record.Attempt != "" {
+			if record.Conflict && !record.CanResolveUntrustedPositive(report.name) && input.observed {
+				if input.complete && !input.prior.active() && !denial.active() &&
+					!report.refutes(record) && candidatesCover(record, report.reporters) {
+					change.keepPositive = identifiedAttempt
+				} else {
+					change.keepPositive = unaccountedPositive
+				}
+			} else if deferAdoption && owner.withdrawsAmbiguousAttemptLineage(report) {
 				change.keepPositive = unaccountedPositive
 			}
 		}
 	}
-	if deferAdoption && change == nil && denial.RestrictTenant != "" {
+	if deferAdoption && change == nil && denial.narrowsOnly() {
 		return input.deferObservation(report, denial)
 	}
-	if denial.RestrictTenant != "" {
+	if denial.narrowsOnly() {
 		if change == nil && !owner.exists && owner.hasCapability && report.kind == noReport {
-			if !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" && (c.backend != "" || c.localStorage.Valid()) {
-				return owner.restrictTenant(&inventoryChange{lifecycleOnly: true}, denial.RestrictTenant)
+			needsTenant := denial.RestrictTenant != "" && !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" && (c.backend != "" || c.localStorage.Valid())
+			needsWithdraw := denial.WithdrawRestore && !c.rawCorrupt && (c.usable() || c.hasRestorePin())
+			if needsTenant || needsWithdraw {
+				return owner.applyNarrowing(&inventoryChange{lifecycleOnly: true}, denial.RestrictTenant, denial.WithdrawRestore)
 			}
-			if (c.principal.valid() && c.principal.tenant == denial.RestrictTenant) || c.localTenant == denial.RestrictTenant {
+			if denial.RestrictTenant == "" || (c.principal.valid() && c.principal.tenant == denial.RestrictTenant) || c.localTenant == denial.RestrictTenant {
 				return inventoryPreserved{}
 			}
 		}
@@ -231,7 +237,7 @@ func (input inventoryInput) decide() inventoryDecision {
 			return change
 		}
 	}
-	return owner.restrictTenant(change, denial.RestrictTenant)
+	return owner.applyNarrowing(change, denial.RestrictTenant, denial.WithdrawRestore)
 }
 
 func (owner inventoryOwner) defersPartialAttemptRetention(report assessedReport) bool {
@@ -311,12 +317,13 @@ func (input inventoryInput) attemptBarrier(report assessedReport, denial invento
 }
 
 // A failed read or later omission cannot broaden an established route.
-// The restriction also applies when no other field would change.
-func (owner inventoryOwner) restrictTenant(change *inventoryChange, tenant string) inventoryDecision {
-	if change == nil && tenant == "" {
+// Deferred narrowing (tenant restriction or restore-lineage withdrawal) also
+// applies when no other field would change, except after attempt promotion.
+func (owner inventoryOwner) applyNarrowing(change *inventoryChange, tenant string, withdraw bool) inventoryDecision {
+	if change == nil && tenant == "" && !withdraw {
 		return inventoryPreserved{}
 	}
-	if tenant != "" {
+	if tenant != "" || withdraw {
 		if change == nil {
 			change = &inventoryChange{placement: owner.record}
 		}
@@ -328,7 +335,12 @@ func (owner inventoryOwner) restrictTenant(change *inventoryChange, tenant strin
 			copied := owner.capability
 			c = &copied
 		}
-		if !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" && (c.backend != "" || c.localStorage.Valid()) {
+		promoted := owner.record.Attempt != "" && change.placement.Attempt == ""
+		if withdraw && !promoted && !c.rawCorrupt {
+			*c = c.withoutRestoreLineage()
+			change.lifecycle = c
+		}
+		if tenant != "" && !c.principal.valid() && !c.rawCorrupt && c.localTenant == "" && (c.backend != "" || c.localStorage.Valid()) {
 			c.localTenant = tenant
 			change.lifecycle = c
 		}
@@ -400,12 +412,7 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 			if report.identity == ownerNeutral && record.representsRetentionFrom(report.name) {
 				return nil
 			}
-			ch := hold()
-			if owner.withdrawsAmbiguousAttemptLineage(report) {
-				withdrawn := c.withoutRestoreLineage()
-				ch.lifecycle = &withdrawn
-			}
-			return ch
+			return hold()
 		}
 	case provisionReport:
 		// Only a live row can supply a generation.
@@ -419,12 +426,7 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 		(record.Attempt == "" || report.identity != ownerMatching) {
 		// Preserve terminal absence proof for a detached spent owner, and never
 		// bind Backend to a different endpoint than a surviving detached owner.
-		ch := hold()
-		if owner.withdrawsAmbiguousAttemptLineage(report) {
-			withdrawn := c.withoutRestoreLineage()
-			ch.lifecycle = &withdrawn
-		}
-		return ch
+		return hold()
 	}
 	switch report.identity {
 	case ownerNeutral, ownerMatching, ownerEarlier, ownerUnbound:
@@ -448,10 +450,6 @@ func (owner inventoryOwner) project(report assessedReport, complete bool, now ti
 		return nil
 	}
 	if record.Conflict && !owner.releasesHold(report, complete) {
-		if owner.withdrawsAmbiguousAttemptLineage(report) {
-			withdrawn := c.withoutRestoreLineage()
-			return &inventoryChange{placement: record, lifecycle: &withdrawn}
-		}
 		return nil
 	}
 	return owner.adopt(report, complete, now)

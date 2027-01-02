@@ -36,7 +36,8 @@ func (owner inventoryOwner) preserveSurvivor(report assessedReport, conflict Pla
 	}
 	needHold := report.survivor == survivorHeld ||
 		(report.survivor == survivorRetained && !owner.capability.quarantined &&
-			(!complete || (owner.capability.backend == report.name && !owner.capability.retired)))
+			(!complete || owner.record.Backend != report.name ||
+				(owner.capability.backend == report.name && !owner.capability.retired)))
 	if report.survivor == survivorRetained && complete && owner.record.Backend == report.name &&
 		owner.capability.backend == report.name && !owner.capability.retired {
 		if owner.record.Attempt == "" || owner.capability.quarantined ||
@@ -90,12 +91,6 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 		case ownerNeutral:
 			if owner.attemptMarker(name) != markerUsable {
 				c.quarantined = true
-			}
-			// An Unknown live report over an unbound incumbent during an attempt
-			// cannot separate the attempt from the incumbent; withdraw restore
-			// lineage (matching retain) without blocking legacy attempt redelivery.
-			if owner.withdrawsAmbiguousAttemptLineage(report) {
-				c = c.withoutRestoreLineage()
 			}
 		default:
 			c.quarantined = true
@@ -183,12 +178,9 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 	}
 	change.lifecycle = &c
 	if record.Attempt != "" && owner.attemptMarker(report.name) == markerUsable &&
-		(c.backend == "" || (c.retired && c.backend == report.name && owner.incumbentRetentionBound(report))) {
+		(c.backend == "" || (c.retired && c.backend == report.name)) {
 		report.narrow(&c)
 		return change
-	}
-	if record.Attempt != "" && record.Attempt == report.name && c.hasRestorePin() && !owner.incumbentRetentionBound(report) {
-		c = c.withoutRestoreLineage()
 	}
 	if owner.canPinRetention(report, candidate, complete) {
 		c.localStorage = report.storageID

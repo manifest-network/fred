@@ -288,9 +288,9 @@ func TestPendingAttemptRetentionDoesNotStampOrRefuteOlderOwnerTenant(t *testing.
 	require.NotNil(t, olderChange.lifecycle)
 	require.Equal(t, "older-tenant", olderChange.lifecycle.localTenant)
 
-	// Without a prior restriction, retention matching the pending attempt must not stamp localTenant.
+	// Without a prior restriction, retention matching the pending attempt must not stamp localTenant:
+	// an attempt-only marker stays usable, while a quarantined storage-pinned incumbent withdraws its pin.
 	owner.capability.backend = ""
-	owner.capability.localStorage = testBackendStorageID("backend-a")
 	report.storageID = testBackendStorageID("backend-a")
 	decisionNoPrior := (inventoryInput{
 		owner:      owner,
@@ -305,4 +305,20 @@ func TestPendingAttemptRetentionDoesNotStampOrRefuteOlderOwnerTenant(t *testing.
 	require.NotNil(t, changeNoPrior.lifecycle)
 	require.False(t, changeNoPrior.lifecycle.quarantined)
 	require.Empty(t, changeNoPrior.lifecycle.localTenant)
+
+	owner.capability.quarantined = true
+	owner.capability.localStorage = testBackendStorageID("backend-a")
+	decisionPinned := (inventoryInput{
+		owner:      owner,
+		report:     report,
+		protection: inventoryWritable,
+		complete:   true,
+		now:        time.Now(),
+	}).decide()
+	changePinned, ok := decisionPinned.(*inventoryChange)
+	require.True(t, ok)
+	require.False(t, changePinned.placement.Conflict)
+	require.NotNil(t, changePinned.lifecycle)
+	require.True(t, changePinned.lifecycle.quarantined && changePinned.lifecycle.restoreWithdrawn)
+	require.Empty(t, changePinned.lifecycle.localTenant)
 }
