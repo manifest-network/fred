@@ -34,10 +34,10 @@ func (owner inventoryOwner) preserveSurvivor(report assessedReport, conflict Pla
 		withdrawn := owner.capability.withoutRestoreLineage()
 		return &inventoryChange{placement: conflict, lifecycle: &withdrawn}
 	}
+	retiredAttached := owner.record.Backend == report.name && owner.capability.backend == report.name && owner.capability.retired
 	needHold := report.survivor == survivorHeld ||
-		(report.survivor == survivorRetained && !owner.capability.quarantined &&
-			(!complete || owner.record.Backend != report.name ||
-				(owner.capability.backend == report.name && !owner.capability.retired)))
+		(report.survivor == survivorRetained && !owner.capability.quarantined && !retiredAttached &&
+			(!complete || owner.record.Backend != report.name || owner.capability.backend == report.name))
 	if report.survivor == survivorRetained && complete && owner.record.Backend == report.name &&
 		owner.capability.backend == report.name && !owner.capability.retired {
 		if owner.record.Attempt == "" || owner.capability.quarantined ||

@@ -601,3 +601,59 @@ func TestR47PolicyDeferredAttemptWithdrawalAndHeldPeerRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestR48PolicyRetiredWithdrawnPeerRetentionAndConflictPeerSilence(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op1, op2 := requireOperationID(t, "9994"), requireOperationID(t, "9995")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+	peerRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-b"}, storageID: pinA}
+
+	// 1a. Retired confirmed owner on partial sweep (!complete) + peer does not synthesize RequireConflict or place a hold.
+	retRec := Placement{Backend: "backend-a", revision: 4}
+	retO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: retRec, capability: lifecycleCapability{backend: "backend-a", id: id1, retired: true, principal: p}}
+	unresRet, ok := (inventoryInput{owner: retO, report: peerRet, observed: true, protection: inventoryClaimed, complete: false, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && !unresRet.dispute.RequireConflict)
+	wrRet, ok := (inventoryInput{owner: retO, report: peerRet, observed: true, protection: inventoryWritable, complete: false, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && !wrRet.placement.untrustedPositive && !wrRet.placement.ConflictOwnersUnknown)
+
+	// 1b. Attached retired incumbent + bound pending attempt does not synthesize RequireConflict on peer retention.
+	attRec := Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 5}
+	retAttO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: attRec, capability: lifecycleCapability{backend: "backend-a", id: id1, retired: true, principal: p, attemptBackend: "backend-a", attemptID: id2}}
+	unresRetAtt, ok := (inventoryInput{owner: retAttO, report: peerRet, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && !unresRetAtt.dispute.RequireConflict)
+
+	// 1c. Already-withdrawn confirmed owner (named or storage-only) + new peer under maintenance does not synthesize RequireConflict.
+	for _, cap := range []lifecycleCapability{
+		{backend: "backend-a", id: id1, quarantined: true, principal: p},
+		{quarantined: true, localStorage: pinA, restoreWithdrawn: true},
+	} {
+		wO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: retRec, capability: cap}
+		fencedW, ok := (inventoryInput{owner: wO, report: peerRet, observed: true, protection: inventoryMaintenancePending, complete: true, now: now}).decide().(inventoryFenced)
+		require.True(t, ok && !fencedW.dispute.RequireConflict)
+	}
+	// Unconflicted detached storage-only & pinned-attempt owners encountering a new peer also avoid RequireConflict.
+	detStorO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: Placement{revision: 4}, capability: lifecycleCapability{quarantined: true, localStorage: pinA}}
+	fencedDS, ok := (inventoryInput{owner: detStorO, report: peerRet, observed: true, protection: inventoryMaintenancePending, complete: true, now: now}).decide().(inventoryFenced)
+	require.True(t, ok && !fencedDS.dispute.RequireConflict)
+	pinAttO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: attRec, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: p, quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}}
+	unresPA, ok := (inventoryInput{owner: pinAttO, report: peerRet, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && !unresPA.dispute.RequireConflict)
+
+	// 2. Deferred disputeTenant on an existing multi-backend conflict is preserved when incumbent is silent and already-recorded peer reports.
+	confRec := Placement{Backend: "backend-a", Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 6}
+	confO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: confRec, capability: lifecycleCapability{backend: "backend-a", id: id1}}
+	priorTen := inventoryDispute{Revision: 6, Backends: []string{"backend-a"}, RestrictTenant: req.Tenant()}
+	peerOnly := inventoryReport{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true, storageID: testBackendStorageID("backend-b"), generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: p}
+	fencedPeer, ok := (inventoryInput{owner: confO, report: peerOnly, prior: priorTen, observed: true, protection: inventoryMaintenancePending, complete: false, now: now}).decide().(inventoryFenced)
+	require.True(t, ok && !fencedPeer.dispute.RequireConflict && fencedPeer.dispute.RestrictTenant == req.Tenant() && len(fencedPeer.dispute.Backends) == 1 && fencedPeer.dispute.Backends[0] == "backend-a")
+	unresPeer, ok := (inventoryInput{owner: confO, report: peerOnly, prior: priorTen, observed: true, protection: inventoryClaimed, complete: false, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && !unresPeer.dispute.RequireConflict && unresPeer.dispute.RestrictTenant == req.Tenant())
+	// A third uncovered backend still refutes and escalates to RequireConflict.
+	thirdPeer := inventoryReport{kind: provisionReport, name: "backend-c", reporters: []string{"backend-c"}, sole: true, storageID: testBackendStorageID("backend-c"), generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: p}
+	fencedThird, ok := (inventoryInput{owner: confO, report: thirdPeer, prior: priorTen, observed: true, protection: inventoryMaintenancePending, complete: false, now: now}).decide().(inventoryFenced)
+	require.True(t, ok && fencedThird.dispute.RequireConflict)
+}

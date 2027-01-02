@@ -147,7 +147,8 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		withdraw = withdraw || prior.WithdrawRestore
 		if !prior.narrowsOnly() ||
 			(limit != "" && prior.RestrictTenant != "" && limit != prior.RestrictTenant) ||
-			(report.name != "" && !slices.Contains(prior.Backends, report.name)) {
+			(report.name != "" && !slices.Contains(prior.Backends, report.name) &&
+				(!record.permanentConflict() || report.refutes(record))) {
 			refuted = true
 		}
 		if prior.RestrictTenant != "" {
@@ -163,11 +164,11 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		if incumbent == "" {
 			incumbent = record.unownedHoldReporter()
 		}
-		if incumbent == "" && (owner.firstDiscovery(report.name) || report.namesOwner(c)) {
-			incumbent = report.name
-		}
 		if incumbent == "" && pending && len(prior.Backends) == 1 {
 			incumbent = prior.Backends[0]
+		}
+		if incumbent == "" && (owner.firstDiscovery(report.name) || report.namesOwner(c)) {
+			incumbent = report.name
 		}
 		return inventoryDispute{
 			Revision: record.revision, Absent: absent, Backends: []string{incumbent},
@@ -214,7 +215,7 @@ func (p Placement) representsRetentionFrom(name string) bool {
 // or pinned-retention route for report without needing a quarantine or pin write.
 func (input inventoryInput) retentionRepresented(report assessedReport) bool {
 	p, c := input.owner.record, input.owner.capability
-	if (!input.complete && !c.quarantined) || report.identity != ownerNeutral || !report.storageID.Valid() {
+	if report.identity != ownerNeutral || !report.storageID.Valid() {
 		return false
 	}
 	if c.retired || c.backend == "" {
@@ -238,27 +239,35 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 		return false
 	}
 	p, c := input.owner.record, input.owner.capability
-	if p.Conflict && !p.ConflictOwnersUnknown && len(p.ConflictBackends) > 1 {
-		if report.survivor == survivorHeld && p.untrustedPositive &&
-			!input.owner.withdrawsAmbiguousAttemptLineage(report) {
-			return false
-		}
-		if report.survivor == survivorRetained && !p.unusable && report.identity == ownerNeutral &&
-			!input.owner.withdrawsAmbiguousAttemptLineage(report) {
-			if p.Attempt == "" && p.Backend == report.name {
-				withdrawn := (c.backend == report.name || (c.backend == "" && c.restoreWithdrawn && report.namesOwner(c))) &&
-					c.quarantined && !c.retired && !c.hasRestorePin() && !c.needsPersistence && !c.rawCorrupt
-				heldPartial := p.untrustedPositive && !input.complete &&
-					c.localRoute(p, input.owner.providerUUID, report.storageID)
-				if withdrawn || input.retentionRepresented(report) || heldPartial {
-					return false
-				}
+	multiPeer := p.Conflict && !p.ConflictOwnersUnknown && len(p.ConflictBackends) > 1
+	if multiPeer && report.survivor == survivorHeld && p.untrustedPositive &&
+		!input.owner.withdrawsAmbiguousAttemptLineage(report) {
+		return false
+	}
+	if report.survivor == survivorRetained && !p.unusable && report.identity == ownerNeutral &&
+		!input.owner.withdrawsAmbiguousAttemptLineage(report) {
+		if p.Attempt == "" && p.Backend == report.name {
+			withdrawn := (c.backend == report.name || (c.backend == "" && c.restoreWithdrawn && report.namesOwner(c))) &&
+				c.quarantined && !c.retired && c.attemptBackend == "" && !c.hasRestorePin() && !c.needsPersistence && !c.rawCorrupt
+			heldPartial := multiPeer && p.untrustedPositive && !input.complete &&
+				c.localRoute(p, input.owner.providerUUID, report.storageID)
+			if withdrawn || input.retentionRepresented(report) || heldPartial {
+				return false
 			}
+		} else {
+			retiredBound := p.Backend == report.name && c.backend == report.name && c.retired &&
+				!c.quarantined && !c.needsPersistence && !c.rawCorrupt &&
+				lifecycleBindingProblem(p, c) == "" &&
+				(!c.principal.valid() || c.principal.providerUUID == input.owner.providerUUID) &&
+				input.owner.incumbentRetentionBound(report)
 			settledQuarantined := c.quarantined && !c.retired && !c.needsPersistence && !c.rawCorrupt &&
-				report.namesOwner(c) && (!c.hasRestorePin() || (report.storageID.Valid() && c.localStorage == report.storageID))
-			if (p.Backend == "" && report.namesOwner(c) && (p.untrustedPositive || settledQuarantined)) ||
+				report.namesOwner(c) && lifecycleBindingProblem(p, c) == "" &&
+				(!c.principal.valid() || c.principal.providerUUID == input.owner.providerUUID) &&
+				(!c.hasRestorePin() || (report.storageID.Valid() && c.localStorage == report.storageID))
+			if retiredBound ||
+				(p.Backend == "" && report.namesOwner(c) && ((multiPeer && p.untrustedPositive) || settledQuarantined)) ||
 				(p.Attempt != "" && (!input.complete || !input.owner.canPinRetention(report, p, input.complete)) &&
-					(p.untrustedPositive || settledQuarantined)) {
+					((multiPeer && p.untrustedPositive) || settledQuarantined)) {
 				return false
 			}
 		}
