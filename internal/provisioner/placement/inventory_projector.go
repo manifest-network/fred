@@ -3,7 +3,7 @@ package placement
 import (
 	"errors"
 	"fmt"
-	"log/slog"
+	"slices"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/provisioner/inventory"
@@ -70,82 +70,15 @@ func (projector *inventoryProjector) beginCollection() *inventory.Session {
 	if !projector.valid() {
 		return nil
 	}
+	// Epoch changes cannot split a Store decision across two snapshots.
+	projector.store.mu.RLock()
+	defer projector.store.mu.RUnlock()
 	return projector.collector.Begin()
 }
 
 // complete classifies snapshot only against this exact Store-bound collector.
 func (projector *inventoryProjector) complete(snapshot inventory.Snapshot) bool {
 	return projector.valid() && snapshot.Complete(projector.collector.Binding())
-}
-
-// project consumes a projection only through the Store-bound collector
-// identity. The private projection carries observations; its sealed Snapshot is
-// the sole source of positive/negative reporter authority and completeness.
-func (projector *inventoryProjector) project(
-	fence inventoryFence,
-	projection inventoryProjection,
-) (projectionResult, error) {
-	if !projector.valid() {
-		return projectionResult{}, errInventoryProjectorConflict
-	}
-	projector.deriveProvisionAuthority(fence, &projection)
-	return projector.store.projectInventory(fence, projection)
-}
-
-// deriveProvisionAuthority joins lifecycle and runtime-principal identity to
-// the exact provision row sealed in the collector Snapshot. These maps are
-// private Store inputs: API/reconciler callers can select placement policy, but
-// cannot independently select the generation or principal that settles it.
-func (projector *inventoryProjector) deriveProvisionAuthority(
-	fence inventoryFence,
-	projection *inventoryProjection,
-) {
-	if projector == nil || !projector.valid() || projection == nil ||
-		!projection.AbsenceEvidence.ValidFor(projector.collector.Binding()) {
-		return
-	}
-
-	projection.lifecycles = make(map[string]LifecycleObservation, len(projection.Placements))
-	projection.runtimePrincipals = make(
-		map[string]RuntimePrincipalObservation, len(projection.Placements),
-	)
-	complete := projection.AbsenceEvidence.Complete(projector.collector.Binding())
-	storageIDs := projection.AbsenceEvidence.StorageIdentities(projector.collector.Binding())
-	for leaseUUID, backendName := range projection.Placements {
-		row, provisioned := projection.AbsenceEvidence.Provision(
-			projector.collector.Binding(), backendName, leaseUUID,
-		)
-		if !provisioned {
-			// A retention-derived placement intentionally carries no live lifecycle
-			// generation or runtime maintenance principal.
-			continue
-		}
-		generation := sealedLifecycleObservation(row.LifecycleGeneration())
-		projection.lifecycles[leaseUUID] = generation
-		if !complete {
-			continue
-		}
-		principal, err := projector.store.mintRuntimePrincipalObservation(
-			fence,
-			storageIDs[backendName],
-			backend.ProvisionInfo{
-				LeaseUUID: row.LeaseUUID(), BackendName: row.BackendName(),
-				ProviderUUID: row.ProviderUUID(), Tenant: row.Tenant(),
-				LifecycleGeneration: row.LifecycleGeneration(),
-			},
-		)
-		if err != nil {
-			// A malformed/missing identity cannot gain maintenance authority, but
-			// it must not discard conservative placement membership.
-			slog.Warn("inventory provision cannot establish runtime principal",
-				"lease_uuid", leaseUUID,
-				"backend", backendName,
-				"error", err,
-			)
-			continue
-		}
-		projection.runtimePrincipals[leaseUUID] = principal
-	}
 }
 
 func sealedLifecycleObservation(
@@ -181,4 +114,123 @@ func sealedLifecycleObservation(
 func (projector *inventoryProjector) matchesStore(store *Store) bool {
 	return projector.valid() && store != nil && projector.store == store &&
 		store.inventoryProjector == projector
+}
+
+func (s *Store) inspectInventoryLocked(projection inventoryProjection, lease string) inventoryReport {
+	rows := projection.AbsenceEvidence.Lease(s.inventoryEvidence, lease)
+	report := inventoryReport{reporters: rows.Reporters()}
+	p := s.cache[lease]
+	switch len(report.reporters) {
+	case 0:
+		return report
+	case 1:
+		report.name = report.reporters[0]
+	default:
+		// A competing reporter cannot erase independent evidence from
+		// the incumbent. Keep all candidates, never elect a winner.
+		c := s.lifecycleCache[lease]
+		for _, name := range [...]string{p.Backend, c.backend} {
+			if name != "" && slices.Contains(report.reporters, name) {
+				report.name = name
+				break
+			}
+		}
+		if report.name == "" && c.backend == "" && c.localStorage.Valid() {
+			for _, name := range report.reporters {
+				id := projection.backendStorageIdentities[name]
+				if !id.Valid() {
+					id = s.backendStorageIDs[name]
+				}
+				if id == c.localStorage {
+					report.name = name
+					break
+				}
+			}
+		}
+		if report.name == "" {
+			for _, name := range [...]string{p.Attempt, p.unownedHoldReporter()} {
+				if name != "" && slices.Contains(report.reporters, name) {
+					report.name = name
+					break
+				}
+			}
+		}
+		if report.name == "" {
+			report.kind = multipleReporters
+			return report
+		}
+	}
+	s.populateReportLocked(projection, rows, lease, &report)
+	if len(report.reporters) > 1 && p.Attempt != "" && p.Attempt != report.name && slices.Contains(report.reporters, p.Attempt) {
+		attempt := inventoryReport{reporters: report.reporters, name: p.Attempt}
+		s.populateReportLocked(projection, rows, lease, &attempt)
+		report.attemptReport = &attempt
+	}
+	return report
+}
+
+func (s *Store) populateReportLocked(
+	projection inventoryProjection,
+	rows inventory.LeaseObservation,
+	lease string,
+	report *inventoryReport,
+) {
+	name := report.name
+	report.sole = projection.coverage.SingleReporter(lease).Matches(s.inventoryEvidence, lease, name)
+	provision, live := rows.Provision(name)
+	retention, retained := rows.Retention(name)
+	switch {
+	case live:
+		report.kind = provisionReport
+	case retained:
+		report.kind = retentionReport
+	default:
+		pin := s.backendStorageIDs[name]
+		if pair, ok := rows.PairedOverlap(name, pin); ok {
+			report.kind = overlapReport
+			provision, retention = pair.Provision(), pair.Retention()
+			break
+		}
+		if prov, ret, ok := rows.CompetingOverlap(name, pin); ok {
+			// The peer still forces a conflict. Compare both halves before
+			// deciding what independent evidence survives its retirement.
+			report.kind, report.storageID = overlapReport, pin
+			*report = report.withHalves(prov, ret)
+			return
+		}
+		report.untrusted = projection.AbsenceEvidence.UntrustedReporter(s.inventoryEvidence, name, lease)
+		unpairedProv, hasProv := rows.UnpairedProvision(name, pin)
+		unpairedRet, hasRet := rows.UnpairedRetention(name, pin)
+		report.storageID = pin
+		switch {
+		case hasProv:
+			report.kind, report.hasRetention = unpairedProvisionReport, hasRet
+		case hasRet:
+			report.kind = unpairedRetentionReport
+		default:
+			report.kind = rejectedReport
+			return
+		}
+		*report = report.withHalves(unpairedProv, unpairedRet)
+		return
+	}
+	report.storageID = projection.backendStorageIdentities[name]
+	report.retention = runtimePrincipal{tenant: retention.Tenant(), providerUUID: retention.ProviderUUID()}
+	if report.kind == retentionReport {
+		report.principal = report.retention
+	} else {
+		report.generation = sealedLifecycleObservation(provision.LifecycleGeneration())
+		report.principal = runtimePrincipal{tenant: provision.Tenant(), providerUUID: provision.ProviderUUID()}
+	}
+}
+
+func (report inventoryReport) withHalves(prov inventory.UnpairedProvision, ret inventory.UnpairedRetention) inventoryReport {
+	report.retention = runtimePrincipal{tenant: ret.Tenant(), providerUUID: ret.ProviderUUID()}
+	if report.kind == unpairedRetentionReport {
+		report.principal = report.retention
+	} else {
+		report.generation = sealedLifecycleObservation(prov.LifecycleGeneration())
+		report.principal = runtimePrincipal{tenant: prov.Tenant(), providerUUID: prov.ProviderUUID()}
+	}
+	return report
 }

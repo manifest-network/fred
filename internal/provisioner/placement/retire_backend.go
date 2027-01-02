@@ -44,6 +44,10 @@ const (
 	// retirementStripped: the row only mentioned the retired backend as an
 	// attempt or a candidate. It forgets the name and keeps its owner.
 	retirementStripped
+	// retirementUnknown: an active deferred dispute on the retired owner or
+	// attempt leaves physical ownership unresolved and is materialized as an
+	// operator-only unknown-owner quarantine instead of marking the lease lost.
+	retirementUnknown
 )
 
 // retirePlacement decides one row's fate by its durable owner, never by mere
@@ -94,6 +98,9 @@ func retirePlacement(p Placement, retired string) (Placement, retirementDisposit
 			}
 		}
 		switch {
+		case !extra && next.untrustedPositive:
+			// A hold on the survivor still needs the survivor's own evidence.
+			next.ConflictBackends = candidates
 		case !extra:
 			// Only the owner remains: the contradiction was the retired
 			// backend's, and the row returns to its uncontested shape.
@@ -107,9 +114,38 @@ func retirePlacement(p Placement, retired string) (Placement, retirementDisposit
 			return lostPlacement(retired), retirementLost
 		default:
 			next.ConflictBackends = candidates
+			if next.Backend == "" && next.Attempt == "" {
+				next.untrustedPositive = false
+			}
 		}
 	}
 	return next, retirementStripped
+}
+
+// retirePlacementWithDispute materializes an active deferred dispute on the
+// retired owner or attempt before retiring it so offline retirement preserves
+// the same unknown-owner or multi-peer conflict as an immediate projection.
+func retirePlacementWithDispute(
+	p Placement, c lifecycleCapability, d inventoryDispute, retired string,
+) (Placement, retirementDisposition, bool) {
+	if _, lost := p.LostBackend(); lost || (p.unusable && !p.Conflict) || p.ConflictOwnersUnknown {
+		return p, retirementUnchanged, false
+	}
+	if d.matches(p, true) &&
+		(p.Backend == retired || p.Attempt == retired || slices.Contains(p.ConflictBackends, retired)) {
+		switch {
+		case d.unknownOwners(p, c):
+			next := projectConflict(p, true, d.Backends, p.SetAt)
+			next.ConflictOwnersUnknown, next.untrustedPositive = true, false
+			return next, retirementUnknown, true
+		case d.kind() == disputePeers:
+			projected := projectConflict(p, true, d.Backends, p.SetAt)
+			next, disposition := retirePlacement(projected, retired)
+			return next, disposition, true
+		}
+	}
+	next, disposition := retirePlacement(p, retired)
+	return next, disposition, false
 }
 
 // lostPlacement is the terminal row of a lease whose data lived on the
@@ -156,6 +192,12 @@ func verifyRetiredRow(
 			!equalPlacementIgnoringRevision(decoded, intended) || namesBackend(decoded, retired) {
 			return fmt.Errorf("%w: row %q does not decode as planned", ErrBackendRetirementTarget, leaseUUID)
 		}
+	case retirementUnknown:
+		if lost || decoded.revision != intended.revision ||
+			!decoded.Conflict || !decoded.ConflictOwnersUnknown ||
+			!equalPlacementIgnoringRevision(decoded, intended) {
+			return fmt.Errorf("%w: unknown-owner row %q does not decode as planned", ErrBackendRetirementTarget, leaseUUID)
+		}
 	default:
 		return fmt.Errorf("%w: row %q has no retirement disposition", ErrBackendRetirementTarget, leaseUUID)
 	}
@@ -184,7 +226,7 @@ func retireLifecycle(
 	if !placementExists {
 		return capability, names, names
 	}
-	if disposition == retirementLost {
+	if disposition == retirementLost || disposition == retirementUnknown {
 		sentinel := quarantinedLifecycle()
 		return sentinel, capability != sentinel, false
 	}
@@ -242,10 +284,12 @@ type BackendRetirementFacts struct {
 }
 
 type retirementRowWrite struct {
-	leaseUUID   string
-	before      []byte
-	disposition retirementDisposition
-	placement   Placement
+	leaseUUID           string
+	before              []byte
+	disposition         retirementDisposition
+	placement           Placement
+	materializedDispute bool
+	wasUnownedHold      bool
 }
 
 type retirementCapabilityWrite struct {
@@ -440,21 +484,35 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			if _, lost := p.LostBackend(); p.unusable && !p.Conflict && !lost {
 				plan.facts.UninterpretableLeases = append(plan.facts.UninterpretableLeases, leaseUUID)
 			}
-			next, disposition := retirePlacement(p, backendName)
+			var capability lifecycleCapability
+			if encodedCap := capabilities.Get(key); encodedCap != nil {
+				if decodedCap, capErr := decodeLifecycleCapability(encodedCap); capErr == nil {
+					capability = decodedCap
+				} else {
+					capability = lifecycleCapability{rawCorrupt: true}
+				}
+			}
+			dispute := metadata.InventoryDisputes[leaseUUID]
+			next, disposition, materialized := retirePlacementWithDispute(p, capability, dispute, backendName)
 			dispositions[leaseUUID] = disposition
 			if disposition == retirementUnchanged {
 				return nil
 			}
 			plan.rows = append(plan.rows, retirementRowWrite{
 				leaseUUID: leaseUUID, before: bytes.Clone(value),
-				disposition: disposition, placement: next,
+				disposition: disposition, placement: next, materializedDispute: materialized,
+				wasUnownedHold: p.unownedHoldReporter() != "",
 			})
-			if disposition == retirementLost {
+			switch disposition {
+			case retirementLost:
 				plan.facts.LostLeases = append(plan.facts.LostLeases, leaseUUID)
-				if namesSurvivor(p, backendName) {
+				if namesSurvivor(p, backendName) || (dispute.matches(p, true) &&
+					slices.ContainsFunc(dispute.Backends, func(name string) bool { return name != backendName })) {
 					plan.facts.LostWithSurvivorCopies = append(plan.facts.LostWithSurvivorCopies, leaseUUID)
 				}
-			} else {
+			case retirementUnknown:
+				plan.facts.UnknownOwnerConflicts = append(plan.facts.UnknownOwnerConflicts, leaseUUID)
+			default:
 				plan.facts.StrippedLeases = append(plan.facts.StrippedLeases, leaseUUID)
 			}
 			return nil
@@ -501,6 +559,21 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			return nil
 		}); err != nil {
 			return err
+		}
+		for _, row := range plan.rows {
+			if (!row.materializedDispute && !row.wasUnownedHold) ||
+				(!row.placement.Conflict && row.disposition != retirementLost) ||
+				row.placement.isUnownedHold() || capabilities.Get([]byte(row.leaseUUID)) != nil {
+				continue
+			}
+			encoded, encodeErr := encodeLifecycleCapability(quarantinedLifecycle())
+			if encodeErr != nil {
+				return fmt.Errorf("encode sentinel lifecycle capability %q: %w", row.leaseUUID, encodeErr)
+			}
+			plan.capabilities = append(plan.capabilities, retirementCapabilityWrite{
+				leaseUUID: row.leaseUUID, after: encoded,
+			})
+			plan.facts.LifecycleScrubbed = append(plan.facts.LifecycleScrubbed, row.leaseUUID)
 		}
 		return pending.ForEach(func(key, value []byte) error {
 			leaseUUID := string(key)
@@ -553,6 +626,93 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 	}
 	plan.confirmation = backendRetirementConfirmation(plan)
 	return plan, nil
+}
+
+// onlySurvivingOwners reports whether every remaining backend in a peer-only
+// dispute is already one of after's surviving durable owners.
+func onlySurvivingOwners(after Placement, backends []string) bool {
+	if len(backends) == 0 {
+		return false
+	}
+	for _, name := range backends {
+		if name != after.Backend && name != after.Attempt {
+			return false
+		}
+	}
+	return true
+}
+
+// Removing a competitor can resolve either a projected conflict or a
+// deferred peer dispute. In both cases withhold refusal of an unsettled
+// attempt until the surviving backend proves absence. Never convert a peer
+// dispute into an accusation against the incumbent by filtering names first.
+func (plan BackendRetirementPlan) inventoryAfterRetirement(
+	before, updated map[string]Placement,
+) (map[string]inventoryDispute, map[string]attemptAbsenceWait) {
+	var surviving map[string]inventoryDispute
+	var waits map[string]attemptAbsenceWait
+	placementAfter := func(lease string) (Placement, bool) {
+		if p, changed := updated[lease]; changed {
+			return p, true
+		}
+		p, exists := before[lease]
+		return p, exists
+	}
+	keepAttempt := func(lease string, p Placement) {
+		wait := attemptAbsenceWait{Backend: p.Attempt, OperationID: p.attemptOperationID}
+		if wait.Backend == plan.backendName || !wait.matches(p) {
+			return
+		}
+		if waits == nil {
+			waits = make(map[string]attemptAbsenceWait)
+		}
+		waits[lease] = wait
+	}
+	for lease, wait := range plan.current.AttemptAbsenceWaits {
+		if after, _ := placementAfter(lease); wait.matches(after) {
+			keepAttempt(lease, after)
+		}
+	}
+	materialized := make(map[string]struct{})
+	for _, row := range plan.rows {
+		after := updated[row.leaseUUID]
+		if row.materializedDispute {
+			materialized[row.leaseUUID] = struct{}{}
+		}
+		if row.disposition == retirementStripped && before[row.leaseUUID].Conflict && !after.Conflict {
+			keepAttempt(row.leaseUUID, after)
+		}
+	}
+	for lease, d := range plan.current.InventoryDisputes {
+		beforePlacement, beforeExists := before[lease]
+		if !d.matches(beforePlacement, beforeExists) {
+			continue
+		}
+		if _, done := materialized[lease]; done {
+			continue
+		}
+		after, afterExists := placementAfter(lease)
+		if _, lost := after.LostBackend(); lost {
+			continue
+		}
+		peerOnly := d.kind() == disputePeers && slices.Contains(d.Backends, plan.backendName)
+		d.Backends = slices.DeleteFunc(slices.Clone(d.Backends), func(name string) bool { return name == plan.backendName })
+		if len(d.Backends) == 0 {
+			continue
+		}
+		if peerOnly && onlySurvivingOwners(after, d.Backends) {
+			keepAttempt(lease, after)
+			continue
+		}
+		d.Revision = after.revision
+		d.Absent = !afterExists
+		d.Legacy = afterExists && after.revision == 0
+		if surviving == nil {
+			surviving = make(map[string]inventoryDispute)
+		}
+		surviving[lease] = d
+	}
+	return surviving, waits
 }
 
 // validateRetirementTarget refuses anything but one active, pinned, still
@@ -692,14 +852,6 @@ func (repair *AttemptRepair) RetireBackend(
 		AttestationSHA256:  hex.EncodeToString(attestationDigest[:]),
 		RecordlessUnproven: plan.facts.RecordlessUnproven,
 	}
-	if err := validateTopologyMetadata(next); err != nil {
-		return BackendRetirementResult{}, fmt.Errorf("%w: retired metadata is invalid: %w", ErrBackendRetirementTarget, err)
-	}
-	metadataEncoded, err := encodeTopologyMetadata(next)
-	if err != nil {
-		return BackendRetirementResult{}, fmt.Errorf("encode retired placement metadata: %w", err)
-	}
-
 	revision := store.revision
 	rows := make(map[string][]byte, len(plan.rows))
 	placementsAfter := make(map[string]Placement, len(plan.rows))
@@ -711,7 +863,7 @@ func (repair *AttemptRepair) RetireBackend(
 		revision++
 		p := row.placement
 		p.revision = revision
-		if row.disposition == retirementLost {
+		if row.disposition == retirementLost || (row.disposition == retirementUnknown && p.SetAt.IsZero()) {
 			p.SetAt = now
 		}
 		encoded, encodeErr := encodePlacement(p)
@@ -725,6 +877,15 @@ func (repair *AttemptRepair) RetireBackend(
 		placementsAfter[row.leaseUUID] = p
 		dispositions[row.leaseUUID] = row.disposition
 	}
+	next.InventoryDisputes, next.AttemptAbsenceWaits = plan.inventoryAfterRetirement(store.cache, placementsAfter)
+	if err := validateTopologyMetadata(next); err != nil {
+		return BackendRetirementResult{}, fmt.Errorf("%w: retired metadata is invalid: %w", ErrBackendRetirementTarget, err)
+	}
+	metadataEncoded, err := encodeTopologyMetadata(next)
+	if err != nil {
+		return BackendRetirementResult{}, fmt.Errorf("encode retired placement metadata: %w", err)
+	}
+
 	settledAt := now
 	settlements := make(map[string][]byte, len(plan.settlements))
 	for _, settlement := range plan.settlements {

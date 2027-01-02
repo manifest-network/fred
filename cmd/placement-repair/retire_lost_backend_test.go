@@ -17,6 +17,7 @@ import (
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/placementprobe"
 	"github.com/manifest-network/fred/internal/provisioner/placement"
+	"github.com/manifest-network/fred/internal/testsupport/placementstore"
 )
 
 const retirementCommandTarget = "backend-b"
@@ -51,7 +52,7 @@ func newRetirementCommandFixtureAfter(
 		history(store)
 	}
 	projectRepairInventoryWithRows(t, newRepairReconciliation(t, store, names), names,
-		placement.ReconciliationProjection{
+		placementstore.Reports{
 			Placements: map[string]string{repairCommandLease: retirementCommandTarget},
 		},
 		map[string][]backend.ProvisionInfo{

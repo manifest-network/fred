@@ -244,7 +244,7 @@ func (coordinator *AuthenticatedCallbackCoordinator) Apply(
 			return recoveryResult, recoveryErr
 		}
 		result.nonInFlight = true
-		return result, nil
+		return result, coordinator.coordinator.store.checkUnclaimedCallback(callback)
 	}
 	if callback.Selector() != callbackwire.SelectorOperation ||
 		callback.OperationID() != metadata.ID() {
@@ -270,9 +270,30 @@ func (coordinator *AuthenticatedCallbackCoordinator) Apply(
 		return coordinator.settleDeprovisionOwned(callback, observed, result)
 	}
 	if !admission.Claimed() {
-		return result, nil
+		return result, coordinator.coordinator.store.checkUnclaimedCallback(callback)
 	}
 	return coordinator.settleClaimed(ctx, callback, admission.Claim(), result)
+}
+
+// Registry settlement can precede the durable write. A duplicate callback
+// in that window must not acknowledge away the only copy of a live result.
+// A fresh read can require a retry, never grant settlement.
+func (s *Store) checkUnclaimedCallback(callback callbackwire.Observation) error {
+	if callback.Selector() != callbackwire.SelectorOperation ||
+		(callback.Status() != backend.CallbackStatusFailed && callback.Status() != backend.CallbackStatusSuccess) {
+		return nil
+	}
+	if err := s.reattestRuntimeAuthority(); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p := s.cache[callback.LeaseUUID()]
+	if p.Attempt != "" && p.attemptOperationID == callback.OperationID() &&
+		(p.State() != StateUnusable || p.CanResolveUntrustedPositive(p.Attempt)) {
+		return ErrOperationSettlementGenerationUnavailable
+	}
+	return nil
 }
 
 func (coordinator *AuthenticatedCallbackCoordinator) waitForClaim(
@@ -428,6 +449,9 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleClaimed(
 		if endErr != nil {
 			return result, endErr
 		}
+		if err := coordinator.coordinator.store.checkCallbackAttemptRejection(claim); err != nil {
+			return result, err
+		}
 		_, _, rejectErr := coordinator.controlPlane.rejectLease(
 			ctx, endable, callbackRejectReason(reason),
 		)
@@ -507,11 +531,11 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleDurable(
 		}
 		return nil
 	}
-	finishFailure := func(reason string, publish, deletePayload bool) error {
+	finishFailure := func(reason string, publish bool, lease callbackLeaseClass) error {
 		var err error
 		switch claim.Generation() {
 		case OperationGenerationAttempt:
-			err = coordinator.coordinator.finishRefusedRecoveryCallback(claim)
+			err = coordinator.coordinator.finishRefusedRecoveryCallback(claim, lease)
 		case OperationGenerationConfirmed:
 			err = coordinator.coordinator.finishRecoveryRetainingConfirmed(claim)
 		default:
@@ -521,7 +545,7 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleDurable(
 			return err
 		}
 		finished = true
-		result.deletePayload = deletePayload
+		result.deletePayload = lease == callbackLeaseTerminal
 		if publish {
 			result.publish(backend.ProvisionStatusFailed, reason)
 		}
@@ -531,8 +555,8 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleDurable(
 		err := finishSuccess(publish)
 		return true, result, err
 	}
-	completedFailure := func(reason string, publish, deletePayload bool) (bool, CallbackResult, error) {
-		err := finishFailure(reason, publish, deletePayload)
+	completedFailure := func(reason string, publish bool, lease callbackLeaseClass) (bool, CallbackResult, error) {
+		err := finishFailure(reason, publish, lease)
 		return true, result, err
 	}
 
@@ -570,12 +594,9 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleDurable(
 		}
 		switch classifyCallbackObservation(observation) {
 		case callbackLeaseActive:
-			if claim.HasSameBackendOwner() {
-				return completedFailure(reason, false, false)
-			}
-			return completedFailure(reason, true, false)
+			return completedFailure(reason, !claim.HasSameBackendOwner(), callbackLeaseActive)
 		case callbackLeaseTerminal:
-			return completedFailure(reason, terminalCallbackObservationRepresentsFailure(observation), true)
+			return completedFailure(reason, terminalCallbackObservationRepresentsFailure(observation), callbackLeaseTerminal)
 		case callbackLeaseUnknown:
 			return true, result, fmt.Errorf("recovered lease %s has unknown state %s after failure callback", callback.LeaseUUID(), callbackObservationState(observation))
 		}
@@ -585,16 +606,19 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleDurable(
 			// The attempt predates the policy that made this lease billing-only,
 			// and the lease is not Fred's to end: settle the failure as for an
 			// ACTIVE lease and leave the lease to be acknowledged.
-			return completedFailure(reason, !claim.HasSameBackendOwner(), false)
+			return completedFailure(reason, !claim.HasSameBackendOwner(), callbackLeasePending)
 		}
 		if endErr != nil {
 			return true, result, endErr
+		}
+		if err := coordinator.coordinator.store.checkRecoveryAttemptRejection(claim); err != nil {
+			return true, result, err
 		}
 		_, _, rejectErr := coordinator.controlPlane.rejectLease(
 			ctx, endable, callbackRejectReason(reason),
 		)
 		if rejectErr == nil {
-			return completedFailure(reason, true, true)
+			return completedFailure(reason, true, callbackLeaseTerminal)
 		}
 		current := coordinator.controlPlane.observeLeaseBounded(
 			ctx, callback.LeaseUUID(), request.Tenant(),
@@ -604,9 +628,9 @@ func (coordinator *AuthenticatedCallbackCoordinator) settleDurable(
 		}
 		switch classifyCallbackObservation(current) {
 		case callbackLeaseActive:
-			return completedFailure(reason, true, false)
+			return completedFailure(reason, true, callbackLeaseActive)
 		case callbackLeaseTerminal:
-			return completedFailure(reason, terminalCallbackObservationRepresentsFailure(current), true)
+			return completedFailure(reason, terminalCallbackObservationRepresentsFailure(current), callbackLeaseTerminal)
 		default:
 			return true, result, fmt.Errorf("failed to reject recovered lease %s: chain still reports state %s after rejection error: %w", callback.LeaseUUID(), callbackObservationState(current), rejectErr)
 		}
@@ -650,8 +674,13 @@ func (coordinator *AuthenticatedCallbackCoordinator) observeLifecycle(
 		}
 		result.lifecycleOutcome = CallbackLifecycleDropped
 		return result, nil
-	case LifecycleVerdictInvalid, LifecycleVerdictMissing,
-		LifecycleVerdictStale, LifecycleVerdictUnusable:
+	case LifecycleVerdictUnusable:
+		if err := coordinator.finishDisputedMaintenance(callback); err != nil {
+			return result, err
+		}
+		result.lifecycleOutcome = CallbackLifecycleDropped
+		return result, nil
+	case LifecycleVerdictInvalid, LifecycleVerdictMissing, LifecycleVerdictStale:
 		result.lifecycleOutcome = CallbackLifecycleDropped
 		return result, nil
 	default:

@@ -938,7 +938,7 @@ func projectTestPlacementInventory(
 	t testing.TB,
 	reconciliation *placement.ReconciliationCoordinator,
 	backendNames []string,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 ) *placement.ProjectedReconciliationSweep {
 	t.Helper()
 	require.NotEmpty(t, backendNames, "typed placement projection requires an explicit topology")
@@ -984,11 +984,7 @@ func projectTestPlacementInventory(
 		require.Equal(t, wantDisposition, disposition)
 	}
 	require.NoError(t, sweep.SealInventory())
-	result, err := sweep.Project(placement.ReconciliationProjection{
-		Placements:         projection.Placements,
-		Conflicts:          projection.Conflicts,
-		UntrustedPositives: projection.UntrustedPositives,
-	})
+	result, err := sweep.Project()
 	require.NoError(t, err)
 	return result
 }
@@ -1081,7 +1077,7 @@ func bindTestReconciliationCoordinator(
 	if value, pending := pendingTestInventory.LoadAndDelete(key); pending {
 		backendNames := value.([]string)
 		projectTestPlacementInventory(
-			t, reconciliation, backendNames, placement.ReconciliationProjection{},
+			t, reconciliation, backendNames, placementstore.Reports{},
 		)
 		require.True(t, store.CurrentAdmissionBaseline().Valid())
 	}
@@ -1273,7 +1269,7 @@ func seedTestConfirmedPlacements(
 	placements map[string]string,
 ) {
 	t.Helper()
-	projectTestPlacementInventory(t, testReconciliationCoordinator(t, store), backendNames, placement.ReconciliationProjection{
+	projectTestPlacementInventory(t, testReconciliationCoordinator(t, store), backendNames, placementstore.Reports{
 		Placements: placements,
 	})
 }
@@ -1311,6 +1307,17 @@ func seedTestTypedConfirmedPlacementsWithExecution(
 	placements map[string]string,
 ) (*placement.OperationCoordinator, *placement.ExecutionCoordinator) {
 	t.Helper()
+	return seedTestTypedPlacementsForTenant(t, store, router, "tenant-test", placements)
+}
+
+func seedTestTypedPlacementsForTenant(
+	t testing.TB,
+	store PlacementAuthorityStore,
+	router BackendRouter,
+	tenant string,
+	placements map[string]string,
+) (*placement.OperationCoordinator, *placement.ExecutionCoordinator) {
+	t.Helper()
 	backendNames := backendTopologyNames(router)
 	armTestPlacementTopology(t, store, backendNames)
 	coordinator, err := store.BindOperationCoordinator(nil)
@@ -1329,7 +1336,7 @@ func seedTestTypedConfirmedPlacementsWithExecution(
 		require.NoError(t, parseErr)
 		byBackend[backendName] = append(byBackend[backendName], backend.ProvisionInfo{
 			LeaseUUID: leaseUUID, BackendName: backendName,
-			ProviderUUID: reconciliation.ProviderUUID(), Tenant: "tenant-test",
+			ProviderUUID: reconciliation.ProviderUUID(), Tenant: tenant,
 			LifecycleGeneration: &backend.LifecycleGenerationObservation{
 				Kind: backend.LifecycleGenerationTyped,
 				ID:   id.String(),
@@ -1344,7 +1351,7 @@ func seedTestTypedConfirmedPlacementsWithExecution(
 		require.Equal(t, placement.BackendInventoryAuthoritative, disposition)
 	}
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{Placements: placements})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	pendingTestInventory.Delete(pendingInventoryKey(store))
 	return coordinator, execution
@@ -1717,7 +1724,7 @@ func (a *testReconcilerPlacementAdapter) seedRawPlacements(t testing.TB) error {
 		}
 	}
 	if len(placements) != 0 || len(conflicts) != 0 {
-		projectTestPlacementInventory(t, a.reconciliation, a.topology, placement.ReconciliationProjection{
+		projectTestPlacementInventory(t, a.reconciliation, a.topology, placementstore.Reports{
 			Placements: placements,
 			Conflicts:  conflicts,
 		})
@@ -1969,9 +1976,7 @@ func (a *testPlacementAuthorityAdapter) projectConfirmed(leaseUUID, backendName 
 	if err := sweep.SealInventory(); err != nil {
 		return err
 	}
-	_, err = sweep.Project(placement.ReconciliationProjection{
-		Placements: map[string]string{leaseUUID: backendName},
-	})
+	_, err = sweep.Project()
 	return err
 }
 

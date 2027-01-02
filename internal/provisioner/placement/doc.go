@@ -47,50 +47,69 @@
 // that left recordless admission unproven, such a lease is closed as lost
 // instead.
 //
-// ReconciliationSweep.Project applies positive observations at its inseparable
-// causal fence. An exact
-// positive confirms its attempted owner only when an active upgraded backend
-// reports the same paired typed lifecycle generation. Older/unknown generations
-// preserve the attempt; retention-only evidence carries no lifecycle authority.
-// A lease reported by both sequential endpoints is sealed exclusively as
-// untrusted positive membership. It cannot issue lifecycle or absence evidence,
-// while validated sibling rows keep their authority. Such a sweep is incomplete
-// and cannot establish a new AdmissionBaseline; excluded ambiguous membership
-// retains its durable pending marker until safely represented or resolved.
-// Constructor-issued, identity-valid overlap may preserve an existing confirmed
-// sole owner with no attempt when its current lifecycle and principal already
-// represent the row. This redundant observation grants no new authority and
-// does not revoke retained-source restore affinity. Explicit rejection cannot
-// issue that observation; contradictions still require quarantine.
-// A later sole-reporter proof may resolve only a single known-candidate
-// untrusted quarantine. It accounts for that exact lease across all paired,
-// identity-valid backend endpoints, independently of other leases' ambiguity;
-// It does not repair historical multi-owner conflicts. Any attempt settlement
-// still requires the positive row's exact typed lifecycle generation.
-// A separate paired-topology proof can discharge inherited pending-sweep
-// fencing after every positive is durably represented. It requires all existing
-// storage pins and grants no new baseline, storage identity, or drain evidence.
-// A contradictory positive is unioned with all owners and attempts into durable
-// conflict quarantine. Inventory
-// silence, complete or partial, never clears an attempt because an old request
-// may commit after the list response. A known-candidate quarantine with no
-// attempt may be pruned only by exact dual-endpoint absence from every candidate,
-// an independent terminal chain read and a current exclusive lease claim.
-// A trusted retention in a partial sweep may reaffirm an already confirmed
-// same-backend owner, so an unrelated outage cannot revoke restore affinity;
-// it cannot create an owner or clear an unresolved attempt or conflict.
-// This same semantic rule discharges causally excluded retention evidence:
-// preserving an unchanged owner does not require a redundant projection write
-// and cannot leave unrelated healthy-backend admission waiting on that write.
-// A historical exclusion clears when one fresh sweep accounts for every
-// remembered reporter and the still-confirmed owner: peers must prove
-// identity-bound absence on both endpoints; the owner may instead report its
-// provision or retention. This also retires the diagnostic after container
-// loss without erasing affinity or requiring the container to reappear first.
-// Evidence is never accumulated piecemeal across sweeps; an unavailable peer,
-// unresolved attempt, or durable conflict keeps the exclusion fenced. Clearing
-// the diagnostic grants no lifecycle or mutation authority: a later action
-// still needs its exact chain read and causal Registry claim.
+// # Deciding ownership
+//
+// ReconciliationSweep.Project consumes a sealed inventory at the sweep's
+// causal fence. The caller cannot choose owners. For each observed lease and
+// each pending dispute the Store captures one inventoryInput. The strongest
+// protection wins. A newer mutation outranks a Store claim, a pending
+// maintenance command and a Registry operation, in that order.
+//
+// Compare provider, tenant, backend and generation in inventoryOwner. Add
+// policy to inventoryInput.decide. Its results separate preserved records,
+// represented fences, unresolved observations and row changes. inventoryBatch
+// owns revision allocation, encoding and persistence. A single transaction
+// commits the ordered rows with their sweep metadata before cache publication.
+// Add cases for a free and a busy owner, partial reports, refusal and reopen
+// when extending these rules. Keep the decision independent of Store I/O.
+//
+// Only the exact typed generation can confirm an outstanding attempt. An
+// older generation can still identify the incumbent. Neither silence nor
+// retention can prove that a request will never commit. An overlap between
+// the sequential provision and retention reads can preserve a corroborated
+// owner but cannot issue a generation, prove absence or establish a baseline.
+// A later sole reporter can resolve an observation-only hold. Multiple
+// owners or a contradictory identity require a stronger disposition. A
+// known owner can retain its teardown route after losing lifecycle authority.
+// A competing reporter may later be retired. Keep any independent denial
+// or tenant limit on the surviving owner through that transition.
+//
+// A complete sweep can identify a pending attempt without settling it.
+// Its exact provision and principal let other leases proceed. The target
+// stays fenced and the durable journal survives. A restart loses this
+// per-lease distinction until another sweep accounts for the reporters.
+// An intact quarantined marker can identify an exact callback, but cannot
+// promote the attempt from inventory.
+//
+// A claim may prevent a row change. Record the denial against the exact
+// placement revision and withhold authority immediately. Include this key
+// even in the next silent sweep. A pending maintenance command pins its
+// original rows. Only its exact update receipt can advance completion, and
+// the denial stays local to the disputed lease. A later empty report cannot
+// drain a backend still named in that denial.
+//
+// # Local restore
+//
+// A temporary source reservation and a RestoreClaim are distinct. The
+// claim joins the source identity to the exact journaled target. A clean
+// storage pin can preserve local routing without conferring a callback,
+// maintenance or export capability. Reusing a quarantined generation after
+// it moved to retention also requires fresh, complete retention evidence.
+//
+// sendRestore accepts a first dispatch or an exact recovery attempt. The
+// final admission checks the current Store and Registry claims after
+// external reads, then consumes one send right. Copies cannot send again.
+// Synchronous refusal checks for exact confirmation in the same critical
+// section that releases the source claim.
+// A pre-call refusal releases only the matching ownership. A lost response
+// leaves the journaled attempt recoverable even after the source was
+// consumed. Recovery must still respect any evidence against that source.
+//
+// A known-candidate quarantine can be pruned only with paired absence from
+// every candidate, an exact terminal chain observation, and current lease
+// exclusion. The paired topology can discharge an inherited sweep fence
+// after every positive is represented. This grants no new baseline, pin or
+// drain evidence.
 //
 // # Required authority
 //

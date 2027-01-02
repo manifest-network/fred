@@ -154,7 +154,7 @@ func newMaintenanceAPIStack(
 	require.NoError(t, err)
 	require.Equal(t, placement.BackendInventoryAuthoritative, disposition.Disposition())
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{Placements: map[string]string{leaseUUID: backendName}})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	sweep.End()
 	payloadStore, err := payload.NewStore(payload.StoreConfig{DBPath: filepath.Join(t.TempDir(), "payloads.db")})

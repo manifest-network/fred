@@ -31,7 +31,7 @@ func TestSnapshotAmbiguousMembershipHasNoTrustedArm(t *testing.T) {
 				}
 				switch construction {
 				case "paired":
-					observation, recordErr := session.RecordBackend("backend-a", storageID, rows, retentions)
+					observation, recordErr := session.RecordBackend("backend-a", storageID, rows, testRetentions(retentions...))
 					require.NoError(t, recordErr)
 					if rejection != "explicit after" {
 						require.Equal(t, []string{"ambiguous"}, observation.UntrustedLeaseUUIDs())
@@ -56,9 +56,7 @@ func TestSnapshotAmbiguousMembershipHasNoTrustedArm(t *testing.T) {
 				assert.False(t, trusted, "the stale provision cannot expose lifecycle or principal authority")
 				assert.False(t, snapshot.TrustedReporter(binding, "backend-a", "ambiguous"))
 				assert.False(t, snapshot.RetentionReporter(binding, "backend-a", "ambiguous"))
-				assert.Empty(t, snapshot.RetentionReporters(binding, "ambiguous"))
 				assert.True(t, snapshot.UntrustedReporter(binding, "backend-a", "ambiguous"))
-				assert.True(t, snapshot.Reporter(binding, "backend-a", "ambiguous"))
 				assert.True(t, snapshot.LeasePresent(binding, "ambiguous"))
 				assert.Equal(t, []string{"backend-a"}, snapshot.LeaseReporters(binding, "ambiguous"))
 				assert.Contains(t, snapshot.LeaseUUIDs(binding), "ambiguous")

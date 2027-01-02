@@ -113,9 +113,7 @@ func (fixture quarantineReaffirmationFixture) quarantine(t *testing.T) {
 	// conservative rejected membership, exactly as the collector adapter does.
 	require.NoError(t, quarantine.collection.RecordUntrusted("backend-a", []string{reconciliationSweepLease}))
 	require.NoError(t, quarantine.SealInventory())
-	_, err = quarantine.Project(ReconciliationProjection{
-		UntrustedPositives: map[string][]string{reconciliationSweepLease: {"backend-a"}},
-	})
+	_, err = quarantine.Project()
 	require.NoError(t, err)
 
 	require.Equal(t, StateUnusable, store.Lookup(reconciliationSweepLease).State())
@@ -132,6 +130,11 @@ func (fixture quarantineReaffirmationFixture) collect(t *testing.T, scenario str
 }
 
 func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario string) *ReconciliationSweep {
+	t.Helper()
+	return fixture.observeWithSibling(t, scenario, "")
+}
+
+func (fixture quarantineReaffirmationFixture) observeWithSibling(t *testing.T, scenario, sibling string) *ReconciliationSweep {
 	t.Helper()
 	sweep, err := fixture.reconciliation.BeginSweep()
 	require.NoError(t, err)
@@ -152,6 +155,8 @@ func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario str
 		row.ProviderUUID = "foreign-provider"
 	case "missing principal":
 		row.Tenant = ""
+	case "unusable generation":
+		row.LifecycleGeneration = &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationUnusable}
 	}
 	for _, name := range []string{"backend-a", "backend-b"} {
 		if name == "backend-b" && scenario == "missing peer" {
@@ -165,6 +170,8 @@ func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario str
 			} else {
 				rows = []backend.ProvisionInfo{row}
 			}
+		} else if sibling != "" {
+			rows = []backend.ProvisionInfo{{LeaseUUID: sibling, BackendName: name}}
 		}
 		id := testBackendStorageID(name)
 		if name == "backend-b" && scenario == "changed peer identity" {
@@ -177,39 +184,85 @@ func (fixture quarantineReaffirmationFixture) observe(t *testing.T, scenario str
 	return sweep
 }
 
+// The original hold already excludes the affected owner. A second sealed
+// read of the same endpoint may leave that hold in place indefinitely.
+// Other leases must still be able to complete work on every such sweep.
+func TestInventoryDisputeBusyHoldDoesNotStallSibling(t *testing.T) {
+	const lease, sibling = reconciliationSweepLease, fencedAvailabilitySibling
+	for _, tc := range []struct {
+		state     string
+		scenarios []string
+	}{
+		{"live", []string{"missing principal", "unknown generation"}},
+		{"retired", []string{"retention only", "missing principal", "unknown generation"}},
+	} {
+		state := tc.state
+		for _, scenario := range tc.scenarios {
+			t.Run(state+"/"+scenario, func(t *testing.T) {
+				f := newReaffirmationFixture(t, true)
+				setProviderControlPlaneForTest(t, f.coordinator.execution, nil)
+				if state == "retired" {
+					result, err := f.store.retireLifecycle(lease, f.store.CurrentLifecycle(lease).ID())
+					require.NoError(t, err)
+					require.True(t, result.RetiredNow())
+				}
+				f.quarantine(t)
+				held := f.store.Lookup(lease)
+				saved := f.store.lifecycleCache[lease]
+				for pass := range 2 {
+					sweep := f.observeWithSibling(t, scenario, sibling)
+					require.True(t, sweep.WasInFlight(lease))
+					projected, err := sweep.Project()
+					require.NoError(t, err)
+					require.Equal(t, held, f.store.Lookup(lease))
+					require.Equal(t, saved, f.store.lifecycleCache[lease])
+					require.False(t, f.coordinator.tryClaimCallback(lease, f.initiation.ID()).Claimed())
+					requireRetiredSource(t, f.store, false)
+					require.Equal(t, StateConfirmed, projected.Record(sibling).State())
+					action, disposition, err := projected.ObserveLiveAction(t.Context(), sibling)
+					require.NoError(t, err)
+					require.Equal(t, ReconciliationObservationReady, disposition, "pass %d", pass+1)
+					require.True(t, projected.AdmissionBaseline().Valid())
+					if pass == 1 {
+						result := f.reconciliation.Provision(t.Context(), action, nil, PayloadFingerprint{})
+						require.NoError(t, result.Err())
+						require.Equal(t, "backend-b", result.BackendName())
+						require.True(t, result.Dispatch().Applied())
+					}
+					require.True(t, f.reconciliation.ReleaseAction(action))
+					sweep.End()
+				}
+			})
+		}
+	}
+}
+
 func TestQuarantineReaffirmationPreservesExactInFlightGeneration(t *testing.T) {
 	for _, kind := range []operation.Kind{operation.KindProvision, operation.KindRestore} {
 		for _, confirmed := range []bool{false, true} {
-			for _, submitted := range []bool{false, true} {
-				t.Run(kind.String()+"/"+map[bool]string{false: "attempt", true: "confirmed"}[confirmed]+"/"+
-					map[bool]string{false: "omitted policy", true: "submitted policy"}[submitted], func(t *testing.T) {
-					fixture := newQuarantineReaffirmationFixture(t, confirmed, kind)
-					before := fixture.store.Lookup(reconciliationSweepLease)
-					lifecycleBefore := fixture.store.lifecycleCache[reconciliationSweepLease]
-					sweep := fixture.collect(t, "exact")
-					projection := ReconciliationProjection{}
-					if submitted {
-						projection.Placements = map[string]string{reconciliationSweepLease: "backend-a"}
-					}
-					_, err := sweep.Project(projection)
-					require.NoError(t, err)
-					after := fixture.store.Lookup(reconciliationSweepLease)
-					require.False(t, after.Conflict, "a complete exact read must release the callback/quarantine cycle")
-					require.Equal(t, lifecycleBefore, fixture.store.lifecycleCache[reconciliationSweepLease])
-					before.Conflict, before.untrustedPositive = false, false
-					before.ConflictBackends = nil
-					before.revision, before.recordRevision = after.revision, after.recordRevision
-					require.Equal(t, before, after, "reaffirmation must preserve every original operation field")
-					claim := fixture.coordinator.tryClaimCallback(reconciliationSweepLease, fixture.initiation.ID())
-					require.True(t, claim.Claimed(), "%v", claim.Err())
-					want := OperationGenerationAttempt
-					if confirmed {
-						want = OperationGenerationConfirmed
-					}
-					require.Equal(t, want, claim.Claim().Generation())
-					require.True(t, fixture.coordinator.releaseCallback(claim.Claim()))
-				})
-			}
+			t.Run(kind.String()+"/"+map[bool]string{false: "attempt", true: "confirmed"}[confirmed], func(t *testing.T) {
+				fixture := newQuarantineReaffirmationFixture(t, confirmed, kind)
+				before := fixture.store.Lookup(reconciliationSweepLease)
+				lifecycleBefore := fixture.store.lifecycleCache[reconciliationSweepLease]
+				sweep := fixture.collect(t, "exact")
+				_, err := sweep.Project()
+				require.NoError(t, err)
+				after := fixture.store.Lookup(reconciliationSweepLease)
+				require.False(t, after.Conflict, "a complete exact read must release the callback/quarantine cycle")
+				require.Equal(t, lifecycleBefore, fixture.store.lifecycleCache[reconciliationSweepLease])
+				before.Conflict, before.untrustedPositive = false, false
+				before.ConflictBackends = nil
+				before.revision, before.recordRevision = after.revision, after.recordRevision
+				require.Equal(t, before, after, "reaffirmation must preserve every original operation field")
+				claim := fixture.coordinator.tryClaimCallback(reconciliationSweepLease, fixture.initiation.ID())
+				require.True(t, claim.Claimed(), "%v", claim.Err())
+				want := OperationGenerationAttempt
+				if confirmed {
+					want = OperationGenerationConfirmed
+				}
+				require.Equal(t, want, claim.Claim().Generation())
+				require.True(t, fixture.coordinator.releaseCallback(claim.Claim()))
+			})
 		}
 	}
 }
@@ -253,7 +306,7 @@ func TestQuarantineReaffirmationRequiresExactCompleteLineage(t *testing.T) {
 				before := fixture.store.Lookup(reconciliationSweepLease)
 				lifecycleBefore := fixture.store.lifecycleCache[reconciliationSweepLease]
 				sweep := fixture.collect(t, scenario)
-				_, err := sweep.Project(ReconciliationProjection{})
+				_, err := sweep.Project()
 				if scenario == "changed peer identity" {
 					require.ErrorIs(t, err, ErrBackendStorageIdentityMismatch)
 				} else {
@@ -267,35 +320,27 @@ func TestQuarantineReaffirmationRequiresExactCompleteLineage(t *testing.T) {
 	}
 }
 
-func TestQuarantineReaffirmationProofRejectsZeroForeignAndSupersededInventory(t *testing.T) {
-	fixture := newQuarantineReaffirmationFixture(t, false)
-	sweep := fixture.collect(t, "exact")
-	fixture.store.mu.Lock()
-	proof := fixture.store.observeQuarantineReaffirmationLocked(sweep.fence, sweep.sealed, reconciliationSweepLease)
-	_, valid := proof.placementLocked(fixture.store)
-	_, zero := (quarantineReaffirmation{}).placementLocked(fixture.store)
-	fixture.store.mu.Unlock()
-	require.True(t, valid)
-	require.False(t, zero)
-	foreign := newTestStore(t)
-	foreign.mu.Lock()
-	_, valid = proof.placementLocked(foreign)
-	foreign.mu.Unlock()
-	require.False(t, valid)
-	_, err := sweep.Project(ReconciliationProjection{})
+func TestQuarantineReaffirmationRejectsZeroForeignAndSupersededInventory(t *testing.T) {
+	_, err := new(ReconciliationSweep).Project()
+	require.ErrorIs(t, err, ErrInvalidInventoryFence)
+
+	f := newQuarantineReaffirmationFixture(t, false)
+	before := f.store.Lookup(reconciliationSweepLease)
+	stale := f.collect(t, "exact")
+	foreign := newQuarantineReaffirmationFixture(t, false)
+	other := foreign.collect(t, "exact")
+	_, err = f.store.projectInventory(stale.fence, other.sealed, stale.operations)
+	require.ErrorIs(t, err, ErrInvalidInventoryEvidence)
+	require.Equal(t, before, f.store.Lookup(reconciliationSweepLease))
+	sweep := f.collect(t, "exact")
+	_, err = stale.Project()
+	require.ErrorIs(t, err, ErrInvalidInventoryFence)
+	require.Equal(t, before, f.store.Lookup(reconciliationSweepLease))
+	_, err = sweep.Project()
 	require.NoError(t, err)
-	fixture.store.mu.Lock()
-	_, valid = proof.placementLocked(fixture.store)
-	fixture.store.mu.Unlock()
-	require.False(t, valid, "a committed record transition consumes the old proof")
-	sweep.End()
-	next, err := fixture.reconciliation.BeginSweep()
-	require.NoError(t, err)
-	defer next.End()
-	fixture.store.mu.Lock()
-	_, valid = proof.placementLocked(fixture.store)
-	fixture.store.mu.Unlock()
-	require.False(t, valid)
+	require.False(t, f.store.Lookup(reconciliationSweepLease).Conflict)
+	_, err = sweep.Project()
+	require.ErrorIs(t, err, ErrInvalidInventoryFence)
 }
 
 func TestQuarantinedOperationRecoversAfterStoreReopen(t *testing.T) {
@@ -327,7 +372,7 @@ func TestQuarantinedOperationRecoversAfterStoreReopen(t *testing.T) {
 				require.NoError(t, sweep.RecordRetention(name, testBackendStorageID(name), nil))
 			}
 			require.NoError(t, sweep.SealInventory())
-			_, err = sweep.Project(ReconciliationProjection{Placements: map[string]string{reconciliationSweepLease: "backend-a"}})
+			_, err = sweep.Project()
 			require.NoError(t, err)
 			after := store.Lookup(reconciliationSweepLease)
 			require.Equal(t, StateConfirmed, after.State())

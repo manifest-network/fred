@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	billingtypes "github.com/manifest-network/manifest-ledger/x/billing/types"
 
@@ -305,9 +307,9 @@ func (sweep *ReconciliationSweep) RecordBackendInventory(
 		}
 		provisioned[row.LeaseUUID] = struct{}{}
 	}
-	retained := retentionLeaseUUIDs(retention.retentions)
-	seenRetentions := make(map[string]struct{}, len(retained))
-	for _, leaseUUID := range retained {
+	seenRetentions := make(map[string]struct{}, len(retention.retentions))
+	for _, row := range retention.retentions {
+		leaseUUID := row.LeaseUUID
 		if leaseUUID == "" {
 			authoritative = false
 		}
@@ -340,23 +342,34 @@ func (sweep *ReconciliationSweep) RecordBackendInventory(
 			provision.backendName,
 			provision.storageID,
 			provision.provisions,
-			retained,
+			retention.retentions,
 		)
 		disposition = BackendInventoryAuthoritative
 		if len(observation.UntrustedLeaseUUIDs()) != 0 {
 			disposition = BackendInventoryPartial
 		}
 	} else {
-		leaseUUIDs := make([]string, 0, len(provisioned)+len(seenRetentions))
-		for leaseUUID := range provisioned {
-			leaseUUIDs = append(leaseUUIDs, leaseUUID)
-		}
-		for leaseUUID := range seenRetentions {
-			if _, duplicate := provisioned[leaseUUID]; !duplicate {
-				leaseUUIDs = append(leaseUUIDs, leaseUUID)
+		for _, row := range provision.provisions {
+			if strings.TrimSpace(row.LeaseUUID) == "" || !utf8.ValidString(row.LeaseUUID) {
+				return BackendInventoryResult{}, inventory.ErrInvalidSession
 			}
 		}
-		err = sweep.collection.RecordUntrusted(provision.backendName, leaseUUIDs)
+		for _, row := range retention.retentions {
+			if strings.TrimSpace(row.LeaseUUID) == "" || !utf8.ValidString(row.LeaseUUID) {
+				return BackendInventoryResult{}, inventory.ErrInvalidSession
+			}
+		}
+		provStorageID := provision.storageID
+		if provision.refreshErr != nil {
+			provStorageID = backendidentity.ID{}
+		}
+		if err = sweep.collection.RecordRejectedProvision(
+			provision.backendName, provStorageID, provision.provisions,
+		); err == nil {
+			err = sweep.collection.RecordRejectedRetention(
+				retention.backendName, retention.storageID, retention.retentions,
+			)
+		}
 	}
 	if err != nil {
 		return BackendInventoryResult{}, err
@@ -387,16 +400,18 @@ func (sweep *ReconciliationSweep) RejectProvisionInventory(
 	if !pending {
 		return inventory.ErrInvalidSession
 	}
-	leaseUUIDs := make([]string, 0, len(canonical.provisions))
-	for _, provision := range canonical.provisions {
-		leaseUUIDs = append(leaseUUIDs, provision.LeaseUUID)
-	}
-	if len(leaseUUIDs) != 0 {
+	if len(canonical.provisions) != 0 {
 		if err := sweep.coordinator.coordinator.store.untrackSweepReporters(sweep.fence); err != nil {
 			return err
 		}
 	}
-	if err := sweep.collection.RecordUntrusted(canonical.backendName, leaseUUIDs); err != nil {
+	storageID := canonical.storageID
+	if canonical.refreshErr != nil {
+		storageID = backendidentity.ID{}
+	}
+	if err := sweep.collection.RecordRejectedProvision(
+		canonical.backendName, storageID, canonical.provisions,
+	); err != nil {
 		return err
 	}
 	delete(sweep.pendingProvisions, response.receipt)
@@ -427,8 +442,8 @@ func (sweep *ReconciliationSweep) RejectRetentionInventory(
 			return err
 		}
 	}
-	if err := sweep.collection.RecordUntrusted(
-		canonical.backendName, retentionLeaseUUIDs(canonical.retentions),
+	if err := sweep.collection.RecordRejectedRetention(
+		canonical.backendName, canonical.storageID, canonical.retentions,
 	); err != nil {
 		return err
 	}
@@ -558,17 +573,6 @@ func (sweep *ReconciliationSweep) WasInFlight(leaseUUID string) bool {
 	return sweep.validLocked() && sweep.operations.WasInFlight(leaseUUID)
 }
 
-// InitialRecord returns the durable placement observed at this sweep's causal
-// boundary. Projection planning cannot splice in a later Store view.
-func (sweep *ReconciliationSweep) InitialRecord(leaseUUID string) Placement {
-	if !sweep.Valid() {
-		return Placement{}
-	}
-	sweep.mu.Lock()
-	defer sweep.mu.Unlock()
-	return clonePlacement(sweep.records[leaseUUID])
-}
-
 // InitialRecords returns a detached copy of the durable placement view bound
 // to this sweep. It is observation only and carries no mutation authority.
 func (sweep *ReconciliationSweep) InitialRecords() map[string]Placement {
@@ -580,32 +584,18 @@ func (sweep *ReconciliationSweep) InitialRecords() map[string]Placement {
 	return clonePlacements(sweep.records)
 }
 
-// ReconciliationProjection contains only policy choices derived from positive
-// inventory observations. Negative evidence, completeness, physical identity,
-// lifecycle generation, and runtime principal all come exclusively from the
-// sealed session retained by ReconciliationSweep.
-type ReconciliationProjection struct {
-	Placements         map[string]string
-	Conflicts          map[string][]string
-	UntrustedPositives map[string][]string
-}
-
 // ProjectedReconciliationSweep is the only source of lease-action and prune
 // capabilities for a successful projection. It closes over the same Store
 // fence, operation boundary, and sealed collector snapshot.
 type ProjectedReconciliationSweep struct {
-	sweep    *ReconciliationSweep
-	marker   *projectedReconciliationSweepMarker
-	result   projectionResult
-	records  map[string]Placement
-	baseline AdmissionBaseline
-	eligible map[string]struct{}
-	complete bool
+	sweep  *ReconciliationSweep
+	marker *projectedReconciliationSweepMarker
+	result projectionResult
 }
 
-func (sweep *ReconciliationSweep) Project(
-	projection ReconciliationProjection,
-) (*ProjectedReconciliationSweep, error) {
+// Project applies every observation sealed by this sweep once. Callers
+// cannot select an owner, omit a reporter or classify a retention as live.
+func (sweep *ReconciliationSweep) Project() (*ProjectedReconciliationSweep, error) {
 	if sweep == nil {
 		return nil, ErrInvalidInventoryFence
 	}
@@ -618,26 +608,8 @@ func (sweep *ReconciliationSweep) Project(
 	// partially advanced the Store's fencing metadata and must be retried only
 	// by a new sweep with a fresh inventory snapshot and operation boundary.
 	sweep.projected = true
-	causalExclusions := make(map[string]struct{})
-	for _, leaseUUID := range sweep.sealed.LeaseUUIDs(
-		sweep.coordinator.projector.collector.Binding(),
-	) {
-		if sweep.operations.WasInFlight(leaseUUID) {
-			causalExclusions[leaseUUID] = struct{}{}
-		}
-	}
-	retentionPositives := sweep.incompleteRetentionPositives(projection)
-	result, err := sweep.coordinator.projector.project(
-		sweep.fence,
-		inventoryProjection{
-			Placements:         maps.Clone(projection.Placements),
-			Conflicts:          cloneStringSlices(projection.Conflicts),
-			UntrustedPositives: cloneStringSlices(projection.UntrustedPositives),
-			retentionPositives: retentionPositives,
-			AbsenceEvidence:    sweep.sealed,
-			causalExclusions:   causalExclusions,
-		},
-	)
+	store := sweep.coordinator.projector.store
+	result, err := store.projectInventory(sweep.fence, sweep.sealed, sweep.operations)
 	if err != nil {
 		for _, leaseUUID := range sweep.sealed.LeaseUUIDs(
 			sweep.coordinator.projector.collector.Binding(),
@@ -651,67 +623,16 @@ func (sweep *ReconciliationSweep) Project(
 		sweep.coordinator.rememberExcludedObservation(sweep.sealed, leaseUUID)
 	}
 	sweep.coordinator.resolveFreshExcludedObservations(sweep.sealed, unresolved)
-	identities := sweep.sealed.StorageIdentities(
-		sweep.coordinator.projector.collector.Binding(),
-	)
+	// Diagnostics run outside the Store lock. Recheck runtime authority
+	// before handing out the committed view without rereading mutable rows.
+	if err := store.reattestRuntimeAuthority(); err != nil {
+		return nil, err
+	}
 	return &ProjectedReconciliationSweep{
-		sweep:    sweep,
-		marker:   &projectedReconciliationSweepMarker{},
-		result:   result,
-		records:  sweep.coordinator.coordinator.store.List(),
-		baseline: sweep.coordinator.coordinator.store.CurrentAdmissionBaseline(),
-		eligible: func() map[string]struct{} {
-			eligible := make(map[string]struct{}, len(identities))
-			for backendName := range identities {
-				eligible[backendName] = struct{}{}
-			}
-			return eligible
-		}(),
-		complete: sweep.coordinator.projector.complete(sweep.sealed),
+		sweep:  sweep,
+		marker: &projectedReconciliationSweepMarker{},
+		result: result,
 	}, nil
-}
-
-// incompleteRetentionPositives derives the conservative retention class from
-// the sealed aggregate. Callers choose reconciliation policy for authoritative
-// provision rows, but cannot omit a retention positive or promote it to an
-// owner merely because a peer backend failed to answer this sweep. The Store
-// retains this trusted evidence class through its atomic projection so it can
-// reaffirm an existing confirmed owner without manufacturing new authority.
-func (sweep *ReconciliationSweep) incompleteRetentionPositives(
-	projection ReconciliationProjection,
-) map[string][]string {
-	binding := sweep.coordinator.projector.collector.Binding()
-	if sweep.sealed.Complete(binding) {
-		return nil
-	}
-	result := make(map[string][]string)
-	for _, leaseUUID := range sweep.sealed.LeaseUUIDs(binding) {
-		reporters := sweep.sealed.RetentionReporters(binding, leaseUUID)
-		if len(reporters) == 0 {
-			continue
-		}
-		if owner := projection.Placements[leaseUUID]; owner != "" &&
-			len(reporters) == 1 && reporters[0] == owner {
-			// An authoritative provision row already accounts for the same
-			// backend. The retention adds no distinct conservative candidate.
-			continue
-		}
-		if _, conflicted := projection.Conflicts[leaseUUID]; conflicted {
-			// Aggregate validation below proves that the conflict contains every
-			// reporter, so no second classification is needed.
-			continue
-		}
-		result[leaseUUID] = reporters
-	}
-	return result
-}
-
-func cloneStringSlices(input map[string][]string) map[string][]string {
-	result := make(map[string][]string, len(input))
-	for key, values := range input {
-		result[key] = slices.Clone(values)
-	}
-	return result
 }
 
 func (projected *ProjectedReconciliationSweep) Valid() bool {
@@ -729,7 +650,7 @@ func (projected *ProjectedReconciliationSweep) Valid() bool {
 }
 
 func (projected *ProjectedReconciliationSweep) Complete() bool {
-	return projected.Valid() && projected.complete
+	return projected.Valid() && projected.result.complete
 }
 
 func (projected *ProjectedReconciliationSweep) WasInFlight(leaseUUID string) bool {
@@ -747,28 +668,28 @@ func (projected *ProjectedReconciliationSweep) Record(leaseUUID string) Placemen
 	if !projected.Valid() {
 		return Placement{}
 	}
-	return clonePlacement(projected.records[leaseUUID])
+	return clonePlacement(projected.result.records[leaseUUID])
 }
 
 func (projected *ProjectedReconciliationSweep) Records() map[string]Placement {
 	if !projected.Valid() {
 		return nil
 	}
-	return clonePlacements(projected.records)
+	return clonePlacements(projected.result.records)
 }
 
 func (projected *ProjectedReconciliationSweep) AdmissionBaseline() AdmissionBaseline {
 	if !projected.Valid() {
 		return AdmissionBaseline{}
 	}
-	return projected.baseline
+	return projected.result.baseline
 }
 
 func (projected *ProjectedReconciliationSweep) EligibleBackends() []string {
 	if !projected.Valid() {
 		return nil
 	}
-	return slices.Sorted(maps.Keys(projected.eligible))
+	return slices.Sorted(maps.Keys(projected.result.eligible))
 }
 
 func (projected *ProjectedReconciliationSweep) HasPruneAbsence(leaseUUID string) bool {
@@ -826,7 +747,7 @@ func (projected *ProjectedReconciliationSweep) RecoverAttempt(
 	if recovery == nil || !recovery.Valid() {
 		return AttemptRecoveryResult{outcome: attemptRecoveryInvalid, err: ErrInvalidAttemptToken}
 	}
-	record := projected.records[leaseUUID]
+	record := projected.result.records[leaseUUID]
 	metadata := record.AttemptMetadata()
 	if record.Attempt == "" || !metadata.Valid() || record.State() == StateUnusable || record.Conflict {
 		return AttemptRecoveryResult{outcome: attemptRecoveryInvalid, err: ErrInvalidAttemptToken}
@@ -904,7 +825,7 @@ func (action ObservedReconciliationAction) ownedBy(
 		action.projected.marker != nil &&
 		action.projected.sweep.coordinator == authority && action.claim.Valid() &&
 		action.lease.Uuid != "" && action.record.Revision() ==
-		action.projected.records[action.lease.Uuid].Revision()
+		action.projected.result.records[action.lease.Uuid].Revision()
 }
 
 func (action ObservedReconciliationAction) Valid() bool {
@@ -953,7 +874,7 @@ func (projected *ProjectedReconciliationSweep) ObserveLiveAction(
 	if err := authority.coordinator.store.leaseSideEffectError(leaseUUID); err != nil {
 		return ObservedReconciliationAction{}, ReconciliationObservationStale, nil
 	}
-	expected := projected.records[leaseUUID]
+	expected := projected.result.records[leaseUUID]
 	current := authority.coordinator.store.Lookup(leaseUUID)
 	if current.Revision() != expected.Revision() || current.State() != expected.State() ||
 		current.Backend != expected.Backend || current.Attempt != expected.Attempt {
@@ -1061,16 +982,16 @@ func (authority *ReconciliationCoordinator) Provision(
 	}
 	projected := action.projected
 	record := action.record
-	baseline := projected.baseline
+	baseline := projected.result.baseline
 	if !baseline.Valid() {
 		return invalid(ErrInvalidAdmissionScope)
 	}
 	var owned RecordRevision
-	eligible := maps.Clone(projected.eligible)
+	eligible := maps.Clone(projected.result.eligible)
 	if record.State() == StateConfirmed {
 		owned = record.RecordRevision()
 	}
-	allowRecordless := projected.complete ||
+	allowRecordless := projected.result.complete ||
 		(lease.State == billingtypes.LEASE_STATE_PENDING && len(eligible) > 0)
 	if !owned.Valid() && !allowRecordless {
 		return invalid(ErrBackendOutsideAdmissionScope)
@@ -1095,7 +1016,7 @@ func (authority *ReconciliationCoordinator) Provision(
 	if !route.valid() {
 		// On a partial sweep, no eligible matching backend answered; defer the
 		// lease instead of counting a provisioning error.
-		if !projected.complete {
+		if !projected.result.complete {
 			return ReconciliationProvisionResult{deferred: true}
 		}
 		return invalid(errors.New("no backend available"))

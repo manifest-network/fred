@@ -993,6 +993,9 @@ func inspectAuthorityLifecycleBindingForPlacement(
 	}
 	encoded := lifecycleBucket.Get([]byte(leaseUUID))
 	if encoded == nil {
+		if placement.unownedHoldReporter() != "" {
+			return
+		}
 		assessment.mixedFinding(
 			"placement_lifecycle_missing",
 			"a current placement has no lifecycle authority row",

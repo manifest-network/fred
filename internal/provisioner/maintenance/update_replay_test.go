@@ -72,9 +72,7 @@ func TestRolledBackUpdateThenFailureReprovisionsCommittedPayload(t *testing.T) {
 	_, err = sweep.RecordBackendInventory(provisions, retentions)
 	require.NoError(t, err)
 	require.NoError(t, sweep.SealInventory())
-	projected, err := sweep.Project(placement.ReconciliationProjection{
-		Placements: map[string]string{testLeaseA: "backend-a"},
-	})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	action, disposition, err := projected.ObserveLiveAction(t.Context(), testLeaseA)
 	require.NoError(t, err)

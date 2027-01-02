@@ -471,7 +471,7 @@ func (authority *ProvisionCoordinator) executeObservedCurrentLease(
 	if errors.Is(settlement.CallErr(), backend.ErrInsufficientResources) {
 		verdicts := metrics.ForBackend(route.backend()).InsufficientResources
 		verdict := verdicts.Ambiguous
-		if settlement.ProvisionRefusal() == backend.ProvisionRefusalCapacity {
+		if settlement.CallProvisionRefusal() == backend.ProvisionRefusalCapacity {
 			verdict = verdicts.CodedRefusal
 		}
 		verdict.Inc()

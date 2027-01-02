@@ -301,6 +301,8 @@ func (authority *MaintenanceCoordinator) reauthorizeMaintenanceCommand(
 		if command.ProviderUUID() != authority.providerUUID {
 			terminal = MaintenanceOutcomeAuthorityRevoked
 		} else if err := authority.coordinator.store.reauthorizeMaintenanceCommand(claim); err != nil {
+			// A local dispute revokes delivery. It cannot prove an earlier
+			// request was never received, or cancel a pending receipt.
 			return MaintenanceReauthorization{issuer: authority.marker, err: err}
 		} else {
 			return MaintenanceReauthorization{
@@ -432,6 +434,9 @@ func (authority *MaintenanceCoordinator) executeMaintenance(
 	command := authorization.Command()
 	client, err := exactBackend(authority.backends, command.BackendName())
 	if err != nil {
+		return MaintenanceCompletion{err: err}
+	}
+	if err := ctx.Err(); err != nil {
 		return MaintenanceCompletion{err: err}
 	}
 	call, err := authority.beginMaintenanceCall(authorization)

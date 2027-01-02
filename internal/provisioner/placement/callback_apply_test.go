@@ -78,25 +78,31 @@ type callbackApplyControlPlane struct {
 type callbackMutationControlPlane struct {
 	callbackApplyControlPlane
 
-	mu        sync.Mutex
-	leases    []billingtypes.Lease
-	reads     int
-	ackErr    error
-	rejectErr error
-	rejects   int
+	mu         sync.Mutex
+	leases     []billingtypes.Lease
+	reads      int
+	ackErr     error
+	rejectErr  error
+	rejects    int
+	onGetLease func()
 }
 
 func (control *callbackMutationControlPlane) GetLease(
 	context.Context, string,
 ) (*billingtypes.Lease, error) {
 	control.mu.Lock()
-	defer control.mu.Unlock()
 	if len(control.leases) == 0 {
+		control.mu.Unlock()
 		return nil, errors.New("chain observation unavailable")
 	}
 	index := min(control.reads, len(control.leases)-1)
 	control.reads++
 	lease := control.leases[index]
+	onGetLease := control.onGetLease
+	control.mu.Unlock()
+	if onGetLease != nil {
+		onGetLease()
+	}
 	return &lease, nil
 }
 

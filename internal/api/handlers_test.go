@@ -5266,7 +5266,7 @@ func newRestoreAuthorityForTest(
 	registerAPIReconciliationInventory(t, reconciliation, inventoryRuntime)
 	_, inventorySweep := projectAPIInventoryWithExplicitLifetime(
 		t, reconciliation, backendNames, testAPIBackendStorageIDs(backendNames...),
-		placement.ReconciliationProjection{Placements: placements}, true,
+		placementstore.Reports{Placements: placements}, true,
 	)
 	for leaseUUID, backendName := range placements {
 		projected := store.Lookup(leaseUUID)

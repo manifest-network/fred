@@ -594,6 +594,18 @@ func TestStore_InventoryAttemptRequiresExactObservedGenerationAcrossReopen(t *te
 	assert.Equal(t, operationID, pending.AttemptOperationID())
 	requireLifecycleVerdict(t, reopened, "lease", id, LifecycleVerdictMissing)
 
+	// The unresolved generation and the anonymous teardown owner must
+	// still be distinguishable when startup validates both durable rows.
+	require.NoError(t, reopened.Close())
+	reopened, err = newStoreForTest(dbPath)
+	require.NoError(t, err)
+	require.NoError(t, configureBackendTopologyForTest(reopened, []string{"backend-a"}))
+	after := reopened.Lookup("lease")
+	require.Equal(t, pending.State(), after.State())
+	require.Equal(t, pending.AttemptMetadata(), after.AttemptMetadata())
+	require.Equal(t, pending.Backend, after.Backend)
+	requireLifecycleVerdict(t, reopened, "lease", id, LifecycleVerdictMissing)
+
 	projectInventoryForTest(t, reopened, InventoryProjection{
 		Placements: map[string]string{"lease": "backend-a"},
 		lifecycles: map[string]LifecycleObservation{
@@ -702,6 +714,10 @@ func TestStore_RetentionOnlyProjectionCannotReactivateDetachedLifecycle(t *testi
 	projectRetentionOnlyInventoryForTest(t, s, "lease", "backend-a")
 	assert.Equal(t, StateConfirmed, s.Lookup("lease").State(),
 		"retained data remains routable for restore")
+	held, err := s.reserveRestoreSource("lease")
+	require.NoError(t, err)
+	require.True(t, held.allows(s.Lookup("lease"), testBackendRequestSnapshot(t), s.providerUUID))
+	require.True(t, s.releaseRestoreSource(held))
 	requireLifecycleVerdict(t, s, "lease", id, LifecycleVerdictUnusable)
 	assert.Equal(t, LifecycleVerdictUnusable, s.CurrentLifecycle("lease").Verdict())
 	assert.True(t, s.lifecycleCache["lease"].quarantined)
@@ -851,13 +867,29 @@ func TestStore_InventoryPersistsBackendBindingMismatchQuarantineAcrossReopen(t *
 	projectInventoryForTest(t, reopened, InventoryProjection{
 		Placements: map[string]string{"lease": "backend-b"},
 	})
-	assert.Equal(t, "backend-b", reopened.Lookup("lease").Backend)
+	conflict := reopened.Lookup("lease")
+	require.Equal(t, StateUnusable, conflict.State())
+	require.Equal(t, "backend-a", conflict.Backend)
+	require.Equal(t, []string{"backend-a", "backend-b"}, conflict.ConflictBackends)
 	requirePersistedUnusableLifecycle(t, reopened, "lease")
 	require.NoError(t, reopened.Close())
+
+	// Inventory cannot move a placement on its own. Simulate a placement-only
+	// repair to the other backend. The independent quarantine must survive
+	// even when the old binding mismatch disappears.
+	moved, err := encodePlacement(projectPositivePlacement(conflict, true, "backend-b", conflict.SetAt))
+	require.NoError(t, err)
+	db, err = bolt.Open(dbPath, 0600, nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketName).Put([]byte("lease"), moved)
+	}))
+	require.NoError(t, db.Close())
 
 	reopenedAgain, err := newStoreForTest(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopenedAgain.Close() })
+	require.Equal(t, "backend-b", reopenedAgain.Lookup("lease").Backend)
 	requireLifecycleVerdict(t, reopenedAgain, "lease", id, LifecycleVerdictUnusable)
 	requirePersistedUnusableLifecycle(t, reopenedAgain, "lease")
 }
@@ -1266,6 +1298,9 @@ func TestStore_MatchingInventoryRepairsUnusablePlacementWithoutLosingTypedLifecy
 				Placements: map[string]string{"lease": "backend-a"},
 				lifecycles: map[string]LifecycleObservation{
 					"lease": {Kind: LifecycleObservationTyped, ID: id},
+				},
+				runtimePrincipals: map[string]runtimePrincipal{
+					"lease": {tenant: "tenant-test", providerUUID: freshTestProviderUUID},
 				},
 			})
 			requireLifecycleVerdict(t, reopened, "lease", id, LifecycleVerdictAuthorized)

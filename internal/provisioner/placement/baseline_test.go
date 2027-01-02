@@ -19,6 +19,7 @@ import (
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
+	"github.com/manifest-network/fred/internal/provisioner/inventory"
 )
 
 func projectForBaselineTest(
@@ -724,11 +725,11 @@ func TestStore_ConfigureBackendTopologyValidatesNamesAndProjectionMembership(t *
 
 	s := newTestStore(t)
 	require.NoError(t, configureBackendTopologyForTest(s, []string{"backend-a"}))
-	_, err := projectForBaselineTest(t, s, InventoryProjection{
-		complete:   true,
-		Placements: map[string]string{"lease": "backend-b"},
-	})
-	require.ErrorIs(t, err, ErrBackendNotInTopology)
+	collection := inventoryProjectorForTest(t, s).BeginCollection()
+	err := collection.RecordProvision("backend-b", testBackendStorageID("backend-b"), []backend.ProvisionInfo{{
+		LeaseUUID: "lease", BackendName: "backend-b",
+	}})
+	require.ErrorIs(t, err, inventory.ErrInvalidSession)
 	assert.False(t, s.CurrentAdmissionBaseline().Valid())
 
 	baseline := requireAdmissionBaseline(t, s, "backend-a")

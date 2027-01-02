@@ -120,7 +120,7 @@ func newReporterRecoveryFixture(
 		require.NoError(t, initial.RecordRetention(backendName, storageID, nil))
 	}
 	require.NoError(t, initial.SealInventory())
-	_, err = initial.Project(ReconciliationProjection{})
+	_, err = initial.Project()
 	require.NoError(t, err)
 	initial.End()
 	require.True(t, store.CurrentAdmissionBaseline().Valid())
@@ -165,7 +165,7 @@ func (fixture *reporterRecoveryFixture) sweep(
 		require.NoError(t, sweep.RecordRetention(backendName, storageID, nil))
 	}
 	require.NoError(t, sweep.SealInventory())
-	projected, err := sweep.Project(ReconciliationProjection{Placements: placements})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	t.Cleanup(sweep.End)
 	return projected
@@ -236,7 +236,7 @@ func TestInterruptedSweepRecoveryNeedsBothEndpointsFromEachReporter(t *testing.T
 					require.NoError(t, sweep.RecordRetention(reporterRecoveryBackend, storageA, nil))
 				}
 				require.NoError(t, sweep.SealInventory())
-				_, err = sweep.Project(ReconciliationProjection{})
+				_, err = sweep.Project()
 				require.NoError(t, err)
 				assert.Equal(t, retentionAnswered, fixture.reopened.CurrentAdmissionBaseline().Valid(),
 					"a reporter's retained positives stay unobserved until its retention endpoint answers")
@@ -262,7 +262,7 @@ func TestInterruptedSweepRecoveryBindsEachReporterToItsPinnedStorage(t *testing.
 				require.NoError(t, sweep.RecordProvision(reporterRecoveryBackend, storageID, nil))
 				require.NoError(t, sweep.RecordRetention(reporterRecoveryBackend, storageID, nil))
 				require.NoError(t, sweep.SealInventory())
-				_, err = sweep.Project(ReconciliationProjection{})
+				_, err = sweep.Project()
 				if pinned {
 					require.NoError(t, err)
 				} else {
@@ -462,9 +462,7 @@ func TestClearedInventoryMarkerRetiresItsReporterJournal(t *testing.T) {
 		reporterRecoveryProvision(reporterRecoveryLease, reporterRecoveryBackend)))
 	require.NoError(t, sweep.RecordRetention(reporterRecoveryBackend, storageID, nil))
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(ReconciliationProjection{
-		Placements: map[string]string{reporterRecoveryLease: reporterRecoveryBackend},
-	})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	sweep.End()
 	metadata = persistedTopologyMetadata(t, store)

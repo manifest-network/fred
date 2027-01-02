@@ -33,7 +33,7 @@ func TestReconcilerRotatingOverlapRecoversCleanLease(t *testing.T) {
 			r, err := newTestReconciler(t, ReconcilerConfig{}, chain, noopAck, router, nil, store)
 			require.NoError(t, err)
 			projectTestPlacementInventory(t, r.coordinator, []string{"backend-a"},
-				placement.ReconciliationProjection{Placements: map[string]string{
+				placementstore.Reports{Placements: map[string]string{
 					first: "backend-a", second: "backend-a",
 				}})
 			row := func(id string) backend.ProvisionInfo {

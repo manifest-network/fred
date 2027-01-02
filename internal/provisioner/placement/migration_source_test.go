@@ -176,7 +176,7 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 			case "pending-attempt":
 				p.Attempt = p.Backend
 			case "claimed":
-				s.attemptClaims[lease] = AttemptClaim{}
+				s.attemptClaims[lease] = attemptReservation{}
 			case "principal":
 				c.principal = runtimePrincipal{}
 			case "missing-generation":
@@ -190,7 +190,7 @@ func TestMigrationSourceRequestRejectsDrift(t *testing.T) {
 			case "fence":
 				s.unprojectedFencedReporters = map[string]struct{}{"removed": {}}
 			case "inventory":
-				s.unprojectedPositives = map[string]map[uint64]map[inventoryPositiveObservation]struct{}{lease: {42: {}}}
+				s.unprojectedPositives = map[string]map[uint64]inventoryReceipts{lease: {42: {}}}
 			case "pending-maintenance", "disk-placement", "disk-lifecycle":
 				require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
 					switch what {
@@ -263,6 +263,24 @@ func TestMigrationSourceRequestAfterOrdinaryRestore(t *testing.T) {
 	require.Equal(t, migrationSourcePlan{intent: intent, generation: lifecycleIDFromOperation(t, id), original: request}, got)
 }
 
+func TestMigrationSourceCannotUseLocalRetention(t *testing.T) {
+	f := newMigrationPlacement(t)
+	s := f.store
+	lease := f.plan.intent.SourceLease
+	s.releaseRestoreSource(f.held)
+	projectRetentionOnlyInventoryForTest(t, s, lease, "backend-a")
+	f.plan.intent.PlacementRevision = s.Lookup(lease).Revision()
+	var err error
+	f.held, err = s.reserveRestoreSource(lease)
+	require.NoError(t, err)
+	defer s.releaseRestoreSource(f.held)
+	require.False(t, s.CurrentLifecycle(lease).Authorized())
+	require.False(t, maintenanceAuthorityAvailable(s.Lookup(lease), s.lifecycleCache[lease], s.providerUUID))
+	got, err := f.read()
+	require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+	require.Zero(t, got)
+}
+
 // Keep each cache entry and its durable bytes in agreement. A final byte
 // comparison alone must not make the cross-record checks pass these tests.
 func TestMigrationSourceRequestRejectsInconsistentRows(t *testing.T) {
@@ -299,6 +317,15 @@ func TestMigrationSourceRequestRejectsInconsistentRows(t *testing.T) {
 			}))
 			s.cache[lease], s.lifecycleCache[lease] = p, c
 			f.held, err = s.reserveRestoreSource(lease)
+			switch what {
+			case "different-generation", "different-tenant", "different-provider":
+				// The store now detects these contradictions before issuing a
+				// reservation, even for a local restore.
+				require.ErrorIs(t, err, ErrRestoreSourceUnavailable)
+				require.Nil(t, f.held)
+				require.NotContains(t, s.restoreClaims, lease)
+				return
+			}
 			require.NoError(t, err)
 			defer s.releaseRestoreSource(f.held)
 			got, err := f.read()

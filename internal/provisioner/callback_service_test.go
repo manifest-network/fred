@@ -371,7 +371,7 @@ func projectCallbackLifecycleGeneration(
 		t, reconciliation, sweep, backendName,
 		testBackendStorageID(backendName), []backend.ProvisionInfo{{
 			LeaseUUID: leaseUUID, BackendName: backendName,
-			ProviderUUID: testProviderUUID, Tenant: "tenant-test",
+			ProviderUUID: reconciliation.ProviderUUID(), Tenant: "tenant-test",
 			LifecycleGeneration: &backend.LifecycleGenerationObservation{
 				Kind: backend.LifecycleGenerationTyped,
 				ID:   generation.String(),
@@ -380,9 +380,7 @@ func projectCallbackLifecycleGeneration(
 	)
 	require.Equal(t, placement.BackendInventoryAuthoritative, disposition)
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{
-		Placements: map[string]string{leaseUUID: backendName},
-	})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 }
 
@@ -1380,7 +1378,7 @@ func TestCallbackService_PlacementConflictWithdrawsLifecycleObservationAuthority
 	require.NoError(t, err)
 
 	projectTestPlacementInventory(t, testReconciliationCoordinator(t, store), []string{"backend-a", "backend-b"},
-		placement.ReconciliationProjection{Conflicts: map[string][]string{
+		placementstore.Reports{Conflicts: map[string][]string{
 			"11111111-1111-4111-8111-111111111111": {"backend-a", "backend-b"},
 		}})
 	events := &callbackEventRecorder{}
@@ -1602,9 +1600,7 @@ func TestCallbackService_RecoveredFailureFencesOlderPositiveInventory(t *testing
 	}()
 	<-getLeaseEntered
 
-	_, err = sweep.Project(placement.ReconciliationProjection{
-		Placements: map[string]string{"66666666-6666-4666-8666-666666666666": "backend-a"},
-	})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 	assert.Equal(t, placement.StateAttempting, store.Lookup("66666666-6666-4666-8666-666666666666").State())
 

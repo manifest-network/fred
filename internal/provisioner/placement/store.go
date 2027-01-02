@@ -164,7 +164,7 @@ type inventoryFence struct {
 	revision         uint64
 	epoch            uint64
 	sweepID          uint64
-	recoveryRequired bool
+	inheritedPending bool
 }
 
 type inventoryPositiveClass uint8
@@ -180,7 +180,19 @@ type inventoryPositiveObservation struct {
 	class       inventoryPositiveClass
 }
 
-type inventoryProjectionMarker struct{ _ byte }
+type deferredSourceRetention struct {
+	reservation *restoreSourceReservation
+	source      restoreSourceIdentity
+}
+
+// The marker identifies one committed projection, including the local
+// retention routes it proved. No inventory rows survive in these routes.
+type inventoryProjectionMarker struct {
+	epoch              uint64
+	sweepID            uint64
+	retained           map[string]restoreSourceIdentity
+	deferredRetentions map[string]deferredSourceRetention
+}
 
 // Valid reports whether the fence was explicitly issued by a placement store.
 // A store still revalidates the issuer and authority epoch when consuming it.
@@ -208,66 +220,24 @@ type LifecycleObservation struct {
 	ID   lifecycle.ID
 }
 
-// inventoryProjection is one fleet observation to be applied at a single
-// causal boundary. Complete must be true only when every backend in the
-// configured topology was authoritatively observed. A complete projection
-// establishes the durable admission baseline in the same transaction as its
-// placement mutations. Placements contains unique positive owners. A positive
-// observation from the exact attempted backend may confirm that attempt only
-// when its paired lifecycle generation is durably intact; otherwise the owner
-// is recorded while the exact attempt remains available for callback recovery.
-// Conflicts contains leases reported by at least two authoritative backends.
-// UntrustedPositives contains positive membership reported by an endpoint whose
-// response was rejected as placement authority (for example, because its two
-// inventory endpoints disagreed). Those facts become a durable quarantine:
-// they cannot establish an owner, but they also cannot be discarded as absence.
-// Inventory silence is deliberately not representable: it cannot clear an
-// attempt or a durable quarantine because an earlier backend request may commit
-// after the inventory response.
-//
-// Lifecycle generations and runtime principals are deliberately not public
-// inputs. The Store-bound private projector derives them from the exact
-// provision rows sealed
-// into AbsenceEvidence, so a caller cannot splice identity from another lease,
-// backend, or collection epoch into an otherwise valid projection.
+// inventoryProjection is derived from one sealed collector session while the
+// Store holds its mutation lock. There is no separate list of chosen owners.
 type inventoryProjection struct {
-	Placements map[string]string
-	Conflicts  map[string][]string
-	// UntrustedPositives requires one or more configured backend names per
-	// lease. It is distinct from Conflicts so a single rejected reporter cannot
-	// be accidentally promoted to an authoritative owner by projection.
-	UntrustedPositives map[string][]string
-	// retentionPositives is derived inside ReconciliationSweep from the sealed
-	// snapshot whenever the fleet observation is incomplete. A retention is a
-	// conservative positive but cannot establish current ownership while any
-	// peer is silent. Unlike a rejected endpoint, a trusted retention can
-	// reaffirm an already confirmed owner. Keeping this field private prevents
-	// callers from omitting or manufacturing that classification.
-	retentionPositives map[string][]string
-	// AbsenceEvidence is an opaque snapshot minted by the exact topology-bound
-	// inventory collector. Only ReconciliationSweep.Project can consume it;
-	// callers cannot
-	// assemble, omit, or mix its independent endpoint observations.
-	AbsenceEvidence inventory.Snapshot
-
-	// Derived only after AbsenceEvidence is matched to the exact collector bound
-	// to this Store. No caller can independently choose these authority facts.
+	AbsenceEvidence          inventory.Snapshot
 	complete                 bool
 	backendStorageIdentities map[string]backendidentity.ID
 	emptyBackends            []string
-	lifecycles               map[string]LifecycleObservation
-	runtimePrincipals        map[string]RuntimePrincipalObservation
-	// causalExclusions is derived from the exact operation boundary captured by
-	// ReconciliationSweep. Those positives were deliberately omitted from
-	// mutation policy; only a fact already represented by the exact durable
-	// aggregate may discharge their sweep marker.
-	causalExclusions map[string]struct{}
+	coverage                 inventory.PairedTopologyObservation
 }
 
-// projectionResult reports leases left unchanged because their durable
-// evidence was newer than the input inventory or was exclusively claimed by a
-// restore source or callback recovery.
+// projectionResult binds the committed placement view and its authority to
+// the inventory that produced them. Later writers cannot change this view.
 type projectionResult struct {
+	records  map[string]Placement
+	baseline AdmissionBaseline
+	eligible map[string]struct{}
+	complete bool
+
 	// Fenced contains the lease UUIDs whose submitted observations were not
 	// applied at this inventory boundary.
 	Fenced map[string]struct{}
@@ -749,6 +719,14 @@ type AttemptClaim struct {
 	sameBackendOwner bool
 }
 
+// This process-local slot lives as long as the claim. Starting a restore
+// retry consumes just the right to send. Settlement and release still
+// require the original, immutable claim.
+type attemptReservation struct {
+	claim       AttemptClaim
+	restoreSent bool
+}
+
 type attemptClaimKind uint8
 
 const (
@@ -820,41 +798,26 @@ func (claim AttemptClaim) HasSameBackendOwner() bool {
 // returns an ambiguous outcome. The target attempt remains durable across
 // process restarts and is the authority after dispatch returns.
 type RestoreClaim struct {
-	issuer          *Store
-	sourceLeaseUUID string
-	targetLeaseUUID string
-	backendName     string
-	operationID     operation.OperationID
-	requestSnapshot BackendRequestSnapshot
-	callbackPair    CallbackPair
-	sourceRevision  RecordRevision
-	targetRevision  RecordRevision
-	nonce           uint64
+	reservation *restoreSourceReservation
+	source      restoreSourceIdentity
+	target      AttemptToken
+	nonce       uint64
 }
 
-// Valid reports whether the claim carries every fact required to identify an
-// exact restore dispatch. The issuing store still checks its live reservation
-// before consuming the claim.
+// Valid checks the join, not its freshness. Only the Store knows whether
+// this claim still owns the source and this exact target is still pending.
 func (claim RestoreClaim) Valid() bool {
-	return claim.issuer != nil && claim.sourceLeaseUUID != "" &&
-		claim.targetLeaseUUID != "" && claim.sourceLeaseUUID != claim.targetLeaseUUID &&
-		claim.backendName != "" && claim.operationID.Valid() &&
-		claim.requestSnapshot.Valid() &&
-		claim.callbackPair.ValidFor(claim.operationID) &&
-		claim.sourceRevision.Valid() && claim.targetRevision.Valid() && claim.nonce != 0 &&
-		claim.sourceRevision.issuer == claim.issuer.recordIssuer &&
-		claim.sourceRevision.leaseUUID == claim.sourceLeaseUUID &&
-		claim.targetRevision.issuer == claim.issuer.recordIssuer &&
-		claim.targetRevision.leaseUUID == claim.targetLeaseUUID
+	source, target := claim.source, claim.target
+	return claim.nonce != 0 && target.Valid() && target.operationKind == operation.KindRestore &&
+		source.revision.Valid() && source.revision.issuer == target.issuer.recordIssuer &&
+		source.revision.leaseUUID == target.restoreSourceLeaseUUID && source.backendName == target.backendName
 }
 
-// Backend returns the confirmed source owner bound to the claim. An invalid
-// claim returns an empty backend.
 func (claim RestoreClaim) Backend() string {
 	if !claim.Valid() {
 		return ""
 	}
-	return claim.backendName
+	return claim.target.backendName
 }
 
 // Placement is an immutable snapshot of one cached placement record. Backend
@@ -956,16 +919,6 @@ func (p Placement) CanResolveUntrustedPositive(backendName string) bool {
 	return backendName != "" && p.Conflict && p.untrustedPositive &&
 		!p.ConflictOwnersUnknown && len(p.ConflictBackends) == 1 &&
 		p.ConflictBackends[0] == backendName
-}
-
-// representsRetention is the shared semantic rule for preserving a confirmed
-// owner and discharging its redundant inventory evidence. Accepted retention
-// from that sole owner adds no placement or lifecycle authority. An attempt,
-// quarantine, or different reporter is not equivalent to this retained owner.
-// Callers must derive reporters from accepted sealed retention evidence.
-func (p Placement) representsRetention(reporters []string) bool {
-	return p.State() == StateConfirmed && p.Attempt == "" &&
-		len(reporters) == 1 && reporters[0] == p.Backend
 }
 
 // Revision returns the opaque per-record revision used by conditional writes.
@@ -1097,7 +1050,9 @@ type Store struct {
 	// inventoryReporters is the durable write-ahead journal of backends whose
 	// positives the pending sweep chain may not have projected. It narrows
 	// what an inherited marker must re-observe to exactly those reporters.
-	inventoryReporters sweepReporterJournal
+	inventoryReporters  sweepReporterJournal
+	inventoryDisputes   map[string]inventoryDispute
+	attemptAbsenceWaits map[string]attemptAbsenceWait
 	// retiredBackends are the operator-attested retirements carried by every
 	// metadata write.
 	retiredBackends map[string]retiredBackend
@@ -1116,12 +1071,12 @@ type Store struct {
 	// positive of the sweep chain pending at open. A fenced backend is never
 	// asked in this process, so no later chain can involve it.
 	inheritedFencedReporters map[string]struct{}
-	// unprojectedPositives is the lease-local same-process half of the durable
+	// unprojectedPositives is the lease-local half of the durable
 	// sweep marker. Sweep-owned collection installs typed reporter affinity here
 	// before an opaque endpoint receipt returns, so policy code cannot race the
-	// observation-to-projection window. A crash loses this map but not the durable
-	// pending marker.
-	unprojectedPositives map[string]map[uint64]map[inventoryPositiveObservation]struct{}
+	// observation-to-projection window. At open, empty observations protect
+	// unresolved attempts on reporters whose responses could have been lost.
+	unprojectedPositives map[string]map[uint64]inventoryReceipts
 	// restoreClaims holds one closed reservation stage per source: authorization
 	// reserves its exact record before target chain I/O; durable admission then
 	// replaces that stage with the full synchronous dispatch claim. The durable
@@ -1133,7 +1088,7 @@ type Store struct {
 	// lifecycle generation but its ephemeral Registry record is gone.
 	// ReconciliationSweep.Project observes these claims and fences all submitted evidence
 	// until chain and placement settlement finish.
-	attemptClaims map[string]AttemptClaim
+	attemptClaims map[string]attemptReservation
 	attemptNonce  uint64
 	recordIssuer  uint64
 	// operationCoordinator is a one-shot construction binding. Callback and
@@ -1415,7 +1370,7 @@ func loadStoreWithExpectedAuthority(
 		lifecycleCache:        lifecycleCache,
 		inventoryRevisions:    make(map[string]uint64),
 		activeSnapshots:       make(map[uint64]uint64),
-		unprojectedPositives:  make(map[string]map[uint64]map[inventoryPositiveObservation]struct{}),
+		unprojectedPositives:  make(map[string]map[uint64]inventoryReceipts),
 		now:                   time.Now,
 		revision:              revision,
 		authorityEpoch:        1,
@@ -1445,6 +1400,8 @@ func loadStoreWithExpectedAuthority(
 		pendingInventorySweepID:   metadata.PendingInventorySweepID,
 		inventoryRecoveryRequired: metadata.PendingInventorySweepID != 0,
 		inventoryReporters:        sweepReporterJournalFromMetadata(metadata),
+		inventoryDisputes:         maps.Clone(metadata.InventoryDisputes),
+		attemptAbsenceWaits:       maps.Clone(metadata.AttemptAbsenceWaits),
 		retiredBackends:           cloneRetiredBackends(metadata.RetiredBackends),
 		unprojectedFencedReporters: func() map[string]struct{} {
 			set := make(map[string]struct{}, len(metadata.UnprojectedFencedReporters))
@@ -1461,7 +1418,7 @@ func loadStoreWithExpectedAuthority(
 			return set
 		}(),
 		restoreClaims:        make(map[string]restoreSourceReservationStage),
-		attemptClaims:        make(map[string]AttemptClaim),
+		attemptClaims:        make(map[string]attemptReservation),
 		recordIssuer:         recordIssuer,
 		runtimeAuthorityPath: authorityPath,
 		runtimeAuthorityFile: authorityFile,
@@ -1481,6 +1438,17 @@ func loadStoreWithExpectedAuthority(
 	s.publishUnprojectedFencedReporters()
 	s.setInventoryRecoveryRequiredLocked(s.inventoryRecoveryRequired)
 	if s.inventoryRecoveryRequired {
+		// A refusal must not remove a target seen before the crash. The
+		// journal identifies possible reporters, never a positive identity.
+		// An empty set prevents rollback until a covering sweep accounts
+		// for the old boundary, without preventing exact confirmation.
+		for lease, p := range s.cache {
+			if p.Attempt != "" && (!s.inventoryReporters.tracked || s.inventoryReporters.recorded(p.Attempt)) {
+				s.unprojectedPositives[lease] = map[uint64]inventoryReceipts{
+					s.pendingInventorySweepID: nil,
+				}
+			}
+		}
 		s.logInventoryRecoveryPendingLocked()
 	}
 	s.logInheritedFencedReporters()
@@ -1778,20 +1746,6 @@ func normalizeBackendNames(names []string) []string {
 	return slices.Sorted(maps.Keys(unique))
 }
 
-func canonicalProjectionBackendNames(names []string) ([]string, error) {
-	seen := make(map[string]struct{}, len(names))
-	for _, name := range names {
-		if strings.TrimSpace(name) == "" {
-			return nil, errors.New("backend name is blank")
-		}
-		if _, duplicate := seen[name]; duplicate {
-			return nil, fmt.Errorf("duplicate backend name %q", name)
-		}
-		seen[name] = struct{}{}
-	}
-	return slices.Sorted(maps.Keys(seen)), nil
-}
-
 func equalPlacementIgnoringRevision(a, b Placement) bool {
 	return a.Backend == b.Backend &&
 		a.Attempt == b.Attempt &&
@@ -1882,10 +1836,15 @@ func (s *Store) List() map[string]Placement {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := clonePlacements(s.cache)
-	for leaseUUID, p := range out {
+	return s.listLocked()
+}
+
+// listLocked copies the cache and attaches Store-bound revisions. Caller holds s.mu.
+func (s *Store) listLocked() map[string]Placement {
+	out := make(map[string]Placement, len(s.cache))
+	for leaseUUID, p := range s.cache {
 		p.recordRevision = s.newRecordRevision(leaseUUID, p.revision)
-		out[leaseUUID] = p
+		out[leaseUUID] = clonePlacement(p)
 	}
 	return out
 }
@@ -1906,11 +1865,12 @@ func (s *Store) beginInventorySession() (inventoryFence, error) {
 		return inventoryFence{}, errors.New("placement inventory sweep identity exhausted")
 	}
 	nextSweepID := s.inventorySweepSequence + 1
-	inheritedRecovery := s.inventoryRecoveryRequired || s.pendingInventorySweepID != 0
+	inheritedPending := s.pendingInventorySweepID != 0
+	inheritedRecovery := s.inventoryRecoveryRequired || (inheritedPending && !s.projectedSweepLocked())
 	// A sweep that inherits nothing unresolved starts an empty journal; one
 	// that supersedes an unresolved chain keeps every reporter it recorded.
 	nextReporters := trackedSweepReporters()
-	if inheritedRecovery {
+	if inheritedPending {
 		nextReporters = s.inventoryReporters.successor()
 	}
 	metadata := s.topologyMetadataLocked()
@@ -1935,7 +1895,7 @@ func (s *Store) beginInventorySession() (inventoryFence, error) {
 	s.advanceAuthorityEpochLocked()
 	s.currentInventoryProjection = nil
 	fence := s.inventoryFenceLocked()
-	fence.recoveryRequired = inheritedRecovery
+	fence.inheritedPending = inheritedPending
 	s.activeSnapshots[fence.revision]++
 	return fence, nil
 }
@@ -2093,27 +2053,45 @@ func (s *Store) installUnprojectedPositivesLocked(
 		}
 		boundaries := s.unprojectedPositives[leaseUUID]
 		if boundaries == nil {
-			boundaries = make(map[uint64]map[inventoryPositiveObservation]struct{})
+			boundaries = make(map[uint64]inventoryReceipts)
 			s.unprojectedPositives[leaseUUID] = boundaries
 		}
 		reporters := boundaries[recorded.sweepID]
 		if reporters == nil {
-			reporters = make(map[inventoryPositiveObservation]struct{})
+			reporters = make(inventoryReceipts)
 			boundaries[recorded.sweepID] = reporters
 		}
-		reporters[inventoryPositiveObservation{
-			backendName: recorded.backendName,
-			class:       class,
-		}] = struct{}{}
+		key := inventoryPositiveObservation{backendName: recorded.backendName, class: class}
+		// A duplicate observation fails closed by clearing any earlier receipt.
+		var earlier *earlierProvision
+		if _, duplicate := reporters[key]; !duplicate && len(boundaries) == 1 && class == inventoryPositiveProvision &&
+			!s.inventoryRecoveryRequired && !s.attemptClaimedLocked(leaseUUID) &&
+			s.cache[leaseUUID].Attempt == recorded.backendName {
+			earlier = &earlierProvision{}
+		}
+		reporters[key] = earlier
 	}
+}
+
+// The current process can distinguish a projected sweep with exact
+// lease barriers from an interrupted collection. A restart loses the
+// projection and always inherits the durable reporter journal instead.
+func (s *Store) projectedSweepLocked() bool {
+	return s.currentInventoryProjection != nil && s.currentInventoryProjection.epoch == s.authorityEpoch
 }
 
 func (s *Store) unprojectedPositiveErrorLocked(leaseUUID string) error {
 	boundaries := s.unprojectedPositives[leaseUUID]
+	if s.inventoryDisputedLocked(leaseUUID) {
+		return fmt.Errorf("%w: disputed lease %q", ErrUnprojectedInventoryPositive, leaseUUID)
+	}
+	if s.leaseAwaitsAttemptAbsenceLocked(leaseUUID) {
+		return fmt.Errorf("%w: lease %q awaits post-retirement inventory", ErrUnprojectedInventoryPositive, leaseUUID)
+	}
 	if !s.inventoryRecoveryRequired && len(boundaries) == 0 {
 		return nil
 	}
-	if s.inventoryRecoveryRequired || s.pendingInventorySweepID == 0 {
+	if s.inventoryRecoveryRequired || s.pendingInventorySweepID == 0 || s.projectedSweepLocked() {
 		return fmt.Errorf("%w: lease %q", ErrUnprojectedInventoryPositive, leaseUUID)
 	}
 	for sweepID := range boundaries {
@@ -2186,14 +2164,14 @@ func (s *Store) endInventorySession(fence inventoryFence, report inventorySessio
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pendingInventorySweepID == fence.sweepID {
+	if s.pendingInventorySweepID == fence.sweepID && !s.projectedSweepLocked() {
 		sealed := report.evidence.Present() &&
 			report.evidence.ValidFor(s.inventoryEvidence)
 		if sealed &&
 			len(report.evidence.LeaseUUIDs(s.inventoryEvidence)) != 0 {
 			report.hasPositive = true
 		}
-		canClear := !fence.recoveryRequired && sealed && !report.hasPositive
+		canClear := !fence.inheritedPending && !s.inventoryRecoveryRequired && sealed && !report.hasPositive
 		if canClear {
 			metadata := s.topologyMetadataLocked()
 			metadata.clearPendingInventorySweep()
@@ -2398,7 +2376,7 @@ func (s *Store) claimAttempt(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, exists := s.cache[leaseUUID]
-	if !exists || p.State() == StateUnusable || p.revision == 0 {
+	if !exists || p.State() == StateUnusable || p.revision == 0 || s.inventoryDisputedLocked(leaseUUID) {
 		return AttemptClaim{}, false, nil
 	}
 
@@ -2471,7 +2449,10 @@ func (s *Store) claimAttempt(
 	if !claim.Valid() {
 		return AttemptClaim{}, false, ErrInvalidAttemptToken
 	}
-	s.attemptClaims[leaseUUID] = claim
+	s.attemptClaims[leaseUUID] = attemptReservation{claim: claim}
+	if earlier := s.earlierProvisionLocked(claim); earlier != nil && earlier.nonce == 0 {
+		earlier.nonce = claim.nonce
+	}
 	return claim, true, nil
 }
 
@@ -2491,7 +2472,7 @@ func (s *Store) releaseAttemptClaim(claim AttemptClaim) bool {
 // after lifecycle retirement invalidates the confirmed generation.
 func (s *Store) releaseAttemptClaimLocked(claim AttemptClaim) bool {
 	current, exists := s.attemptClaims[claim.leaseUUID]
-	if !exists || current != claim {
+	if !exists || current.claim != claim {
 		return false
 	}
 	delete(s.attemptClaims, claim.leaseUUID)
@@ -2522,30 +2503,6 @@ func (s *Store) confirmClaimedAttempt(claim AttemptClaim) (bool, error) {
 	return s.confirmAttemptLocked(claim.attemptToken())
 }
 
-// RefuseClaimedAttempt clears only the exact unresolved attempt reserved by
-// claim. An already-confirmed generation is verified without demoting it. The
-// live claim is consumed for every valid settlement attempt; a failed durable
-// write leaves unresolved authority intact for callback retry.
-func (s *Store) refuseClaimedAttempt(claim AttemptClaim) (bool, error) {
-	if !claim.Valid() || claim.issuer != s {
-		return false, ErrInvalidAttemptToken
-	}
-	if err := s.reattestRuntimeAuthority(); err != nil {
-		s.releaseAttemptClaim(claim)
-		return false, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.consumeAttemptClaimLocked(claim) {
-		return false, nil
-	}
-	if claim.kind == attemptClaimConfirmedGeneration {
-		return true, nil
-	}
-	return s.refuseAttemptLocked(claim.attemptToken())
-}
-
 func (claim AttemptClaim) attemptToken() AttemptToken {
 	if !claim.Valid() || claim.kind != attemptClaimUnresolved {
 		return AttemptToken{}
@@ -2574,7 +2531,7 @@ func (s *Store) consumeAttemptClaimLocked(claim AttemptClaim) bool {
 // Caller holds at least s.mu.RLock. Observation leaves the claim live.
 func (s *Store) matchAttemptClaimLocked(claim AttemptClaim) bool {
 	current, exists := s.attemptClaims[claim.leaseUUID]
-	return exists && current == claim && s.matchesClaimGenerationLocked(claim)
+	return exists && current.claim == claim && s.matchesClaimGenerationLocked(claim)
 }
 
 // Caller holds at least s.mu.RLock and has checked the exact ticket.
@@ -2584,7 +2541,7 @@ func (s *Store) matchesClaimGenerationLocked(claim AttemptClaim) bool {
 		return matches
 	}
 	p, exists := s.cache[claim.leaseUUID]
-	if !exists || p.revision != claim.revision.value || p.State() != StateConfirmed ||
+	if !exists || p.revision != claim.revision.value || p.State() != StateConfirmed || s.inventoryDisputedLocked(claim.leaseUUID) ||
 		p.Backend != claim.backendName || p.Attempt != "" {
 		return false
 	}
@@ -2660,7 +2617,8 @@ func (s *Store) beginReservedRestore(
 	if s.restoreSourceClaimedLocked(targetLeaseUUID) {
 		return RestoreClaim{}, fmt.Errorf("%w: lease %q", ErrRestoreTargetClaimed, targetLeaseUUID)
 	}
-	if err := s.unprojectedPositiveErrorLocked(sourceLeaseUUID); err != nil {
+	if err := s.unprojectedPositiveErrorLocked(sourceLeaseUUID); err != nil &&
+		!s.reservedSourceRetentionOnlyLocked(reserved, reserved.restoreSourceIdentity) {
 		return RestoreClaim{}, err
 	}
 	if err := s.unprojectedPositiveErrorLocked(targetLeaseUUID); err != nil {
@@ -2670,6 +2628,9 @@ func (s *Store) beginReservedRestore(
 	source, err := s.reservedSourceLocked(reserved)
 	if err != nil {
 		return RestoreClaim{}, err
+	}
+	if !reserved.allows(source, requestSnapshot, s.providerUUID) {
+		return RestoreClaim{}, ErrRestoreSourceUnavailable
 	}
 	target, targetExists := s.cache[targetLeaseUUID]
 	if targetExists || target.State() != StateAbsent {
@@ -2691,16 +2652,15 @@ func (s *Store) beginReservedRestore(
 	}
 
 	claim := RestoreClaim{
-		issuer:          s,
-		sourceLeaseUUID: sourceLeaseUUID,
-		targetLeaseUUID: targetLeaseUUID,
-		backendName:     source.Backend,
-		operationID:     operationID,
-		requestSnapshot: requestSnapshot,
-		callbackPair:    callbackPair,
-		sourceRevision:  reserved.revision,
-		targetRevision:  s.newRecordRevision(targetLeaseUUID, targetRevision),
-		nonce:           nonce,
+		reservation: reserved,
+		source:      reserved.restoreSourceIdentity,
+		target: AttemptToken{
+			issuer: s, leaseUUID: targetLeaseUUID, backendName: source.Backend,
+			operationID: operationID, operationKind: operation.KindRestore,
+			restoreSourceLeaseUUID: sourceLeaseUUID, requestSnapshot: requestSnapshot,
+			callbackPair: callbackPair, revision: s.newRecordRevision(targetLeaseUUID, targetRevision),
+		},
+		nonce: nonce,
 	}
 	if !claim.Valid() {
 		// This is unreachable after the validation above. Returning an error is
@@ -2710,114 +2670,6 @@ func (s *Store) beginReservedRestore(
 	s.restoreNonce = nonce
 	s.restoreClaims[sourceLeaseUUID] = claim
 	return claim, nil
-}
-
-// ConfirmRestore consumes the exact live source claim and promotes the target
-// attempt after synchronous backend acceptance. If an exact fast callback has
-// already settled the target, it leaves that result untouched and still
-// consumes the source claim successfully.
-func (s *Store) confirmRestore(claim RestoreClaim) (bool, error) {
-	return s.settleRestore(claim, restoreSettlementConfirm)
-}
-
-// RefuseRestore consumes the exact live source claim and clears the target
-// attempt after a definitive synchronous refusal. An exact fast callback wins:
-// its already-settled target is never deleted or rewritten.
-func (s *Store) refuseRestore(claim RestoreClaim) (bool, error) {
-	return s.settleRestore(claim, restoreSettlementRefuse)
-}
-
-// AbandonRestore consumes the exact live source claim without changing the
-// durable target attempt. Call it for an ambiguous synchronous outcome: the
-// exact backend callback or a later matching paired-generation inventory
-// observation owns settlement after dispatch.
-func (s *Store) abandonRestore(claim RestoreClaim) (bool, error) {
-	return s.settleRestore(claim, restoreSettlementAbandon)
-}
-
-type restoreSettlement uint8
-
-const (
-	restoreSettlementConfirm restoreSettlement = iota + 1
-	restoreSettlementRefuse
-	restoreSettlementAbandon
-)
-
-func (s *Store) settleRestore(claim RestoreClaim, settlement restoreSettlement) (bool, error) {
-	if !claim.Valid() || claim.issuer != s {
-		return false, ErrInvalidRestoreClaim
-	}
-	authorityErr := s.reattestRuntimeAuthority()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current, exists := s.restoreClaims[claim.sourceLeaseUUID]
-	if !exists || current != claim {
-		return false, nil
-	}
-	// Source reservations must never leak beyond synchronous dispatch, even if
-	// the target settlement write itself fails. The unresolved durable target
-	// attempt is the conservative recovery state in that case.
-	defer delete(s.restoreClaims, claim.sourceLeaseUUID)
-	if authorityErr != nil {
-		return true, authorityErr
-	}
-
-	if settlement == restoreSettlementAbandon {
-		return true, nil
-	}
-	if s.attemptClaimedLocked(claim.targetLeaseUUID) {
-		return true, fmt.Errorf("%w: lease %q", ErrAttemptClaimed, claim.targetLeaseUUID)
-	}
-
-	targetToken := AttemptToken{
-		issuer:                 s,
-		leaseUUID:              claim.targetLeaseUUID,
-		backendName:            claim.backendName,
-		operationID:            claim.operationID,
-		operationKind:          operation.KindRestore,
-		restoreSourceLeaseUUID: claim.sourceLeaseUUID,
-		payloadFingerprint:     PayloadFingerprint{},
-		requestSnapshot:        claim.requestSnapshot,
-		callbackPair:           claim.callbackPair,
-		revision:               claim.targetRevision,
-	}
-	target, matches := s.matchAttemptTokenLocked(targetToken)
-	if !matches {
-		// Exact callback settlement (or a later authoritative mutation) wins. A
-		// synchronous response must never recreate or delete that result.
-		return true, nil
-	}
-	if target.State() == StateUnusable {
-		return true, fmt.Errorf("%w: lease %q", ErrUnusablePlacement, claim.targetLeaseUUID)
-	}
-
-	switch settlement {
-	case restoreSettlementConfirm:
-		_, err := s.promoteExactAttemptLocked(attemptPromotionGuard{
-			leaseUUID:        claim.targetLeaseUUID,
-			backendName:      claim.backendName,
-			operationID:      claim.operationID,
-			expectedRevision: claim.targetRevision,
-			mutation:         "confirm restore placement",
-		})
-		return true, err
-
-	case restoreSettlementRefuse:
-		if target.Backend == "" {
-			if err := s.deleteLocked(claim.targetLeaseUUID, "refuse restore placement"); err != nil {
-				return true, err
-			}
-			return true, nil
-		}
-		return true, s.clearRefusedAttemptLocked(
-			claim.targetLeaseUUID, target, claim.backendName, claim.operationID,
-			"refuse restore placement",
-		)
-
-	default:
-		return true, ErrInvalidRestoreClaim
-	}
 }
 
 // Caller holds at least s.mu.RLock.
@@ -2968,32 +2820,6 @@ func (s *Store) confirmAttemptLocked(token AttemptToken) (bool, error) {
 	})
 }
 
-// Caller holds s.mu.
-func (s *Store) refuseAttemptLocked(token AttemptToken) (bool, error) {
-	p, matches := s.matchAttemptTokenLocked(token)
-	if !matches {
-		return false, nil
-	}
-	if p.State() == StateUnusable {
-		return false, fmt.Errorf("%w: lease %q", ErrUnusablePlacement, token.leaseUUID)
-	}
-
-	if p.Backend == "" {
-		if err := s.deleteLocked(token.leaseUUID, "refuse typed placement attempt"); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-
-	if err := s.clearRefusedAttemptLocked(
-		token.leaseUUID, p, token.backendName, token.operationID,
-		"refuse typed placement attempt",
-	); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 // clearRefusedAttemptLocked clears a refused exact attempt from a placement
 // that keeps its confirmed owner, together with the attempt's lifecycle
 // marker. Caller holds s.mu and has matched the exact attempt.
@@ -3041,16 +2867,20 @@ func (s *Store) clearRefusedAttemptLocked(
 // section. Caller holds s.mu.
 func (s *Store) matchAttemptTokenLocked(token AttemptToken) (Placement, bool) {
 	p, exists := s.cache[token.leaseUUID]
-	if !exists || p.revision != token.revision.value ||
-		p.Attempt != token.backendName || p.attemptOperationID != token.operationID ||
-		p.attemptOperationKind != token.operationKind ||
-		p.attemptRestoreSourceLeaseUUID != token.restoreSourceLeaseUUID ||
-		p.attemptPayloadFingerprint != token.payloadFingerprint ||
-		p.attemptRequestSnapshot != token.requestSnapshot ||
-		p.attemptCallbackPair != token.callbackPair {
+	if !exists || p.revision != token.revision.value || s.inventoryDisputedLocked(token.leaseUUID) ||
+		p.Attempt != token.backendName || !p.matchesOperation(token) {
 		return Placement{}, false
 	}
 	return p, true
+}
+
+// Promotion preserves the immutable request even after the attempt and
+// its old revision are gone. A newly discovered generation has no such proof.
+func (p Placement) matchesOperation(token AttemptToken) bool {
+	return p.attemptOperationID == token.operationID && p.attemptOperationKind == token.operationKind &&
+		p.attemptRestoreSourceLeaseUUID == token.restoreSourceLeaseUUID &&
+		p.attemptPayloadFingerprint == token.payloadFingerprint &&
+		p.attemptRequestSnapshot == token.requestSnapshot && p.attemptCallbackPair == token.callbackPair
 }
 
 // consumePruneAbsence performs the final proof validation and record deletion
@@ -3077,7 +2907,7 @@ func (s *Store) consumePruneAbsence(proof PruneAbsenceProof) (bool, error) {
 		return false, nil
 	}
 	leaseUUID := proof.record.leaseUUID
-	if s.restoreSourceClaimedLocked(leaseUUID) || s.attemptClaimedLocked(leaseUUID) {
+	if s.restoreSourceClaimedLocked(leaseUUID) || s.attemptClaimedLocked(leaseUUID) || s.inventoryDisputedLocked(leaseUUID) {
 		return false, nil
 	}
 	var pendingMaintenance map[string]struct{}
@@ -3101,18 +2931,6 @@ func (s *Store) consumePruneAbsence(proof PruneAbsenceProof) (bool, error) {
 	return true, nil
 }
 
-type projectionMutation struct {
-	placement Placement
-	encoded   []byte
-	revision  uint64
-}
-
-type projectionLifecycleMutation struct {
-	capability lifecycleCapability
-	encoded    []byte
-	persist    bool
-}
-
 // projectInventory computes a placement projection against fence and persists
 // every material write in one bbolt transaction. When Complete is true, that
 // same transaction also establishes the durable admission baseline for the
@@ -3120,16 +2938,12 @@ type projectionLifecycleMutation struct {
 // cache, baseline, or revision-clock change is visible unless the transaction
 // commits. A partial projection never erases an existing matching baseline.
 func (s *Store) projectInventory(
-	fence inventoryFence,
-	input inventoryProjection,
+	fence inventoryFence, snapshot inventory.Snapshot, boundary operation.ReconciliationBoundary,
 ) (projectionResult, error) {
 	if err := s.reattestRuntimeAuthority(); err != nil {
 		return projectionResult{}, err
 	}
-	projection, err := normalizeInventoryProjection(input)
-	if err != nil {
-		return projectionResult{}, err
-	}
+	projection := inventoryProjection{AbsenceEvidence: snapshot}
 	if !fence.valid() || fence.issuer != s {
 		return projectionResult{}, ErrInvalidInventoryFence
 	}
@@ -3149,12 +2963,6 @@ func (s *Store) projectInventory(
 	if err := s.validateProjectionBackendsLocked(projection); err != nil {
 		return projectionResult{}, err
 	}
-	if err := s.validateProjectionAggregateLocked(projection); err != nil {
-		return projectionResult{}, err
-	}
-	if err := s.validateRuntimePrincipalObservationsLocked(fence, projection); err != nil {
-		return projectionResult{}, err
-	}
 	var pendingMaintenance map[string]struct{}
 	if err := s.viewRuntimeAuthority(func(tx *bolt.Tx) error {
 		var loadErr error
@@ -3164,389 +2972,42 @@ func (s *Store) projectInventory(
 		return projectionResult{}, mutationFailure("read pending maintenance fences", err)
 	}
 
-	result := projectionResult{Fenced: make(map[string]struct{})}
-	// An in-flight operation owns its transition, but must not prevent a later
-	// exact inventory from removing an observation-only quarantine. These
-	// Store-issued proofs preserve the operation and lifecycle byte-for-byte;
-	// they are independent of caller-selected positive projection policy.
-	reaffirmations := make(map[string]quarantineReaffirmation)
-	for leaseUUID := range projection.causalExclusions {
-		proof := s.observeQuarantineReaffirmationLocked(fence, projection.AbsenceEvidence, leaseUUID)
-		if _, valid := proof.placementLocked(s); valid {
-			reaffirmations[leaseUUID] = proof
+	batch := inventoryBatch{revision: s.revision,
+		result: projectionResult{Fenced: make(map[string]struct{}), unresolvedPositives: make(map[string]struct{})},
+	}
+	// Silence cannot cancel an outstanding denial. Include its key even
+	// when the current sweep found no positive for the lease.
+	keys := snapshot.LeaseUUIDs(s.inventoryEvidence)
+	for lease, dispute := range s.inventoryDisputes {
+		if record, exists := s.cache[lease]; dispute.matches(record, exists) {
+			keys = append(keys, lease)
 		}
 	}
-	keySet := make(map[string]struct{},
-		len(projection.Placements)+len(projection.Conflicts)+
-			len(projection.UntrustedPositives)+len(projection.retentionPositives))
-	for leaseUUID := range projection.Placements {
-		keySet[leaseUUID] = struct{}{}
-	}
-	for leaseUUID := range projection.Conflicts {
-		keySet[leaseUUID] = struct{}{}
-	}
-	for leaseUUID := range projection.UntrustedPositives {
-		keySet[leaseUUID] = struct{}{}
-	}
-	for leaseUUID := range projection.retentionPositives {
-		keySet[leaseUUID] = struct{}{}
-	}
-	for leaseUUID := range reaffirmations {
-		keySet[leaseUUID] = struct{}{}
-	}
-	keys := slices.Sorted(maps.Keys(keySet))
-
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
 	now := s.now().UTC()
-	nextRevision := s.revision
-	mutations := make(map[string]projectionMutation, len(keys))
-	lifecycleMutations := make(map[string]projectionLifecycleMutation, len(keys))
-	for _, leaseUUID := range keys {
-		if existing, exists := s.cache[leaseUUID]; exists {
-			if _, lost := existing.LostBackend(); lost {
-				// A lost placement is terminal and absorbs every observation.
-				// Nothing may rewrite it, fence it, or hold recovery on it: the
-				// retirement attested the owner's storage is gone, and a copy a
-				// survivor still reports becomes an ordinary orphan once the lease
-				// is closed.
-				continue
-			}
+	for _, lease := range keys {
+		_, pending := pendingMaintenance[lease]
+		input := s.inventoryInputLocked(fence, projection, lease, pending, boundary.WasInFlight(lease), now)
+		if err := batch.stage(input); err != nil {
+			return projectionResult{}, err
 		}
-		reaffirmed, reaffirmationValid := reaffirmations[leaseUUID].placementLocked(s)
-		if _, excluded := projection.causalExclusions[leaseUUID]; excluded &&
-			projection.Placements[leaseUUID] != "" && !reaffirmationValid {
-			result.markFenced(leaseUUID)
-			continue
-		}
-		if _, pending := pendingMaintenance[leaseUUID]; pending {
-			result.markFenced(leaseUUID)
-			continue
-		}
-		if s.restoreSourceClaimedLocked(leaseUUID) || s.attemptClaimedLocked(leaseUUID) {
-			result.markFenced(leaseUUID)
-			continue
-		}
-		if s.mutationRevisionLocked(leaseUUID) > fence.revision {
-			result.markFenced(leaseUUID)
-			continue
-		}
+	}
+	if err := s.commitInventoryLocked(fence, projection, &batch); err != nil {
+		return projectionResult{}, err
+	}
+	s.mintPruneAbsenceProofsLocked(&batch.result, fence, projection, pendingMaintenance)
 
-		existing, exists := s.cache[leaseUUID]
-		var candidate Placement
-		acceptedPositive := false
-		switch {
-		case reaffirmationValid:
-			candidate = reaffirmed
-
-		case projection.Conflicts[leaseUUID] != nil:
-			candidate = projectConflict(existing, exists, projection.Conflicts[leaseUUID], now)
-
-		case projection.UntrustedPositives[leaseUUID] != nil:
-			if s.pairedOverlapPreservesOwnerLocked(projection.AbsenceEvidence, leaseUUID) {
-				candidate = existing
-			} else {
-				candidate = projectUntrustedPositive(
-					existing, exists, projectionQuarantineBackends(projection, leaseUUID), now,
-				)
-			}
-
-		case projection.retentionPositives[leaseUUID] != nil:
-			reporters := projection.retentionPositives[leaseUUID]
-			if existing.representsRetention(reporters) {
-				// A trusted retention adds no owner or lifecycle authority to this
-				// exact confirmed record. Reaffirm it under the projection fence;
-				// silence from an unrelated backend cannot revoke restore affinity.
-				candidate = existing
-			} else {
-				candidate = projectUntrustedPositive(existing, exists, reporters, now)
-			}
-
-		case projection.Placements[leaseUUID] != "":
-			backendName := projection.Placements[leaseUUID]
-			if exists && existing.Conflict &&
-				!s.canResolveInventoryQuarantineLocked(projection, leaseUUID, existing, backendName) {
-				// Inventory is not an operator conflict-resolution capability. Preserve
-				// and enlarge an ordinary or multi-candidate quarantine rather than
-				// allowing one later positive to erase historical evidence.
-				if existing.CanResolveUntrustedPositive(backendName) {
-					// The fresh reporter is already represented by this exact
-					// quarantine, but coverage may be insufficient to resolve it.
-					// Preserve its provenance for a later complete observation.
-					candidate = existing
-				} else {
-					candidate = projectConflict(existing, exists, []string{backendName}, now)
-				}
-			} else {
-				candidate = projectPositivePlacement(existing, exists, backendName, now)
-				acceptedPositive = true
-			}
-		}
-
-		var lifecycleMutation projectionLifecycleMutation
-		lifecycleWrite := false
-		if backendName := projection.Placements[leaseUUID]; acceptedPositive {
-			currentCapability, capabilityExists := s.lifecycleCache[leaseUUID]
-			observation, observationPresent := projection.lifecycles[leaseUUID]
-			capability, persist, settlesAttempt := projectPositiveLifecycle(
-				currentCapability, capabilityExists, existing, exists, backendName,
-				observation, observationPresent,
-			)
-			if principalObservation, observed := projection.runtimePrincipals[leaseUUID]; observed {
-				var principalWrite bool
-				capability, principalWrite = applyRuntimePrincipalObservation(
-					capability,
-					principalObservation,
-					!exists || existing.Attempt == "" || settlesAttempt,
-				)
-				persist = persist || principalWrite
-			}
-			if exists && existing.Attempt == backendName && !settlesAttempt {
-				// Positive inventory may record the owner, but it cannot discard the
-				// only exact operation identity when lifecycle evidence is missing or
-				// corrupt. A later authenticated callback must remain able to claim and
-				// repair that generation while settling the chain.
-				candidate.Attempt = existing.Attempt
-				candidate.attemptOperationID = existing.attemptOperationID
-				candidate.attemptOperationKind = existing.attemptOperationKind
-				candidate.attemptRestoreSourceLeaseUUID = existing.attemptRestoreSourceLeaseUUID
-				candidate.attemptPayloadFingerprint = existing.attemptPayloadFingerprint
-				candidate.attemptRequestSnapshot = existing.attemptRequestSnapshot
-				candidate.attemptCallbackPair = existing.attemptCallbackPair
-			}
-			lifecycleWrite = persist &&
-				(!capabilityExists || capability != currentCapability ||
-					capability.needsPersistence)
-			if lifecycleWrite {
-				capability.needsPersistence = false
-			}
-			var capabilityEncoded []byte
-			if lifecycleWrite {
-				var capabilityErr error
-				capabilityEncoded, capabilityErr = encodeLifecycleCapability(capability)
-				if capabilityErr != nil {
-					return projectionResult{}, mutationFailure(
-						"encode inventory lifecycle projection", capabilityErr,
-					)
-				}
-			}
-			lifecycleMutation = projectionLifecycleMutation{
-				capability: capability,
-				encoded:    capabilityEncoded,
-				persist:    lifecycleWrite,
-			}
-		} else if backendName != "" {
-			// A placement conflict prevents this observation from changing
-			// lifecycle authority. It may still durably seal a decodable quarantine
-			// discovered while loading the two authoritative rows, so the invalid
-			// cross-row binding remains explicit rather than being rediscovered only
-			// in process memory after every restart.
-			capability, capabilityExists := s.lifecycleCache[leaseUUID]
-			if capabilityExists && !capability.usable() && capability.needsPersistence {
-				capability.needsPersistence = false
-				capabilityEncoded, capabilityErr := encodeLifecycleCapability(capability)
-				if capabilityErr != nil {
-					return projectionResult{}, mutationFailure(
-						"encode quarantined inventory lifecycle", capabilityErr,
-					)
-				}
-				lifecycleWrite = true
-				lifecycleMutation = projectionLifecycleMutation{
-					capability: capability,
-					encoded:    capabilityEncoded,
-					persist:    true,
-				}
-			}
-		}
-		mutate := !exists || existing.revision == 0 ||
-			!equalPlacementIgnoringRevision(candidate, existing) || lifecycleWrite
-		if !mutate {
-			continue
-		}
-		if nextRevision == math.MaxUint64 {
-			return projectionResult{}, fmt.Errorf("placement revision exhausted")
-		}
-		nextRevision++
-		candidate.revision = nextRevision
-		if lifecycleWrite {
-			lifecycleMutations[leaseUUID] = lifecycleMutation
-		}
-		encoded, err := encodePlacement(candidate)
-		if err != nil {
-			return projectionResult{}, mutationFailure("encode inventory projection", err)
-		}
-		mutations[leaseUUID] = projectionMutation{
-			placement: candidate,
-			encoded:   encoded,
-			revision:  nextRevision,
-		}
+	// Capture the same post-commit revisions as the proofs, before a writer
+	// can change a row or a new collection can supersede the sealed inventory.
+	batch.result.records = s.listLocked()
+	batch.result.baseline = s.currentAdmissionBaselineLocked()
+	batch.result.complete = projection.complete
+	batch.result.eligible = make(map[string]struct{}, len(projection.backendStorageIdentities))
+	for name := range projection.backendStorageIdentities {
+		batch.result.eligible[name] = struct{}{}
 	}
-
-	mutationKeys := slices.Sorted(maps.Keys(mutations))
-	excluded := maps.Clone(projection.causalExclusions)
-	if excluded == nil {
-		excluded = make(map[string]struct{})
-	}
-	for leaseUUID := range result.Fenced {
-		if projection.AbsenceEvidence.LeasePresent(s.inventoryEvidence, leaseUUID) {
-			excluded[leaseUUID] = struct{}{}
-		}
-	}
-	unresolvedPositives := make(map[string]struct{})
-	for leaseUUID := range excluded {
-		if projectionMutationDurablyQuarantinesPositive(
-			mutations, projection.AbsenceEvidence, s.inventoryEvidence, leaseUUID,
-		) {
-			// The quarantine row and marker clear commit in the same bbolt
-			// transaction below. Its candidate set represents the rejected
-			// observation without relying on owner-name equality alone.
-			continue
-		}
-		if !s.excludedPositiveDurablyRepresentedLocked(
-			fence.sweepID, projection.AbsenceEvidence, leaseUUID,
-		) {
-			unresolvedPositives[leaseUUID] = struct{}{}
-		}
-	}
-	result.unresolvedPositives = unresolvedPositives
-	unresolvedPositive := len(unresolvedPositives) != 0
-	nextMetadata := s.topologyMetadataLocked()
-	if projection.complete {
-		if nextMetadata.KnownBackendStorageIDs == nil {
-			nextMetadata.KnownBackendStorageIDs = make(map[string]string, len(projection.backendStorageIdentities))
-		}
-		for backendName, id := range projection.backendStorageIdentities {
-			nextMetadata.KnownBackendStorageIDs[backendName] = id.String()
-		}
-		nextMetadata.BaselineFingerprint = s.topologyFingerprint
-		nextMetadata.BaselineTopologyID = s.topologyID
-		nextMetadata.InventoryTopologyID = s.topologyID
-		nextMetadata.EmptyInventoryBackends = slices.Clone(projection.emptyBackends)
-	}
-	recoveryCovered := projection.complete
-	var excusedReporters []string
-	if !recoveryCovered && !unresolvedPositive {
-		recoveryCovered, excusedReporters = s.inheritedFenceCoveredLocked(projection.AbsenceEvidence)
-	}
-	abandonedReporters := []string(nil)
-	if (!s.inventoryRecoveryRequired || recoveryCovered) && !unresolvedPositive {
-		// Clear only this exact live sweep. When an earlier sweep was abandoned,
-		// missing or mismatched endpoints cannot account for lost observations.
-		// Paired topology coverage can recover the marker despite lease-local
-		// ambiguity only after every current positive is durably represented.
-		// This does not establish a baseline or grant drain/absence authority.
-		nextMetadata.clearPendingInventorySweep()
-		if s.inventoryRecoveryRequired {
-			for _, backendName := range excusedReporters {
-				if _, inherited := s.inheritedFencedReporters[backendName]; inherited {
-					abandonedReporters = append(abandonedReporters, backendName)
-				}
-			}
-		}
-	}
-	answeredReporters := s.reobservedUnprojectedFencedReportersLocked(projection.AbsenceEvidence)
-	nextMetadata.UnprojectedFencedReporters = nextUnprojectedFencedReporters(
-		nextMetadata.UnprojectedFencedReporters, abandonedReporters, answeredReporters,
-	)
-	if err := s.updateRuntimeAuthority(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketName)
-		capabilities := tx.Bucket(lifecycleCapabilityBucketName)
-		if b == nil || capabilities == nil {
-			return errors.New("placement lifecycle buckets missing")
-		}
-		for _, leaseUUID := range mutationKeys {
-			mutation := mutations[leaseUUID]
-			if err := b.Put([]byte(leaseUUID), mutation.encoded); err != nil {
-				return err
-			}
-			if lifecycleMutation, ok := lifecycleMutations[leaseUUID]; ok &&
-				lifecycleMutation.persist {
-				if err := capabilities.Put(
-					[]byte(leaseUUID), lifecycleMutation.encoded,
-				); err != nil {
-					return err
-				}
-			}
-		}
-		if err := putTopologyMetadata(tx, nextMetadata); err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
-		return projectionResult{}, mutationFailure("project placement inventory", err)
-	}
-
-	for _, leaseUUID := range mutationKeys {
-		mutation := mutations[leaseUUID]
-		s.cache[leaseUUID] = mutation.placement
-		if lifecycleMutation, ok := lifecycleMutations[leaseUUID]; ok {
-			s.cacheWrittenLifecycleLocked(leaseUUID, lifecycleMutation.capability)
-		}
-		delete(s.inventoryRevisions, leaseUUID)
-	}
-	s.revision = nextRevision
-	s.pendingInventorySweepID = nextMetadata.PendingInventorySweepID
-	if s.pendingInventorySweepID == 0 {
-		s.inventoryReporters = sweepReporterJournal{}
-	}
-	s.unprojectedFencedReporters = make(map[string]struct{}, len(nextMetadata.UnprojectedFencedReporters))
-	for _, backendName := range nextMetadata.UnprojectedFencedReporters {
-		s.unprojectedFencedReporters[backendName] = struct{}{}
-	}
-	if s.pendingInventorySweepID == 0 {
-		s.inheritedFencedReporters = nil
-	}
-	s.publishUnprojectedFencedReporters()
-	if len(abandonedReporters) != 0 {
-		slog.Warn("interrupted-sweep recovery cleared without fenced reporters; "+
-			"their unprojected positives stay unaccounted until each answers both inventories or is retired",
-			"fenced_reporters", abandonedReporters)
-	}
-	for _, backendName := range answeredReporters {
-		slog.Info("fenced reporter answered both inventories; its unprojected positives are accounted for",
-			"backend", backendName)
-	}
-	if projection.complete {
-		for backendName, id := range projection.backendStorageIdentities {
-			s.backendStorageIDs[backendName] = id
-		}
-		s.baselineFingerprint = nextMetadata.BaselineFingerprint
-		s.baselineTopologyID = nextMetadata.BaselineTopologyID
-		s.inventoryTopologyID = nextMetadata.InventoryTopologyID
-		s.emptyInventoryBackends = make(map[string]struct{}, len(nextMetadata.EmptyInventoryBackends))
-		for _, backendName := range nextMetadata.EmptyInventoryBackends {
-			s.emptyInventoryBackends[backendName] = struct{}{}
-		}
-	}
-	s.setInventoryRecoveryRequiredLocked(nextMetadata.PendingInventorySweepID != 0)
-	s.clearInventoryPositiveBarriersLocked(
-		fence.sweepID, recoveryCovered, unresolvedPositives,
-	)
-	s.currentInventoryProjection = &inventoryProjectionMarker{}
-	s.mintPruneAbsenceProofsLocked(&result, fence, projection, pendingMaintenance)
-	return result, nil
-}
-
-func projectionMutationDurablyQuarantinesPositive(
-	mutations map[string]projectionMutation,
-	snapshot inventory.Snapshot,
-	binding inventory.Binding,
-	leaseUUID string,
-) bool {
-	mutation, present := mutations[leaseUUID]
-	if !present || mutation.placement.State() != StateUnusable ||
-		!snapshot.ValidFor(binding) {
-		return false
-	}
-	candidates := placementCandidateBackends(mutation.placement)
-	reporters := snapshot.LeaseReporters(binding, leaseUUID)
-	if len(reporters) == 0 {
-		return false
-	}
-	for _, backendName := range reporters {
-		if _, represented := candidates[backendName]; !represented {
-			return false
-		}
-	}
-	return true
+	return batch.result, nil
 }
 
 func placementCandidateBackends(record Placement) map[string]struct{} {
@@ -3562,207 +3023,6 @@ func placementCandidateBackends(record Placement) map[string]struct{} {
 		}
 	}
 	return candidates
-}
-
-// excludedPositiveDurablyRepresentedLocked reports whether every positive
-// observation for one excluded lease is already made safe by the current
-// durable aggregate. This is intentionally stricter than backend-name
-// equality: rejected evidence and contradictory lifecycle generations or
-// runtime principals must remain recovery-required.
-// Accepted retention may preserve its exact confirmed owner; a matching trusted
-// provision is redundant when its exact backend and generation are already
-// represented by Backend/Attempt/quarantine.
-// Caller holds s.mu.
-func (s *Store) excludedPositiveDurablyRepresentedLocked(
-	sweepID uint64,
-	snapshot inventory.Snapshot,
-	leaseUUID string,
-) bool {
-	record, exists := s.cache[leaseUUID]
-	if _, lost := record.LostBackend(); exists && lost {
-		// The durable lost fact represents every observation of the lease.
-		return true
-	}
-	observations := s.unprojectedPositives[leaseUUID][sweepID]
-	if len(observations) == 0 ||
-		!snapshot.ValidFor(s.inventoryEvidence) ||
-		!snapshot.LeasePresent(s.inventoryEvidence, leaseUUID) {
-		return false
-	}
-	if s.pairedOverlapPreservesOwnerLocked(snapshot, leaseUUID) {
-		return true
-	}
-	if exists && record.State() == StateUnusable {
-		candidates := placementCandidateBackends(record)
-		represented := true
-		for _, backendName := range snapshot.LeaseReporters(s.inventoryEvidence, leaseUUID) {
-			if _, present := candidates[backendName]; !present {
-				represented = false
-				break
-			}
-		}
-		if represented {
-			// An existing durable quarantine is semantic representation for
-			// every observation class: it exposes no owner-affine authority and
-			// retains every reported backend as a repair candidate.
-			return true
-		}
-	}
-	reporters := make(map[string]struct{}, len(observations))
-	for observation := range observations {
-		reporters[observation.backendName] = struct{}{}
-		switch observation.class {
-		case inventoryPositiveProvision:
-			if !s.trustedProvisionDurablyRepresentedLocked(
-				snapshot, observation.backendName, leaseUUID,
-			) {
-				return false
-			}
-		case inventoryPositiveRetention:
-			if !snapshot.RetentionReporter(s.inventoryEvidence, observation.backendName, leaseUUID) ||
-				snapshot.UntrustedReporter(s.inventoryEvidence, observation.backendName, leaseUUID) ||
-				!record.representsRetention(snapshot.RetentionReporters(s.inventoryEvidence, leaseUUID)) {
-				return false
-			}
-		case inventoryPositiveUntrusted:
-			return false
-		default:
-			return false
-		}
-	}
-	for _, backendName := range snapshot.LeaseReporters(s.inventoryEvidence, leaseUUID) {
-		if _, recorded := reporters[backendName]; !recorded {
-			return false
-		}
-	}
-	return true
-}
-
-// trustedProvisionDurablyRepresentedLocked is the provision-specific
-// ordinary-concurrency discharge rule. Losing this exact row cannot create
-// authority: the placement records its backend, and the row agrees with either the
-// current lifecycle or the exact durable attempt generation. A contradictory
-// principal would have quarantined current authority and is therefore not
-// redundant.
-// Caller holds s.mu.
-func (s *Store) trustedProvisionDurablyRepresentedLocked(
-	snapshot inventory.Snapshot,
-	backendName string,
-	leaseUUID string,
-) bool {
-	if !snapshot.TrustedReporter(s.inventoryEvidence, backendName, leaseUUID) {
-		return false
-	}
-	record, exists := s.cache[leaseUUID]
-	if !exists {
-		return false
-	}
-	if _, represented := placementCandidateBackends(record)[backendName]; !represented {
-		return false
-	}
-	if record.State() == StateUnusable {
-		// The durable placement already withholds all single-owner authority.
-		return true
-	}
-	row, provisioned := snapshot.Provision(s.inventoryEvidence, backendName, leaseUUID)
-	if !provisioned {
-		return false
-	}
-	capability, exists := s.lifecycleCache[leaseUUID]
-	if !exists {
-		return false
-	}
-	if !capability.usable() {
-		return true
-	}
-	generation := sealedLifecycleObservation(row.LifecycleGeneration())
-	var expectedPrincipal runtimePrincipal
-	switch generation.Kind {
-	case LifecycleObservationUnknown:
-		switch {
-		case capability.backend == backendName:
-			expectedPrincipal = capability.principal
-		case capability.attemptBackend == backendName:
-			expectedPrincipal = runtimePrincipal{
-				tenant:       record.attemptRequestSnapshot.Tenant(),
-				providerUUID: record.attemptRequestSnapshot.ProviderUUID(),
-			}
-		default:
-			return false
-		}
-	case LifecycleObservationLegacy:
-		if capability.backend != backendName || capability.id.Valid() {
-			return false
-		}
-		expectedPrincipal = capability.principal
-	case LifecycleObservationTyped:
-		switch {
-		case capability.backend == backendName && capability.id == generation.ID:
-			expectedPrincipal = capability.principal
-		case capability.attemptBackend == backendName && capability.attemptID == generation.ID:
-			expectedPrincipal = runtimePrincipal{
-				tenant:       record.attemptRequestSnapshot.Tenant(),
-				providerUUID: record.attemptRequestSnapshot.ProviderUUID(),
-			}
-		default:
-			return false
-		}
-	default:
-		return false
-	}
-
-	providerUUID := row.ProviderUUID()
-	tenant := row.Tenant()
-	providerPresent := strings.TrimSpace(providerUUID) != ""
-	tenantPresent := strings.TrimSpace(tenant) != ""
-	if !providerPresent && !tenantPresent {
-		return true
-	}
-	// A partial or malformed principal is not equivalent to absence. It may be
-	// a truncated contradiction, so it cannot discharge safety memory.
-	if !providerPresent || !tenantPresent ||
-		!utf8.ValidString(providerUUID) || !utf8.ValidString(tenant) ||
-		providerUUID != s.providerUUID {
-		return false
-	}
-	observedPrincipal := runtimePrincipal{
-		tenant: tenant, providerUUID: providerUUID,
-	}
-	return !expectedPrincipal.valid() || expectedPrincipal == observedPrincipal
-}
-
-// pairedOverlapPreservesOwnerLocked consumes constructor-issued overlap solely
-// as redundant evidence for the exact current (possibly retired) generation and
-// principal. Unknown lineage and historical attempt IDs are not equivalent.
-// Caller holds s.mu. Mutation callers also enforce the sweep's revision fence.
-func (s *Store) pairedOverlapPreservesOwnerLocked(snapshot inventory.Snapshot, leaseUUID string) bool {
-	record := s.cache[leaseUUID]
-	if record.State() != StateConfirmed || record.Attempt != "" {
-		return false
-	}
-	observation, present := snapshot.PairedOverlap(
-		s.inventoryEvidence, record.Backend, leaseUUID, s.backendStorageIDs[record.Backend],
-	)
-	if !present {
-		return false
-	}
-	capability, exists := s.lifecycleCache[leaseUUID]
-	if !exists || !capability.usable() || capability.backend != record.Backend || !capability.principal.valid() {
-		return false
-	}
-	row := observation.Provision()
-	if (runtimePrincipal{tenant: row.Tenant(), providerUUID: row.ProviderUUID()}) != capability.principal {
-		return false
-	}
-	generation := sealedLifecycleObservation(row.LifecycleGeneration())
-	switch generation.Kind {
-	case LifecycleObservationTyped:
-		return generation.ID == capability.id
-	case LifecycleObservationLegacy:
-		return !capability.id.Valid()
-	default:
-		return false
-	}
 }
 
 // clearInventoryPositiveBarriersLocked retires only lease/backend facts that
@@ -3784,7 +3044,7 @@ func (s *Store) clearInventoryPositiveBarriersLocked(
 			if boundaryID != sweepID && !coversPriorSweeps {
 				continue
 			}
-			if !leaseUnresolved {
+			if !leaseUnresolved || (boundaryID != sweepID && len(boundaries[sweepID]) != 0) {
 				delete(boundaries, boundaryID)
 			}
 		}
@@ -3820,6 +3080,9 @@ func (s *Store) mintPruneAbsenceProofsLocked(
 
 	proofs := make(map[string]PruneAbsenceProof)
 	for leaseUUID, record := range s.cache {
+		if len(s.unprojectedPositives[leaseUUID]) != 0 || s.inventoryDisputedLocked(leaseUUID) {
+			continue
+		}
 		if _, lost := record.LostBackend(); lost {
 			// The retirement is the lost placement's absence evidence; no
 			// survivor answer can add to it. Consumption still needs an exact
@@ -3841,12 +3104,7 @@ func (s *Store) mintPruneAbsenceProofsLocked(
 			}
 			continue
 		}
-		_, projected := projection.Placements[leaseUUID]
-		_, conflicted := projection.Conflicts[leaseUUID]
-		_, untrusted := projection.UntrustedPositives[leaseUUID]
-		_, retained := projection.retentionPositives[leaseUUID]
-		if projection.AbsenceEvidence.LeasePresent(s.inventoryEvidence, leaseUUID) ||
-			projected || conflicted || untrusted || retained || record.Attempt != "" ||
+		if projection.AbsenceEvidence.LeasePresent(s.inventoryEvidence, leaseUUID) || record.Attempt != "" ||
 			record.revision == 0 || s.mutationRevisionLocked(leaseUUID) > fence.revision {
 			continue
 		}
@@ -3910,149 +3168,6 @@ func (s *Store) mintPruneAbsenceProofsLocked(
 	}
 }
 
-func normalizeInventoryProjection(input inventoryProjection) (inventoryProjection, error) {
-	projection := inventoryProjection{
-		Placements:         maps.Clone(input.Placements),
-		Conflicts:          make(map[string][]string, len(input.Conflicts)),
-		UntrustedPositives: make(map[string][]string, len(input.UntrustedPositives)),
-		retentionPositives: make(map[string][]string, len(input.retentionPositives)),
-		AbsenceEvidence:    input.AbsenceEvidence,
-		lifecycles:         maps.Clone(input.lifecycles),
-		runtimePrincipals:  maps.Clone(input.runtimePrincipals),
-		causalExclusions:   maps.Clone(input.causalExclusions),
-	}
-	for leaseUUID, backendName := range projection.Placements {
-		if err := validateIDs(leaseUUID, backendName); err != nil {
-			return inventoryProjection{}, err
-		}
-	}
-	for leaseUUID, observation := range projection.lifecycles {
-		if _, active := projection.Placements[leaseUUID]; !active {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: lifecycle observation for lease %q has no positive placement",
-				ErrInvalidPlacement, leaseUUID,
-			)
-		}
-		if err := validateLifecycleObservation(observation); err != nil {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: lifecycle observation for lease %q: %w",
-				ErrInvalidPlacement, leaseUUID, err,
-			)
-		}
-	}
-	for leaseUUID := range projection.runtimePrincipals {
-		if _, active := projection.Placements[leaseUUID]; !active {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: runtime principal for lease %q has no positive placement",
-				ErrInvalidPlacement, leaseUUID,
-			)
-		}
-		if _, lifecycleObserved := projection.lifecycles[leaseUUID]; !lifecycleObserved {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: runtime principal for lease %q has no lifecycle evidence",
-				ErrInvalidPlacement, leaseUUID,
-			)
-		}
-	}
-	for leaseUUID, backendNames := range input.Conflicts {
-		if leaseUUID == "" {
-			return inventoryProjection{}, fmt.Errorf("%w: lease UUID is required", ErrInvalidPlacement)
-		}
-		normalized, normalizeErr := canonicalProjectionBackendNames(backendNames)
-		if normalizeErr != nil {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: conflict for lease %q: %w",
-				ErrInvalidPlacement, leaseUUID, normalizeErr,
-			)
-		}
-		if len(normalized) < 2 {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: conflict for lease %q requires at least two backends",
-				ErrInvalidPlacement, leaseUUID,
-			)
-		}
-		projection.Conflicts[leaseUUID] = normalized
-	}
-	for leaseUUID, backendNames := range input.UntrustedPositives {
-		if leaseUUID == "" {
-			return inventoryProjection{}, fmt.Errorf("%w: lease UUID is required", ErrInvalidPlacement)
-		}
-		normalized, normalizeErr := canonicalProjectionBackendNames(backendNames)
-		if normalizeErr != nil {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: untrusted positive for lease %q: %w",
-				ErrInvalidPlacement, leaseUUID, normalizeErr,
-			)
-		}
-		if len(normalized) == 0 {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: untrusted positive for lease %q requires at least one backend",
-				ErrInvalidPlacement, leaseUUID,
-			)
-		}
-		projection.UntrustedPositives[leaseUUID] = normalized
-	}
-	for leaseUUID, backendNames := range input.retentionPositives {
-		if leaseUUID == "" {
-			return inventoryProjection{}, fmt.Errorf("%w: lease UUID is required", ErrInvalidPlacement)
-		}
-		normalized, normalizeErr := canonicalProjectionBackendNames(backendNames)
-		if normalizeErr != nil {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: retention positive for lease %q: %w",
-				ErrInvalidPlacement, leaseUUID, normalizeErr,
-			)
-		}
-		if len(normalized) == 0 {
-			return inventoryProjection{}, fmt.Errorf(
-				"%w: retention positive for lease %q requires at least one backend",
-				ErrInvalidPlacement, leaseUUID,
-			)
-		}
-		projection.retentionPositives[leaseUUID] = normalized
-	}
-	for leaseUUID := range projection.Conflicts {
-		if _, overlaps := projection.Placements[leaseUUID]; overlaps {
-			return inventoryProjection{}, projectionOverlapError(leaseUUID)
-		}
-		if _, overlaps := projection.UntrustedPositives[leaseUUID]; overlaps {
-			return inventoryProjection{}, projectionOverlapError(leaseUUID)
-		}
-		if _, overlaps := projection.retentionPositives[leaseUUID]; overlaps {
-			return inventoryProjection{}, projectionOverlapError(leaseUUID)
-		}
-	}
-	for leaseUUID := range projection.UntrustedPositives {
-		if _, overlaps := projection.Placements[leaseUUID]; overlaps {
-			return inventoryProjection{}, projectionOverlapError(leaseUUID)
-		}
-	}
-	for leaseUUID := range projection.retentionPositives {
-		if _, overlaps := projection.Placements[leaseUUID]; overlaps {
-			return inventoryProjection{}, projectionOverlapError(leaseUUID)
-		}
-	}
-	return projection, nil
-}
-
-func projectionQuarantineBackends(
-	projection inventoryProjection,
-	leaseUUID string,
-) []string {
-	backends := make(map[string]struct{},
-		len(projection.UntrustedPositives[leaseUUID])+
-			len(projection.retentionPositives[leaseUUID]))
-	for _, candidates := range [][]string{
-		projection.UntrustedPositives[leaseUUID],
-		projection.retentionPositives[leaseUUID],
-	} {
-		for _, backendName := range candidates {
-			backends[backendName] = struct{}{}
-		}
-	}
-	return slices.Sorted(maps.Keys(backends))
-}
-
 func validateLifecycleObservation(observation LifecycleObservation) error {
 	switch observation.Kind {
 	case LifecycleObservationUnknown, LifecycleObservationLegacy,
@@ -4069,11 +3184,6 @@ func validateLifecycleObservation(observation LifecycleObservation) error {
 	default:
 		return fmt.Errorf("unknown lifecycle observation kind %d", observation.Kind)
 	}
-}
-
-func projectionOverlapError(leaseUUID string) error {
-	return fmt.Errorf("%w: projection contains contradictory outcomes for lease %q",
-		ErrInvalidPlacement, leaseUUID)
 }
 
 func projectConflict(
@@ -4102,6 +3212,7 @@ func projectConflict(
 	unknownOwners := existing.ConflictOwnersUnknown ||
 		(existing.Conflict && len(existing.ConflictBackends) < 2 && !existing.untrustedPositive) ||
 		(exists && existing.State() == StateUnusable && !existing.Conflict)
+	// A competing candidate cannot release a prior hold on the owner.
 	return Placement{
 		Backend:                       existing.Backend,
 		Attempt:                       existing.Attempt,
@@ -4109,7 +3220,7 @@ func projectConflict(
 		Conflict:                      true,
 		ConflictBackends:              slices.Sorted(maps.Keys(candidateSet)),
 		ConflictOwnersUnknown:         unknownOwners,
-		untrustedPositive:             false,
+		untrustedPositive:             existing.untrustedPositive && (existing.Backend != "" || existing.Attempt != "") && !unknownOwners && len(candidateSet) > 1,
 		attemptOperationID:            existing.attemptOperationID,
 		attemptOperationKind:          existing.attemptOperationKind,
 		attemptRestoreSourceLeaseUUID: existing.attemptRestoreSourceLeaseUUID,
@@ -4289,37 +3400,6 @@ func (s *Store) pairedTopologyObservationLocked(snapshot inventory.Snapshot) inv
 	return snapshot.PairedTopology(s.inventoryEvidence)
 }
 
-func (s *Store) singleReporterObservationLocked(
-	snapshot inventory.Snapshot,
-	leaseUUID string,
-) inventory.SingleReporterObservation {
-	return s.pairedTopologyObservationLocked(snapshot).SingleReporter(leaseUUID)
-}
-
-// canResolveInventoryQuarantineLocked consumes only a historical sole-reporter
-// rejected-observation quarantine. New partial evidence cannot erase a genuine
-// multi-owner conflict or create previously unknown retained-data affinity.
-// Caller holds s.mu; projectInventory has already enforced revision and claims.
-func (s *Store) canResolveInventoryQuarantineLocked(
-	projection inventoryProjection,
-	leaseUUID string,
-	existing Placement,
-	backendName string,
-) bool {
-	if !existing.CanResolveUntrustedPositive(backendName) {
-		return false
-	}
-	if projection.complete {
-		return true
-	}
-	observation := s.singleReporterObservationLocked(projection.AbsenceEvidence, leaseUUID)
-	if !observation.Matches(s.inventoryEvidence, leaseUUID, backendName) {
-		return false
-	}
-	_, provisioned := projection.AbsenceEvidence.Provision(s.inventoryEvidence, backendName, leaseUUID)
-	return provisioned || existing.Backend == backendName
-}
-
 func projectUntrustedPositive(
 	existing Placement,
 	exists bool,
@@ -4330,8 +3410,10 @@ func projectUntrustedPositive(
 	// The candidate names are complete for this rejected observation, unlike a
 	// legacy conflict. A later complete, identity-valid inventory may therefore
 	// resolve a sole matching reporter, while multiple candidates and inherited
-	// unknown-owner records remain operator-only quarantines.
-	candidate.untrustedPositive = true
+	// unknown-owner records remain non-resolvable. Preserving untrustedPositive
+	// on an already-conflicted owned row keeps a hold if the peer is retired.
+	candidate.untrustedPositive = !candidate.ConflictOwnersUnknown &&
+		(len(candidate.ConflictBackends) == 1 || existing.Backend != "" || existing.Attempt != "")
 	return candidate
 }
 
@@ -4346,11 +3428,6 @@ func projectPositivePlacement(
 		p = Placement{SetAt: now}
 	}
 	p.Backend = backendName
-	if p.Attempt == backendName {
-		p.Attempt = ""
-		// The attempt was promoted by exact paired-generation evidence. Preserve
-		// its complete metadata for callback recovery after process restart.
-	}
 	p.Conflict = false
 	p.ConflictBackends = nil
 	p.ConflictOwnersUnknown = false
@@ -4509,8 +3586,12 @@ func (s *Store) pruneInventoryRevisionsLocked() {
 // cache delete after this succeeds.
 func (s *Store) deleteDurable(leaseUUID, operation string) error {
 	capability, capabilityExists := s.lifecycleCache[leaseUUID]
+	placement := s.cache[leaseUUID]
+	if capabilityExists {
+		capability = preserveLegacyRequestTenant(capability, placement, s.providerUUID)
+	}
 	capability, retainCapability := lifecycleAfterPlacementDelete(
-		capability, s.cache[leaseUUID],
+		capability, placement,
 	)
 	var capabilityEncoded []byte
 	var err error

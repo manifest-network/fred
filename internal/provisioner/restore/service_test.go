@@ -439,14 +439,14 @@ func projectRestoreTestPlacements(
 ) *placement.ProjectedReconciliationSweep {
 	t.Helper()
 	return projectRestoreTestPlacementsInSweep(t, reconciliation, complete,
-		placement.ReconciliationProjection{Placements: placements})
+		placementstore.Reports{Placements: placements})
 }
 
 func projectRestoreTestPlacementsInSweep(
 	t *testing.T,
 	reconciliation *placement.ReconciliationCoordinator,
 	complete bool,
-	projection placement.ReconciliationProjection,
+	projection placementstore.Reports,
 ) *placement.ProjectedReconciliationSweep {
 	t.Helper()
 	backendNames := []string{testBackend, "backend-b"}
@@ -487,11 +487,7 @@ func projectRestoreTestPlacementsInSweep(
 		require.Equal(t, placement.BackendInventoryAuthoritative, disposition.Disposition())
 	}
 	require.NoError(t, sweep.SealInventory())
-	result, err := sweep.Project(placement.ReconciliationProjection{
-		Placements:         projection.Placements,
-		Conflicts:          projection.Conflicts,
-		UntrustedPositives: projection.UntrustedPositives,
-	})
+	result, err := sweep.Project()
 	require.NoError(t, err)
 	return result
 }
@@ -1151,7 +1147,7 @@ func TestServiceClaimsAndProjectionFenceSynchronousRestore(t *testing.T) {
 		"the synchronous restore must retain both lease claims through dispatch")
 	_, exists := fixture.coordinator.Lookup(testTarget)
 	require.True(t, exists)
-	projectRestoreTestPlacementsInSweep(t, fixture.reconciliation, false, placement.ReconciliationProjection{
+	projectRestoreTestPlacementsInSweep(t, fixture.reconciliation, false, placementstore.Reports{
 		Placements: map[string]string{testSource: "backend-b"},
 	})
 	close(release)
@@ -1275,6 +1271,46 @@ func TestServiceRefusalEventSinkPanicDoesNotUndoDefinitiveSettlement(t *testing.
 	assert.Equal(t, backend.ProvisionStatusFailed, events[1].Status)
 	fixture.backends[testBackend] = fixture.backend
 	requireSourceReusable(t, fixture, "probe-after-refusal-event-panic")
+}
+
+func TestServiceWithholdsRefusalUntilRollbackIsDurable(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"validation", http.StatusBadRequest, `{"error":"invalid request"}`},
+		{"capacity", http.StatusServiceUnavailable, `{"error":"full","code":"insufficient_resources"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t, true)
+			f.useCausalRestoreResponse(t, test.status, test.body)
+			// A peer reports the target after admission, before the backend
+			// responds. The refusal cannot roll back the disputed attempt.
+			f.events.hook = func(event backend.LeaseStatusEvent) {
+				if event.Status == backend.ProvisionStatusRestarting {
+					projectRestoreTestPlacements(t, f.reconciliation, false, map[string]string{testTarget: "backend-b"})
+				}
+			}
+			metrics.BindBackends(testBackend)
+			verdicts := metrics.ForBackend(testBackend).InsufficientResources
+			coded := promtestutil.ToFloat64(verdicts.CodedRefusal)
+			ambiguous := promtestutil.ToFloat64(verdicts.Ambiguous)
+			result := f.service.Execute(t.Context(), validCommand())
+			require.Equal(t, testBackend, f.store.Lookup(testTarget).Attempt)
+			require.True(t, f.runtime.Contains(testTarget))
+			require.Equal(t, OutcomeServiceUnavailable, result.Outcome)
+			require.Error(t, result.Cause())
+			events := f.events.snapshot()
+			require.Len(t, events, 1)
+			require.Equal(t, backend.ProvisionStatusRestarting, events[0].Status)
+			if test.name == "capacity" {
+				coded++
+			}
+			require.Equal(t, coded, promtestutil.ToFloat64(verdicts.CodedRefusal))
+			require.Equal(t, ambiguous, promtestutil.ToFloat64(verdicts.Ambiguous))
+		})
+	}
 }
 
 func TestServiceSynchronousSettlementModes(t *testing.T) {

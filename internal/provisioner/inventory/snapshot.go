@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/backendidentity"
@@ -91,15 +92,27 @@ func (collector *Collector) Binding() Binding {
 // are recorded independently so success from one endpoint can never stand in
 // for the other. Seal returns detached immutable maps.
 type Session struct {
-	mu        sync.Mutex
-	collector *Collector
-	issuer    *sessionMarker
-	epoch     uint64
-	sealed    bool
-	provision map[string]endpointObservation
-	retention map[string]endpointObservation
-	untrusted map[string]map[string]struct{}
-	overlaps  map[string]map[string]ProvisionObservation
+	mu                  sync.Mutex
+	collector           *Collector
+	issuer              *sessionMarker
+	epoch               uint64
+	sealed              bool
+	provision           map[string]endpointObservation
+	retention           map[string]endpointObservation
+	untrusted           map[string]map[string]struct{}
+	overlaps            map[string]map[string]PairedOverlapObservation
+	untrustedProvisions map[string]untrustedProvisionEndpoint
+	untrustedRetentions map[string]untrustedRetentionEndpoint
+}
+
+type untrustedProvisionEndpoint struct {
+	storageID backendidentity.ID
+	rows      map[string]ProvisionObservation
+}
+
+type untrustedRetentionEndpoint struct {
+	storageID backendidentity.ID
+	rows      map[string]RetentionObservation
 }
 
 type endpointObservation struct {
@@ -110,6 +123,7 @@ type endpointObservation struct {
 	// to splice a generation collected from another backend, lease, or epoch
 	// into an otherwise valid Snapshot.
 	provisions map[string]ProvisionObservation
+	retentions map[string]RetentionObservation
 }
 
 // ProvisionObservation is an immutable identity-bearing row from the exact
@@ -165,18 +179,24 @@ func (collector *Collector) Begin() *Session {
 	collector.mu.Unlock()
 	return &Session{
 		collector: collector, issuer: issuer, epoch: epoch,
-		provision: make(map[string]endpointObservation, len(collector.topology)),
-		retention: make(map[string]endpointObservation, len(collector.topology)),
-		untrusted: make(map[string]map[string]struct{}),
-		overlaps:  make(map[string]map[string]ProvisionObservation),
+		provision:           make(map[string]endpointObservation, len(collector.topology)),
+		retention:           make(map[string]endpointObservation, len(collector.topology)),
+		untrusted:           make(map[string]map[string]struct{}),
+		overlaps:            make(map[string]map[string]PairedOverlapObservation),
+		untrustedProvisions: make(map[string]untrustedProvisionEndpoint),
+		untrustedRetentions: make(map[string]untrustedRetentionEndpoint),
 	}
 }
 
-func (session *Session) record(
-	destination map[string]endpointObservation,
+func validLeaseKey(leaseUUID string) bool {
+	return strings.TrimSpace(leaseUUID) != "" && utf8.ValidString(leaseUUID)
+}
+
+// Caller holds session.mu. Validate the entire endpoint before publishing it.
+func (session *Session) recordRetentionLocked(
 	backendName string,
 	storageID backendidentity.ID,
-	leaseUUIDs []string,
+	retentions []backend.RetainedLease,
 ) error {
 	if session == nil || session.collector == nil || session.issuer == nil ||
 		!storageID.Valid() {
@@ -185,17 +205,22 @@ func (session *Session) record(
 	if _, configured := session.collector.known[backendName]; !configured {
 		return fmt.Errorf("%w: backend %q is outside collector topology", ErrInvalidSession, backendName)
 	}
-	if _, duplicate := destination[backendName]; duplicate {
+	if _, duplicate := session.retention[backendName]; duplicate {
 		return fmt.Errorf("%w: backend %q endpoint was recorded twice", ErrInvalidSession, backendName)
 	}
-	present := make(map[string]struct{}, len(leaseUUIDs))
-	for _, leaseUUID := range leaseUUIDs {
-		if strings.TrimSpace(leaseUUID) == "" {
-			return fmt.Errorf("%w: blank lease identity", ErrInvalidSession)
+	present := make(map[string]struct{}, len(retentions))
+	rows := make(map[string]RetentionObservation, len(retentions))
+	for _, row := range retentions {
+		if !validLeaseKey(row.LeaseUUID) {
+			return fmt.Errorf("%w: invalid lease identity", ErrInvalidSession)
 		}
-		present[leaseUUID] = struct{}{}
+		if _, duplicate := rows[row.LeaseUUID]; duplicate {
+			return fmt.Errorf("%w: duplicate retention %q from backend %q", ErrInvalidSession, row.LeaseUUID, backendName)
+		}
+		present[row.LeaseUUID] = struct{}{}
+		rows[row.LeaseUUID] = RetentionObservation{backendName: backendName, lease: row}
 	}
-	destination[backendName] = endpointObservation{storageID: storageID, present: present}
+	session.retention[backendName] = endpointObservation{storageID: storageID, present: present, retentions: rows}
 	return nil
 }
 
@@ -224,8 +249,8 @@ func (session *Session) RecordProvision(
 	present := make(map[string]struct{}, len(provisions))
 	observations := make(map[string]ProvisionObservation, len(provisions))
 	for _, provision := range provisions {
-		if strings.TrimSpace(provision.LeaseUUID) == "" {
-			return fmt.Errorf("%w: blank lease identity", ErrInvalidSession)
+		if !validLeaseKey(provision.LeaseUUID) {
+			return fmt.Errorf("%w: invalid lease identity", ErrInvalidSession)
 		}
 		if provision.BackendName != backendName {
 			return fmt.Errorf(
@@ -261,7 +286,11 @@ func (session *Session) RecordRetention(
 	if session.sealed {
 		return ErrInvalidSession
 	}
-	return session.record(session.retention, backendName, storageID, leaseUUIDs)
+	rows := make([]backend.RetainedLease, len(leaseUUIDs))
+	for i, key := range leaseUUIDs {
+		rows[i].LeaseUUID = key
+	}
+	return session.recordRetentionLocked(backendName, storageID, rows)
 }
 
 // BackendObservation describes the construction-attested partition of one
@@ -286,7 +315,7 @@ func (session *Session) RecordBackend(
 	backendName string,
 	storageID backendidentity.ID,
 	provisions []backend.ProvisionInfo,
-	retentionLeaseUUIDs []string,
+	retentions []backend.RetainedLease,
 ) (BackendObservation, error) {
 	if session == nil {
 		return BackendObservation{}, ErrInvalidSession
@@ -303,15 +332,11 @@ func (session *Session) RecordBackend(
 	if _, duplicate := session.provision[backendName]; duplicate {
 		return BackendObservation{}, fmt.Errorf("%w: backend %q provision endpoint was recorded twice", ErrInvalidSession, backendName)
 	}
-	if _, duplicate := session.retention[backendName]; duplicate {
-		return BackendObservation{}, fmt.Errorf("%w: backend %q retention endpoint was recorded twice", ErrInvalidSession, backendName)
-	}
-
 	provisionPresent := make(map[string]struct{}, len(provisions))
 	provisionObservations := make(map[string]ProvisionObservation, len(provisions))
 	for _, provision := range provisions {
-		if strings.TrimSpace(provision.LeaseUUID) == "" {
-			return BackendObservation{}, fmt.Errorf("%w: blank lease identity", ErrInvalidSession)
+		if !validLeaseKey(provision.LeaseUUID) {
+			return BackendObservation{}, fmt.Errorf("%w: invalid lease identity", ErrInvalidSession)
 		}
 		if provision.BackendName != backendName {
 			return BackendObservation{}, fmt.Errorf(
@@ -328,25 +353,11 @@ func (session *Session) RecordBackend(
 		provisionPresent[provision.LeaseUUID] = struct{}{}
 		provisionObservations[provision.LeaseUUID] = provisionObservation(provision)
 	}
-	retentionPresent := make(map[string]struct{}, len(retentionLeaseUUIDs))
-	for _, leaseUUID := range retentionLeaseUUIDs {
-		if strings.TrimSpace(leaseUUID) == "" {
-			return BackendObservation{}, fmt.Errorf("%w: blank lease identity", ErrInvalidSession)
-		}
-		if _, duplicate := retentionPresent[leaseUUID]; duplicate {
-			return BackendObservation{}, fmt.Errorf(
-				"%w: duplicate retention %q from backend %q",
-				ErrInvalidSession, leaseUUID, backendName,
-			)
-		}
-		retentionPresent[leaseUUID] = struct{}{}
+	if err := session.recordRetentionLocked(backendName, storageID, retentions); err != nil {
+		return BackendObservation{}, err
 	}
-
 	session.provision[backendName] = endpointObservation{
 		storageID: storageID, present: provisionPresent, provisions: provisionObservations,
-	}
-	session.retention[backendName] = endpointObservation{
-		storageID: storageID, present: retentionPresent,
 	}
 	return session.partitionBackend(backendName), nil
 }
@@ -368,18 +379,51 @@ func (session *Session) partitionBackend(backendName string) BackendObservation 
 		if _, rejected := session.untrusted[backendName][leaseUUID]; !rejected &&
 			provision.storageID.Valid() && provision.storageID == retention.storageID {
 			if session.overlaps[backendName] == nil {
-				session.overlaps[backendName] = make(map[string]ProvisionObservation)
+				session.overlaps[backendName] = make(map[string]PairedOverlapObservation)
 			}
-			session.overlaps[backendName][leaseUUID] = provision.provisions[leaseUUID]
+			session.overlaps[backendName][leaseUUID] = PairedOverlapObservation{
+				provision: provision.provisions[leaseUUID], retention: retention.retentions[leaseUUID],
+			}
 		}
 		session.untrusted[backendName][leaseUUID] = struct{}{}
 	}
 	// Explicitly rejected observations use the same exclusive arm regardless
 	// of whether rejection was recorded before or after an endpoint response.
+	// Preserve clean, storage-pinned endpoint rows for refutation checks when
+	// the peer endpoint was untrusted or mismatched.
 	for leaseUUID := range session.untrusted[backendName] {
+		if _, overlapped := session.overlaps[backendName][leaseUUID]; !overlapped {
+			if row, ok := provision.provisions[leaseUUID]; ok && provision.storageID.Valid() {
+				endpoint, exists := session.untrustedProvisions[backendName]
+				if !exists {
+					endpoint = untrustedProvisionEndpoint{
+						storageID: provision.storageID,
+						rows:      make(map[string]ProvisionObservation),
+					}
+				}
+				if endpoint.storageID == provision.storageID {
+					endpoint.rows[leaseUUID] = row
+					session.untrustedProvisions[backendName] = endpoint
+				}
+			}
+			if row, ok := retention.retentions[leaseUUID]; ok && retention.storageID.Valid() {
+				endpoint, exists := session.untrustedRetentions[backendName]
+				if !exists {
+					endpoint = untrustedRetentionEndpoint{
+						storageID: retention.storageID,
+						rows:      make(map[string]RetentionObservation),
+					}
+				}
+				if endpoint.storageID == retention.storageID {
+					endpoint.rows[leaseUUID] = row
+					session.untrustedRetentions[backendName] = endpoint
+				}
+			}
+		}
 		delete(provision.present, leaseUUID)
 		delete(provision.provisions, leaseUUID)
 		delete(retention.present, leaseUUID)
+		delete(retention.retentions, leaseUUID)
 	}
 	return BackendObservation{
 		untrustedLeaseUUIDs: slices.Sorted(maps.Keys(session.untrusted[backendName])),
@@ -401,17 +445,141 @@ func (session *Session) RecordUntrusted(backendName string, leaseUUIDs []string)
 	if _, configured := session.collector.known[backendName]; !configured {
 		return fmt.Errorf("%w: backend %q is outside collector topology", ErrInvalidSession, backendName)
 	}
+	for _, leaseUUID := range leaseUUIDs {
+		if !validLeaseKey(leaseUUID) {
+			return fmt.Errorf("%w: invalid lease identity", ErrInvalidSession)
+		}
+	}
 	present := session.untrusted[backendName]
 	if present == nil {
 		present = make(map[string]struct{}, len(leaseUUIDs))
 		session.untrusted[backendName] = present
 	}
 	for _, leaseUUID := range leaseUUIDs {
-		if strings.TrimSpace(leaseUUID) == "" {
-			return fmt.Errorf("%w: blank lease identity", ErrInvalidSession)
-		}
 		present[leaseUUID] = struct{}{}
 		delete(session.overlaps[backendName], leaseUUID)
+		if endpoint, ok := session.untrustedProvisions[backendName]; ok {
+			delete(endpoint.rows, leaseUUID)
+		}
+		if endpoint, ok := session.untrustedRetentions[backendName]; ok {
+			delete(endpoint.rows, leaseUUID)
+		}
+	}
+	return nil
+}
+
+// RecordRejectedProvision seals an unmatched provision half as untrusted
+// membership while preserving its exact per-lease identity for refutation
+// checks when the response has a valid storage identity and unique rows.
+// It never establishes ownership, absence, or a paired observation.
+func (session *Session) RecordRejectedProvision(
+	backendName string,
+	storageID backendidentity.ID,
+	provisions []backend.ProvisionInfo,
+) error {
+	if session == nil {
+		return ErrInvalidSession
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.sealed || session.collector == nil || session.issuer == nil {
+		return ErrInvalidSession
+	}
+	if _, configured := session.collector.known[backendName]; !configured {
+		return fmt.Errorf("%w: backend %q is outside collector topology", ErrInvalidSession, backendName)
+	}
+	for _, provision := range provisions {
+		if !validLeaseKey(provision.LeaseUUID) {
+			return fmt.Errorf("%w: invalid lease identity", ErrInvalidSession)
+		}
+	}
+	present := session.untrusted[backendName]
+	if present == nil {
+		present = make(map[string]struct{}, len(provisions))
+		session.untrusted[backendName] = present
+	}
+	rows := make(map[string]ProvisionObservation, len(provisions))
+	identityValid := storageID.Valid()
+	if _, exists := session.untrustedProvisions[backendName]; exists {
+		delete(session.untrustedProvisions, backendName)
+		identityValid = false
+	}
+	for _, provision := range provisions {
+		present[provision.LeaseUUID] = struct{}{}
+		delete(session.overlaps[backendName], provision.LeaseUUID)
+		if !identityValid {
+			continue
+		}
+		if provision.BackendName != backendName {
+			identityValid = false
+			continue
+		}
+		if _, duplicate := rows[provision.LeaseUUID]; duplicate {
+			identityValid = false
+			continue
+		}
+		rows[provision.LeaseUUID] = provisionObservation(provision)
+	}
+	if identityValid && len(rows) != 0 {
+		session.untrustedProvisions[backendName] = untrustedProvisionEndpoint{
+			storageID: storageID, rows: rows,
+		}
+	}
+	return nil
+}
+
+// RecordRejectedRetention seals an unmatched retention half as untrusted
+// membership while preserving its exact per-lease identity for refutation
+// checks when the response has a valid storage identity and unique rows.
+// It never establishes ownership, absence, or a paired observation.
+func (session *Session) RecordRejectedRetention(
+	backendName string,
+	storageID backendidentity.ID,
+	retentions []backend.RetainedLease,
+) error {
+	if session == nil {
+		return ErrInvalidSession
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.sealed || session.collector == nil || session.issuer == nil {
+		return ErrInvalidSession
+	}
+	if _, configured := session.collector.known[backendName]; !configured {
+		return fmt.Errorf("%w: backend %q is outside collector topology", ErrInvalidSession, backendName)
+	}
+	for _, row := range retentions {
+		if !validLeaseKey(row.LeaseUUID) {
+			return fmt.Errorf("%w: invalid lease identity", ErrInvalidSession)
+		}
+	}
+	present := session.untrusted[backendName]
+	if present == nil {
+		present = make(map[string]struct{}, len(retentions))
+		session.untrusted[backendName] = present
+	}
+	rows := make(map[string]RetentionObservation, len(retentions))
+	identityValid := storageID.Valid()
+	if _, exists := session.untrustedRetentions[backendName]; exists {
+		delete(session.untrustedRetentions, backendName)
+		identityValid = false
+	}
+	for _, row := range retentions {
+		present[row.LeaseUUID] = struct{}{}
+		delete(session.overlaps[backendName], row.LeaseUUID)
+		if !identityValid {
+			continue
+		}
+		if _, duplicate := rows[row.LeaseUUID]; duplicate {
+			identityValid = false
+			continue
+		}
+		rows[row.LeaseUUID] = RetentionObservation{backendName: backendName, lease: row}
+	}
+	if identityValid && len(rows) != 0 {
+		session.untrustedRetentions[backendName] = untrustedRetentionEndpoint{
+			storageID: storageID, rows: rows,
+		}
 	}
 	return nil
 }
@@ -420,13 +588,15 @@ func (session *Session) RecordUntrusted(backendName string, leaseUUIDs []string)
 // issuer, and epoch are private so callers can transport but not assemble or
 // combine negative evidence.
 type Snapshot struct {
-	collector *Collector
-	issuer    *sessionMarker
-	epoch     uint64
-	provision map[string]endpointObservation
-	retention map[string]endpointObservation
-	untrusted map[string]map[string]struct{}
-	overlaps  map[string]map[string]ProvisionObservation
+	collector           *Collector
+	issuer              *sessionMarker
+	epoch               uint64
+	provision           map[string]endpointObservation
+	retention           map[string]endpointObservation
+	untrusted           map[string]map[string]struct{}
+	overlaps            map[string]map[string]PairedOverlapObservation
+	untrustedProvisions map[string]untrustedProvisionEndpoint
+	untrustedRetentions map[string]untrustedRetentionEndpoint
 }
 
 // Present distinguishes an issued Snapshot from its invalid zero value without
@@ -445,6 +615,7 @@ func cloneObservations(input map[string]endpointObservation) map[string]endpoint
 		result[backendName] = endpointObservation{
 			storageID: observation.storageID, present: present,
 			provisions: maps.Clone(observation.provisions),
+			retentions: maps.Clone(observation.retentions),
 		}
 	}
 	return result
@@ -497,16 +668,30 @@ func (session *Session) Seal() (Snapshot, error) {
 		session.partitionBackend(backendName)
 	}
 	session.sealed = true
-	overlaps := make(map[string]map[string]ProvisionObservation, len(session.overlaps))
+	overlaps := make(map[string]map[string]PairedOverlapObservation, len(session.overlaps))
 	for name, rows := range session.overlaps {
 		overlaps[name] = maps.Clone(rows)
 	}
+	untrustedProvisions := make(map[string]untrustedProvisionEndpoint, len(session.untrustedProvisions))
+	for name, endpoint := range session.untrustedProvisions {
+		untrustedProvisions[name] = untrustedProvisionEndpoint{
+			storageID: endpoint.storageID, rows: maps.Clone(endpoint.rows),
+		}
+	}
+	untrustedRetentions := make(map[string]untrustedRetentionEndpoint, len(session.untrustedRetentions))
+	for name, endpoint := range session.untrustedRetentions {
+		untrustedRetentions[name] = untrustedRetentionEndpoint{
+			storageID: endpoint.storageID, rows: maps.Clone(endpoint.rows),
+		}
+	}
 	return Snapshot{
 		collector: session.collector, issuer: session.issuer, epoch: session.epoch,
-		provision: cloneObservations(session.provision),
-		retention: cloneObservations(session.retention),
-		untrusted: cloneMembership(session.untrusted),
-		overlaps:  overlaps,
+		provision:           cloneObservations(session.provision),
+		retention:           cloneObservations(session.retention),
+		untrusted:           cloneMembership(session.untrusted),
+		overlaps:            overlaps,
+		untrustedProvisions: untrustedProvisions,
+		untrustedRetentions: untrustedRetentions,
 	}, nil
 }
 
@@ -592,16 +777,8 @@ func (snapshot Snapshot) TrustedReporter(
 	return provisionPresent || retentionPresent
 }
 
-// Reporter reports any conservative membership fact, including a rejected or
-// single-endpoint observation. It can justify quarantine but never ownership.
-func (snapshot Snapshot) Reporter(
-	binding Binding,
-	backendName string,
-	leaseUUID string,
-) bool {
-	if !snapshot.ValidFor(binding) || leaseUUID == "" {
-		return false
-	}
+// Caller has validated the binding and lease key.
+func (snapshot Snapshot) reported(backendName, leaseUUID string) bool {
 	if observation, ok := snapshot.provision[backendName]; ok {
 		if _, present := observation.present[leaseUUID]; present {
 			return true
@@ -710,39 +887,14 @@ func (snapshot Snapshot) LeaseReporters(binding Binding, leaseUUID string) []str
 	if !snapshot.ValidFor(binding) || leaseUUID == "" {
 		return nil
 	}
-	reporters := make(map[string]struct{})
-	for backendName, observation := range snapshot.provision {
-		if _, present := observation.present[leaseUUID]; present {
-			reporters[backendName] = struct{}{}
+	var reporters []string
+	// The collector already owns a sorted, unique topology.
+	for _, name := range snapshot.collector.topology {
+		if snapshot.reported(name, leaseUUID) {
+			reporters = append(reporters, name)
 		}
 	}
-	for backendName, observation := range snapshot.retention {
-		if _, present := observation.present[leaseUUID]; present {
-			reporters[backendName] = struct{}{}
-		}
-	}
-	for backendName, leases := range snapshot.untrusted {
-		if _, present := leases[leaseUUID]; present {
-			reporters[backendName] = struct{}{}
-		}
-	}
-	return slices.Sorted(maps.Keys(reporters))
-}
-
-// RetentionReporters returns the canonical backend set whose authoritative
-// retention endpoint reported leaseUUID. It is detached observation data, not
-// permission to establish an owner.
-func (snapshot Snapshot) RetentionReporters(binding Binding, leaseUUID string) []string {
-	if !snapshot.ValidFor(binding) || leaseUUID == "" {
-		return nil
-	}
-	reporters := make(map[string]struct{})
-	for backendName, observation := range snapshot.retention {
-		if _, present := observation.present[leaseUUID]; present {
-			reporters[backendName] = struct{}{}
-		}
-	}
-	return slices.Sorted(maps.Keys(reporters))
+	return reporters
 }
 
 // LeaseUUIDs returns every positive lease identity in the sealed aggregate.

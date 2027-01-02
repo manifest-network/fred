@@ -27,11 +27,11 @@ func createGenerationQuarantineFixture(t *testing.T) (dbPath string, stored, obs
 	return createGenerationQuarantineFixtureWith(t, func(*Store) {})
 }
 
-// createGenerationQuarantineFixtureWith runs then on the open store after the
-// inventory that quarantines the lease.
+// An outstanding restore can predate a contradictory observation. New
+// admissions after that observation must fail closed.
 func createGenerationQuarantineFixtureWith(
 	t *testing.T,
-	then func(*Store),
+	beforeQuarantine func(*Store),
 ) (dbPath string, stored, observed lifecycle.ID) {
 	t.Helper()
 	dbPath = filepath.Join(t.TempDir(), "placements.db")
@@ -46,6 +46,7 @@ func createGenerationQuarantineFixtureWith(
 	authorization := store.CurrentLifecycle(repairLease)
 	require.True(t, authorization.Authorized())
 	stored = authorization.ID()
+	beforeQuarantine(store)
 
 	observed = requireLifecycleID(t, "8601")
 	projectInventoryForTest(t, store, InventoryProjection{
@@ -55,7 +56,6 @@ func createGenerationQuarantineFixtureWith(
 		},
 	})
 	require.True(t, store.lifecycleCache[repairLease].quarantined)
-	then(store)
 	require.NoError(t, store.Close())
 	return dbPath, stored, observed
 }
@@ -350,9 +350,12 @@ func TestMatchGenerationQuarantineRefusesAQuarantineItsRowsExplain(t *testing.T)
 			require.NoError(t, err)
 			defer store.releaseRestoreSource(source)
 			restoreOperation := requireOperationID(t, "8603")
-			_, err = store.beginReservedRestore(store.CurrentAdmissionBaseline(), source, restoreTargetLease,
+			claim, err := store.beginReservedRestore(store.CurrentAdmissionBaseline(), source, restoreTargetLease,
 				restoreOperation, repairBackendRequestSnapshot(t), testCallbackPair(restoreOperation))
 			require.NoError(t, err)
+			abandoned, err := store.abandonRestore(claim)
+			require.NoError(t, err)
+			require.True(t, abandoned, "keep the ambiguous attempt across the next inventory")
 		})
 		repair := openGenerationRepair(t, dbPath)
 		_, err := repair.MatchGenerationQuarantine(repairLease, "backend-a")

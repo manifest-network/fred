@@ -123,7 +123,7 @@ func persistAmbiguousProvisionOnStore(
 			require.Equal(t, placement.BackendInventoryAuthoritative, disposition)
 		}
 		require.NoError(t, sweep.SealInventory())
-		projected, projectErr := sweep.Project(placement.ReconciliationProjection{})
+		projected, projectErr := sweep.Project()
 		require.NoError(t, projectErr)
 		action, disposition, observeErr := projected.ObserveLiveAction(
 			context.Background(), target.Uuid,
@@ -356,12 +356,12 @@ func persistAmbiguousRestoreAttemptFromState(
 ) operation.OperationID {
 	t.Helper()
 	store := openRedeliveryStore(t, dbPath)
-	_, execution := seedTestTypedConfirmedPlacementsWithExecution(
-		t, store, router, map[string]string{
+	source := redeliveryLease(redeliverySource, sourceState)
+	_, execution := seedTestTypedPlacementsForTenant(
+		t, store, router, source.Tenant, map[string]string{
 			redeliverySource: backendClient.Name(),
 		},
 	)
-	source := redeliveryLease(redeliverySource, sourceState)
 	chain := redeliveryChain([]billingtypes.Lease{target}, map[string]billingtypes.Lease{
 		redeliverySource: source,
 	})
@@ -374,7 +374,8 @@ func persistAmbiguousRestoreAttemptFromState(
 	require.NoError(t, err)
 	backendClient.restoreErr = errors.New("connection reset after restore dispatch")
 	result := restore.ExecuteApplication(context.Background(), request)
-	require.Error(t, result.CallErr())
+	require.ErrorIs(t, result.CallErr(), backendClient.restoreErr)
+	require.Len(t, backendClient.restoreCalls, 1)
 	record := store.Lookup(target.Uuid)
 	require.Equal(t, placement.StateAttempting, record.State())
 	operationID := record.AttemptOperationID()
@@ -383,6 +384,29 @@ func persistAmbiguousRestoreAttemptFromState(
 	backendClient.restoreCalls = nil
 	require.NoError(t, store.Close())
 	return operationID
+}
+
+func TestRestoreRefusesDifferentDurableSourceTenant(t *testing.T) {
+	client := &mockReconcilerBackend{name: "backend-a", restoreAccept: true}
+	router := redeliveryRouter(t, client)
+	store := openRedeliveryStore(t, filepath.Join(t.TempDir(), "placements.db"))
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	_, execution := seedTestTypedPlacementsForTenant(t, store, router, "other-tenant",
+		map[string]string{redeliverySource: client.Name()})
+	// Both chain reads agree with the caller. Only the stored owner disagrees.
+	target := redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING)
+	chain := redeliveryChain([]billingtypes.Lease{target}, map[string]billingtypes.Lease{
+		redeliverySource: redeliveryLease(redeliverySource, billingtypes.LEASE_STATE_CLOSED),
+	})
+	setTestProviderControlPlane(t, execution, chain, nil)
+	restore, err := restoreAuthorityForTest(execution, nil)
+	require.NoError(t, err)
+	request, err := placement.NewRestoreApplicationRequest(target.Uuid, target.Tenant, redeliverySource)
+	require.NoError(t, err)
+	result := restore.ExecuteApplication(t.Context(), request)
+	require.ErrorIs(t, result.Err(), placement.ErrRestoreSourceUnavailable)
+	require.Empty(t, client.restoreCalls)
+	require.Equal(t, placement.StateAbsent, store.Lookup(target.Uuid).State())
 }
 
 func persistAmbiguousProvisionAttempt(
@@ -1365,9 +1389,7 @@ func TestReconciler_TerminalAttemptClaimsFenceCallbackAndInventory(t *testing.T)
 		require.Equal(t, placement.BackendInventoryAuthoritative, disposition)
 	}
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{
-		Placements: map[string]string{redeliveryTarget: backendA.Name()},
-	})
+	_, err = sweep.Project()
 	sweep.End()
 	require.NoError(t, err)
 	assert.Equal(t, placement.StateAttempting, store.Lookup(redeliveryTarget).State())
@@ -1392,7 +1414,7 @@ func TestReconciler_ConflictedAttemptCannotAuthorizeBackendCall(t *testing.T) {
 		t, store, operation.NewRegistryWithCountObserver(nil), router, backendA,
 		redeliveryLease(redeliveryTarget, billingtypes.LEASE_STATE_PENDING), nil,
 	)
-	projectTestPlacementInventory(t, testReconciliationCoordinator(t, store), backendTopologyNames(router), placement.ReconciliationProjection{
+	projectTestPlacementInventory(t, testReconciliationCoordinator(t, store), backendTopologyNames(router), placementstore.Reports{
 		Conflicts: map[string][]string{
 			redeliveryTarget: {backendA.Name(), backendB.Name()},
 		},

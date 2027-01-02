@@ -70,9 +70,7 @@ func TestPairedOverlapRecoversInheritedInventoryMarker(t *testing.T) {
 				// positive cannot be projected, so both the durable pending marker
 				// and the live per-lease barrier must survive this sweep.
 				requireDeleteRecord(t, store, previous)
-				projected, err := interrupted.Project(ReconciliationProjection{
-					Placements: map[string]string{previous: "backend-a"},
-				})
+				projected, err := interrupted.Project()
 				require.NoError(t, err)
 				require.True(t, projected.fenced(previous))
 				require.True(t, store.inventoryRecoveryRequired)
@@ -100,10 +98,7 @@ func TestPairedOverlapRecoversInheritedInventoryMarker(t *testing.T) {
 				defer fresh.End()
 				collect(fresh, peer == "missing retention")
 				require.False(t, fresh.InventoryComplete())
-				resolved, err := fresh.Project(ReconciliationProjection{
-					Placements:         map[string]string{previous: "backend-a"},
-					UntrustedPositives: map[string][]string{overlap: {"backend-a"}},
-				})
+				resolved, err := fresh.Project()
 				require.NoError(t, err)
 				assert.False(t, resolved.Complete(), "coverage must not promote ambiguous evidence to global completeness")
 				assert.Equal(t, StateUnusable, store.Lookup(overlap).State())

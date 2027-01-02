@@ -123,6 +123,20 @@ func requireProvisionCall(
 	return call
 }
 
+// Tests can pause a real dispatch between the two Registry checks.
+// Production performs both inside a single Store admission.
+func (c *OperationCoordinator) bindRestoreBackend(dispatch RestoreDispatch) (restoreBoundDispatch, bool) {
+	c.dispatchMu.Lock()
+	defer c.dispatchMu.Unlock()
+	return c.bindRestoreBackendLocked(dispatch)
+}
+
+func (c *OperationCoordinator) beginRestoreCall(bound restoreBoundDispatch) (restoreCall, bool) {
+	c.dispatchMu.Lock()
+	defer c.dispatchMu.Unlock()
+	return c.beginRestoreCallLocked(bound)
+}
+
 func requireRestoreCall(
 	t *testing.T,
 	coordinator *OperationCoordinator,
@@ -472,8 +486,7 @@ func TestAttemptRecoveryIsStoreBoundAndOutcomeOwnedByCoordinator(t *testing.T) {
 	redeliveryRuntime := executionRuntime("backend-a")
 	redeliveryExecution := bindExecutionForTest(t, redeliveryFixture.coordinator, redeliveryRuntime)
 	setProviderControlPlaneForTest(t, redeliveryExecution, liveRecoveryReader())
-	_, redeliveryRecovery, err := redeliveryFixture.coordinator.bindReconciliation(
-		redeliveryExecution.controlPlane, redeliveryRuntime, nil,
+	_, redeliveryRecovery, err := redeliveryFixture.coordinator.bindReconciliation(nil,
 		inventoryProjectorForTest(t, redeliveryFixture.store),
 	)
 	require.NoError(t, err)
@@ -487,8 +500,7 @@ func TestAttemptRecoveryIsStoreBoundAndOutcomeOwnedByCoordinator(t *testing.T) {
 	foreignRuntime := executionRuntime("backend-a")
 	foreignExecution := bindExecutionForTest(t, foreignFixture.coordinator, foreignRuntime)
 	setProviderControlPlaneForTest(t, foreignExecution, liveRecoveryReader())
-	_, foreignRecovery, err := foreignFixture.coordinator.bindReconciliation(
-		foreignExecution.controlPlane, foreignRuntime, nil,
+	_, foreignRecovery, err := foreignFixture.coordinator.bindReconciliation(nil,
 		inventoryProjectorForTest(t, foreignFixture.store),
 	)
 	require.NoError(t, err)
@@ -502,8 +514,7 @@ func TestAttemptRecoveryIsStoreBoundAndOutcomeOwnedByCoordinator(t *testing.T) {
 	terminalRuntime := executionRuntime("backend-a")
 	terminalExecution := bindExecutionForTest(t, terminalFixture.coordinator, terminalRuntime)
 	setProviderControlPlaneForTest(t, terminalExecution, terminalRecoveryReader())
-	_, terminalRecovery, err := terminalFixture.coordinator.bindReconciliation(
-		terminalExecution.controlPlane, terminalRuntime, nil,
+	_, terminalRecovery, err := terminalFixture.coordinator.bindReconciliation(nil,
 		inventoryProjectorForTest(t, terminalFixture.store),
 	)
 	require.NoError(t, err)
@@ -646,9 +657,7 @@ func bindTerminalPrunerForTest(
 	runtime := executionRuntime(backendNames...)
 	execution := bindExecutionForTest(t, coordinator, runtime)
 	setProviderControlPlaneForTest(t, execution, reader)
-	pruner, _, err := coordinator.bindReconciliation(
-		execution.controlPlane, runtime, nil, projector,
-	)
+	pruner, _, err := coordinator.bindReconciliation(nil, projector)
 	require.NoError(t, err)
 	return pruner, projector.collector
 }
@@ -729,7 +738,6 @@ func TestProjectInventoryMintsPruneAbsenceOnlyFromDualEndpointEvidence(t *testin
 		retentionAnswered []string
 		present           []string
 		wantProof         bool
-		wantProjectionErr bool
 	}{
 		{
 			name:              "owner answered both while peer is down",
@@ -746,11 +754,10 @@ func TestProjectInventoryMintsPruneAbsenceOnlyFromDualEndpointEvidence(t *testin
 			retentionAnswered: []string{"backend-a"},
 		},
 		{
-			name:              "raw positive omission is rejected",
+			name:              "a raw positive always prevents absence",
 			provisionAnswered: []string{"backend-a"},
 			retentionAnswered: []string{"backend-a"},
 			present:           []string{"lease-prune-evidence"},
-			wantProjectionErr: true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -772,10 +779,6 @@ func TestProjectInventoryMintsPruneAbsenceOnlyFromDualEndpointEvidence(t *testin
 					t, collector, test.provisionAnswered, test.retentionAnswered, test.present,
 				),
 			})
-			if test.wantProjectionErr {
-				require.ErrorIs(t, err, ErrInvalidInventoryEvidence)
-				return
-			}
 			require.NoError(t, err)
 			_, proved := result.PruneAbsence("lease-prune-evidence")
 			assert.Equal(t, test.wantProof, proved)
@@ -823,13 +826,11 @@ func TestBindReconciliationRejectsForeignInventoryProjector(t *testing.T) {
 	setProviderControlPlaneForTest(t, execution, terminalPruneReader())
 	foreignStore := newTestStore(t)
 	requireAdmissionBaseline(t, foreignStore, "backend-a", "backend-b")
-	_, _, err = coordinator.bindReconciliation(
-		execution.controlPlane, runtime, nil,
+	_, _, err = coordinator.bindReconciliation(nil,
 		inventoryProjectorForTest(t, foreignStore),
 	)
 	require.ErrorContains(t, err, "inventory projector")
-	_, _, err = coordinator.bindReconciliation(
-		execution.controlPlane, runtime, nil,
+	_, _, err = coordinator.bindReconciliation(nil,
 		inventoryProjectorForTest(t, store),
 	)
 	require.NoError(t, err, "failed binding must not leave a partial authority")
@@ -1072,7 +1073,7 @@ func TestRefusalCrashWindowRecoversFromDurableAttempt(t *testing.T) {
 		"lease-refuse", fixture.initiation.ID(),
 	)
 	require.True(t, recovery.Claimed())
-	require.NoError(t, fixture.coordinator.finishRefusedRecoveryCallback(recovery.Claim()))
+	require.NoError(t, fixture.coordinator.finishRefusedRecoveryCallback(recovery.Claim(), callbackLeaseActive))
 	assert.Equal(t, StateAbsent, fixture.store.Lookup("lease-refuse").State())
 }
 

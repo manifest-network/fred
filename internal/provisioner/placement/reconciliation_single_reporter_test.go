@@ -38,17 +38,11 @@ func TestSingleReporterResolutionPreservesAuthorityFences(t *testing.T) {
 				require.NoError(t, seed.RecordRetention(name, testBackendStorageID(name), nil))
 			}
 			require.NoError(t, seed.RecordUntrusted("backend-a", []string{leaseUUID}))
-			projection := ReconciliationProjection{UntrustedPositives: map[string][]string{
-				leaseUUID: {"backend-a"},
-			}}
 			if scenario == "historical multiple owners" {
 				require.NoError(t, seed.RecordUntrusted("backend-b", []string{leaseUUID}))
-				projection = ReconciliationProjection{Conflicts: map[string][]string{
-					leaseUUID: {"backend-a", "backend-b"},
-				}}
 			}
 			require.NoError(t, seed.SealInventory())
-			_, err = seed.Project(projection)
+			_, err = seed.Project()
 			require.NoError(t, err)
 			seed.End()
 			require.Equal(t, StateUnusable, fixture.store.Lookup(leaseUUID).State())
@@ -88,10 +82,7 @@ func TestSingleReporterResolutionPreservesAuthorityFences(t *testing.T) {
 				delete(fixture.store.backendStorageIDs, "backend-b")
 				fixture.store.mu.Unlock()
 			}
-			result, err := sweep.Project(ReconciliationProjection{
-				Placements:         map[string]string{leaseUUID: "backend-a"},
-				UntrustedPositives: map[string][]string{rotating: {"backend-a"}},
-			})
+			result, err := sweep.Project()
 			if scenario == "unbound peer identity" {
 				assert.ErrorIs(t, err, ErrBackendStorageIdentityUnbound)
 				assert.Equal(t, StateUnusable, fixture.store.Lookup(leaseUUID).State())

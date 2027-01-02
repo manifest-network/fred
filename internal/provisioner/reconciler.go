@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math/rand/v2"
 	"runtime/debug"
 	"slices"
@@ -1110,7 +1109,7 @@ func (r *Reconciler) doStartProvisioning(
 	}
 	if errors.Is(provisionErr, backend.ErrInsufficientResources) {
 		capacityVerdict(metrics.ForBackend(result.BackendName()).InsufficientResources,
-			settlement.ProvisionRefusal()).Inc()
+			settlement.CallProvisionRefusal()).Inc()
 	}
 	if settlement.Superseded() {
 		// The exact callback owns every terminal side effect. In particular,
@@ -1356,36 +1355,6 @@ func (r *Reconciler) cleanupTerminalLease(leaseUUID string) {
 // rather than fleet-wide (ENG-654), and asked of two independent endpoints
 // (/provisions and /retentions) that fail independently.
 type answeredSet map[string]bool
-
-// ambiguousReportedOwners returns leases positively reported by more than one
-// backend across any supplied inventory endpoint. Such evidence is useful for
-// preventing duplicate provisioning, but no individual report is authoritative
-// enough to choose affinity or drive a chain transition.
-func ambiguousReportedOwners(reports ...map[string]map[string]struct{}) map[string][]string {
-	ownersByLease := make(map[string]map[string]struct{})
-	for _, report := range reports {
-		for backendName, leases := range report {
-			for leaseUUID := range leases {
-				owners := ownersByLease[leaseUUID]
-				if owners == nil {
-					owners = make(map[string]struct{})
-					ownersByLease[leaseUUID] = owners
-				}
-				owners[backendName] = struct{}{}
-			}
-		}
-	}
-
-	ambiguous := make(map[string][]string)
-	for leaseUUID, owners := range ownersByLease {
-		if len(owners) < 2 {
-			continue
-		}
-		names := slices.Sorted(maps.Keys(owners))
-		ambiguous[leaseUUID] = names
-	}
-	return ambiguous
-}
 
 func placementConflicts(records map[string]placement.Placement) map[string][]string {
 	conflicts := make(map[string][]string)

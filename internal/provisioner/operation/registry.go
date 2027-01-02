@@ -611,6 +611,20 @@ func (registry *Registry) callbackOwnsDispatch(initiation Initiation) bool {
 		(tracked.record.Settlement == SettlementTerminal || tracked.successAuthenticated))
 }
 
+// callbackSuccessAuthenticated reports whether an exact still-settling
+// operation recorded an authenticated success callback. Once terminal
+// settlement finished, the durable Store holds the authoritative outcome.
+func (registry *Registry) callbackSuccessAuthenticated(initiation Initiation) bool {
+	if !initiation.Valid() || initiation.token.registry != registry.identity {
+		return false
+	}
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
+	tracked, exists := registry.operations.Get(initiation.token.leaseUUID)
+	return exists && tracked.token == initiation.token &&
+		!tracked.terminalFinished && tracked.successAuthenticated
+}
+
 // captureReconciliationBoundary snapshots the mutation clock and active lease
 // set under one Registry lock. Taking the two separately would allow an
 // operation to cross the gap and leave inventory projection with two facts

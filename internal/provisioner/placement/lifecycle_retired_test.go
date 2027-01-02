@@ -114,6 +114,11 @@ func (f quarantineReaffirmationFixture) reopen(t *testing.T) quarantineReaffirma
 	require.NoError(t, f.store.Close())
 	store, err := newStoreForTest(path)
 	require.NoError(t, err)
+	return f.bindReopened(t, store)
+}
+
+func (f quarantineReaffirmationFixture) bindReopened(t *testing.T, store *Store) quarantineReaffirmationFixture {
+	t.Helper()
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	coordinator, err := NewOperationCoordinator(store, operation.NewRegistryWithCountObserver(nil))
 	require.NoError(t, err)
@@ -198,7 +203,7 @@ func requireRetirementPreserved(t *testing.T, f quarantineReaffirmationFixture, 
 
 func TestRetiredReaffirmationDoesNotReviveGeneration(t *testing.T) {
 	const lease = reconciliationSweepLease
-	for _, mode := range []string{"omitted", "submitted", "reopened"} {
+	for _, mode := range []string{"in flight", "reopened"} {
 		t.Run(mode, func(t *testing.T) {
 			f, saved := retiredConflict(t)
 			before := requireRetiredConflict(t, f.store, saved)
@@ -210,11 +215,7 @@ func TestRetiredReaffirmationDoesNotReviveGeneration(t *testing.T) {
 			}
 			sweep := f.observe(t, "exact")
 			require.Equal(t, mode != "reopened", sweep.WasInFlight(lease))
-			projection := ReconciliationProjection{}
-			if mode != "omitted" {
-				projection.Placements = map[string]string{lease: "backend-a"}
-			}
-			result, err := sweep.Project(projection)
+			result, err := sweep.Project()
 			require.NoError(t, err)
 			require.Equal(t, StateConfirmed, result.Record(lease).State())
 			sweep.End()
@@ -229,20 +230,23 @@ func TestRetiredReaffirmationRejectsInexactObservation(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			f, saved := retiredConflict(t)
 			before := requireRetiredConflict(t, f.store, saved)
-			for _, policy := range []string{"omitted", "submitted"} {
-				if policy == "submitted" && (scenario == "retention only" || scenario == "missing peer") {
-					continue
-				}
-				t.Run(policy, func(t *testing.T) {
-					sweep := f.collect(t, scenario)
-					projection := ReconciliationProjection{}
-					if policy == "submitted" {
-						projection.Placements = map[string]string{reconciliationSweepLease: "backend-a"}
-					}
-					_, err := sweep.Project(projection)
-					require.NoError(t, err)
-					require.Equal(t, before, requireRetiredConflict(t, f.store, saved))
-				})
+			sweep := f.collect(t, scenario)
+			_, err := sweep.Project()
+			require.NoError(t, err)
+			require.Equal(t, before, requireRetiredConflict(t, f.store, saved))
+			sweep.End()
+			switch scenario {
+			case "wrong generation", "legacy generation", "wrong tenant", "wrong provider":
+				repeated := f.collect(t, scenario)
+				_, err = repeated.Project()
+				require.NoError(t, err)
+				repeated.End()
+				after := f.store.Lookup(reconciliationSweepLease)
+				require.True(t, after.ConflictOwnersUnknown)
+				require.False(t, after.CanResolveUntrustedPositive("backend-a"))
+				require.Equal(t, saved.withoutRestoreLineage(), f.store.lifecycleCache[reconciliationSweepLease])
+				requireRetiredSource(t, f.store, false)
+				require.True(t, f.store.CurrentAdmissionBaseline().Valid())
 			}
 		})
 	}
@@ -255,7 +259,7 @@ func TestRetiredReaffirmationRecoveryControl(t *testing.T) {
 	const lease = reconciliationSweepLease
 	sweep := f.observe(t, "exact")
 	require.False(t, sweep.WasInFlight(lease))
-	_, err := sweep.Project(ReconciliationProjection{Placements: map[string]string{lease: "backend-a"}})
+	_, err := sweep.Project()
 	require.NoError(t, err)
 	claim := f.coordinator.tryClaimRecoveryCallback(lease, op)
 	require.True(t, claim.Claimed(), "%v", claim.Err())

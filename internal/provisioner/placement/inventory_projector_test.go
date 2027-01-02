@@ -5,6 +5,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/manifest-network/fred/internal/backend"
+	"github.com/manifest-network/fred/internal/provisioner/inventory"
 )
 
 func TestInventoryProjectorIsOneStoreTopologyBoundAuthority(t *testing.T) {
@@ -67,15 +70,23 @@ func TestInventoryProjectionRejectsMalformedCandidateSets(t *testing.T) {
 	projector, err := store.BindInventoryProjector([]string{"backend-a", "backend-b"})
 	require.NoError(t, err)
 
-	for _, projection := range []InventoryProjection{
-		{Conflicts: map[string][]string{"lease": {"backend-a", "backend-a"}}},
-		{Conflicts: map[string][]string{"lease": {"backend-a", ""}}},
-		{UntrustedPositives: map[string][]string{"lease": {"backend-a", "backend-a"}}},
-		{UntrustedPositives: map[string][]string{"lease": {""}}},
-	} {
-		fence := store.BeginInventorySession()
-		_, err := projector.Project(fence, projection)
-		store.EndInventorySession(fence)
-		require.ErrorIs(t, err, ErrInvalidPlacement)
-	}
+	// Invalid rows fail in the collector. Repeated rejected membership
+	// from one backend is one hold and never a second physical owner.
+	session := projector.BeginCollection()
+	row := backend.ProvisionInfo{LeaseUUID: "lease", BackendName: "backend-a"}
+	require.ErrorIs(t, session.RecordProvision("backend-a", testBackendStorageID("backend-a"),
+		[]backend.ProvisionInfo{row, row}), inventory.ErrInvalidSession)
+	require.ErrorIs(t, session.RecordUntrusted("", []string{"lease"}), inventory.ErrInvalidSession)
+	require.ErrorIs(t, session.RecordUntrusted("other", []string{"lease"}), inventory.ErrInvalidSession)
+	require.NoError(t, session.RecordUntrusted("backend-a", []string{"lease", "lease"}))
+	sealed, err := session.Seal()
+	require.NoError(t, err)
+	fence := store.BeginInventorySession()
+	defer store.EndInventorySession(fence)
+	_, err = projector.Project(fence, InventoryProjection{AbsenceEvidence: sealed})
+	require.NoError(t, err)
+	require.True(t, store.Lookup("lease").CanResolveUntrustedPositive("backend-a"))
 }
+
+// Keep the public projection boundary incapable of taking policy arguments.
+var _ func(*ReconciliationSweep) (*ProjectedReconciliationSweep, error) = (*ReconciliationSweep).Project

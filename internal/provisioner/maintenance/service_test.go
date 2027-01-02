@@ -445,7 +445,7 @@ func projectMaintenanceSeed(
 		require.Equal(t, placement.BackendInventoryAuthoritative, disposition.Disposition())
 	}
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(placement.ReconciliationProjection{Placements: placements})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 }
 

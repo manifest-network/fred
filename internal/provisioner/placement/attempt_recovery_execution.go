@@ -27,7 +27,7 @@ func (recovery *AttemptRecoveryCoordinator) redeliverProvision(
 	metadata AttemptMetadata,
 	payloadExpected bool,
 ) backend.ProvisionCallOutcome {
-	client, err := exactBackend(recovery.backends, backendName)
+	client, err := exactBackend(recovery.sender.execution.backends, backendName)
 	if err != nil {
 		return backend.ConservativeProvisionCallOutcome(err)
 	}
@@ -92,39 +92,11 @@ func (recovery *AttemptRecoveryCoordinator) redeliverProvision(
 func (recovery *AttemptRecoveryCoordinator) redeliverProvisionRequest(
 	ctx context.Context, client backend.Backend, request backend.ProvisionRequest,
 ) backend.ProvisionCallOutcome {
-	delivery, err := recovery.coordinator.attestProvision(request)
+	delivery, err := recovery.sender.execution.coordinator.attestProvision(request)
 	if err != nil {
 		return backend.ConservativeProvisionCallOutcome(err)
 	}
 	return invokeProvision(ctx, client, delivery)
-}
-
-func (recovery *AttemptRecoveryCoordinator) redeliverRestore(
-	ctx context.Context,
-	leaseUUID, backendName string,
-	metadata AttemptMetadata,
-) backend.RestoreCallOutcome {
-	client, err := exactBackend(recovery.backends, backendName)
-	if err != nil {
-		return backend.ConservativeRestoreCallOutcome(err)
-	}
-	requestSnapshot, callbacks, err := recoveryRequestFields(metadata)
-	if err != nil {
-		return backend.ConservativeRestoreCallOutcome(err)
-	}
-	// A refused restore is never sent; the conservative outcome keeps the
-	// attempt unresolved, as for a refused provision redelivery.
-	delivery, err := recovery.coordinator.attestRestore(backend.RestoreRequest{
-		LeaseUUID: leaseUUID, FromLeaseUUID: metadata.RestoreSourceLeaseUUID(),
-		Tenant: requestSnapshot.Tenant(), ProviderUUID: requestSnapshot.ProviderUUID(),
-		Items:                requestSnapshot.Items(),
-		CallbackURL:          callbacks.OperationURL(),
-		LifecycleCallbackURL: callbacks.LifecycleURL(),
-	})
-	if err != nil {
-		return backend.ConservativeRestoreCallOutcome(err)
-	}
-	return invokeRestore(ctx, client, delivery)
 }
 
 func (recovery *AttemptRecoveryCoordinator) teardownTerminal(
@@ -137,7 +109,7 @@ func (recovery *AttemptRecoveryCoordinator) teardownTerminal(
 	// teardown that is accidentally reported as success.
 	clients := make([]backend.Backend, 0, len(backendNames))
 	for _, backendName := range backendNames {
-		client, err := exactBackend(recovery.backends, backendName)
+		client, err := exactBackend(recovery.sender.execution.backends, backendName)
 		if err != nil {
 			return err
 		}

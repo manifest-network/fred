@@ -1621,8 +1621,16 @@ recorded no lease without a placement row is admitted (`/readyz`:
 `placement inventory waits on a fenced backend`). The coverage proof can retire
 this inherited fence even when individual leases remain quarantined; it cannot
 establish a new admission baseline or prove an empty backend.
-Exact authenticated callback settlement and replay of already-durable attempts
-or maintenance commands remain available. An increase in
+Exact authenticated confirmations remain available for undisputed attempts.
+A refusal normally preserves an attempt whose target may already have been
+observed. A recovered failure callback can supersede an earlier exact provision
+only after the chain lease ends. Fred must have received that sole provision
+before the claim and committed a complete inventory during the same claim.
+Later observations, a replacement claim and a restart invalidate that ordering.
+After a restart, this protection covers unresolved attempts at reporters in
+the interrupted sweep's journal until a covering sweep accounts for them.
+Older journals without reporter tracking require coverage of the full topology.
+An increase in
 `fred_placement_write_failures_total` accompanied by “inventory sweep marker
 remains recovery-required” identifies a failed marker-clear write.
 The marker is written after chain inventory succeeds and immediately before
@@ -1631,11 +1639,20 @@ one-shot sweep receipt, and the sweep cannot seal until every receipt is paired
 with its other endpoint or conservatively rejected as untrusted. This is why a
 crash or local collection failure cannot silently reinterpret a buffered
 positive as absence.
-An ordinary in-flight operation whose trusted provision report exactly matches
-its durable owner/attempt generation does not trigger this global recovery
-state, so unrelated leases may still use healthy answering backends. Retention,
-untrusted identity, novel reporters, and generation/principal contradictions
-remain unresolved and fail closed.
+A complete sweep can identify an unsettled attempt without confirming it.
+The only provision reporter must match the saved backend, typed operation,
+tenant and provider. If every other positive is accounted for, healthy leases
+can proceed while the target stays fenced. This also applies after a restart
+once a complete sweep accounts for the interrupted collection. An incomplete
+identity, a conflicting reporter or a superseded observation cannot establish
+this exception.
+
+The sweep marker remains on disk while the attempt is unresolved. Restarting
+or interrupting the next collection can therefore block the fleet again.
+An exact report can lift an observation hold while leaving the older lifecycle
+quarantined. In that case the matching callback can still confirm the attempt,
+but inventory cannot promote it. A tenant limit on the older owner survives
+refusal even if a later inventory omits the tenant.
 
 Docker reads each retention page's records and continuation cursor in one
 identity-bound database snapshot. A concurrent restore finalizer cannot remove
@@ -1702,6 +1719,43 @@ depends on the unavailable backend, not every healthy node.
    The current sweep, record revision, maintenance, restore-source and active
    settlement-claim fences still apply. Normal authenticated settlement or
    independently authorized reconciliation must then complete the operation.
+
+   A retired generation can still identify retained bytes. An exact provision
+   from the sole pinned reporter can clear a rejected read after restart.
+   For a legacy generation the reporter must also report legacy. For a
+   missing stored principal, the reported tenant and provider must still
+   match the provider and any preserved request. Fred keeps the original
+   record, including any missing fields. Callbacks and maintenance stay
+   disabled. Once the operation is idle, a complete paired inventory
+   that shows only retention at the same pinned owner can also clear
+   a transient hold. While the operation is active, this evidence
+   leaves the hold in place and unrelated leases can proceed. Both
+   placing and clearing a hold change the placement revision. Refresh
+   any plan that predates the hold before trying another restore.
+
+   A contradictory provision from that endpoint, even when also reported
+   as retained, can instead leave a single candidate with
+   `conflict_owners_unknown` set. A later matching report cannot resolve
+   that conflict. Use the investigation procedure for
+   `conflict owner set is unknown` below.
+
+   A live owner can keep a known teardown route while its lifecycle is
+   quarantined. If a claim prevents immediate projection, Fred records
+   the reporters and affected placement revision in `inventory_disputes`.
+   Let the claim settle and check that the next sweep completes. A restart,
+   silence or a later matching report cannot erase a contradiction. A
+   backend named in a dispute cannot be removed by an ordinary drain.
+
+   A disputed maintenance command loses permission to send again. Its
+   original journal entry stays pending because the backend may already
+   have acted. An exact update receipt can still resolve the command
+   without publishing runtime status. A restart has no update receipt
+   and can remain pending while the lease is active. Check the command,
+   chain state and backend identity before investigating that lease.
+   Unrelated leases can continue. Preserve the database and do not clear
+   the pending marker by hand. See [lifecycle generation recovery](DEPLOYMENT.md#adopting-a-lifecycle-generation-after-a-restore)
+   for older databases and downgrade constraints.
+
    Separately, terminal pruning can remove a known-owner
    quarantine after paired, identity-valid absence from every recorded candidate
    and an exact chain read proving CLOSED, REJECTED, or EXPIRED. It requires no
@@ -1813,7 +1867,9 @@ no proof, so its records stay in the index and are counted under
 `fred_reconciler_cleanup_skips_total{pass="placement",reason="backend_silent"}`.
 They are the only surviving pointers to where that machine's data may be. A
 lease ever reported by multiple backends retains the sorted union of every
-candidate in conflict quarantine. Fred also preserves a positive fact from a
+candidate in conflict quarantine. Retiring a competing backend preserves any
+existing hold, tenant limit or independent contradiction on the surviving
+owner. Fred also preserves a positive fact from a
 rejected inventory response as `untrusted_positive`, including when it has only
 one candidate. That narrow one-candidate quarantine can regain its owner from a
 later identity-valid matching positive from the same backend, with paired
@@ -2633,6 +2689,14 @@ Recover it as follows:
    with no unresolved attempt, maintenance, or restore claim and with the current
    revision protected by lease exclusion. Unknown owners, missing evidence, and
    chain absence do not authorize pruning.
+   A single candidate with `conflict_owners_unknown` and no
+   `untrusted_positive` may indicate contradictory identities on one
+   backend. Check its pinned storage UUID, generation, tenant and provider
+   against the original request and callback history. Neither a repeated
+   report, `-resolve-conflict` (requires multiple known candidates), nor
+   generation adoption (requires a confirmed owner) resolves this case.
+   Preserve the quarantine and escalate while any copy, callback or delayed
+   operation remains possible.
 3. If the row cannot resolve itself and the collected evidence explicitly proves
    that it represents no owner, retained data, or unresolved attempt, stop
    `providerd`, take a byte-for-byte backup of the database, and remove the one
@@ -2784,8 +2848,9 @@ validated `already_provisioned` response proves only that some generation
 exists, so the new target attempt remains until its exact callback or an
 upgraded inventory report carrying that exact paired generation arrives. Each
 later sweep reconstructs the durable source, operation ID, and immutable target
-request snapshot and redelivers only to the attempted backend. A contract-conforming synchronous domain refusal
-trusted under the configured backend transport clears it. A timeout, transport error, panic, generic
+request snapshot and redelivers only to the attempted backend. A trusted
+synchronous domain refusal clears the attempt once Fred commits the rollback.
+A timeout, transport error, panic, generic
 5xx, malformed error
 envelope, or unvalidated 503 is ambiguous, so providerd releases the source
 reservation but retains the target attempt. An immediate same-target retry then
@@ -2800,11 +2865,12 @@ explicit operator proof and repair only when none can do so.
 
 The tenant event stream publishes `restarting` immediately before backend
 dispatch so an inline `ready`/`failed` callback cannot be followed by a stale
-start event. If the synchronous result definitively refuses the restore
-(including a coded capacity refusal), Fred follows that hint with `failed`.
-The compensating event uses the neutral diagnostic `restore did not start`, since
-the refusal class also includes local pre-dispatch conditions such as an open
-circuit breaker.
+start event. After a definitive refusal and a successful rollback, Fred follows
+that hint with `failed` and the diagnostic `restore did not start`. If conflicting
+inventory or a write failure prevents rollback, Fred returns HTTP 503 and
+withholds the failure event. A coded capacity response still counts in the
+backend metrics. An exact callback that already settled the operation takes
+precedence over the synchronous response.
 
 Ambiguous outcomes intentionally keep `restarting`; REST and backend inventory
 remain authoritative because WebSocket delivery is best-effort and lossy.

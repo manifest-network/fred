@@ -50,10 +50,10 @@ func TestInventorySweepRefusalNamesOnlyTheOpenSweepsBarrier(t *testing.T) {
 			store.inventoryRecoveryRequired = test.recovery
 			store.pendingInventorySweepID = test.pending
 			if len(test.barriers) != 0 {
-				boundaries := make(map[uint64]map[inventoryPositiveObservation]struct{})
+				boundaries := make(map[uint64]inventoryReceipts)
 				for _, sweepID := range test.barriers {
-					boundaries[sweepID] = map[inventoryPositiveObservation]struct{}{
-						{backendName: "backend-a", class: inventoryPositiveRetention}: {},
+					boundaries[sweepID] = inventoryReceipts{
+						{backendName: "backend-a", class: inventoryPositiveRetention}: nil,
 					}
 				}
 				store.unprojectedPositives[leaseUUID] = boundaries
@@ -170,9 +170,7 @@ func TestRestoreAdmittedDuringSweepCollectionIsInventoryReconciling(t *testing.T
 	require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
 	require.NoError(t, sweep.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(ReconciliationProjection{
-		Placements: map[string]string{fencedAvailabilityOwner: "backend-a"},
-	})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 
 	result = restore.ExecuteApplication(t.Context(), request)
@@ -218,9 +216,7 @@ func TestMaintenanceAdmittedDuringSweepCollectionIsInventoryReconciling(t *testi
 
 	require.NoError(t, sweep.RecordRetention("backend-a", storageID, nil))
 	require.NoError(t, sweep.SealInventory())
-	_, err = sweep.Project(ReconciliationProjection{
-		Placements: map[string]string{maintenanceLease: "backend-a"},
-	})
+	_, err = sweep.Project()
 	require.NoError(t, err)
 
 	result = application.Execute(t.Context(), request)

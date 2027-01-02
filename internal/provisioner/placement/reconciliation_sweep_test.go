@@ -2,6 +2,7 @@ package placement
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -309,7 +310,7 @@ func completeEmptyReconciliationSweep(
 	require.NoError(t, sweep.RecordProvision("backend-a", storageID, nil))
 	require.NoError(t, sweep.RecordRetention("backend-a", storageID, nil))
 	require.NoError(t, sweep.SealInventory())
-	projected, err := sweep.Project(ReconciliationProjection{})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	return sweep, projected
 }
@@ -379,7 +380,7 @@ func TestUnsealedSweepEndRetainsDurableRecoveryRequirement(t *testing.T) {
 	require.NoError(t, baseline.RecordProvision("backend-a", storageID, nil))
 	require.NoError(t, baseline.RecordRetention("backend-a", storageID, nil))
 	require.NoError(t, baseline.SealInventory())
-	_, err = baseline.Project(ReconciliationProjection{})
+	_, err = baseline.Project()
 	require.NoError(t, err)
 	baseline.End()
 	require.True(t, store.CurrentAdmissionBaseline().Valid())
@@ -570,7 +571,7 @@ func TestCollectedInventoryReceiptsAreExactOneShotAndMandatory(t *testing.T) {
 			require.NoError(t, test.collect(t, sweep))
 			require.NoError(t, sweep.SealInventory())
 			require.False(t, sweep.InventoryComplete())
-			projected, err := sweep.Project(ReconciliationProjection{})
+			projected, err := sweep.Project()
 			require.NoError(t, err)
 			require.False(t, projected.Complete())
 			require.Empty(t, projected.EligibleBackends())
@@ -594,9 +595,7 @@ func TestCollectedInventoryReceiptsAreExactOneShotAndMandatory(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, BackendInventoryPartial, disposition.Disposition())
 		require.NoError(t, sweep.SealInventory())
-		_, err = sweep.Project(ReconciliationProjection{
-			UntrustedPositives: map[string][]string{leaseUUID: {"backend-a"}},
-		})
+		_, err = sweep.Project()
 		require.NoError(t, err)
 		require.Equal(t, StateUnusable, store.Lookup(leaseUUID).State())
 	})
@@ -670,7 +669,7 @@ func TestNewSweepRevokesOlderProjectedActionMintingAndFencesHeldActions(t *testi
 		require.NoError(t, sweep.RecordProvision("backend-a", storageID, nil))
 		require.NoError(t, sweep.RecordRetention("backend-a", storageID, nil))
 		require.NoError(t, sweep.SealInventory())
-		projected, err := sweep.Project(ReconciliationProjection{})
+		projected, err := sweep.Project()
 		require.NoError(t, err)
 		require.True(t, projected.Valid())
 		return coordinator, projected
@@ -710,6 +709,83 @@ func TestNewSweepRevokesOlderProjectedActionMintingAndFencesHeldActions(t *testi
 	})
 }
 
+func projectWithPostCommitChange(t *testing.T, change func(*Store, Placement)) (*ProjectedReconciliationSweep, error) {
+	t.Helper()
+	store, _, coordinator := newReconciliationSweepFixture(
+		t, &executionTestBackend{name: "backend-a"}, &reconciliationSweepReader{},
+	)
+	sweep, err := coordinator.BeginSweep()
+	require.NoError(t, err)
+	t.Cleanup(sweep.End)
+	storage := testBackendStorageID("backend-a")
+	require.NoError(t, sweep.RecordProvision("backend-a", storage, []backend.ProvisionInfo{{
+		LeaseUUID: reconciliationSweepLease, BackendName: "backend-a",
+	}}))
+	require.NoError(t, sweep.RecordRetention("backend-a", storage, nil))
+	require.NoError(t, sweep.SealInventory())
+
+	// The clock runs under the Store write lock. Block the subsequent
+	// diagnostic pass so a writer can run after commit, before Project returns.
+	staging := make(chan struct{})
+	store.now = sync.OnceValue(func() time.Time {
+		close(staging)
+		return time.Now()
+	})
+	var projected *ProjectedReconciliationSweep
+	var projectErr error
+	done := make(chan struct{})
+	func() {
+		coordinator.absenceMu.Lock()
+		defer coordinator.absenceMu.Unlock()
+		go func() {
+			defer close(done)
+			projected, projectErr = sweep.Project()
+		}()
+		select {
+		case <-staging:
+		case <-done:
+			t.Fatalf("projection finished before staging records: %v", projectErr)
+		}
+		committed := store.Lookup(reconciliationSweepLease)
+		require.True(t, committed.RecordRevision().Valid())
+		change(store, committed)
+	}()
+	<-done
+	return projected, projectErr
+}
+
+func TestReconciliationSweepReturnsRecordsAtProjectionCommit(t *testing.T) {
+	var committed Placement
+	projected, err := projectWithPostCommitChange(t, func(store *Store, record Placement) {
+		committed = record
+		deleted, err := store.deleteRecord(record.RecordRevision())
+		require.NoError(t, err)
+		require.True(t, deleted)
+		require.Equal(t, StateAbsent, store.Lookup(reconciliationSweepLease).State())
+	})
+	require.NoError(t, err)
+	require.Equal(t, committed, projected.Record(reconciliationSweepLease))
+	require.True(t, projected.AdmissionBaseline().Valid())
+	require.True(t, projected.Complete())
+	require.Equal(t, []string{"backend-a"}, projected.EligibleBackends())
+
+	_, disposition, err := projected.ObserveLiveAction(t.Context(), reconciliationSweepLease)
+	require.NoError(t, err)
+	require.Equal(t, ReconciliationObservationStale, disposition)
+}
+
+func TestReconciliationSweepWithholdsProjectionAfterAuthorityLoss(t *testing.T) {
+	var withdrawn *Store
+	projected, err := projectWithPostCommitChange(t, func(store *Store, _ Placement) {
+		withdrawn = store
+		require.NoError(t, os.Chmod(store.db.Path(), 0o640))
+	})
+	require.ErrorIs(t, err, ErrRuntimeAuthorityUnavailable)
+	require.Nil(t, projected)
+	require.NoError(t, os.Chmod(withdrawn.db.Path(), 0o600))
+	require.ErrorIs(t, withdrawn.Healthy(), ErrRuntimeAuthorityUnavailable)
+}
+
 func TestReconciliationPlacementViewsDoNotAliasConflictCandidates(t *testing.T) {
 	const leaseUUID = "00000000-0000-4000-8000-000000000207"
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
@@ -745,20 +821,18 @@ func TestReconciliationPlacementViewsDoNotAliasConflictCandidates(t *testing.T) 
 	seed, err := coordinator.BeginSweep()
 	require.NoError(t, err)
 	recordConflict(t, seed)
-	_, err = seed.Project(ReconciliationProjection{
-		Conflicts: map[string][]string{leaseUUID: {"backend-a", "backend-b"}},
-	})
+	_, err = seed.Project()
 	require.NoError(t, err)
 	seed.End()
 
 	sweep, err := coordinator.BeginSweep()
 	require.NoError(t, err)
 	defer sweep.End()
-	initial := sweep.InitialRecord(leaseUUID)
+	initial := sweep.InitialRecords()[leaseUUID]
 	require.Len(t, initial.ConflictBackends, 2)
 	initial.ConflictBackends[0] = "mutated"
 	assert.ElementsMatch(t, []string{"backend-a", "backend-b"},
-		sweep.InitialRecord(leaseUUID).ConflictBackends)
+		sweep.InitialRecords()[leaseUUID].ConflictBackends)
 	initialRecords := sweep.InitialRecords()
 	mutated := initialRecords[leaseUUID]
 	mutated.ConflictBackends[0] = "mutated"
@@ -767,9 +841,7 @@ func TestReconciliationPlacementViewsDoNotAliasConflictCandidates(t *testing.T) 
 		sweep.InitialRecords()[leaseUUID].ConflictBackends)
 
 	recordConflict(t, sweep)
-	projected, err := sweep.Project(ReconciliationProjection{
-		Conflicts: map[string][]string{leaseUUID: {"backend-a", "backend-b"}},
-	})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	projectedRecord := projected.Record(leaseUUID)
 	projectedRecord.ConflictBackends[0] = "mutated"
@@ -825,7 +897,7 @@ func TestInterruptedProjectionSurvivesRestartAndWithdrawsDegradedRecordlessAdmis
 		require.NoError(t, initial.RecordRetention(backendName, storageID, nil))
 	}
 	require.NoError(t, initial.SealInventory())
-	_, err = initial.Project(ReconciliationProjection{})
+	_, err = initial.Project()
 	require.NoError(t, err)
 	initial.End()
 	require.True(t, store.CurrentAdmissionBaseline().Valid())
@@ -846,9 +918,7 @@ func TestInterruptedProjectionSurvivesRestartAndWithdrawsDegradedRecordlessAdmis
 	require.NoError(t, interrupted.RecordRetention("backend-b", storageB, nil))
 	require.NoError(t, interrupted.SealInventory())
 	require.NoError(t, store.db.Close())
-	_, err = interrupted.Project(ReconciliationProjection{
-		Placements: map[string]string{leaseUUID: "backend-a"},
-	})
+	_, err = interrupted.Project()
 	require.Error(t, err)
 	interrupted.End()
 	_ = store.Close()
@@ -876,7 +946,7 @@ func TestInterruptedProjectionSurvivesRestartAndWithdrawsDegradedRecordlessAdmis
 	require.NoError(t, degraded.RecordProvision("backend-b", storageB, nil))
 	require.NoError(t, degraded.RecordRetention("backend-b", storageB, nil))
 	require.NoError(t, degraded.SealInventory())
-	projected, err := degraded.Project(ReconciliationProjection{})
+	projected, err := degraded.Project()
 	require.NoError(t, err)
 	defer degraded.End()
 	require.False(t, projected.Complete())
@@ -938,9 +1008,7 @@ func TestFencedPositiveProjectionSurvivesRestartAndWithdrawsDegradedAdmission(t 
 	initial, err := coordinator.BeginSweep()
 	require.NoError(t, err)
 	recordComplete(t, initial, true)
-	_, err = initial.Project(ReconciliationProjection{
-		Placements: map[string]string{leaseUUID: "backend-a"},
-	})
+	_, err = initial.Project()
 	require.NoError(t, err)
 	initial.End()
 	require.Equal(t, StateConfirmed, store.Lookup(leaseUUID).State())
@@ -953,9 +1021,7 @@ func TestFencedPositiveProjectionSurvivesRestartAndWithdrawsDegradedAdmission(t 
 	require.NoError(t, err)
 	recordComplete(t, fenced, true)
 	requireDeleteRecord(t, store, leaseUUID)
-	projected, err := fenced.Project(ReconciliationProjection{
-		Placements: map[string]string{leaseUUID: "backend-a"},
-	})
+	projected, err := fenced.Project()
 	require.NoError(t, err)
 	require.True(t, projected.fenced(leaseUUID))
 	require.False(t, projected.AdmissionBaseline().Valid())
@@ -987,7 +1053,7 @@ func TestFencedPositiveProjectionSurvivesRestartAndWithdrawsDegradedAdmission(t 
 	require.NoError(t, degraded.RecordProvision("backend-b", storageB, nil))
 	require.NoError(t, degraded.RecordRetention("backend-b", storageB, nil))
 	require.NoError(t, degraded.SealInventory())
-	degradedProjection, err := degraded.Project(ReconciliationProjection{})
+	degradedProjection, err := degraded.Project()
 	require.NoError(t, err)
 	defer degraded.End()
 	require.False(t, degradedProjection.Complete())
@@ -1026,9 +1092,7 @@ func TestRepresentedFencedProvisionKeepsHealthySiblingAdmission(t *testing.T) {
 	require.NoError(t, sweep.RecordProvision("backend-b", storageB, nil))
 	require.NoError(t, sweep.RecordRetention("backend-b", storageB, nil))
 	require.NoError(t, sweep.SealInventory())
-	projected, err := sweep.Project(ReconciliationProjection{
-		Placements: map[string]string{fencedAvailabilityOwner: "backend-a"},
-	})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	require.False(t, projected.Complete(), "backend-c is intentionally unavailable")
 	require.True(t, projected.fenced(fencedAvailabilityOwner))
@@ -1054,9 +1118,8 @@ func TestRepresentedFencedProvisionKeepsHealthySiblingAdmission(t *testing.T) {
 
 func TestUnrepresentedFencedPositiveWithdrawsHealthySiblingAdmission(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		record     func(*testing.T, *ReconciliationSweep, fencedAvailabilityFixture)
-		projection ReconciliationProjection
+		name   string
+		record func(*testing.T, *ReconciliationSweep, fencedAvailabilityFixture)
 	}{
 		{
 			name: "retention is not a live provision",
@@ -1069,9 +1132,6 @@ func TestUnrepresentedFencedPositiveWithdrawsHealthySiblingAdmission(t *testing.
 				storageB := testBackendStorageID("backend-b")
 				require.NoError(t, sweep.RecordProvision("backend-b", storageB, nil))
 				require.NoError(t, sweep.RecordRetention("backend-b", storageB, nil))
-			},
-			projection: ReconciliationProjection{
-				Placements: map[string]string{fencedAvailabilityOwner: "backend-a"},
 			},
 		},
 		{
@@ -1086,11 +1146,6 @@ func TestUnrepresentedFencedPositiveWithdrawsHealthySiblingAdmission(t *testing.
 				storageB := testBackendStorageID("backend-b")
 				require.NoError(t, sweep.RecordProvision("backend-b", storageB, nil))
 				require.NoError(t, sweep.RecordRetention("backend-b", storageB, nil))
-			},
-			projection: ReconciliationProjection{
-				UntrustedPositives: map[string][]string{
-					fencedAvailabilityOwner: {"backend-a"},
-				},
 			},
 		},
 		{
@@ -1111,11 +1166,6 @@ func TestUnrepresentedFencedPositiveWithdrawsHealthySiblingAdmission(t *testing.
 					}},
 				))
 				require.NoError(t, sweep.RecordRetention("backend-b", storageB, nil))
-			},
-			projection: ReconciliationProjection{
-				Conflicts: map[string][]string{
-					fencedAvailabilityOwner: {"backend-a", "backend-b"},
-				},
 			},
 		},
 		{
@@ -1138,9 +1188,6 @@ func TestUnrepresentedFencedPositiveWithdrawsHealthySiblingAdmission(t *testing.
 				require.NoError(t, sweep.RecordProvision("backend-b", storageB, nil))
 				require.NoError(t, sweep.RecordRetention("backend-b", storageB, nil))
 			},
-			projection: ReconciliationProjection{
-				Placements: map[string]string{fencedAvailabilityOwner: "backend-a"},
-			},
 		},
 		{
 			name: "same generation reports another tenant",
@@ -1162,9 +1209,6 @@ func TestUnrepresentedFencedPositiveWithdrawsHealthySiblingAdmission(t *testing.
 				require.NoError(t, sweep.RecordProvision("backend-b", storageB, nil))
 				require.NoError(t, sweep.RecordRetention("backend-b", storageB, nil))
 			},
-			projection: ReconciliationProjection{
-				Placements: map[string]string{fencedAvailabilityOwner: "backend-a"},
-			},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1173,7 +1217,7 @@ func TestUnrepresentedFencedPositiveWithdrawsHealthySiblingAdmission(t *testing.
 			defer sweep.End()
 			test.record(t, sweep, fixture)
 			require.NoError(t, sweep.SealInventory())
-			projected, err := sweep.Project(test.projection)
+			projected, err := sweep.Project()
 			require.NoError(t, err)
 			require.True(t, projected.fenced(fencedAvailabilityOwner))
 			require.True(t, fixture.store.inventoryRecoveryRequired)
@@ -1222,11 +1266,7 @@ func TestCommittedCausalQuarantineKeepsHealthySiblingAdmission(t *testing.T) {
 		fixture.coordinator.coordinator.operations.AbortInitiation(initiation.Capability()))
 	require.True(t, fixture.coordinator.coordinator.operations.ReleaseLease(claim.Claim()))
 
-	projected, err := sweep.Project(ReconciliationProjection{
-		UntrustedPositives: map[string][]string{
-			fencedAvailabilityOwner: {"backend-a"},
-		},
-	})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	require.False(t, projected.Complete(), "backend-c is intentionally unavailable")
 	require.Equal(t, StateUnusable, fixture.store.Lookup(fencedAvailabilityOwner).State())
@@ -1274,11 +1314,7 @@ func TestCommittedCausalQuarantineKeepsHealthySiblingAdmission(t *testing.T) {
 		fixture.coordinator.coordinator.operations.AbortInitiation(repeatInitiation.Capability()))
 	require.True(t,
 		fixture.coordinator.coordinator.operations.ReleaseLease(repeatClaim.Claim()))
-	repeatedProjection, err := repeat.Project(ReconciliationProjection{
-		UntrustedPositives: map[string][]string{
-			fencedAvailabilityOwner: {"backend-a"},
-		},
-	})
+	repeatedProjection, err := repeat.Project()
 	require.NoError(t, err)
 	require.True(t, repeatedProjection.AdmissionBaseline().Valid())
 	require.False(t, fixture.store.inventoryRecoveryRequired)
@@ -1341,7 +1377,7 @@ func TestRepresentedCausalRetentionKeepsHealthySiblingAdmission(t *testing.T) {
 					finishOperation = startOperation()
 				}
 
-				projected, err := sweep.Project(ReconciliationProjection{})
+				projected, err := sweep.Project()
 				require.NoError(t, err)
 				require.False(t, projected.Complete(), "backend-c remains unavailable")
 				require.Equal(t, before, fixture.store.Lookup(fencedAvailabilityOwner),
@@ -1408,7 +1444,7 @@ func TestIncompleteRetentionIsConstructionBoundQuarantine(t *testing.T) {
 	// No caller-supplied projection class is needed: the sealed snapshot owns
 	// the fact that this is a retention positive observed during a partial fleet
 	// sweep, and the placement layer can only turn it into quarantine.
-	projected, err := sweep.Project(ReconciliationProjection{})
+	projected, err := sweep.Project()
 	require.NoError(t, err)
 	require.False(t, projected.Complete())
 	require.Equal(t, baseline, projected.AdmissionBaseline())
@@ -1477,7 +1513,7 @@ func TestIncompleteRetentionPreservesConfirmedRestoreAffinity(t *testing.T) {
 				require.NoError(t, sweep.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
 			}
 			require.NoError(t, sweep.SealInventory())
-			projected, err := sweep.Project(ReconciliationProjection{})
+			projected, err := sweep.Project()
 			require.NoError(t, err)
 			require.False(t, projected.Complete())
 			assert.Equal(t, before, store.Lookup(fencedAvailabilityOwner),
@@ -1545,30 +1581,38 @@ func TestIncompleteRetentionCannotReaffirmUncertainOwnership(t *testing.T) {
 					require.NoError(t, sweep.RecordRetention(
 						"backend-a", testBackendStorageID("backend-a"), []string{fencedAvailabilityOwner},
 					))
-					projection := ReconciliationProjection{}
 					if state == "rejected reporter" {
 						require.NoError(t, sweep.RecordUntrusted("backend-a", []string{fencedAvailabilityOwner}))
-						projection.UntrustedPositives = map[string][]string{fencedAvailabilityOwner: {"backend-a"}}
 					}
 					require.NoError(t, sweep.SealInventory())
-					_, err = sweep.Project(projection)
+					_, err = sweep.Project()
 					require.NoError(t, err)
 					after := store.Lookup(fencedAvailabilityOwner)
-					require.Equal(t, StateUnusable, after.State())
-					assert.Contains(t, after.ConflictBackends, "backend-a")
-					for _, candidate := range before.ConflictBackends {
-						assert.Contains(t, after.ConflictBackends, candidate)
-					}
-					if before.Backend != "" {
-						assert.Contains(t, after.ConflictBackends, before.Backend)
+					if state == "attempt" {
+						require.Equal(t, StateAttempting, after.State())
+						require.Empty(t, after.Backend)
+						require.ErrorIs(t, store.leaseSideEffectError(fencedAvailabilityOwner), ErrUnprojectedInventoryPositive)
+					} else {
+						require.Equal(t, StateUnusable, after.State())
+						assert.Contains(t, after.ConflictBackends, "backend-a")
+						for _, candidate := range before.ConflictBackends {
+							assert.Contains(t, after.ConflictBackends, candidate)
+						}
+						if before.Backend != "" {
+							assert.Contains(t, after.ConflictBackends, before.Backend)
+						}
 					}
 					assert.Equal(t, before.Attempt, after.Attempt)
 					assert.Equal(t, before.attemptOperationID, after.attemptOperationID,
 						"retention alone must never settle an unresolved operation")
 					lifecycleAfter, hasLifecycle := store.lifecycleCache[fencedAvailabilityOwner]
 					assert.Equal(t, hadLifecycle, hasLifecycle)
-					assert.Equal(t, lifecycleBefore, lifecycleAfter,
-						"retention cannot rewrite durable lifecycle authority")
+					wantLifecycle := lifecycleBefore
+					if state == "confirmed with attempt" {
+						wantLifecycle = lifecycleBefore.withoutRestoreLineage()
+					}
+					assert.Equal(t, wantLifecycle, lifecycleAfter,
+						"retention cannot grant lifecycle authority and withdraws ambiguous attempt lineage")
 					assert.False(t, store.CurrentLifecycle(fencedAvailabilityOwner).Authorized(),
 						"quarantine may withdraw, but never grant, current authority")
 				})
@@ -1729,9 +1773,7 @@ func TestInheritedInventoryRecoveryBlocksFreshSideEffectsButAllowsExactMaintenan
 			))
 			require.NoError(t, partial.RecordRetention("backend-a", storageA, nil))
 			require.NoError(t, partial.SealInventory())
-			projected, err := partial.Project(ReconciliationProjection{
-				Placements: map[string]string{orphanUUID: "backend-a"},
-			})
+			projected, err := partial.Project()
 			require.NoError(t, err)
 			require.False(t, projected.Complete())
 			if test.reporterRecovers {
@@ -1791,12 +1833,7 @@ func TestInheritedInventoryRecoveryBlocksFreshSideEffectsButAllowsExactMaintenan
 			require.NoError(t, complete.RecordProvision("backend-b", storageB, nil))
 			require.NoError(t, complete.RecordRetention("backend-b", storageB, nil))
 			require.NoError(t, complete.SealInventory())
-			resolved, err := complete.Project(ReconciliationProjection{
-				Placements: map[string]string{
-					ownerUUID:  "backend-a",
-					orphanUUID: "backend-a",
-				},
-			})
+			resolved, err := complete.Project()
 			require.NoError(t, err)
 			defer complete.End()
 			require.True(t, resolved.Complete())
@@ -1935,17 +1972,22 @@ func TestProjectionCannotOmitSameBackendUntrustedPositive(t *testing.T) {
 	require.NoError(t, sweep.RecordUntrusted("backend-b", []string{leaseUUID}))
 	require.NoError(t, sweep.SealInventory())
 
-	_, err = sweep.Project(ReconciliationProjection{})
-	require.ErrorIs(t, err, ErrInvalidInventoryEvidence)
-	require.ErrorContains(t, err, "untrusted reporter")
-	assert.Equal(t, StateConfirmed, store.Lookup(leaseUUID).State())
+	_, err = sweep.Project()
+	require.NoError(t, err)
+	record := store.Lookup(leaseUUID)
+	require.Equal(t, StateUnusable, record.State())
+	require.True(t, record.CanResolveUntrustedPositive("backend-b"))
+	require.Equal(t, "backend-b", record.Backend)
 }
 
 func TestProjectionCannotOmitSameBackendRetentionPositive(t *testing.T) {
 	const leaseUUID = "00000000-0000-4000-8000-000000000210"
 	store := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
 	requireAdmissionBaseline(t, store, "backend-b")
-	requireConfirmedPlacement(t, store, leaseUUID, "backend-b")
+	token := requireTypedAttempt(t, store, leaseUUID, "backend-b", requireOperationID(t, "9358"))
+	confirmed, err := confirmAttemptForTest(store, token)
+	require.NoError(t, err)
+	require.True(t, confirmed)
 	base, err := store.BindOperationCoordinator(nil)
 	require.NoError(t, err)
 	execution := bindExecutionForTest(
@@ -1963,10 +2005,11 @@ func TestProjectionCannotOmitSameBackendRetentionPositive(t *testing.T) {
 	require.NoError(t, sweep.RecordRetention("backend-b", storageID, []string{leaseUUID}))
 	require.NoError(t, sweep.SealInventory())
 
-	_, err = sweep.Project(ReconciliationProjection{})
-	require.ErrorIs(t, err, ErrInvalidInventoryEvidence)
-	require.ErrorContains(t, err, "omitted outside its causal exclusion")
-	assert.Equal(t, StateConfirmed, store.Lookup(leaseUUID).State())
+	_, err = sweep.Project()
+	require.NoError(t, err)
+	require.Equal(t, StateConfirmed, store.Lookup(leaseUUID).State())
+	require.Equal(t, storageID, store.lifecycleCache[leaseUUID].localStorage)
+	require.False(t, store.CurrentLifecycle(leaseUUID).Authorized())
 }
 
 func TestUnprojectedPositiveBlocksOwnerAffineSideEffects(t *testing.T) {
@@ -2204,7 +2247,7 @@ func TestReconciliationSweepNewEpochInvalidatesOlderProjection(t *testing.T) {
 	newer, err := coordinator.BeginSweep()
 	require.NoError(t, err)
 	defer newer.End()
-	_, err = old.Project(ReconciliationProjection{})
+	_, err = old.Project()
 	assert.Error(t, err)
 }
 
@@ -2232,14 +2275,22 @@ func TestReconciliationSweepCarriesExcludedPositiveAcrossPartialOutage(t *testin
 		require.NoError(t, baselineSweep.RecordRetention(backendName, storageID, nil))
 	}
 	require.NoError(t, baselineSweep.SealInventory())
-	_, err = baselineSweep.Project(ReconciliationProjection{})
+	_, err = baselineSweep.Project()
 	require.NoError(t, err)
 	baselineSweep.End()
 
 	// A later positive that cannot cross the projection boundary is remembered
 	// by the coordinator even though the stale fact cannot be written to Store.
+	owner := base.operations.TryClaimLeaseNow(reconciliationSweepLease)
+	require.True(t, owner.Acquired())
+	active := base.operations.TryInitiateProvisionClaimed(owner.Claim(),
+		testProvisionInitiation(t, reconciliationSweepLease, "tenant-test", "backend-a"))
+	require.True(t, active.Started())
 	excluded, err := coordinator.BeginSweep()
 	require.NoError(t, err)
+	require.True(t, excluded.WasInFlight(reconciliationSweepLease))
+	require.Equal(t, operation.InitiationAborted, base.operations.AbortInitiation(active.Capability()))
+	require.True(t, base.operations.ReleaseLease(owner.Claim()))
 	backendAID := testBackendStorageID("backend-a")
 	backendBID := testBackendStorageID("backend-b")
 	require.NoError(t, excluded.RecordProvision("backend-a", backendAID, []backend.ProvisionInfo{{
@@ -2250,8 +2301,10 @@ func TestReconciliationSweepCarriesExcludedPositiveAcrossPartialOutage(t *testin
 	require.NoError(t, excluded.RecordProvision("backend-b", backendBID, nil))
 	require.NoError(t, excluded.RecordRetention("backend-b", backendBID, nil))
 	require.NoError(t, excluded.SealInventory())
-	_, err = excluded.Project(ReconciliationProjection{})
-	require.Error(t, err, "omitting the sealed positive must fail projection")
+	blocked, err := excluded.Project()
+	require.NoError(t, err)
+	require.True(t, blocked.fenced(reconciliationSweepLease))
+	require.Equal(t, StateAbsent, store.Lookup(reconciliationSweepLease).State())
 	excluded.End()
 	require.True(t, coordinator.AbsenceUntrusted(reconciliationSweepLease))
 
@@ -2262,7 +2315,7 @@ func TestReconciliationSweepCarriesExcludedPositiveAcrossPartialOutage(t *testin
 	require.NoError(t, partial.RecordProvision("backend-b", backendBID, nil))
 	require.NoError(t, partial.RecordRetention("backend-b", backendBID, nil))
 	require.NoError(t, partial.SealInventory())
-	partialProjection, err := partial.Project(ReconciliationProjection{})
+	partialProjection, err := partial.Project()
 	require.NoError(t, err)
 	assert.False(t, partialProjection.Complete())
 	assert.True(t, coordinator.AbsenceUntrusted(reconciliationSweepLease))
@@ -2280,9 +2333,7 @@ func TestReconciliationSweepCarriesExcludedPositiveAcrossPartialOutage(t *testin
 	require.NoError(t, resolved.RecordProvision("backend-b", backendBID, nil))
 	require.NoError(t, resolved.RecordRetention("backend-b", backendBID, nil))
 	require.NoError(t, resolved.SealInventory())
-	_, err = resolved.Project(ReconciliationProjection{
-		Placements: map[string]string{reconciliationSweepLease: "backend-a"},
-	})
+	_, err = resolved.Project()
 	require.NoError(t, err)
 	assert.False(t, coordinator.AbsenceUntrusted(reconciliationSweepLease))
 	resolved.End()

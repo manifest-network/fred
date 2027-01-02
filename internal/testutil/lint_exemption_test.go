@@ -102,7 +102,7 @@ var forbidigoExemptions = map[string]struct {
 		files: []string{
 			"internal/provisioner/placement/attempt_recovery_execution.go",
 			"internal/provisioner/placement/backend_execution.go",
-			"internal/provisioner/placement/restore_coordinator.go",
+			"internal/provisioner/placement/restore_sender.go",
 		},
 	},
 	"[deployment-delivery]": {

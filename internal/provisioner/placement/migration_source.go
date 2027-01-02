@@ -53,13 +53,13 @@ func (s *Store) migrationSource(baseline AdmissionBaseline, held *restoreSourceR
 	if s.providerUUID != intent.ProviderUUID || p.Backend != intent.Source.Backend ||
 		held.storageID.String() != intent.Source.StorageID ||
 		s.backendStorageIDs[intent.Destination.Backend].String() != intent.Destination.StorageID ||
-		held.principal != (runtimePrincipal{tenant: intent.Tenant, providerUUID: intent.ProviderUUID}) {
+		held.generation.principal != (runtimePrincipal{tenant: intent.Tenant, providerUUID: intent.ProviderUUID}) {
 		return none, ErrRestoreSourceUnavailable
 	}
 	// AttemptMetadata intentionally hides completed operations. Check the
 	// typed fields retained for exact callback recovery on this same row.
-	capability := s.lifecycleCache[intent.SourceLease]
-	if !capability.usable() || !capability.id.Valid() || lifecycleBindingProblem(p, capability) != "" ||
+	capability := held.generation
+	if !capability.usable() || !capability.id.Valid() ||
 		!validAttemptMetadata(intent.SourceLease, p.attemptOperationID, p.attemptOperationKind,
 			p.attemptRestoreSourceLeaseUUID, p.attemptPayloadFingerprint, p.attemptRequestSnapshot, p.attemptCallbackPair) {
 		return none, ErrRestoreSourceUnavailable
