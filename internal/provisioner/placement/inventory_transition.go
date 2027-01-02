@@ -203,7 +203,7 @@ func (input inventoryInput) decide() inventoryDecision {
 		change = owner.project(report, input.complete, denial.WithdrawRestore, input.now)
 		if change != nil && record.Attempt != "" &&
 			(record.Conflict || deferAdoption) && change.placement.Conflict && input.observed && !input.represented(report) {
-			if record.Conflict && !record.CanResolveUntrustedPositive(report.name) &&
+			if record.Conflict && !record.unusable &&
 				input.complete && !input.prior.active() && !denial.active() &&
 				!report.refutes(record) && candidatesCover(record, report.reporters) {
 				change.keepPositive = identifiedAttempt
@@ -298,7 +298,7 @@ func (input inventoryInput) attemptBarrier(report assessedReport, denial invento
 		!input.owner.exists || p.unusable || p.revision == 0 {
 		return unaccountedPositive
 	}
-	if p.Attempt != "" && p.Conflict && !p.CanResolveUntrustedPositive(report.name) &&
+	if p.Attempt != "" && p.Conflict &&
 		(input.protection == inventoryOperationActive || (input.protection == inventoryWritable && report.identity == ownerPending)) &&
 		!report.refutes(p) && candidatesCover(p, report.reporters) &&
 		(p.ConflictOwnersUnknown || !input.independentSurvivor(report)) {

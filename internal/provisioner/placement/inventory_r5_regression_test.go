@@ -983,3 +983,53 @@ func TestR58PersistenceUncontestedRetirementAndDisputedPruneFence(t *testing.T) 
 		require.NotContains(t, resDisp.result.pruneAbsences, lease)
 	})
 }
+
+func TestR59DesignHeldAttemptRepeatedReadsKeepSiblingProgress(t *testing.T) {
+	const lease, sibling = reconciliationSweepLease, fencedAvailabilitySibling
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t)
+	op := requireOperationID(t, "19997")
+	id := lifecycleIDFromOperation(t, op)
+
+	// 1. Repeated rejected/overlap reads on an already-held attempt keep per-lease
+	// barrier without setting inventoryRecoveryRequired, so siblings still progress.
+	f := newR5SweepFixture(t)
+	s := f.store
+	requireTypedAttempt(t, s, lease, "backend-a", op)
+	sibTok := requireTypedAttempt(t, s, sibling, "backend-b", requireOperationID(t, "19998"))
+	ok, err := confirmAttemptForTest(s, sibTok)
+	require.NoError(t, err)
+	require.True(t, ok)
+	badRow := []backend.ProvisionInfo{{LeaseUUID: lease, BackendName: "backend-a", Tenant: "tenant-test"}}
+	f.projectFull(t, badRow, nil, nil, nil)
+	require.True(t, s.Lookup(lease).CanResolveUntrustedPositive("backend-a"))
+	require.False(t, s.inventoryRecoveryRequired)
+	f.projectFull(t, badRow, nil, nil, nil)
+	require.False(t, s.inventoryRecoveryRequired)
+	require.NoError(t, s.leaseSideEffectError(sibling))
+	require.NotEmpty(t, s.unprojectedPositives[lease])
+	require.ErrorIs(t, s.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive)
+
+	// An unusable conflict row on the same path still demands unaccountedPositive recovery.
+	unusableHeld := Placement{Attempt: "backend-a", attemptOperationID: op, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op), Conflict: true, untrustedPositive: true, unusable: true, ConflictBackends: []string{"backend-a"}, revision: 5}
+	uCh, ok := (inventoryInput{
+		owner:      inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: unusableHeld, capability: lifecycleCapability{attemptBackend: "backend-a", attemptID: id}},
+		report:     inventoryReport{kind: rejectedReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA},
+		observed:   true,
+		protection: inventoryWritable, complete: true, now: now,
+	}).decide().(*inventoryChange)
+	require.True(t, ok && uCh.keepPositive == unaccountedPositive)
+
+	// 2. Quarantined held attempt reporting Typed(attemptID) with omitted principal
+	// (ownerPending) emits identifiedAttempt rather than unaccountedPositive.
+	heldQuar := Placement{Attempt: "backend-a", attemptOperationID: op, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 5}
+	pendU, ok := (inventoryInput{
+		owner:      inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: heldQuar, capability: lifecycleCapability{quarantined: true, attemptBackend: "backend-a", attemptID: id}},
+		report:     inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id}},
+		observed:   true,
+		only:       inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveProvision},
+		protection: inventoryWritable, complete: true, now: now,
+	}).decide().(inventoryUnresolved)
+	require.True(t, ok && pendU.barrier == identifiedAttempt)
+}

@@ -752,7 +752,8 @@ func TestR50PolicyContradictionPreservesRestrictTenantAndHeldAttemptHoldBarriers
 	escCh, ok := (inventoryInput{owner: o, report: inventoryReport{kind: noReport}, prior: escU.dispute, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
 	require.True(t, ok && escCh.placement.ConflictOwnersUnknown && escCh.lifecycle != nil && escCh.lifecycle.localTenant == "tenant-old")
 
-	// 2. Resolvable hold on an unsettled attempt keeps unaccountedPositive barrier on repeated hold() no-ops (and stage marks unresolved + requiresRecovery).
+	// 2. Resolvable hold on an unsettled attempt keeps per-lease barrier on repeated hold() no-ops
+	// (identifiedAttempt on complete sweeps so siblings progress; unaccountedPositive on partial sweeps).
 	for _, be := range []string{"backend-a", ""} {
 		heldAtt := Placement{Backend: be, Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 5}
 		attO := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: heldAtt, capability: lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}}
@@ -767,11 +768,12 @@ func TestR50PolicyContradictionPreservesRestrictTenantAndHeldAttemptHoldBarriers
 				if prot == inventoryOperationActive && rep.kind == rejectedReport {
 					continue
 				}
-				in := inventoryInput{owner: attO, report: rep, observed: true, protection: prot, complete: rep.kind != retentionReport, now: now}
+				complete := rep.kind != retentionReport
+				in := inventoryInput{owner: attO, report: rep, observed: true, protection: prot, complete: complete, now: now}
 				batch := inventoryBatch{result: projectionResult{Fenced: make(map[string]struct{}), unresolvedPositives: make(map[string]struct{})}}
 				require.NoError(t, batch.stage(in))
 				require.Contains(t, batch.result.unresolvedPositives, lease)
-				require.True(t, batch.requiresRecovery)
+				require.Equal(t, !complete, batch.requiresRecovery)
 			}
 		}
 	}
