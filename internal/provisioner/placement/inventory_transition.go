@@ -265,7 +265,7 @@ func (owner inventoryOwner) defersPartialAttemptRetention(report assessedReport)
 	}
 	if !c.rawCorrupt && lifecycleBindingProblem(record, c) == "" && owner.incumbentRetentionBound(report) &&
 		((record.Backend == report.name && c.retired && c.backend == report.name) ||
-			(c.hasRestorePin() && c.localStorage == report.storageID &&
+			(c.matchesRestorePin(report.storageID) &&
 				((record.Backend == report.name && c.backend == report.name) ||
 					((record.Backend == "" || record.Backend == report.name) && c.backend == "")))) {
 		return true
@@ -548,7 +548,8 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete, withdr
 			return !withdraw && owner.boundAttemptRetention(report)
 		}
 		return !withdraw && (record.Backend == report.name || complete) && !c.rawCorrupt &&
-			(!owner.hasCapability || c.usable() || (c.hasRestorePin() && report.storageID == c.localStorage))
+			lifecycleBindingProblem(record, c) == "" &&
+			(!owner.hasCapability || c.usable() || c.matchesRestorePin(report.storageID))
 	}
 	if report.reaffirmsOwner() && c.usable() && lifecycleBindingProblem(record, c) == "" {
 		return true
@@ -577,7 +578,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete, withdr
 		report.identity == ownerNeutral {
 		return true
 	}
-	return (!owner.hasCapability || (c.hasRestorePin() && report.storageID == c.localStorage)) && !c.rawCorrupt &&
+	return (!owner.hasCapability || c.matchesRestorePin(report.storageID)) && !c.rawCorrupt &&
 		lifecycleBindingProblem(record, c) == "" &&
 		c.backend == "" && record.Attempt == "" && !record.attemptOperationID.Valid() &&
 		report.identity == ownerNeutral

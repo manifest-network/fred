@@ -547,3 +547,49 @@ func TestR52PolicyCrossBackendPartialAttemptAndWithdrawnHoldRelease(t *testing.T
 	pCh, ok := (inventoryInput{owner: attA, report: inventoryReport{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: pOld}, prior: inventoryDispute{Revision: 12, Backends: []string{"backend-a"}, WithdrawRestore: true}, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
 	require.True(t, ok && pCh.placement.Conflict && pCh.placement.untrustedPositive && pCh.lifecycle.quarantined)
 }
+
+func TestR53PolicyBoundAttemptRetentionStoragePin(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op1, op2 := requireOperationID(t, "19994"), requireOperationID(t, "19995")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	pSame := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+
+	// 1. Pinned-retention incumbent with same-backend pending attempt requires matching storageID in boundAttemptRetention.
+	held := Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 13}
+	pinCap := lifecycleCapability{backend: "backend-a", id: id1, principal: pSame, quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}
+	o := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: held, capability: pinCap}
+	retNoID := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, principal: pSame}
+	uComp, ok := (inventoryInput{owner: o, report: retNoID, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && uComp.barrier == identifiedAttempt)
+	pHold, ok := (inventoryInput{owner: o, report: retNoID, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: false, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && pHold.placement.Conflict && pHold.keepPositive == unaccountedPositive)
+	retWithID := retNoID
+	retWithID.storageID = pinA
+	ch, ok := (inventoryInput{owner: o, report: retWithID, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && !ch.placement.Conflict && ch.placement.Attempt == "backend-a")
+	// Unheld pinned incumbent on partial sole retention without storageID places a hold rather than passing known.
+	unheldO := o
+	unheldO.record.Conflict, unheldO.record.untrustedPositive, unheldO.record.ConflictBackends = false, false, nil
+	hCh, ok := (inventoryInput{owner: unheldO, report: retNoID, observed: true, protection: inventoryWritable, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && hCh.placement.Conflict)
+	// Cross-backend attempt (Attempt: backend-b) does not pass boundAttemptRetention on backend-a retention.
+	crossO := o
+	crossO.record.Attempt, crossO.capability.attemptBackend = "backend-b", "backend-b"
+	uCross, ok := (inventoryInput{owner: crossO, report: retWithID, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && uCross.barrier == identifiedAttempt)
+	// Unbound same-backend attempt does not satisfy boundAttemptRetention and places hold on partial sole anonymous retention.
+	unboundO := unheldO
+	unboundO.capability = lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-a", attemptID: id2}
+	anonRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}
+	require.False(t, unboundO.boundAttemptRetention(unboundO.assess(anonRet, "")))
+	uHold, ok := (inventoryInput{owner: unboundO, report: anonRet, observed: true, protection: inventoryWritable, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && uHold.placement.Conflict && uHold.lifecycle != nil && uHold.lifecycle.quarantined)
+
+	// 2. releasesHold Attempt=="" retention checks lifecycleBindingProblem (storage-only with confirmed opID stays held).
+	badBind := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: Placement{Backend: "backend-a", attemptOperationID: op1, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op1), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 14}, capability: lifecycleCapability{quarantined: true, localStorage: pinA}}
+	_, pres := (inventoryInput{owner: badBind, report: retWithID, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryPreserved)
+	require.True(t, pres)
+}

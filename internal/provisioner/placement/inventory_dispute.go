@@ -278,7 +278,7 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 			settledQuarantined := c.quarantined && !c.retired && !c.needsPersistence && !c.rawCorrupt &&
 				report.namesOwner(c) && lifecycleBindingProblem(p, c) == "" &&
 				(!c.principal.valid() || c.principal.providerUUID == input.owner.providerUUID) &&
-				(!c.hasRestorePin() || (report.storageID.Valid() && c.localStorage == report.storageID))
+				(!c.hasRestorePin() || c.matchesRestorePin(report.storageID))
 			if retiredBound ||
 				(p.Backend == "" && report.namesOwner(c) && ((multiPeer && p.untrustedPositive) || settledQuarantined)) ||
 				(p.Attempt != "" && (!input.complete || !input.owner.canPinRetention(report, p, input.complete)) &&

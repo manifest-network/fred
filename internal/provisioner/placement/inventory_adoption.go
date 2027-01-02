@@ -1,6 +1,10 @@
 package placement
 
-import "time"
+import (
+	"time"
+
+	"github.com/manifest-network/fred/internal/backendidentity"
+)
 
 // A first rejected read can create a placement before any owner exists.
 // This is the only such row that may lack a lifecycle on disk. A known
@@ -136,14 +140,22 @@ func (owner inventoryOwner) incumbentRetentionBound(report assessedReport) bool 
 		((prior.principal.valid() || prior.localTenant != "") && tenantMatch)
 }
 
+// matchesRestorePin reports whether capability carries an active storage-bound
+// restore pin matching storageID.
+func (capability lifecycleCapability) matchesRestorePin(storageID backendidentity.ID) bool {
+	return capability.hasRestorePin() && storageID == capability.localStorage
+}
+
 // boundAttemptRetention reports whether a retention report on report.name
 // belongs to an unretired attached incumbent with an intact restore route
 // whose tenant binds safely to the pending attempt.
 func (owner inventoryOwner) boundAttemptRetention(report assessedReport) bool {
 	record, c := owner.record, owner.capability
-	return record.Backend == report.name && c.backend == report.name && !c.retired &&
+	return record.Backend == report.name && record.Attempt == report.name &&
+		c.backend == report.name && !c.retired &&
 		lifecycleBindingProblem(record, c) == "" &&
-		(c.usable() || c.hasRestorePin()) && owner.incumbentRetentionBound(report)
+		(c.usable() || c.matchesRestorePin(report.storageID)) &&
+		owner.incumbentRetentionBound(report)
 }
 
 // withdrawsAmbiguousAttemptLineage reports whether a trusted retention or
