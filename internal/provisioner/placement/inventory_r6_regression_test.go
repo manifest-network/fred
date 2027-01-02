@@ -268,9 +268,25 @@ func TestPendingAttemptRetentionDoesNotStampOrRefuteOlderOwnerTenant(t *testing.
 
 	change, ok := decision.(*inventoryChange)
 	require.True(t, ok)
-	require.False(t, change.placement.Conflict)
+	require.True(t, change.placement.ConflictOwnersUnknown, "cross-tenant retention naming attempt tenant must refute bound live incumbent")
 	require.NotNil(t, change.lifecycle)
-	require.Equal(t, "older-tenant", change.lifecycle.localTenant)
+	require.True(t, change.lifecycle.quarantined)
+
+	// Retention naming the older incumbent preserves localTenant without conflict.
+	olderRep := report
+	olderRep.principal = runtimePrincipal{tenant: "older-tenant", providerUUID: req.ProviderUUID()}
+	olderChange, ok := (inventoryInput{
+		owner:      owner,
+		report:     olderRep,
+		prior:      prior,
+		protection: inventoryWritable,
+		complete:   true,
+		now:        time.Now(),
+	}).decide().(*inventoryChange)
+	require.True(t, ok)
+	require.False(t, olderChange.placement.Conflict)
+	require.NotNil(t, olderChange.lifecycle)
+	require.Equal(t, "older-tenant", olderChange.lifecycle.localTenant)
 
 	// Without a prior restriction, retention matching the pending attempt must not stamp localTenant.
 	owner.capability.backend = ""

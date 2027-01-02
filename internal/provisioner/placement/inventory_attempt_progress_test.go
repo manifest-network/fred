@@ -479,3 +479,46 @@ func TestR45PolicyPeerSweepPreservesOwnerEarlierAndUnbound(t *testing.T) {
 	unresUnb, ok := run(lifecycleCapability{}, false, p, inventoryClaimed).(inventoryUnresolved)
 	require.True(t, ok && unresUnb.dispute.RequireConflict)
 }
+
+func TestR46PolicyCrossTenantAttemptRetentionAndLiveIncumbentHoldRecovery(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op1, op2 := requireOperationID(t, "9990"), requireOperationID(t, "9991")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+	attRec := Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 6}
+
+	// 1. Cross-tenant retention & overlap contradict live bound and withdrawn storage-only incumbents (idle & claimed).
+	for _, c := range []lifecycleCapability{
+		{backend: "backend-a", id: id1, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+		{quarantined: true, localStorage: pinA, restoreWithdrawn: true, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2},
+	} {
+		o := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: attRec, capability: c}
+		for _, rep := range []inventoryReport{
+			{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: p},
+			{kind: overlapReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, retention: p},
+		} {
+			ch, ok := (inventoryInput{owner: o, report: rep, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+			require.True(t, ok && ch.placement.ConflictOwnersUnknown && ch.lifecycle != nil && ch.lifecycle.quarantined)
+			unres, ok := (inventoryInput{owner: o, report: rep, observed: true, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+			require.True(t, ok && unres.dispute.active())
+		}
+	}
+
+	// 2. Contradiction on withdrawn storage-only owner stays unresolved under claimed/active sweeps (unknownOwners).
+	wO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: Placement{Backend: "backend-a", revision: 6}, capability: lifecycleCapability{quarantined: true, localStorage: pinA, restoreWithdrawn: true, localTenant: "tenant-old"}}
+	badRet := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: p}
+	unresW, ok := (inventoryInput{owner: wO, report: badRet, observed: true, only: inventoryPositiveObservation{backendName: "backend-a", class: inventoryPositiveRetention}, protection: inventoryClaimed, complete: true, now: now}).decide().(inventoryUnresolved)
+	require.True(t, ok && unresW.dispute.active())
+
+	// 3. Held live confirmed incumbent with pending attempt lifts observation-only hold on its exact generation & principal.
+	heldRec := attRec
+	heldRec.Conflict, heldRec.untrustedPositive, heldRec.ConflictBackends = true, true, []string{"backend-a"}
+	liveC := lifecycleCapability{backend: "backend-a", id: id1, principal: p, attemptBackend: "backend-a", attemptID: id2}
+	liveO := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: heldRec, capability: liveC}
+	exactInc := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: p}
+	lifted, ok := (inventoryInput{owner: liveO, report: exactInc, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && !lifted.placement.Conflict && lifted.placement.Attempt == "backend-a" && lifted.lifecycle != nil && lifted.lifecycle.id == id1 && lifted.lifecycle.usable())
+}

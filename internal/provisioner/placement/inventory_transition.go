@@ -256,7 +256,8 @@ func (owner inventoryOwner) defersPartialAttemptRetention(report assessedReport)
 // A prior withdrawal can cover a repeated contradiction. It cannot
 // cover a new tenant limit or a physical ownership dispute.
 func (input inventoryInput) deferObservation(report assessedReport, denial inventoryDispute) inventoryDecision {
-	if !input.prior.active() && !denial.stronger() && input.represented(report) {
+	if !input.prior.active() && !denial.stronger() &&
+		!denial.unknownOwners(input.owner.record, input.owner.capability) && input.represented(report) {
 		return inventoryFenced{
 			dispute:  input.deferDispute(denial, report),
 			retained: !denial.active() && input.complete && report.kind == retentionReport && input.preservesRetention(report),
@@ -535,6 +536,17 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete bool) b
 			(!owner.hasCapability || c.usable() || c.retired || c.hasRestorePin())
 	}
 	if report.reaffirmsOwner() {
+		return true
+	}
+	// A live confirmed incumbent with a pending attempt may lift an
+	// observation-only hold on its exact generation and matching principal
+	// without promoting or clearing the pending attempt.
+	if record.Backend == report.name && record.Attempt == report.name &&
+		c.usable() && !c.retired && c.backend == report.name &&
+		c.principal.valid() && report.principal == c.principal &&
+		report.generation.Kind != LifecycleObservationUnknown &&
+		lifecycleObservationConsistent(report.generation, true, c) &&
+		report.identity == ownerNeutral && lifecycleBindingProblem(record, c) == "" {
 		return true
 	}
 	// An attached or detached non-attempt-backed owner originally discovered

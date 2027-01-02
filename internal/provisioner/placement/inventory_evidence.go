@@ -120,7 +120,8 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		case c.backend != "":
 			result.foreignBackend = c.backend != report.name
 		case c.localStorage.Valid():
-			result.foreignBackend = report.storageID.Valid() && c.localStorage != report.storageID
+			result.foreignBackend = (report.storageID.Valid() && c.localStorage != report.storageID) ||
+				(!report.storageID.Valid() && p.Conflict && len(p.ConflictBackends) > 0 && !slices.Contains(p.ConflictBackends, report.name))
 		case p.Conflict && len(p.ConflictBackends) > 0:
 			result.foreignBackend = !slices.Contains(p.ConflictBackends, report.name)
 		}
@@ -315,7 +316,7 @@ func (owner inventoryOwner) compareRetention(report inventoryReport, observed ru
 	}
 	if record.Attempt != "" {
 		storageOwner := owner.storageIncumbent(report)
-		if (c.hasRestorePin() || c.retired) && (record.Backend == name || c.backend == name || storageOwner) && !c.acceptsTenant(tenant) {
+		if (record.Backend == name || c.backend == name || storageOwner) && !c.acceptsTenant(tenant) {
 			return ownerContradiction, ""
 		}
 		if record.mayNameAttempt(name, tenant) {
@@ -442,9 +443,6 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		attempt = attempt && request.Tenant() == observed.tenant
 	}
 	if unknown && (c.backend == name || storageOwner) {
-		if c.backend == "" && report.storageID.Valid() && c.localStorage != report.storageID {
-			return ownerContradiction
-		}
 		if c.backend == "" && !report.storageID.Valid() {
 			return ownerRejected
 		}
