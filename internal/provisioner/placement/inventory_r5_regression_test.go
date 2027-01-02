@@ -486,3 +486,64 @@ func TestReconcileDisputeBenignTenantNarrowingDoesNotIncludeAttemptBackend(t *te
 	require.NotNil(t, change.lifecycle)
 	require.Equal(t, "tenant-a", change.lifecycle.localTenant)
 }
+
+func TestR52PolicyCrossBackendPartialAttemptAndWithdrawnHoldRelease(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA, pinB := testBackendStorageID("backend-a"), testBackendStorageID("backend-b")
+	req := testBackendRequestSnapshot(t)
+	op1, op2 := requireOperationID(t, "19992"), requireOperationID(t, "19993")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	pOld := runtimePrincipal{tenant: "tenant-old", providerUUID: req.ProviderUUID()}
+	pNew := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+
+	// 1. Cross-backend pending attempt on B defers promotion on partial sweeps (!sole) while A owns detached/attached incumbent.
+	provB := inventoryReport{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: pNew}
+	provBSole := provB
+	provBSole.sole = true
+	for _, tc := range []struct {
+		be            string
+		retired, held bool
+	}{{"", false, false}, {"", true, false}, {"", false, true}, {"backend-a", false, false}} {
+		rec := Placement{Backend: tc.be, Attempt: "backend-b", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 9}
+		if tc.held {
+			rec.Conflict, rec.untrustedPositive, rec.ConflictBackends = true, true, []string{"backend-b"}
+		}
+		o := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: rec, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: pOld, retired: tc.retired, attemptBackend: "backend-b", attemptID: id2}}
+		u, ok := (inventoryInput{owner: o, report: provB, observed: true, only: inventoryPositiveObservation{backendName: "backend-b", class: inventoryPositiveProvision}, protection: inventoryWritable, now: now}).decide().(inventoryUnresolved)
+		require.True(t, ok && u.barrier == unaccountedPositive)
+		pr, ok := (inventoryInput{owner: o, report: provBSole, observed: true, only: inventoryPositiveObservation{backendName: "backend-b", class: inventoryPositiveProvision}, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+		require.True(t, ok && pr.placement.Backend == "backend-b" && pr.placement.Attempt == "" && !pr.placement.Conflict && pr.lifecycle.id == id2 && !pr.lifecycle.retired)
+	}
+	// Attached cross-backend owner on A with attempt on B holds on Unknown generation from B.
+	attCross := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: Placement{Backend: "backend-a", Attempt: "backend-b", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 9}, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: pOld, attemptBackend: "backend-b", attemptID: id2}}
+	hCh, ok := (inventoryInput{owner: attCross, report: inventoryReport{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}}, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && hCh.placement.Conflict && hCh.placement.Backend == "backend-a")
+
+	// 2. releasesHold keeps reversible hold on provisionReport for withdrawn/quarantined and pinned-retention named owners.
+	heldA := Placement{Backend: "backend-a", Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 11}
+	liveA := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: heldA, capability: lifecycleCapability{backend: "backend-a", id: id1, principal: pOld}}
+	badP := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: pOld}
+	goodP := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: pOld}
+	dCh, ok := (inventoryInput{owner: liveA, report: badP, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && dCh.placement.CanResolveUntrustedPositive("backend-a") && dCh.lifecycle.quarantined)
+	wA := liveA
+	wA.record, wA.capability = dCh.placement, *dCh.lifecycle
+	_, pres := (inventoryInput{owner: wA, report: goodP, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryPreserved)
+	require.True(t, pres)
+	pinO := liveA
+	pinO.capability = lifecycleCapability{backend: "backend-a", id: id1, principal: pOld, quarantined: true, localStorage: pinA}
+	_, pres = (inventoryInput{owner: pinO, report: goodP, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryPreserved)
+	require.True(t, pres)
+	retA := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, principal: pOld}
+	_, pres = (inventoryInput{owner: pinO, report: retA, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryPreserved)
+	require.True(t, pres)
+	retA.storageID = pinA
+	rCh, ok := (inventoryInput{owner: pinO, report: retA, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && !rCh.placement.Conflict && rCh.retained)
+
+	// 3. Deferred WithdrawRestore on peer-only report sets untrustedPositive symmetrically with preserveSurvivor.
+	attA := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 12}, capability: lifecycleCapability{backend: "backend-a", id: id1, attemptBackend: "backend-a", attemptID: id2}}
+	pCh, ok := (inventoryInput{owner: attA, report: inventoryReport{kind: provisionReport, name: "backend-b", reporters: []string{"backend-b"}, sole: true, storageID: pinB, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id2}, principal: pOld}, prior: inventoryDispute{Revision: 12, Backends: []string{"backend-a"}, WithdrawRestore: true}, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+	require.True(t, ok && pCh.placement.Conflict && pCh.placement.untrustedPositive && pCh.lifecycle.quarantined)
+}

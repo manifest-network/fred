@@ -185,7 +185,11 @@ func (input inventoryInput) decide() inventoryDecision {
 	if len(denial.Backends) != 0 && !denial.narrowsOnly() {
 		return input.disputeInventory(report, denial)
 	}
-	if !active && !input.complete && owner.defersPartialAttemptRetention(report) {
+	deferCrossBackendAttempt := (!record.Conflict || record.CanResolveUntrustedPositive(report.name)) &&
+		!report.sole && record.Attempt == report.name &&
+		report.kind == provisionReport && report.identity == ownerMatching &&
+		((c.backend != "" && c.backend != report.name) || (record.Backend != "" && record.Backend != report.name))
+	if !active && ((!input.complete && owner.defersPartialAttemptRetention(report)) || deferCrossBackendAttempt) {
 		if denial.narrowsOnly() {
 			return owner.applyNarrowing(&inventoryChange{
 				placement:    record,
@@ -431,10 +435,11 @@ func (owner inventoryOwner) project(report assessedReport, complete, withdraw bo
 	default:
 		return nil
 	}
-	if record.Backend == "" && (c.retired || c.rawCorrupt ||
+	if ((record.Backend == "" && (c.retired || c.rawCorrupt ||
 		(record.Attempt == "" && !record.unusable && c.quarantined && !c.hasRestorePin()) ||
 		(c.backend != "" && c.backend != report.name) ||
-		(c.backend == "" && c.localStorage.Valid() && (!report.storageID.Valid() || c.localStorage != report.storageID))) &&
+		(c.backend == "" && c.localStorage.Valid() && (!report.storageID.Valid() || c.localStorage != report.storageID)))) ||
+		(record.Backend != "" && record.Backend != report.name)) &&
 		(record.Attempt == "" || report.identity != ownerMatching) {
 		// Preserve terminal absence proof for a detached spent owner, and never
 		// bind Backend to a different endpoint than a surviving detached owner.
@@ -543,9 +548,9 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete, withdr
 			return !withdraw && owner.boundAttemptRetention(report)
 		}
 		return !withdraw && (record.Backend == report.name || complete) && !c.rawCorrupt &&
-			(!owner.hasCapability || c.usable() || c.retired || c.hasRestorePin())
+			(!owner.hasCapability || c.usable() || (c.hasRestorePin() && report.storageID == c.localStorage))
 	}
-	if report.reaffirmsOwner() && lifecycleBindingProblem(record, c) == "" {
+	if report.reaffirmsOwner() && c.usable() && lifecycleBindingProblem(record, c) == "" {
 		return true
 	}
 	if withdraw {
@@ -572,7 +577,7 @@ func (owner inventoryOwner) releasesHold(report assessedReport, complete, withdr
 		report.identity == ownerNeutral {
 		return true
 	}
-	return (!owner.hasCapability || c.hasRestorePin()) && !c.rawCorrupt &&
+	return (!owner.hasCapability || (c.hasRestorePin() && report.storageID == c.localStorage)) && !c.rawCorrupt &&
 		lifecycleBindingProblem(record, c) == "" &&
 		c.backend == "" && record.Attempt == "" && !record.attemptOperationID.Valid() &&
 		report.identity == ownerNeutral

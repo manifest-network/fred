@@ -339,6 +339,9 @@ func (input inventoryInput) disputeInventory(report assessedReport, dispute inve
 		if input.prior.RestrictTenant != "" {
 			limit = input.prior.RestrictTenant
 		}
+		if input.prior.WithdrawRestore && !change.placement.ConflictOwnersUnknown {
+			change.placement.untrustedPositive = true
+		}
 		return owner.applyNarrowing(change, limit, input.prior.WithdrawRestore)
 	case dispute.unknownOwners(record, c):
 		record = projectConflict(record, owner.exists, dispute.Backends, input.now)
