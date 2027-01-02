@@ -2062,6 +2062,7 @@ func (s *Store) installUnprojectedPositivesLocked(
 			boundaries[recorded.sweepID] = reporters
 		}
 		key := inventoryPositiveObservation{backendName: recorded.backendName, class: class}
+		// A duplicate observation fails closed by clearing any earlier receipt.
 		var earlier *earlierProvision
 		if _, duplicate := reporters[key]; !duplicate && len(boundaries) == 1 && class == inventoryPositiveProvision &&
 			!s.inventoryRecoveryRequired && !s.attemptClaimedLocked(leaseUUID) &&
@@ -3409,9 +3410,9 @@ func projectUntrustedPositive(
 	// The candidate names are complete for this rejected observation, unlike a
 	// legacy conflict. A later complete, identity-valid inventory may therefore
 	// resolve a sole matching reporter, while multiple candidates and inherited
-	// unknown-owner records remain operator-only quarantines.
-	// A rejected read cannot downgrade an existing ownership dispute.
-	candidate.untrustedPositive = !candidate.ConflictOwnersUnknown && (!existing.Conflict || existing.untrustedPositive) &&
+	// unknown-owner records remain non-resolvable. Preserving untrustedPositive
+	// on an already-conflicted owned row keeps a hold if the peer is retired.
+	candidate.untrustedPositive = !candidate.ConflictOwnersUnknown &&
 		(len(candidate.ConflictBackends) == 1 || existing.Backend != "" || existing.Attempt != "")
 	return candidate
 }

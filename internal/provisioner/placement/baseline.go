@@ -845,14 +845,21 @@ func (s *Store) configureBackendTopology(
 			known[backendName] = struct{}{}
 		}
 		metadata.KnownBackends = slices.Sorted(maps.Keys(known))
-		// An offline repair can settle an attempt before the first sweep.
-		// Drop only obsolete waits on this private copy. The transaction
-		// checks every durable placement and lifecycle before removal.
+		// An offline repair can settle an attempt or mutate a disputed row
+		// before the first sweep. Drop only obsolete waits and disputes on
+		// this private copy; the transaction checks every active one first.
 		maps.DeleteFunc(metadata.AttemptAbsenceWaits, func(lease string, wait attemptAbsenceWait) bool {
 			return !wait.matches(s.cache[lease])
 		})
 		if len(metadata.AttemptAbsenceWaits) == 0 {
 			metadata.AttemptAbsenceWaits = nil
+		}
+		maps.DeleteFunc(metadata.InventoryDisputes, func(lease string, dispute inventoryDispute) bool {
+			record, exists := s.cache[lease]
+			return !dispute.matches(record, exists)
+		})
+		if len(metadata.InventoryDisputes) == 0 {
+			metadata.InventoryDisputes = nil
 		}
 	}
 	identitiesChanged := false
@@ -931,6 +938,7 @@ func (s *Store) configureBackendTopology(
 
 	s.backendTopology = slices.Clone(metadata.Topology)
 	s.backendTopologySet = proposed
+	s.inventoryDisputes = metadata.InventoryDisputes
 	s.attemptAbsenceWaits = metadata.AttemptAbsenceWaits
 	s.topologyFingerprint = metadata.TopologyFingerprint
 	s.topologyID = metadata.TopologyID

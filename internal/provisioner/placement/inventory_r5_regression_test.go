@@ -798,3 +798,89 @@ func TestR56PersistenceLegacyDisputeRetirementAndTopologyExpansion(t *testing.T)
 		require.False(t, inventorySweepPending(blocked))
 	})
 }
+
+func TestR57PersistenceStaleDisputeDrainAndConflictedOwnerHold(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+
+	t.Run("stale-dispute-pruned-on-backend-drain-and-reopen", func(t *testing.T) {
+		f := newR5SweepFixture(t)
+		s := f.store
+		projectInventoryForTest(t, s, InventoryProjection{
+			complete: true, Placements: map[string]string{lease: "backend-a"},
+			lifecycles: map[string]LifecycleObservation{lease: {Kind: LifecycleObservationLegacy}},
+		})
+		require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+			pending, _, err := maintenanceCommandBuckets(tx)
+			if err != nil {
+				return err
+			}
+			return pending.Put([]byte(lease), []byte(maintenanceIDA))
+		}))
+		// Sweep 1: peer backend-b disputes lease while protected.
+		f.projectFull(t, nil, nil, nil, []backend.RetainedLease{{LeaseUUID: lease}})
+		require.Contains(t, s.inventoryDisputes, lease)
+		require.Contains(t, s.inventoryDisputes[lease].Backends, "backend-b")
+		// Sweep 2: backend-b is drained empty while lease stays protected, keeping the dispute.
+		f.projectFull(t, nil, nil, nil, nil)
+		require.Contains(t, s.emptyInventoryBackends, "backend-b")
+		require.Contains(t, s.inventoryDisputes, lease)
+
+		// Complete maintenance and delete lease (simulating completion/offline repair)
+		// so the dispute is stale, then drain backend-b.
+		require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+			pending, _, err := maintenanceCommandBuckets(tx)
+			if err != nil {
+				return err
+			}
+			return pending.Delete([]byte(lease))
+		}))
+		s.mu.Lock()
+		require.NoError(t, s.deleteLocked(lease, "settle and delete"))
+		s.mu.Unlock()
+		require.False(t, s.inventoryDisputedLocked(lease))
+		require.NoError(t, configureBackendTopologyForTest(s, []string{"backend-a"}))
+		require.Empty(t, s.inventoryDisputes)
+
+		path := s.db.Path()
+		require.NoError(t, s.Close())
+		reopened, err := OpenStore(path, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = reopened.Close() })
+		require.Empty(t, reopened.inventoryDisputes)
+		require.Equal(t, []string{"backend-a"}, reopened.backendTopology)
+	})
+
+	t.Run("project-untrusted-positive-preserves-hold-on-conflicted-owner", func(t *testing.T) {
+		conflict := Placement{Backend: "backend-a", SetAt: now, Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 5}
+		held := projectUntrustedPositive(conflict, true, []string{"backend-a"}, now)
+		require.True(t, held.Conflict && held.untrustedPositive && !held.ConflictOwnersUnknown)
+		require.False(t, held.CanResolveUntrustedPositive("backend-a"))
+		after, disp := retirePlacement(held, "backend-b")
+		require.Equal(t, retirementStripped, disp)
+		require.True(t, after.Conflict && after.untrustedPositive)
+		require.Equal(t, []string{"backend-a"}, after.ConflictBackends)
+
+		// Unknown-owner and unowned multi-backend conflicts never become untrustedPositive.
+		unk := projectUntrustedPositive(Placement{Backend: "backend-a", SetAt: now, Conflict: true, ConflictOwnersUnknown: true, ConflictBackends: []string{"backend-a", "backend-b"}}, true, []string{"backend-a"}, now)
+		require.True(t, unk.ConflictOwnersUnknown && !unk.untrustedPositive)
+		unowned := projectUntrustedPositive(Placement{SetAt: now, Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}}, true, []string{"backend-a"}, now)
+		require.False(t, unowned.untrustedPositive)
+
+		// End-to-end: competing conflict then rejected read on backend-a, then retire backend-b -> stays held.
+		f := newR5SweepFixture(t)
+		s := f.store
+		projectInventoryForTest(t, s, InventoryProjection{
+			complete: true, Placements: map[string]string{lease: "backend-a"},
+			lifecycles: map[string]LifecycleObservation{lease: {Kind: LifecycleObservationLegacy}},
+		})
+		f.projectFull(t, nil, nil, nil, []backend.RetainedLease{{LeaseUUID: lease}})
+		require.True(t, s.Lookup(lease).Conflict && !s.Lookup(lease).untrustedPositive)
+		f.projectFull(t, []backend.ProvisionInfo{{LeaseUUID: lease, BackendName: "backend-a", Tenant: "tenant-test"}}, nil, nil, nil)
+		require.True(t, s.Lookup(lease).Conflict && s.Lookup(lease).untrustedPositive)
+		reopened := retireBackendBeforeInventory(t, s, "backend-b")
+		got := reopened.Lookup(lease)
+		require.True(t, got.Conflict && got.untrustedPositive)
+		require.Equal(t, []string{"backend-a"}, got.ConflictBackends)
+	})
+}

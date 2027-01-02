@@ -100,7 +100,11 @@ func (batch *inventoryBatch) stage(input inventoryInput) error {
 			batch.retained[lease] = input.owner.record.Backend
 		}
 	case inventoryUnresolved:
-		batch.withhold(lease, d.barrier)
+		barrier := d.barrier
+		if barrier == identifiedRetention && d.dispute.active() {
+			barrier = unaccountedPositive
+		}
+		batch.withhold(lease, barrier)
 		dispute = d.dispute
 	case *inventoryChange:
 		if d == nil {
