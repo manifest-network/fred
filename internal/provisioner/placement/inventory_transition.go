@@ -158,7 +158,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	active := deferAdoption && !report.foreignBackend &&
 		(report.identity != ownerRejected || (!nonResolvableConflict && !quarantinedUnconflicted)) &&
 		(!nonResolvableConflict || (denial.active() && !denial.narrowsOnly()) || report.kind != retentionReport) &&
-		(record.revision != 0 || len(denial.Backends) == 0 || denial.narrowsOnly()) &&
+		(owner.exists || len(denial.Backends) == 0 || denial.narrowsOnly()) &&
 		(report.kind == provisionReport ||
 			(report.kind == retentionReport && (input.complete || record.CanResolveUntrustedPositive(report.name))))
 	if deferAdoption && record.Attempt != "" && denial.narrowsOnly() &&

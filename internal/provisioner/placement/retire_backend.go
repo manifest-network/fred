@@ -128,7 +128,7 @@ func retirePlacementWithDispute(
 	if _, lost := p.LostBackend(); lost || (p.unusable && !p.Conflict) || p.ConflictOwnersUnknown {
 		return p, retirementUnchanged, false
 	}
-	if d.matches(p) &&
+	if d.matches(p, true) &&
 		(p.Backend == retired || p.Attempt == retired || slices.Contains(p.ConflictBackends, retired)) {
 		switch {
 		case d.unknownOwners(p, c):
@@ -286,6 +286,7 @@ type retirementRowWrite struct {
 	disposition         retirementDisposition
 	placement           Placement
 	materializedDispute bool
+	wasUnownedHold      bool
 }
 
 type retirementCapabilityWrite struct {
@@ -497,11 +498,12 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			plan.rows = append(plan.rows, retirementRowWrite{
 				leaseUUID: leaseUUID, before: bytes.Clone(value),
 				disposition: disposition, placement: next, materializedDispute: materialized,
+				wasUnownedHold: p.unownedHoldReporter() != "",
 			})
 			switch disposition {
 			case retirementLost:
 				plan.facts.LostLeases = append(plan.facts.LostLeases, leaseUUID)
-				if namesSurvivor(p, backendName) || (dispute.matches(p) &&
+				if namesSurvivor(p, backendName) || (dispute.matches(p, true) &&
 					slices.ContainsFunc(dispute.Backends, func(name string) bool { return name != backendName })) {
 					plan.facts.LostWithSurvivorCopies = append(plan.facts.LostWithSurvivorCopies, leaseUUID)
 				}
@@ -530,14 +532,6 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			next, changed, deleteCapability := retireLifecycle(
 				capability, backendName, disposition, placementExists,
 			)
-			if !deleteCapability && disposition == retirementUnknown {
-				if d := metadata.InventoryDisputes[leaseUUID]; d.RestrictTenant != "" &&
-					!next.principal.valid() && next.localTenant == "" &&
-					(next.backend != "" || next.localStorage.Valid()) {
-					next.localTenant = d.RestrictTenant
-					changed = true
-				}
-			}
 			if !changed {
 				return nil
 			}
@@ -564,7 +558,7 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			return err
 		}
 		for _, row := range plan.rows {
-			if !row.materializedDispute || !row.placement.Conflict || row.placement.untrustedPositive ||
+			if (!row.materializedDispute && !row.wasUnownedHold) || row.placement.isUnownedHold() ||
 				capabilities.Get([]byte(row.leaseUUID)) != nil {
 				continue
 			}
@@ -653,11 +647,12 @@ func (plan BackendRetirementPlan) inventoryAfterRetirement(
 ) (map[string]inventoryDispute, map[string]attemptAbsenceWait) {
 	var surviving map[string]inventoryDispute
 	var waits map[string]attemptAbsenceWait
-	placementAfter := func(lease string) Placement {
+	placementAfter := func(lease string) (Placement, bool) {
 		if p, changed := updated[lease]; changed {
-			return p
+			return p, true
 		}
-		return before[lease]
+		p, exists := before[lease]
+		return p, exists
 	}
 	keepAttempt := func(lease string, p Placement) {
 		wait := attemptAbsenceWait{Backend: p.Attempt, OperationID: p.attemptOperationID}
@@ -670,7 +665,7 @@ func (plan BackendRetirementPlan) inventoryAfterRetirement(
 		waits[lease] = wait
 	}
 	for lease, wait := range plan.current.AttemptAbsenceWaits {
-		if after := placementAfter(lease); wait.matches(after) {
+		if after, _ := placementAfter(lease); wait.matches(after) {
 			keepAttempt(lease, after)
 		}
 	}
@@ -685,13 +680,14 @@ func (plan BackendRetirementPlan) inventoryAfterRetirement(
 		}
 	}
 	for lease, d := range plan.current.InventoryDisputes {
-		if !d.matches(before[lease]) {
+		beforePlacement, beforeExists := before[lease]
+		if !d.matches(beforePlacement, beforeExists) {
 			continue
 		}
 		if _, done := materialized[lease]; done {
 			continue
 		}
-		after := placementAfter(lease)
+		after, afterExists := placementAfter(lease)
 		if _, lost := after.LostBackend(); lost {
 			continue
 		}
@@ -705,7 +701,8 @@ func (plan BackendRetirementPlan) inventoryAfterRetirement(
 			continue
 		}
 		d.Revision = after.revision
-		d.Absent = after.revision == 0
+		d.Absent = !afterExists
+		d.Legacy = afterExists && after.revision == 0
 		if surviving == nil {
 			surviving = make(map[string]inventoryDispute)
 		}

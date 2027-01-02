@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/manifest-network/fred/internal/backend"
 	"github.com/manifest-network/fred/internal/provisioner/operation"
@@ -592,4 +593,208 @@ func TestR53PolicyBoundAttemptRetentionStoragePin(t *testing.T) {
 	badBind := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: Placement{Backend: "backend-a", attemptOperationID: op1, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op1), Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}, revision: 14}, capability: lifecycleCapability{quarantined: true, localStorage: pinA}}
 	_, pres := (inventoryInput{owner: badBind, report: retWithID, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(inventoryPreserved)
 	require.True(t, pres)
+}
+
+func TestR56PersistenceLegacyDisputeRetirementAndTopologyExpansion(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+
+	t.Run("legacy-revision-zero-dispute-does-not-alias-absent", func(t *testing.T) {
+		// Pure deferDispute and active-op contradiction on a legacy revision==0 row set Legacy, not Absent.
+		legPeer := inventoryOwner{lease: lease, exists: true, record: Placement{Backend: "backend-a", Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}}}
+		legDef, ok := (inventoryInput{owner: legPeer, report: inventoryReport{kind: rejectedReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true}, protection: inventoryMaintenancePending, complete: true, now: now}).decide().(inventoryUnresolved)
+		require.True(t, ok && legDef.dispute.Legacy && !legDef.dispute.Absent && legDef.dispute.Revision == 0)
+		legOwn := inventoryOwner{lease: lease, exists: true, record: Placement{Backend: "backend-a"}}
+		legAct, ok := (inventoryInput{owner: legOwn, report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, principal: runtimePrincipal{tenant: "t", providerUUID: "other"}}, protection: inventoryOperationActive, complete: true, now: now}).decide().(inventoryUnresolved)
+		require.True(t, ok && legAct.dispute.Legacy && !legAct.dispute.Absent && legAct.dispute.Revision == 0)
+
+		s := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
+		requireAdmissionBaseline(t, s, "backend-a", "backend-b")
+		dbPath := s.db.Path()
+		legRow, err := encodePlacement(Placement{Backend: "backend-a", SetAt: now})
+		require.NoError(t, err)
+		require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+			return tx.Bucket(bucketName).Put([]byte(lease), legRow)
+		}))
+		require.NoError(t, s.Close())
+		s, err = OpenStore(dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Close() })
+		require.Zero(t, s.cache[lease].revision)
+
+		require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+			pending, _, bErr := maintenanceCommandBuckets(tx)
+			if bErr != nil {
+				return bErr
+			}
+			return pending.Put([]byte(lease), []byte(maintenanceIDA))
+		}))
+		bindR5SweepFixture(t, s).projectFull(t, nil, nil, nil, []backend.RetainedLease{{LeaseUUID: lease}})
+		require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+			pending, _, bErr := maintenanceCommandBuckets(tx)
+			if bErr != nil {
+				return bErr
+			}
+			return pending.Delete([]byte(lease))
+		}))
+		d, ok := s.inventoryDisputes[lease]
+		require.True(t, ok && d.Legacy && !d.Absent && d.Revision == 0)
+		require.True(t, s.inventoryDisputedLocked(lease))
+		require.ErrorIs(t, s.leaseSideEffectError(lease), ErrUnprojectedInventoryPositive)
+
+		// Retiring an unrelated backend preserves Legacy: true, Absent: false.
+		require.NoError(t, configureBackendTopologyForTest(s, []string{"backend-a", "backend-b", "backend-c"}))
+		s = retireBackendBeforeInventory(t, s, "backend-c")
+		d, ok = s.inventoryDisputes[lease]
+		require.True(t, ok && d.Legacy && !d.Absent && d.Revision == 0)
+
+		// Deleting the legacy row clears matching disputes and stops blocking removal or ghost conflicts.
+		s.mu.Lock()
+		require.NoError(t, s.deleteLocked(lease, "delete legacy row"))
+		s.inventoryTopologyID = s.topologyID
+		s.emptyInventoryBackends = map[string]struct{}{"backend-b": {}}
+		s.mu.Unlock()
+		require.False(t, s.inventoryDisputedLocked(lease))
+		require.NoError(t, s.leaseSideEffectError(lease))
+		require.NoError(t, s.db.View(func(tx *bolt.Tx) error {
+			return s.rejectUnsafeBackendRemovalLocked(tx, map[string]struct{}{"backend-a": {}})
+		}))
+		bindR5SweepFixture(t, s).projectFull(t, nil, nil, nil, nil)
+		require.Equal(t, StateAbsent, s.Lookup(lease).State())
+		_, hasCap := s.lifecycleCache[lease]
+		require.False(t, hasCap)
+		require.Empty(t, s.inventoryDisputes)
+	})
+
+	t.Run("unowned-hold-retirement-sentinel-and-inspection", func(t *testing.T) {
+		require.False(t, projectUntrustedPositive(Placement{}, false, []string{"backend-a", "backend-b"}, now).untrustedPositive)
+		for _, tc := range []struct {
+			name    string
+			topo    []string
+			peers   []string
+			wantCon bool
+		}{
+			{"3-backend-peer-dispute", []string{"backend-a", "backend-b", "backend-c"}, []string{"backend-b", "backend-c"}, true},
+			{"2-backend-peer-dispute", []string{"backend-a", "backend-b"}, []string{"backend-b"}, false},
+			{"2-backend-no-dispute", []string{"backend-a", "backend-b"}, nil, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
+				requireAdmissionBaseline(t, s, tc.topo...)
+				base, err := NewOperationCoordinator(s, operation.NewRegistryWithCountObserver(nil))
+				require.NoError(t, err)
+				var clients []backend.Backend
+				for _, name := range tc.topo {
+					clients = append(clients, &unrecordedPositiveInventoryBackend{executionTestBackend: &executionTestBackend{name: name}, storageID: testBackendStorageID(name)})
+				}
+				rec, err := reconciliationCoordinatorWithReaderForTest(t, bindExecutionForTest(t, base, newExecutionTestRuntime(clients...)), &reconciliationSweepReader{})
+				require.NoError(t, err)
+				// Sweep 1: unowned hold on backend-a (no lifecycle row).
+				sw1, err := rec.BeginSweep()
+				require.NoError(t, err)
+				for _, name := range tc.topo {
+					var provs []backend.ProvisionInfo
+					if name == "backend-a" {
+						provs = []backend.ProvisionInfo{{LeaseUUID: lease, BackendName: "backend-a", LifecycleGeneration: &backend.LifecycleGenerationObservation{Kind: backend.LifecycleGenerationUnusable}}}
+					}
+					require.NoError(t, sw1.RecordProvision(name, testBackendStorageID(name), provs))
+					require.NoError(t, sw1.RecordRetention(name, testBackendStorageID(name), nil))
+				}
+				require.NoError(t, sw1.SealInventory())
+				_, err = sw1.Project()
+				require.NoError(t, err)
+				sw1.End()
+				require.Equal(t, "backend-a", s.Lookup(lease).unownedHoldReporter())
+				_, hasCap := s.lifecycleCache[lease]
+				require.False(t, hasCap)
+				// Sweep 2 (optional): pending maintenance defers peer observations into InventoryDisputes.
+				if len(tc.peers) > 0 {
+					require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+						pending, _, bErr := maintenanceCommandBuckets(tx)
+						if bErr != nil {
+							return bErr
+						}
+						return pending.Put([]byte(lease), []byte(maintenanceIDA))
+					}))
+					sw2, err := rec.BeginSweep()
+					require.NoError(t, err)
+					for _, name := range tc.topo {
+						var rets []string
+						for _, peer := range tc.peers {
+							if name == peer {
+								rets = []string{lease}
+							}
+						}
+						require.NoError(t, sw2.RecordProvision(name, testBackendStorageID(name), nil))
+						require.NoError(t, sw2.RecordRetention(name, testBackendStorageID(name), rets))
+					}
+					require.NoError(t, sw2.SealInventory())
+					_, err = sw2.Project()
+					require.NoError(t, err)
+					sw2.End()
+					require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+						pending, _, bErr := maintenanceCommandBuckets(tx)
+						if bErr != nil {
+							return bErr
+						}
+						return pending.Delete([]byte(lease))
+					}))
+					require.Contains(t, s.inventoryDisputes, lease)
+				}
+				reopened := retireBackendBeforeInventory(t, s, "backend-a")
+				got := reopened.Lookup(lease)
+				if tc.wantCon {
+					require.True(t, got.Conflict && !got.untrustedPositive)
+					require.Equal(t, tc.peers, got.ConflictBackends)
+				} else {
+					lostBackend, lost := got.LostBackend()
+					require.True(t, lost && lostBackend == "backend-a")
+				}
+				require.Equal(t, quarantinedLifecycle(), reopened.lifecycleCache[lease])
+				path := reopened.db.Path()
+				require.NoError(t, reopened.Close())
+				exp, err := NewAuthorityExpectation(freshTestProviderUUID, tc.topo[1:])
+				require.NoError(t, err)
+				insp, err := InspectAuthorityFile(path, exp)
+				require.NoError(t, err)
+				require.NotContains(t, authorityDiagnosticCodes(insp), "placement_lifecycle_missing")
+			})
+		}
+	})
+
+	t.Run("lifecycle-only-preserves-deletion-tombstone", func(t *testing.T) {
+		f := newR5SweepFixture(t)
+		s := f.store
+		projectInventoryForTest(t, s, InventoryProjection{
+			complete: true, Placements: map[string]string{lease: "backend-a"},
+			lifecycles: map[string]LifecycleObservation{lease: {Kind: LifecycleObservationLegacy}},
+		})
+		fence := s.BeginInventorySession()
+		defer s.EndInventorySession(fence)
+		s.mu.Lock()
+		require.NoError(t, s.deleteLocked(lease, "delete placement"))
+		tombstone := s.inventoryRevisions[lease]
+		s.inventoryDisputes = map[string]inventoryDispute{lease: {Absent: true, Backends: []string{"backend-a"}, RestrictTenant: "tenant-narrow"}}
+		s.mu.Unlock()
+		require.NotZero(t, tombstone)
+		f.projectFull(t, nil, nil, nil, nil)
+		require.Equal(t, "tenant-narrow", s.lifecycleCache[lease].localTenant)
+		require.Equal(t, tombstone, s.inventoryRevisions[lease])
+	})
+
+	t.Run("topology-expansion-during-pending-sweep-sets-recovery", func(t *testing.T) {
+		f := newReaffirmationFixture(t, false)
+		setProviderControlPlaneForTest(t, f.coordinator.execution, nil)
+		sweep := f.observeWithSibling(t, "exact", fencedAvailabilitySibling)
+		_, err := sweep.Project()
+		require.NoError(t, err)
+		sweep.End()
+		require.NotZero(t, f.store.pendingInventorySweepID)
+		require.False(t, f.store.inventoryRecoveryRequired)
+		require.NoError(t, configureBackendTopologyForTest(f.store, []string{"backend-a", "backend-b", "backend-c"}))
+		require.True(t, f.store.inventoryRecoveryRequired)
+		blocked := f.store.leaseSideEffectError(reconciliationSweepLease)
+		require.ErrorIs(t, blocked, ErrUnprojectedInventoryPositive)
+		require.False(t, inventorySweepPending(blocked))
+	})
 }

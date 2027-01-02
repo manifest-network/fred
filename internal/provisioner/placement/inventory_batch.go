@@ -155,7 +155,7 @@ func (batch *inventoryBatch) stageChange(owner inventoryOwner, change *inventory
 		}
 		d := change.dispute
 		d.Revision = p.revision
-		d.Absent = false
+		d.Absent, d.Legacy = false, false
 		if batch.disputes == nil {
 			batch.disputes = make(map[string]inventoryDispute)
 		}
@@ -263,11 +263,11 @@ func (s *Store) commitInventoryLocked(fence inventoryFence, projection inventory
 	for _, write := range batch.writes {
 		if write.encoded != nil {
 			s.cache[write.lease] = write.placement
+			delete(s.inventoryRevisions, write.lease)
 		}
 		if write.lifecycle != nil {
 			s.cacheWrittenLifecycleLocked(write.lease, write.capability)
 		}
-		delete(s.inventoryRevisions, write.lease)
 	}
 	s.revision = batch.revision
 	s.pendingInventorySweepID = nextMetadata.PendingInventorySweepID

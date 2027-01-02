@@ -2978,7 +2978,7 @@ func (s *Store) projectInventory(
 	// when the current sweep found no positive for the lease.
 	keys := snapshot.LeaseUUIDs(s.inventoryEvidence)
 	for lease, dispute := range s.inventoryDisputes {
-		if dispute.matches(s.cache[lease]) {
+		if record, exists := s.cache[lease]; dispute.matches(record, exists) {
 			keys = append(keys, lease)
 		}
 	}
@@ -3219,7 +3219,7 @@ func projectConflict(
 		Conflict:                      true,
 		ConflictBackends:              slices.Sorted(maps.Keys(candidateSet)),
 		ConflictOwnersUnknown:         unknownOwners,
-		untrustedPositive:             existing.untrustedPositive && !unknownOwners && len(candidateSet) > 1,
+		untrustedPositive:             existing.untrustedPositive && (existing.Backend != "" || existing.Attempt != "") && !unknownOwners && len(candidateSet) > 1,
 		attemptOperationID:            existing.attemptOperationID,
 		attemptOperationKind:          existing.attemptOperationKind,
 		attemptRestoreSourceLeaseUUID: existing.attemptRestoreSourceLeaseUUID,
@@ -3411,7 +3411,8 @@ func projectUntrustedPositive(
 	// resolve a sole matching reporter, while multiple candidates and inherited
 	// unknown-owner records remain operator-only quarantines.
 	// A rejected read cannot downgrade an existing ownership dispute.
-	candidate.untrustedPositive = !candidate.ConflictOwnersUnknown && (!existing.Conflict || existing.untrustedPositive)
+	candidate.untrustedPositive = !candidate.ConflictOwnersUnknown && (!existing.Conflict || existing.untrustedPositive) &&
+		(len(candidate.ConflictBackends) == 1 || existing.Backend != "" || existing.Attempt != "")
 	return candidate
 }
 

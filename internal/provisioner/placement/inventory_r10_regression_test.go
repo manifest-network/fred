@@ -1332,8 +1332,7 @@ func TestUnownedHoldEscalatedToPeerConflictPersistsSentinel(t *testing.T) {
 	require.False(t, hasCap)
 
 	// Sweep 2: backend-b also reports the lease, escalating to a 2-peer conflict
-	// that still carries untrustedPositive=true. stageChange must persist a
-	// quarantinedLifecycle sentinel so offline inspection finds no missing lifecycle row.
+	// that clears untrustedPositive and persists a quarantinedLifecycle sentinel.
 	sweep2, err := rec.BeginSweep()
 	require.NoError(t, err)
 	require.NoError(t, sweep2.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
@@ -1349,12 +1348,16 @@ func TestUnownedHoldEscalatedToPeerConflictPersistsSentinel(t *testing.T) {
 
 	got := s.Lookup(lease)
 	require.True(t, got.Conflict)
-	require.True(t, got.untrustedPositive)
+	require.False(t, got.untrustedPositive)
 	require.Equal(t, []string{"backend-a", "backend-b"}, got.ConflictBackends)
 	require.Empty(t, got.unownedHoldReporter())
 	cap, hasCap := s.lifecycleCache[lease]
 	require.True(t, hasCap, "escalated unowned peer conflict must persist quarantined lifecycle sentinel")
 	require.True(t, cap.quarantined)
+	// Owned hold without a lifecycle row also persists a sentinel (isUnownedHold is false).
+	var b inventoryBatch
+	require.NoError(t, b.stageChange(inventoryOwner{lease: lease, exists: true, record: Placement{Backend: "backend-a", revision: 1}}, &inventoryChange{placement: Placement{Backend: "backend-a", SetAt: got.SetAt, Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a"}}}))
+	require.True(t, len(b.writes) == 1 && b.writes[0].lifecycle != nil)
 
 	path := s.db.Path()
 	require.NoError(t, s.Close())

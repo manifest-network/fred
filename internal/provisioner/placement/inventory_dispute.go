@@ -17,6 +17,9 @@ type inventoryDispute struct {
 	// Absent marks a denial or tenant restriction recorded while the lease
 	// had no durable placement row (Revision == 0).
 	Absent bool `json:"absent,omitempty"`
+	// Legacy marks a denial or tenant restriction recorded against an
+	// existing legacy placement row whose revision is 0.
+	Legacy bool `json:"legacy,omitempty"`
 	// A contradictory paired overlap makes even the physical owner uncertain.
 	// A newly observed tenant only narrows an already established route.
 	// Any contradictory evidence supersedes the restriction.
@@ -28,14 +31,18 @@ type inventoryDispute struct {
 }
 
 func (d inventoryDispute) active() bool {
-	return d.Revision != 0 || d.Absent
+	return d.Revision != 0 || d.Absent || d.Legacy
 }
 
-func (d inventoryDispute) matches(record Placement) bool {
-	if d.Absent {
-		return record.revision == 0
+func (d inventoryDispute) matches(record Placement, exists bool) bool {
+	switch {
+	case d.Absent:
+		return !exists
+	case d.Legacy:
+		return exists && record.revision == 0
+	default:
+		return exists && d.Revision != 0 && d.Revision == record.revision
 	}
-	return d.Revision != 0 && d.Revision == record.revision
 }
 
 // The persisted fields predate this distinction. Interpret them once, before
@@ -96,7 +103,11 @@ func (d inventoryDispute) unknownOwners(record Placement, c lifecycleCapability)
 // authority immediately, including between reopen and first projection.
 func (s *Store) inventoryDisputedLocked(lease string) bool {
 	dispute, present := s.inventoryDisputes[lease]
-	return present && dispute.matches(s.cache[lease])
+	if !present {
+		return false
+	}
+	record, exists := s.cache[lease]
+	return dispute.matches(record, exists)
 }
 
 func validateInventoryDisputes(metadata topologyMetadata) error {
@@ -108,8 +119,18 @@ func validateInventoryDisputes(metadata topologyMetadata) error {
 		return errors.New("inventory disputes require at least one disputed lease")
 	}
 	for lease, dispute := range disputes {
+		modes := 0
+		if dispute.Revision != 0 {
+			modes++
+		}
+		if dispute.Absent {
+			modes++
+		}
+		if dispute.Legacy {
+			modes++
+		}
 		if strings.TrimSpace(lease) == "" || !utf8.ValidString(lease) ||
-			(dispute.Revision == 0) != dispute.Absent ||
+			modes != 1 ||
 			validateCanonicalBackendNames(dispute.Backends, false) != nil {
 			return errors.New("invalid inventory dispute")
 		}
@@ -161,7 +182,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 			limit = prior.RestrictTenant
 		}
 	}
-	absent := record.revision == 0
+	absent, legacy := !owner.exists, owner.exists && record.revision == 0
 	if !refuted && (limit != "" || withdraw) {
 		incumbent := record.Backend
 		if incumbent == "" {
@@ -177,7 +198,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 			incumbent = report.name
 		}
 		return inventoryDispute{
-			Revision: record.revision, Absent: absent, Backends: []string{incumbent},
+			Revision: record.revision, Absent: absent, Legacy: legacy, Backends: []string{incumbent},
 			RestrictTenant: limit, WithdrawRestore: withdraw,
 		}
 	}
@@ -192,7 +213,7 @@ func (owner inventoryOwner) reconcileDispute(prior inventoryDispute, report asse
 		names = append(names, prior.Backends...)
 	}
 	d := inventoryDispute{
-		Revision: record.revision, Absent: absent, Backends: normalizeBackendNames(names), RequireConflict: hard,
+		Revision: record.revision, Absent: absent, Legacy: legacy, Backends: normalizeBackendNames(names), RequireConflict: hard,
 	}
 	// A contradiction about this owner remains a contradiction even
 	// when a peer appears first or last while the revision is claimed.
@@ -305,7 +326,8 @@ func (input inventoryInput) deferDispute(d inventoryDispute, report assessedRepo
 		names := append(slices.Clone(p.ConflictBackends), report.reporters...)
 		names = append(names, d.Backends...)
 		d.Revision = p.revision
-		d.Absent = p.revision == 0
+		d.Absent = !input.owner.exists
+		d.Legacy = input.owner.exists && p.revision == 0
 		d.RestrictTenant = limit
 		d.WithdrawRestore = false
 		d.Refuted = false

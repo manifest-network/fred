@@ -462,11 +462,14 @@ func encodeTopologyMetadata(metadata topologyMetadata) ([]byte, error) {
 		return nil, err
 	}
 	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, err
+	}
 	// Never commit a sweep that the next startup would refuse to read.
 	if len(encoded) > maxAuthorityMetadataValueBytes {
 		return nil, errors.New("placement metadata exceeds the authority inspection limit")
 	}
-	return encoded, err
+	return encoded, nil
 }
 
 func validateTopologyMetadata(metadata topologyMetadata) error {
@@ -489,7 +492,7 @@ func validateTopologyMetadata(metadata topologyMetadata) error {
 			metadata.BaselineTopologyID != 0 || metadata.InventoryTopologyID != 0 ||
 			len(metadata.EmptyInventoryBackends) != 0 || metadata.InventorySweepSequence != 0 ||
 			metadata.PendingInventorySweepID != 0 || metadata.InventorySweepReporters != nil ||
-			metadata.AttemptAbsenceWaits != nil ||
+			metadata.InventoryDisputes != nil || metadata.AttemptAbsenceWaits != nil ||
 			metadata.RetiredBackends != nil || metadata.UnprojectedFencedReporters != nil {
 			return errors.New("malformed unconfigured placement metadata")
 		}
@@ -944,6 +947,9 @@ func (s *Store) configureBackendTopology(
 	}
 	s.backendStorageIDs = nextStorageIDs
 	s.advanceAuthorityEpochLocked()
+	if s.pendingInventorySweepID != 0 {
+		s.setInventoryRecoveryRequiredLocked(true)
+	}
 	return nil
 }
 
@@ -965,6 +971,9 @@ func (s *Store) rejectUnsafeBackendRemovalLocked(tx *bolt.Tx, proposed map[strin
 		// A later empty inventory cannot discard the earlier evidence
 		// against a pending owner while its original rows are pinned.
 		for lease, dispute := range s.inventoryDisputes {
+			if !s.inventoryDisputedLocked(lease) {
+				continue
+			}
 			for _, name := range dispute.Backends {
 				if _, removing := removed[name]; removing {
 					return fmt.Errorf("%w: lease %q disputes backend %q", ErrBackendTopologyInUse, lease, name)
