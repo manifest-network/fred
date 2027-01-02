@@ -884,3 +884,102 @@ func TestR57PersistenceStaleDisputeDrainAndConflictedOwnerHold(t *testing.T) {
 		require.Equal(t, []string{"backend-a"}, got.ConflictBackends)
 	})
 }
+
+func TestR58PersistenceUncontestedRetirementAndDisputedPruneFence(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+
+	t.Run("uncontested-legacy-peer-retirement-skips-sentinel-and-clears-unowned-hold", func(t *testing.T) {
+		// Retiring the only attempt from a 3-backend held conflict clears untrustedPositive.
+		att3 := Placement{Attempt: "backend-a", SetAt: now, Conflict: true, untrustedPositive: true, ConflictBackends: []string{"backend-a", "backend-b", "backend-c"}}
+		after3, disp3 := retirePlacement(att3, "backend-a")
+		require.Equal(t, retirementStripped, disp3)
+		require.True(t, after3.Conflict && !after3.untrustedPositive)
+		require.Equal(t, []string{"backend-b", "backend-c"}, after3.ConflictBackends)
+
+		// Legacy/sparse placement without a lifecycle row plus a deferred peer dispute
+		// resolved to uncontested StateConfirmed must not get a quarantined sentinel.
+		s := newTestStore(t, WithCallbackRouteFactory(testCallbackRoutes(t)))
+		requireAdmissionBaseline(t, s, "backend-a", "backend-b")
+		dbPath := s.db.Path()
+		row, err := encodePlacement(Placement{Backend: "backend-a", SetAt: now, Conflict: true, ConflictBackends: []string{"backend-a", "backend-b"}, revision: 5})
+		require.NoError(t, err)
+		require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+			if err := tx.Bucket(bucketName).Put([]byte(lease), row); err != nil {
+				return err
+			}
+			meta, err := loadTopologyMetadata(tx)
+			if err != nil {
+				return err
+			}
+			meta.InventoryDisputes = map[string]inventoryDispute{lease: {Revision: 5, Backends: []string{"backend-a", "backend-b"}}}
+			return putTopologyMetadata(tx, meta)
+		}))
+		require.NoError(t, s.Close())
+		s, err = OpenStore(dbPath, freshTestProviderUUID, WithCallbackRouteFactory(testCallbackRoutes(t)))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Close() })
+		reopened, facts := retireBackendWithFacts(t, s, "backend-b")
+		got := reopened.Lookup(lease)
+		require.Equal(t, StateConfirmed, got.State())
+		require.Equal(t, "backend-a", got.Backend)
+		require.NotContains(t, facts.LifecycleScrubbed, lease)
+		require.NoError(t, reopened.db.View(func(tx *bolt.Tx) error {
+			require.Nil(t, tx.Bucket(lifecycleCapabilityBucketName).Get([]byte(lease)))
+			return nil
+		}))
+	})
+
+	t.Run("disputed-lease-cannot-mint-or-consume-prune-absence-proof", func(t *testing.T) {
+		f := newR5SweepFixture(t)
+		s := f.store
+		projectInventoryForTest(t, s, InventoryProjection{
+			complete: true, Placements: map[string]string{lease: "backend-a"},
+			lifecycles: map[string]LifecycleObservation{lease: {Kind: LifecycleObservationLegacy}},
+		})
+		rev := s.Lookup(lease).revision
+		// Mint a proof on a clean empty sweep first, then verify a newly installed dispute blocks consumption.
+		swClean, err := f.reconciler.BeginSweep()
+		require.NoError(t, err)
+		require.NoError(t, swClean.RecordProvision("backend-a", testBackendStorageID("backend-a"), nil))
+		require.NoError(t, swClean.RecordRetention("backend-a", testBackendStorageID("backend-a"), nil))
+		require.NoError(t, swClean.RecordProvision("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, swClean.RecordRetention("backend-b", testBackendStorageID("backend-b"), nil))
+		require.NoError(t, swClean.SealInventory())
+		resClean, err := swClean.Project()
+		require.NoError(t, err)
+		proof, hasProof := resClean.result.pruneAbsences[lease]
+		require.True(t, hasProof)
+		s.mu.Lock()
+		s.inventoryDisputes = map[string]inventoryDispute{lease: {Revision: rev, Backends: []string{"backend-a", "backend-b"}, RestrictTenant: "tenant-a", RequireConflict: true}}
+		s.mu.Unlock()
+		consumed, err := s.consumePruneAbsence(proof)
+		require.NoError(t, err)
+		require.False(t, consumed)
+		require.Equal(t, StateConfirmed, s.Lookup(lease).State())
+		swClean.End()
+
+		// An unowned hold carrying a deferred RestrictTenant dispute stays inventoryFenced
+		// across a clean complete empty sweep (no unprojectedPositives, no recovery required)
+		// and must not mint a PruneAbsenceProof while the dispute remains active.
+		f2 := newR5SweepFixture(t)
+		s2 := f2.store
+		f2.projectFull(t, []backend.ProvisionInfo{{LeaseUUID: lease, BackendName: "backend-a", Tenant: "tenant-a", ProviderUUID: freshTestProviderUUID}}, []backend.RetainedLease{{LeaseUUID: lease}}, nil, nil)
+		require.Equal(t, "backend-a", s2.Lookup(lease).unownedHoldReporter())
+		require.True(t, s2.inventoryDisputedLocked(lease))
+		swDisp, err := f2.reconciler.BeginSweep()
+		require.NoError(t, err)
+		for _, name := range []string{"backend-a", "backend-b"} {
+			require.NoError(t, swDisp.RecordProvision(name, testBackendStorageID(name), nil))
+			require.NoError(t, swDisp.RecordRetention(name, testBackendStorageID(name), nil))
+		}
+		require.NoError(t, swDisp.SealInventory())
+		resDisp, err := swDisp.Project()
+		require.NoError(t, err)
+		require.False(t, s2.inventoryRecoveryRequired)
+		require.True(t, s2.inventoryDisputedLocked(lease))
+		require.Empty(t, s2.unprojectedPositives[lease])
+		swDisp.End()
+		require.NotContains(t, resDisp.result.pruneAbsences, lease)
+	})
+}

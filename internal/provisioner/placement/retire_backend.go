@@ -114,6 +114,9 @@ func retirePlacement(p Placement, retired string) (Placement, retirementDisposit
 			return lostPlacement(retired), retirementLost
 		default:
 			next.ConflictBackends = candidates
+			if next.Backend == "" && next.Attempt == "" {
+				next.untrustedPositive = false
+			}
 		}
 	}
 	return next, retirementStripped
@@ -558,8 +561,9 @@ func (repair *AttemptRepair) PlanBackendRetirement(
 			return err
 		}
 		for _, row := range plan.rows {
-			if (!row.materializedDispute && !row.wasUnownedHold) || row.placement.isUnownedHold() ||
-				capabilities.Get([]byte(row.leaseUUID)) != nil {
+			if (!row.materializedDispute && !row.wasUnownedHold) ||
+				(!row.placement.Conflict && row.disposition != retirementLost) ||
+				row.placement.isUnownedHold() || capabilities.Get([]byte(row.leaseUUID)) != nil {
 				continue
 			}
 			encoded, encodeErr := encodeLifecycleCapability(quarantinedLifecycle())

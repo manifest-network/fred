@@ -2907,7 +2907,7 @@ func (s *Store) consumePruneAbsence(proof PruneAbsenceProof) (bool, error) {
 		return false, nil
 	}
 	leaseUUID := proof.record.leaseUUID
-	if s.restoreSourceClaimedLocked(leaseUUID) || s.attemptClaimedLocked(leaseUUID) {
+	if s.restoreSourceClaimedLocked(leaseUUID) || s.attemptClaimedLocked(leaseUUID) || s.inventoryDisputedLocked(leaseUUID) {
 		return false, nil
 	}
 	var pendingMaintenance map[string]struct{}
@@ -3080,7 +3080,7 @@ func (s *Store) mintPruneAbsenceProofsLocked(
 
 	proofs := make(map[string]PruneAbsenceProof)
 	for leaseUUID, record := range s.cache {
-		if len(s.unprojectedPositives[leaseUUID]) != 0 {
+		if len(s.unprojectedPositives[leaseUUID]) != 0 || s.inventoryDisputedLocked(leaseUUID) {
 			continue
 		}
 		if _, lost := record.LostBackend(); lost {
