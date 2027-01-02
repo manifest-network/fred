@@ -190,9 +190,11 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 				(c.backend == report.name || (owner.storageIncumbent(report) && c.hasRestorePin()))
 			result.ambiguousUnknown = ambiguousUnknown
 			switch {
-			case result.identity == ownerContradiction:
+			case result.identity == ownerContradiction ||
+				(result.identity == ownerEarlier && result.incumbentTenant == ""):
 				result.survivor = survivorRefuted
-			case result.identity == ownerRejected || ambiguousUnknown || report.kind == unpairedProvisionReport ||
+			case result.identity == ownerRejected || result.identity == ownerEarlier || result.identity == ownerUnbound ||
+				ambiguousUnknown || report.kind == unpairedProvisionReport ||
 				((report.kind == overlapReport || report.kind == unpairedRetentionReport) && !result.repeatsOwner(p)):
 				result.survivor = survivorHeld
 			case report.kind == retentionReport:

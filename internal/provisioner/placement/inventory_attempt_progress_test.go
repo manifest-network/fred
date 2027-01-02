@@ -444,3 +444,38 @@ func TestR44PolicyDetachedStorageAttemptAndEarlierQuarantine(t *testing.T) {
 	require.False(t, cleared.routesRestore(Placement{Backend: "backend-a", revision: 8}))
 	require.False(t, cleared.localRoute(Placement{Backend: "backend-a", revision: 8}, p.providerUUID, pinA))
 }
+
+func TestR45PolicyPeerSweepPreservesOwnerEarlierAndUnbound(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t)
+	op1, op2 := requireOperationID(t, "9988"), requireOperationID(t, "9989")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+	rec := Placement{Backend: "backend-a", Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 6}
+	run := func(c lifecycleCapability, hasCap bool, obs runtimePrincipal, prot inventoryProtection) inventoryDecision {
+		o := inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: hasCap, record: rec, capability: c}
+		rep := inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a", "backend-b"}, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: obs}
+		return (inventoryInput{owner: o, report: rep, observed: true, protection: prot, complete: true, now: now}).decide()
+	}
+
+	attC := lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}
+	// 1. Multi-reporter ownerEarlier with omitted principal escalates to ConflictOwnersUnknown and quarantines c.
+	refuted, ok := run(attC, true, runtimePrincipal{}, inventoryWritable).(*inventoryChange)
+	require.True(t, ok && refuted.placement.ConflictOwnersUnknown && refuted.lifecycle != nil && refuted.lifecycle.quarantined)
+	unresRef, ok := run(attC, true, runtimePrincipal{}, inventoryClaimed).(inventoryUnresolved)
+	require.True(t, ok && unresRef.dispute.RequireConflict)
+
+	// 2. Multi-reporter ownerEarlier with matching principal holds survivor (and escalates under claim).
+	held, ok := run(attC, true, p, inventoryWritable).(*inventoryChange)
+	require.True(t, ok && held.placement.untrustedPositive && !held.placement.ConflictOwnersUnknown)
+	unresHeld, ok := run(attC, true, p, inventoryClaimed).(inventoryUnresolved)
+	require.True(t, ok && unresHeld.dispute.RequireConflict)
+
+	// 3. Multi-reporter ownerUnbound holds survivor (and escalates under claim).
+	heldUnb, ok := run(lifecycleCapability{}, false, p, inventoryWritable).(*inventoryChange)
+	require.True(t, ok && heldUnb.placement.untrustedPositive && !heldUnb.placement.ConflictOwnersUnknown)
+	unresUnb, ok := run(lifecycleCapability{}, false, p, inventoryClaimed).(inventoryUnresolved)
+	require.True(t, ok && unresUnb.dispute.RequireConflict)
+}
