@@ -395,3 +395,52 @@ func TestR43PolicyHoldRecoveryAndMissingStorageIDRetention(t *testing.T) {
 		require.True(t, ok)
 	}
 }
+
+func TestR44PolicyDetachedStorageAttemptAndEarlierQuarantine(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t) // tenant-test
+	op1, op2 := requireOperationID(t, "9985"), requireOperationID(t, "9986")
+	id1, id2 := lifecycleIDFromOperation(t, op1), lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+	attRec := Placement{Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 6}
+	run := func(rec Placement, c lifecycleCapability, rep inventoryReport, comp bool) inventoryDecision {
+		return (inventoryInput{owner: inventoryOwner{lease: lease, providerUUID: p.providerUUID, exists: true, hasCapability: true, record: rec, capability: c}, report: rep, observed: true, protection: inventoryWritable, complete: comp, now: now}).decide()
+	}
+
+	// 1. Detached storage-only bound incumbent + same-backend attempt preserves incumbent tenant, rejects cross-tenant retention, and holds on cross/omitted-tenant Unknown.
+	boundC := lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: "tenant-old", attemptBackend: "backend-a", attemptID: id2}
+	keepRet, ok := run(attRec, boundC, inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: "tenant-old"}}, true).(*inventoryChange)
+	require.True(t, ok && !keepRet.placement.Conflict && keepRet.lifecycle != nil && keepRet.lifecycle.hasRestorePin() && keepRet.lifecycle.localTenant == "tenant-old")
+	crossRet, ok := run(attRec, boundC, inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, principal: runtimePrincipal{tenant: req.Tenant()}}, true).(*inventoryChange)
+	require.True(t, ok && crossRet.placement.ConflictOwnersUnknown)
+	keepUnk, ok := run(attRec, boundC, inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: runtimePrincipal{tenant: "tenant-old", providerUUID: p.providerUUID}}, true).(*inventoryChange)
+	require.True(t, ok && !keepUnk.placement.Conflict && keepUnk.lifecycle != nil && keepUnk.lifecycle.hasRestorePin())
+	for _, ten := range []string{"", req.Tenant()} {
+		var obs runtimePrincipal
+		if ten != "" {
+			obs = runtimePrincipal{tenant: ten, providerUUID: p.providerUUID}
+		}
+		held, ok := run(attRec, boundC, inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: obs}, true).(*inventoryChange)
+		require.True(t, ok && held.placement.untrustedPositive && held.placement.Backend == "")
+	}
+
+	// Detached storage-only unbound incumbent withdraws restore lineage on Unknown provision and partial anonymous retention.
+	unboundC := lifecycleCapability{quarantined: true, localStorage: pinA, attemptBackend: "backend-a", attemptID: id2}
+	unkW, ok := run(attRec, unboundC, inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationUnknown}, principal: p}, true).(*inventoryChange)
+	require.True(t, ok && unkW.lifecycle != nil && unkW.lifecycle.restoreWithdrawn && !unkW.lifecycle.hasRestorePin())
+	partW, ok := run(attRec, unboundC, inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, storageID: pinA}, false).(*inventoryChange)
+	require.True(t, ok && partW.placement.untrustedPositive && partW.lifecycle != nil && partW.lifecycle.restoreWithdrawn && !partW.lifecycle.hasRestorePin())
+
+	// 2. ownerEarlier with omitted principal quarantines c so unproven earlier generation cannot be pinned or routed for the attempt's tenant.
+	attOnlyC := lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}
+	adopted, ok := run(attRec, attOnlyC, inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}}, true).(*inventoryChange)
+	require.True(t, ok && !adopted.placement.Conflict && adopted.lifecycle != nil && adopted.lifecycle.quarantined && !adopted.lifecycle.usable() && adopted.lifecycle.localTenant == req.Tenant())
+	adopted.placement.revision = 7
+	retAfter, ok := run(adopted.placement, *adopted.lifecycle, inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, storageID: pinA}, true).(*inventoryChange)
+	require.True(t, ok && retAfter.lifecycle != nil && !retAfter.lifecycle.hasRestorePin() && !retAfter.retained)
+	cleared := clearAttemptLifecycle(*adopted.lifecycle, "backend-a", op2)
+	require.False(t, cleared.routesRestore(Placement{Backend: "backend-a", revision: 8}))
+	require.False(t, cleared.localRoute(Placement{Backend: "backend-a", revision: 8}, p.providerUUID, pinA))
+}

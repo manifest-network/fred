@@ -234,7 +234,9 @@ func (input inventoryInput) independentSurvivor(report assessedReport) bool {
 			!p.unusable && report.identity == ownerNeutral {
 			withdrawn := (c.backend == report.name || (c.backend == "" && c.restoreWithdrawn && report.namesOwner(c))) &&
 				c.quarantined && !c.retired && !c.hasRestorePin() && !c.needsPersistence && !c.rawCorrupt
-			if withdrawn || input.retentionRepresented(report) {
+			heldRetiredPartial := p.untrustedPositive && !input.complete && c.retired &&
+				c.localRoute(p, input.owner.providerUUID, report.storageID)
+			if withdrawn || input.retentionRepresented(report) || heldRetiredPartial {
 				return false
 			}
 		}
@@ -287,6 +289,8 @@ func (input inventoryInput) disputeInventory(report assessedReport, dispute inve
 		record.ConflictOwnersUnknown, record.untrustedPositive = true, false
 	}
 	result := &inventoryChange{placement: record}
+	// Skip orphaned historical attempt markers on rows without a placement attempt
+	// (already quarantined by lifecycleBindingProblem on open).
 	if !c.rawCorrupt && (c.attemptBackend == "" || record.Attempt != "") && c != (lifecycleCapability{}) {
 		withdrawn := c.withoutRestoreLineage()
 		result.lifecycle = &withdrawn

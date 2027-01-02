@@ -78,6 +78,11 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 			// An earlier generation discovered alongside an unowned attempt
 			// must agree with that attempt's tenant even when the first read
 			// omits its legacy principal, matching a direct cross-tenant read.
+			// Without backend tenant attestation, quarantine c so the unverified
+			// earlier generation cannot be pinned or routed for the attempt's tenant.
+			if report.incumbentTenant == "" {
+				c.quarantined = true
+			}
 			if !c.principal.valid() && c.localTenant == "" && record.attemptRequestSnapshot.Valid() &&
 				record.attemptRequestSnapshot.ProviderUUID() == owner.providerUUID {
 				c.localTenant = record.attemptRequestSnapshot.Tenant()
@@ -156,7 +161,7 @@ func (owner inventoryOwner) withdrawsAmbiguousAttemptLineage(report assessedRepo
 		(!c.usable() && !c.hasRestorePin()) {
 		return false
 	}
-	if c.backend != report.name && (c.backend != "" || record.Backend != report.name || !c.hasRestorePin()) {
+	if c.backend != report.name && (!owner.storageIncumbent(report.inventoryReport) || !c.hasRestorePin()) {
 		return false
 	}
 	return (report.survivor == survivorRetained || report.ambiguousUnknown) &&
@@ -182,7 +187,7 @@ func (owner inventoryOwner) retain(report assessedReport, complete bool, candida
 		report.narrow(&c)
 		return change
 	}
-	if record.Attempt != "" && c.hasRestorePin() && !owner.incumbentRetentionBound(report) {
+	if record.Attempt != "" && record.Attempt == report.name && c.hasRestorePin() && !owner.incumbentRetentionBound(report) {
 		c = c.withoutRestoreLineage()
 	}
 	if owner.canPinRetention(report, candidate, complete) {

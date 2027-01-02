@@ -92,6 +92,16 @@ type inventoryOwner struct {
 	exists, hasCapability bool
 }
 
+// storageIncumbent reports whether record/c identify a storage-only owner
+// (c.backend == "" && c.localStorage.Valid()) on report's endpoint, whether
+// attached (record.Backend == report.name) or detached (record.Backend == ""
+// and report.namesOwner(c)).
+func (owner inventoryOwner) storageIncumbent(report inventoryReport) bool {
+	p, c := owner.record, owner.capability
+	return c.backend == "" && c.localStorage.Valid() &&
+		(p.Backend == report.name || (p.Backend == "" && report.namesOwner(c)))
+}
+
 func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) assessedReport {
 	if report.kind == noReport {
 		return assessedReport{inventoryReport: report}
@@ -161,7 +171,7 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 		} else {
 			result.identity, result.incumbentTenant = owner.compare(report)
 			if c.backend == "" && c.localStorage.Valid() && !report.storageID.Valid() &&
-				p.Backend == report.name &&
+				(p.Backend == report.name || (p.Backend == "" && p.Attempt == report.name)) &&
 				(p.Attempt == "" || report.kind == retentionReport || report.kind == unpairedRetentionReport) &&
 				(result.identity == ownerNeutral || result.identity == ownerMatching) {
 				result.identity = ownerRejected
@@ -177,7 +187,7 @@ func (owner inventoryOwner) assess(report inventoryReport, priorTenant string) a
 				report.generation.Kind == LifecycleObservationUnknown && result.identity == ownerNeutral &&
 				result.incumbentTenant == "" && !c.principal.valid() && c.localTenant == "" &&
 				(c.usable() || c.hasRestorePin()) &&
-				(c.backend == report.name || (c.backend == "" && p.Backend == report.name && c.hasRestorePin()))
+				(c.backend == report.name || (owner.storageIncumbent(report) && c.hasRestorePin()))
 			result.ambiguousUnknown = ambiguousUnknown
 			switch {
 			case result.identity == ownerContradiction:
@@ -232,7 +242,7 @@ func (owner inventoryOwner) compare(report inventoryReport) (ownerEvidence, stri
 	record, c, name := owner.record, owner.capability, report.name
 	switch report.kind {
 	case retentionReport, unpairedRetentionReport:
-		return owner.compareRetention(name, report.principal)
+		return owner.compareRetention(report, report.principal)
 	case provisionReport, unpairedProvisionReport, overlapReport:
 	default:
 		return ownerRejected, ""
@@ -259,7 +269,7 @@ func (owner inventoryOwner) compare(report inventoryReport) (ownerEvidence, stri
 	if !report.overlaps() {
 		return identity, tenant
 	}
-	other, retained := owner.compareRetention(name, report.retention)
+	other, retained := owner.compareRetention(report, report.retention)
 	if other == ownerContradiction || incompatibleTenants(report.principal, report.retention) {
 		return ownerContradiction, ""
 	}
@@ -287,8 +297,8 @@ func (c lifecycleCapability) acceptsTenant(tenant string) bool {
 
 // Both fields on old retention responses are independently optional.
 // A named tenant restricts future requests even without a provider field.
-func (owner inventoryOwner) compareRetention(name string, observed runtimePrincipal) (ownerEvidence, string) {
-	record, c := owner.record, owner.capability
+func (owner inventoryOwner) compareRetention(report inventoryReport, observed runtimePrincipal) (ownerEvidence, string) {
+	record, c, name := owner.record, owner.capability, report.name
 	// Old retention endpoints can omit the provider entirely. An explicit
 	// blank is a different provider. A truncated live pair is retryable.
 	if observed.providerUUID != "" && strings.TrimSpace(observed.providerUUID) == "" {
@@ -302,7 +312,8 @@ func (owner inventoryOwner) compareRetention(name string, observed runtimePrinci
 		return ownerRejected, ""
 	}
 	if record.Attempt != "" {
-		if (c.hasRestorePin() || c.retired) && (record.Backend == name || c.backend == name) && !c.acceptsTenant(tenant) {
+		storageOwner := owner.storageIncumbent(report)
+		if (c.hasRestorePin() || c.retired) && (record.Backend == name || c.backend == name || storageOwner) && !c.acceptsTenant(tenant) {
 			return ownerContradiction, ""
 		}
 		if record.mayNameAttempt(name, tenant) {
@@ -311,7 +322,7 @@ func (owner inventoryOwner) compareRetention(name string, observed runtimePrinci
 			}
 			return ownerNeutral, ""
 		}
-		if (c.backend == name || (c.localStorage.Valid() && record.Backend == name)) && c.acceptsTenant(tenant) {
+		if (c.backend == name || storageOwner) && c.acceptsTenant(tenant) {
 			return ownerNeutral, tenant
 		}
 		return ownerContradiction, ""
@@ -412,9 +423,9 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 	request := record.attemptRequestSnapshot
 	marker := owner.attemptMarker(name)
 	unknown := generation.Kind == LifecycleObservationUnknown
+	storageOwner := owner.storageIncumbent(report)
 	current := c.backend == name && lifecycleObservationConsistent(generation, true, c)
-	if unknown && c.backend == "" && record.Backend == name && c.localStorage.Valid() &&
-		(!report.storageID.Valid() || c.localStorage == report.storageID) {
+	if unknown && storageOwner && (!report.storageID.Valid() || c.localStorage == report.storageID) {
 		current = true
 	}
 	attempt := marker != markerInvalid && (unknown || (generation.Kind == LifecycleObservationTyped && generation.ID == c.attemptID))
@@ -428,7 +439,7 @@ func (owner inventoryOwner) compareAttemptOwner(report inventoryReport) ownerEvi
 		}
 		attempt = attempt && request.Tenant() == observed.tenant
 	}
-	if unknown && (c.backend == name || (c.backend == "" && record.Backend == name && c.localStorage.Valid())) {
+	if unknown && (c.backend == name || storageOwner) {
 		if c.backend == "" && report.storageID.Valid() && c.localStorage != report.storageID {
 			return ownerContradiction
 		}
