@@ -184,14 +184,7 @@ func (input inventoryInput) decide() inventoryDecision {
 	if len(denial.Backends) != 0 && denial.RestrictTenant == "" {
 		return input.disputeInventory(report, denial)
 	}
-	if !active && !input.complete && !record.Conflict && !record.unusable &&
-		report.kind == retentionReport && report.identity == ownerNeutral &&
-		record.Attempt == report.name && !owner.withdrawsAmbiguousAttemptLineage(report) &&
-		((record.Backend == report.name && !c.rawCorrupt && lifecycleBindingProblem(record, c) == "" &&
-			owner.incumbentRetentionBound(report) &&
-			((c.retired && c.backend == report.name) ||
-				(c.backend == "" && c.localStorage.Valid() && c.localStorage == report.storageID))) ||
-			(record.Backend == "" && c.backend == "" && owner.attemptMarker(report.name) == markerUsable)) {
+	if !active && !input.complete && owner.defersPartialAttemptRetention(report) {
 		return input.deferObservation(report, denial)
 	}
 	var change *inventoryChange
@@ -233,6 +226,25 @@ func (input inventoryInput) decide() inventoryDecision {
 		}
 	}
 	return owner.restrictTenant(change, denial.RestrictTenant)
+}
+
+func (owner inventoryOwner) defersPartialAttemptRetention(report assessedReport) bool {
+	record, c := owner.record, owner.capability
+	if record.Conflict || record.unusable || report.kind != retentionReport ||
+		report.identity != ownerNeutral || record.Attempt != report.name ||
+		owner.withdrawsAmbiguousAttemptLineage(report) {
+		return false
+	}
+	if !c.rawCorrupt && lifecycleBindingProblem(record, c) == "" && owner.incumbentRetentionBound(report) &&
+		((record.Backend == report.name && c.retired && c.backend == report.name) ||
+			(c.localStorage.Valid() && c.localStorage == report.storageID &&
+				((record.Backend == report.name && c.backend == report.name) ||
+					((record.Backend == "" || record.Backend == report.name) && c.backend == "")))) {
+		return true
+	}
+	return (record.Backend == "" || record.Backend == report.name) &&
+		((c.backend == "" && owner.attemptMarker(report.name) == markerUsable) ||
+			(!c.retired && c.quarantined && !c.localStorage.Valid() && owner.attemptMarker(report.name) == markerQuarantined))
 }
 
 // A prior withdrawal can cover a repeated contradiction. It cannot

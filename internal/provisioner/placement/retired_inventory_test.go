@@ -223,7 +223,11 @@ func TestR39PolicyStorageIDPrincipalPartialAttemptAndPeerRetention(t *testing.T)
 	}{
 		{"retired", "backend-a", lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id2}},
 		{"storage-only", "backend-a", lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id2}},
+		{"pinned", "backend-a", lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, localStorage: pinA, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id2}},
 		{"attempt-only", "", lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}},
+		{"attempt-only-observed", "backend-a", lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}},
+		{"sentinel-attempt", "backend-a", lifecycleCapability{quarantined: true, attemptBackend: "backend-a", attemptID: id2}},
+		{"withdrawn-attempt", "backend-a", lifecycleCapability{backend: "backend-a", id: id1, quarantined: true, attemptBackend: "backend-a", attemptID: id2}},
 	} {
 		o := inventoryOwner{
 			lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true,
