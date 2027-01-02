@@ -201,7 +201,7 @@ func (p Placement) representsRetentionFrom(name string) bool {
 // or pinned-retention route for report without needing a quarantine or pin write.
 func (input inventoryInput) retentionRepresented(report assessedReport) bool {
 	p, c := input.owner.record, input.owner.capability
-	if !input.complete || report.identity != ownerNeutral || !report.storageID.Valid() {
+	if (!input.complete && !c.quarantined) || report.identity != ownerNeutral || !report.storageID.Valid() {
 		return false
 	}
 	if c.retired || c.backend == "" {

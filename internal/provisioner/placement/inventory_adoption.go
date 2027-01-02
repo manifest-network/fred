@@ -115,6 +115,7 @@ func (owner inventoryOwner) adopt(report assessedReport, complete bool, now time
 
 	if report.kind == provisionReport && complete && record.Attempt == "" &&
 		c.usable() && !c.retired && c.attemptBackend == "" && c.backend == name &&
+		report.storageID.Valid() &&
 		canonicalLeaseUUID(owner.lease) && (report.generation.Kind == LifecycleObservationLegacy ||
 		report.generation.Kind == LifecycleObservationTyped) && report.principal.valid() &&
 		report.principal.providerUUID == owner.providerUUID && c.principal == (runtimePrincipal{}) {

@@ -2,6 +2,7 @@ package placement
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -194,4 +195,58 @@ func TestIdleRetiredPendingTenantRestrictionClearsHoldOnExactProvision(t *testin
 	require.Equal(t, saved, f.store.lifecycleCache[lease])
 	require.True(t, f.store.CurrentLifecycle(lease).Retired())
 	require.Empty(t, f.store.inventoryDisputes)
+}
+
+func TestR39PolicyStorageIDPrincipalPartialAttemptAndPeerRetention(t *testing.T) {
+	const lease = reconciliationSweepLease
+	now := time.Unix(1700000000, 0)
+	pinA := testBackendStorageID("backend-a")
+	req := testBackendRequestSnapshot(t)
+	op1 := requireOperationID(t, "9960")
+	id1 := lifecycleIDFromOperation(t, op1)
+	op2 := requireOperationID(t, "9961")
+	id2 := lifecycleIDFromOperation(t, op2)
+	p := runtimePrincipal{tenant: req.Tenant(), providerUUID: req.ProviderUUID()}
+
+	// 1. adopt must not mint c.principal without a valid storageID (still narrows localTenant).
+	ch := (inventoryInput{
+		owner: inventoryOwner{lease: lease, providerUUID: req.ProviderUUID()}, observed: true, protection: inventoryWritable, complete: true, now: now,
+		report: inventoryReport{kind: provisionReport, name: "backend-a", reporters: []string{"backend-a"}, sole: true, generation: LifecycleObservation{Kind: LifecycleObservationTyped, ID: id1}, principal: p},
+	}).decide().(*inventoryChange)
+	require.False(t, ch.lifecycle.principal.valid())
+	require.Equal(t, req.Tenant(), ch.lifecycle.localTenant)
+
+	// 2. Partial sweep on unconflicted retired/storage-only/attempt-only pending attempt defers instead of wedging in an unliftable hold.
+	for _, tc := range []struct {
+		name, backend string
+		cap           lifecycleCapability
+	}{
+		{"retired", "backend-a", lifecycleCapability{backend: "backend-a", id: id1, retired: true, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id2}},
+		{"storage-only", "backend-a", lifecycleCapability{quarantined: true, localStorage: pinA, localTenant: req.Tenant(), attemptBackend: "backend-a", attemptID: id2}},
+		{"attempt-only", "", lifecycleCapability{attemptBackend: "backend-a", attemptID: id2}},
+	} {
+		o := inventoryOwner{
+			lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true,
+			record: Placement{Backend: tc.backend, Attempt: "backend-a", attemptOperationID: op2, attemptOperationKind: 1, attemptRequestSnapshot: req, attemptCallbackPair: testCallbackPair(op2), revision: 8}, capability: tc.cap,
+		}
+		rep := inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a"}, storageID: pinA, principal: runtimePrincipal{tenant: req.Tenant()}}
+		_, ok := (inventoryInput{owner: o, report: rep, observed: true, protection: inventoryWritable, complete: false, now: now}).decide().(inventoryUnresolved)
+		require.True(t, ok, tc.name)
+		rep.sole = true
+		comp := (inventoryInput{owner: o, report: rep, observed: true, protection: inventoryWritable, complete: true, now: now}).decide().(*inventoryChange)
+		require.False(t, comp.placement.Conflict, tc.name)
+	}
+
+	// 3. Partial outage during claimed peer conflict on quarantined pinned/storage-local retention keeps RequireConflict false.
+	for _, cap := range []lifecycleCapability{
+		{quarantined: true, localStorage: pinA},
+		{backend: "backend-a", id: id1, quarantined: true, localStorage: pinA},
+	} {
+		o := inventoryOwner{lease: lease, providerUUID: req.ProviderUUID(), exists: true, hasCapability: true, record: Placement{Backend: "backend-a", revision: 4}, capability: cap}
+		unres := (inventoryInput{
+			owner: o, observed: true, protection: inventoryClaimed, complete: false, now: now,
+			report: inventoryReport{kind: retentionReport, name: "backend-a", reporters: []string{"backend-a", "backend-b"}, storageID: pinA},
+		}).decide().(inventoryUnresolved)
+		require.False(t, unres.dispute.RequireConflict)
+	}
 }

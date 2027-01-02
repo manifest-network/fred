@@ -1588,13 +1588,19 @@ func TestIncompleteRetentionCannotReaffirmUncertainOwnership(t *testing.T) {
 					_, err = sweep.Project()
 					require.NoError(t, err)
 					after := store.Lookup(fencedAvailabilityOwner)
-					require.Equal(t, StateUnusable, after.State())
-					assert.Contains(t, after.ConflictBackends, "backend-a")
-					for _, candidate := range before.ConflictBackends {
-						assert.Contains(t, after.ConflictBackends, candidate)
-					}
-					if before.Backend != "" {
-						assert.Contains(t, after.ConflictBackends, before.Backend)
+					if state == "attempt" {
+						require.Equal(t, StateAttempting, after.State())
+						require.Empty(t, after.Backend)
+						require.ErrorIs(t, store.leaseSideEffectError(fencedAvailabilityOwner), ErrUnprojectedInventoryPositive)
+					} else {
+						require.Equal(t, StateUnusable, after.State())
+						assert.Contains(t, after.ConflictBackends, "backend-a")
+						for _, candidate := range before.ConflictBackends {
+							assert.Contains(t, after.ConflictBackends, candidate)
+						}
+						if before.Backend != "" {
+							assert.Contains(t, after.ConflictBackends, before.Backend)
+						}
 					}
 					assert.Equal(t, before.Attempt, after.Attempt)
 					assert.Equal(t, before.attemptOperationID, after.attemptOperationID,

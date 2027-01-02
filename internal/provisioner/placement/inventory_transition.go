@@ -184,6 +184,16 @@ func (input inventoryInput) decide() inventoryDecision {
 	if len(denial.Backends) != 0 && denial.RestrictTenant == "" {
 		return input.disputeInventory(report, denial)
 	}
+	if !active && !input.complete && !record.Conflict && !record.unusable &&
+		report.kind == retentionReport && report.identity == ownerNeutral &&
+		record.Attempt == report.name && !owner.withdrawsAmbiguousAttemptLineage(report) &&
+		((record.Backend == report.name && !c.rawCorrupt && lifecycleBindingProblem(record, c) == "" &&
+			owner.incumbentRetentionBound(report) &&
+			((c.retired && c.backend == report.name) ||
+				(c.backend == "" && c.localStorage.Valid() && c.localStorage == report.storageID))) ||
+			(record.Backend == "" && c.backend == "" && owner.attemptMarker(report.name) == markerUsable)) {
+		return input.deferObservation(report, denial)
+	}
 	var change *inventoryChange
 	if !active && report.kind != noReport {
 		change = owner.project(report, input.complete, input.now)

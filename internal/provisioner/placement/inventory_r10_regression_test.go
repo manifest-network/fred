@@ -404,6 +404,7 @@ func TestDeferredPeerRetirementKeepsIndependentDenials(t *testing.T) {
 			case "live generation":
 				in.owner.capability = lifecycleCapability{backend: name, id: requireLifecycleID(t, "9941")}
 			case "partial sweep":
+				in.owner.capability = lifecycleCapability{backend: name, id: requireLifecycleID(t, "9941"), retired: true}
 				in.complete = false
 			case "different pin":
 				in.report.storageID = testBackendStorageID("backend-b")
